@@ -13,8 +13,9 @@
 //!   connector between neighbouring markers, the label and an optional detail line.
 //!   Steps run top to bottom; [`horizontal`](TimelineView::horizontal) puts them in
 //!   a row of equal cells when every label fits its share. A step may carry a
-//!   [`leading`](TimelineStep::leading) view (vertical only) and a
-//!   [`trailing`](TimelineStep::trailing) one. Marker geometry follows the scaled
+//!   [`leading`](TimelineStep::leading) view and a
+//!   [`trailing`](TimelineStep::trailing) one; a row centres both in the step's
+//!   cell, the leading view over the label. Marker geometry follows the scaled
 //!   label line height, so the OS text size and the density carry through.
 //!
 //! Text stays inside its bounds, cut to one line with an ellipsis (this module keeps
@@ -191,32 +192,14 @@ enum Body {
     Timeline {
         steps: Vec<StepRow>,
         /// The steps' views: every trailing view in step order, then every leading
-        /// one, so a row's live views are a prefix.
+        /// one.
         pods: Vec<ChildPod>,
-        trailing_count: usize,
         horizontal: bool,
         /// Whether the last layout put the steps in a row.
         in_row: bool,
         /// Marker diameter, set by layout.
         marker: f64,
     },
-}
-
-/// The pods a timeline shows: a row hides its leading views.
-fn live_pods(pods: &[ChildPod], trailing_count: usize, in_row: bool) -> &[ChildPod] {
-    if in_row {
-        &pods[..trailing_count]
-    } else {
-        pods
-    }
-}
-
-fn live_pods_mut(pods: &mut [ChildPod], trailing_count: usize, in_row: bool) -> &mut [ChildPod] {
-    if in_row {
-        &mut pods[..trailing_count]
-    } else {
-        pods
-    }
 }
 
 /// The retained widget behind the key-value and timeline entry points.
@@ -244,12 +227,11 @@ impl KeyValueWidget {
         pods: Vec<ChildPod>,
     ) -> Self {
         let mut rows: Vec<StepRow> = steps.iter().map(step_row).collect();
-        let (trailing_count, _) = assign_slots(&mut rows, steps);
+        assign_slots(&mut rows, steps);
         Self {
             body: Body::Timeline {
                 steps: rows,
                 pods,
-                trailing_count,
                 horizontal,
                 in_row: false,
                 marker: 0.0,
@@ -291,12 +273,9 @@ fn step_row<State: 'static>(step: &TimelineStep<State>) -> StepRow {
     }
 }
 
-/// Point each row at its views' places in the [`slot_views`] order; returns the
-/// trailing count and whether any index moved.
-fn assign_slots<State: 'static>(
-    rows: &mut [StepRow],
-    steps: &[TimelineStep<State>],
-) -> (usize, bool) {
+/// Point each row at its views' places in the [`slot_views`] order; reports
+/// whether any index moved.
+fn assign_slots<State: 'static>(rows: &mut [StepRow], steps: &[TimelineStep<State>]) -> bool {
     let mut next = 0;
     let mut changed = false;
     let mut place = |slot: &mut Option<usize>, present: bool| {
@@ -310,11 +289,10 @@ fn assign_slots<State: 'static>(
     for (row, step) in rows.iter_mut().zip(steps) {
         place(&mut row.trailing, step.trailing.is_some());
     }
-    let trailing_count = steps.iter().filter(|s| s.trailing.is_some()).count();
     for (row, step) in rows.iter_mut().zip(steps) {
         place(&mut row.leading, step.leading.is_some());
     }
-    (trailing_count, changed)
+    changed
 }
 
 /// The steps' views keyed by step and slot: every trailing view, then every leading
@@ -432,8 +410,9 @@ fn row_share(
     (need <= share).then_some(share)
 }
 
-/// Lay the steps out in a row of `share`-wide cells: marker, then label, detail and
-/// trailing view centred under it. Leading views are laid out but not shown.
+/// Lay the steps out in a row of `share`-wide cells: marker, then leading view,
+/// label, detail and trailing view centred under it. Every cell keeps the tallest
+/// leading view's height free, so the labels share one line.
 fn layout_row(
     ctx: &mut LayoutCtx,
     bc: &BoxConstraints,
@@ -444,11 +423,30 @@ fn layout_row(
 ) -> Size {
     let cap = (share - g.gap).max(0.0);
     let cell = BoxConstraints::loose(Size::new(cap, bc.max().height));
+    let mut band = 0.0_f64;
+    for step in steps.iter() {
+        if let Some(l) = step.leading {
+            band = band.max(pods[l].layout_child(ctx, &cell).height);
+        }
+    }
+    let band_y = g.line + g.gap_sm;
+    let text_y = if band > 0.0 {
+        band_y + band + g.gap_sm
+    } else {
+        band_y
+    };
     let mut height = 0.0_f64;
     for (i, step) in steps.iter_mut().enumerate() {
         let cx = share * (i as f64 + 0.5);
         step.marker_at = Point::new(cx, g.line / 2.0);
-        let mut y = g.line + g.gap_sm;
+        if let Some(l) = step.leading {
+            let size = pods[l].size();
+            pods[l].set_origin(Point::new(
+                cx - size.width / 2.0,
+                band_y + (band - size.height) / 2.0,
+            ));
+        }
+        let mut y = text_y;
         let label = step.label.fit(ctx, &g.label, Some(cap));
         step.label_at = Point::new(cx - label.width / 2.0, y);
         y += label.height;
@@ -462,10 +460,6 @@ fn layout_row(
             y += g.gap_sm;
             pods[t].set_origin(Point::new(cx - size.width / 2.0, y));
             y += size.height;
-        }
-        if let Some(l) = step.leading {
-            pods[l].layout_child(ctx, &cell);
-            pods[l].set_origin(Point::ZERO);
         }
         height = height.max(y);
     }
@@ -658,7 +652,6 @@ impl Widget for KeyValueWidget {
             Body::Timeline {
                 steps,
                 pods,
-                trailing_count,
                 in_row,
                 marker,
                 ..
@@ -703,7 +696,7 @@ impl Widget for KeyValueWidget {
                         }
                     }
                 }
-                for pod in live_pods_mut(pods, *trailing_count, *in_row) {
+                for pod in pods.iter_mut() {
                     pod.paint_child(ctx, scene);
                 }
             }
@@ -717,12 +710,7 @@ impl Widget for KeyValueWidget {
                 trailing: Some(t), ..
             } => route_event_single(t, ctx, event),
             Body::Row { trailing: None, .. } => EventResult::Ignored,
-            Body::Timeline {
-                pods,
-                trailing_count,
-                in_row,
-                ..
-            } => route_event(live_pods_mut(pods, *trailing_count, *in_row), ctx, event),
+            Body::Timeline { pods, .. } => route_event(pods, ctx, event),
         }
     }
 
@@ -747,19 +735,13 @@ impl Widget for KeyValueWidget {
                     },
                 );
             }
-            Body::Timeline {
-                steps,
-                pods,
-                in_row,
-                ..
-            } => {
+            Body::Timeline { steps, pods, .. } => {
                 ctx.push_container(
                     Role::List,
                     |_| {},
                     |ctx| {
                         for step in steps {
-                            let leading = step.leading.filter(|_| !*in_row);
-                            let shown = [leading, step.trailing];
+                            let shown = [step.leading, step.trailing];
                             if shown.iter().all(Option::is_none) {
                                 ctx.push_node(Role::ListItem, |node| describe_step(node, step));
                                 continue;
@@ -786,16 +768,7 @@ impl Widget for KeyValueWidget {
                 trailing: Some(t), ..
             } => visitor(t),
             Body::Row { trailing: None, .. } => {}
-            Body::Timeline {
-                pods,
-                trailing_count,
-                in_row,
-                ..
-            } => {
-                for pod in live_pods(pods, *trailing_count, *in_row) {
-                    visitor(pod);
-                }
-            }
+            Body::Timeline { pods, .. } => pods.iter().for_each(visitor),
         }
     }
 }
@@ -894,8 +867,10 @@ impl<State: 'static> TimelineStep<State> {
         self.detail.as_deref()
     }
 
-    /// A view between the marker and the text, centred on the label line, such as
-    /// an avatar. A [`horizontal`](TimelineView::horizontal) row leaves it out.
+    /// A view between the marker and the text, such as an avatar: centred on the
+    /// label line, or centred over the label in a
+    /// [`horizontal`](TimelineView::horizontal) row, where every cell keeps the
+    /// tallest leading view's height free so the labels share one line.
     #[must_use]
     pub fn leading<V: View<State>>(mut self, view: V) -> Self {
         self.leading = Some(any(view));
@@ -1075,8 +1050,9 @@ pub fn timeline<State: 'static>(
 }
 
 impl<State: 'static> TimelineView<State> {
-    /// Put the steps in a row of equal cells, each a marker with its label, detail
-    /// and trailing view under it, joined by connectors at marker height. When a
+    /// Put the steps in a row of equal cells, each a marker with its leading view,
+    /// label, detail and trailing view under it, joined by connectors at marker
+    /// height. A step's views are held to the cell's width. When a
     /// label (counted up to 160 px) beside a marker and a gap would not fit its
     /// cell, the timeline lays out vertically instead.
     #[must_use]
@@ -1106,7 +1082,6 @@ impl<State: 'static> View<State> for TimelineView<State> {
         let Body::Timeline {
             steps,
             pods,
-            trailing_count,
             horizontal,
             ..
         } = &mut element.body
@@ -1143,9 +1118,7 @@ impl<State: 'static> View<State> for TimelineView<State> {
             *steps = self.steps.iter().map(step_row).collect();
             flags |= layout;
         }
-        let (count, moved) = assign_slots(steps, &self.steps);
-        *trailing_count = count;
-        if moved {
+        if assign_slots(steps, &self.steps) {
             flags |= layout;
         }
         flags
@@ -1761,25 +1734,71 @@ mod tests {
     }
 
     #[test]
-    fn a_row_shows_trailing_views_under_the_detail_and_leaves_out_leading_ones() {
-        let (lead, _, _) = probe(1);
+    fn a_row_shows_a_leading_view_over_the_label_and_a_trailing_one_under_the_detail() {
+        let (lead, lead_hits, _) = probe(1);
         let (trail, _, _) = probe(2);
         let [first, second, third] = steps();
         let view = timeline([first, second.leading(lead).trailing(trail), third]).horizontal();
         let (mut tl, size) = laid_out_in(&view, 600.0, None);
+        assert!(matches!(tl.body, Body::Timeline { in_row: true, .. }));
         let rec = paint(&mut tl, size, None);
-        let probes = rec.rects.iter().filter(|(_, _, c)| *c == PROBE_INK).count();
-        assert_eq!(probes, 1, "only the trailing view paints");
-        let (at, probe_size) = probe_rect(&rec);
+        let mut probes: Vec<(Point, Size)> = rec
+            .rects
+            .iter()
+            .filter(|(_, _, c)| *c == PROBE_INK)
+            .map(|(at, s, _)| (*at, *s))
+            .collect();
+        probes.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        let [(lead_at, lead_size), (trail_at, trail_size)] = probes[..] else {
+            panic!("both views paint: {probes:?}");
+        };
+        let marker = centre_of(&rec.discs[1]);
         // Runs: Queued, Running, its detail, Shipped.
-        assert!(at.y > rec.runs[2].y, "under the detail");
+        assert!(lead_at.y > marker.y, "under the marker");
         assert!(
-            close(at.x + probe_size.width / 2.0, 300.0),
-            "centred in its cell"
+            lead_at.y + lead_size.height <= rec.runs[1].y,
+            "over the label"
+        );
+        assert!(trail_at.y > rec.runs[2].y, "under the detail");
+        for (at, s) in [(lead_at, lead_size), (trail_at, trail_size)] {
+            assert!(close(at.x + s.width / 2.0, 300.0), "centred in its cell");
+        }
+        assert!(
+            close(rec.runs[0].y, rec.runs[1].y) && close(rec.runs[1].y, rec.runs[3].y),
+            "a step with no leading view keeps its label on the shared line"
         );
         let mut visited = 0;
         tl.visit_children(&mut |_| visited += 1);
-        assert_eq!(visited, 1);
+        assert_eq!(visited, 2);
+        send(
+            &mut tl,
+            size,
+            &pointer(
+                PointerPhase::Down,
+                lead_at.x + lead_size.width / 2.0,
+                lead_at.y + lead_size.height / 2.0,
+            ),
+        );
+        assert_eq!(
+            *lead_hits.borrow(),
+            vec![1],
+            "the leading view takes presses"
+        );
+    }
+
+    #[test]
+    fn a_row_without_leading_views_keeps_the_label_under_the_marker() {
+        let (trail, _, _) = probe(2);
+        let [first, second, third] = steps();
+        let plain = timeline(steps()).horizontal();
+        let with = timeline([first, second.trailing(trail), third]).horizontal();
+        let (mut a, a_size) = laid_out_in(&plain, 600.0, None);
+        let (mut b, b_size) = laid_out_in(&with, 600.0, None);
+        let (a, b) = (paint(&mut a, a_size, None), paint(&mut b, b_size, None));
+        assert_eq!(
+            a.runs, b.runs,
+            "no band is kept when no step has a leading view"
+        );
     }
 
     #[test]
