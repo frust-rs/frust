@@ -8,10 +8,9 @@
 // corners, the M3 32×4dp drag handle, the M3 `close` icon) and the motion
 // resolves `crate::tokens` presets. The one structural change is the back-press
 // tier: this host sits on `crate::sheet`'s `BackPolicy::DismissAnimated` +
-// `PushOptions::dismiss_signal` seam, and — unlike that sheet, which pops
-// immediately — routes a back press into the *same* staged exit as every other
-// dismiss gesture (`crate::dialog`'s simpler `push_transparent_for_result` path
-// has no back seam at all, which is why it is not the one reused here).
+// `PushOptions::dismiss_signal` seam and, like that sheet,
+// routes a back press into the *same* staged exit as every other
+// dismiss gesture.
 
 //! The modal overlay host: the M3 32% scrim plus one panel, as a single widget
 //! the modal families (dialog, alert dialog, bottom sheet, side sheet,
@@ -225,9 +224,7 @@
 //! [`frust::BackPolicy::DismissAnimated`] when the modal is
 //! [`dismissable`](OverlayModalView::dismissable) and
 //! [`frust::BackPolicy::Veto`] when it is not — the same tier
-//! [`crate::sheet`] uses, and the reason this host does *not* reuse
-//! [`mod@crate::dialog`]'s plain `push_transparent_for_result` path (which has no
-//! back seam). A back press therefore never pops the page itself: the navigator
+//! [`crate::sheet`] uses. A back press therefore never pops the page itself: the navigator
 //! bumps the shared [`PushOptions::dismiss_signal`] generation cell, this
 //! widget observes the bump on its next paint
 //! ([`observe_dismiss_signal`](OverlayModalWidget::observe_dismiss_signal)) and

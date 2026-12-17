@@ -66,7 +66,7 @@ pub struct DesktopConfig {
     pub window_icon: Option<IconData>,
     /// The native menu bar to install, if any (see [`MenuSpec`]). Carried for
     /// the per-OS shells that can build one; a platform with no native menu
-    /// (Linux, where the menu is widget-drawn) simply ignores it.
+    /// (Linux) simply ignores it.
     pub menu_spec: Option<MenuSpec>,
     /// Whether closing the last window quits the app.
     ///

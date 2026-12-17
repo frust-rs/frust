@@ -74,10 +74,9 @@ void  frust_mouse_left(void *handle);
 // UIKeyModifierFlags; `characters` and `characters_ignoring_modifiers` are
 // UIKey's UTF-8 strings and may be NULL. Returns 0 = not delivered, 1 =
 // delivered, 2 = handled (a widget took the key; do not pass the press on to
-// super). Typing, Backspace, Return, Cmd+C/X/V/A and the caret keys are never
-// delivered through frust_key while a field is focused: they stay on the UIKit
-// text routes. The one exception is a soft-keyboard Backspace with nothing to
-// delete, which frust_soft_backspace below delivers to the focused field.
+// super). Every press that resolves to a key is delivered, also while a field is
+// focused; one no widget takes goes on to the UIKit text routes. A soft-keyboard
+// Backspace with nothing to delete comes through frust_soft_backspace below.
 uint8_t frust_key(void *handle, uint8_t phase, uint32_t usage, uint32_t modifier_flags, const char *characters, const char *characters_ignoring_modifiers);
 // A soft-keyboard Backspace (deleteBackward) that had nothing to delete: delivers
 // a Backspace press and release to the focused widget. Returns the same verdict

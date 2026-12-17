@@ -22,7 +22,8 @@
 //! on the Apple ([`apple`], `SecAccessControl` + `LAContext`) and Android
 //! ([`android`], framework `BiometricPrompt` + an app-supplied Kotlin helper)
 //! backends; a store opened with [`AuthPolicy::Required`] there gates every
-//! call on the system biometric prompt. On Linux/Windows the gate stays
+//! call on the system biometric prompt. The option types are built with their
+//! `with_*` methods ([`StoreOptions`] shows a gated store). On Linux/Windows the gate stays
 //! [`SecureStorageError::NotAvailable`]`(`[`Unavailability::UnsupportedPlatform`]`)`
 //! permanently — no platform biometric primitive exists there.
 //!
@@ -170,6 +171,37 @@ impl Default for AuthOptions {
     }
 }
 
+impl AuthOptions {
+    /// Set [`Self::allow_device_credential`].
+    #[must_use]
+    pub fn with_allow_device_credential(mut self, allow: bool) -> Self {
+        self.allow_device_credential = allow;
+        self
+    }
+
+    /// Set [`Self::invalidate_on_enrollment`].
+    #[must_use]
+    pub fn with_invalidate_on_enrollment(mut self, invalidate: bool) -> Self {
+        self.invalidate_on_enrollment = invalidate;
+        self
+    }
+
+    /// Set [`Self::validity`]: `Some(duration)` reuses an authentication for
+    /// that long, `None` prompts on every gated call.
+    #[must_use]
+    pub fn with_validity(mut self, validity: Option<Duration>) -> Self {
+        self.validity = validity;
+        self
+    }
+
+    /// Set [`Self::prompt`].
+    #[must_use]
+    pub fn with_prompt(mut self, prompt: PromptSpec) -> Self {
+        self.prompt = prompt;
+        self
+    }
+}
+
 /// The strings shown in the system authentication prompt. Android renders all
 /// three; iOS shows [`PromptSpec::title`] as the operation prompt and ignores
 /// the rest (the platform owns the button labels there).
@@ -185,7 +217,43 @@ pub struct PromptSpec {
     pub negative_button: String,
 }
 
+impl PromptSpec {
+    /// A prompt titled `title`, with an empty subtitle and negative-button
+    /// label.
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Set [`Self::subtitle`].
+    #[must_use]
+    pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = subtitle.into();
+        self
+    }
+
+    /// Set [`Self::negative_button`].
+    #[must_use]
+    pub fn with_negative_button(mut self, label: impl Into<String>) -> Self {
+        self.negative_button = label.into();
+        self
+    }
+}
+
 /// Per-store options passed to [`SecureStorage::open_with`].
+///
+/// ```no_run
+/// use frust_secure_storage::{AuthOptions, AuthPolicy, PromptSpec, SecureStorage, StoreOptions};
+///
+/// let prompt = PromptSpec::new("Unlock credentials").with_negative_button("Cancel");
+/// let auth = AuthOptions::default().with_prompt(prompt);
+/// let options = StoreOptions::default().with_auth(AuthPolicy::Required(auth));
+/// let store = SecureStorage::open_with("credentials", options)?;
+/// # Ok::<(), frust_secure_storage::SecureStorageError>(())
+/// ```
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct StoreOptions {
@@ -200,6 +268,20 @@ pub struct StoreOptions {
 }
 
 impl StoreOptions {
+    /// Set [`Self::accessibility`].
+    #[must_use]
+    pub fn with_accessibility(mut self, accessibility: Accessibility) -> Self {
+        self.accessibility = accessibility;
+        self
+    }
+
+    /// Set [`Self::auth`].
+    #[must_use]
+    pub fn with_auth(mut self, auth: AuthPolicy) -> Self {
+        self.auth = auth;
+        self
+    }
+
     /// Request the **insecure, plaintext** file backend for desktop previews
     /// without a keyring. Honored only in debug builds on Linux/Windows/macOS;
     /// elsewhere it is ignored (release builds log an `error!`). The env var
@@ -579,5 +661,88 @@ mod selection_tests {
         assert!(!insecure_file_selected(
             &StoreOptions::default().with_insecure_file_fallback()
         ));
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+
+    /// The fields of an [`AuthOptions`], for whole-value comparison (the type
+    /// derives no `PartialEq`).
+    fn auth_fields(o: &AuthOptions) -> (bool, bool, Option<Duration>, [String; 3]) {
+        (
+            o.allow_device_credential,
+            o.invalidate_on_enrollment,
+            o.validity,
+            prompt_fields(&o.prompt),
+        )
+    }
+
+    fn prompt_fields(p: &PromptSpec) -> [String; 3] {
+        [
+            p.title.clone(),
+            p.subtitle.clone(),
+            p.negative_button.clone(),
+        ]
+    }
+
+    #[test]
+    fn each_auth_options_builder_sets_only_its_field() {
+        let base = auth_fields(&AuthOptions::default());
+
+        let mut expected = base.clone();
+        expected.0 = true;
+        let built = AuthOptions::default().with_allow_device_credential(true);
+        assert_eq!(auth_fields(&built), expected);
+
+        let mut expected = base.clone();
+        expected.1 = false;
+        let built = AuthOptions::default().with_invalidate_on_enrollment(false);
+        assert_eq!(auth_fields(&built), expected);
+
+        let mut expected = base.clone();
+        expected.2 = Some(Duration::from_secs(30));
+        let built = AuthOptions::default().with_validity(Some(Duration::from_secs(30)));
+        assert_eq!(auth_fields(&built), expected);
+
+        let mut expected = base;
+        expected.3[0] = "Unlock".to_string();
+        let built = AuthOptions::default().with_prompt(PromptSpec::new("Unlock"));
+        assert_eq!(auth_fields(&built), expected);
+    }
+
+    #[test]
+    fn each_prompt_spec_builder_sets_only_its_field() {
+        let empty = String::new();
+        assert_eq!(
+            prompt_fields(&PromptSpec::new("Title")),
+            ["Title".to_string(), empty.clone(), empty.clone()]
+        );
+        assert_eq!(
+            prompt_fields(&PromptSpec::default().with_subtitle("Sub")),
+            [empty.clone(), "Sub".to_string(), empty.clone()]
+        );
+        assert_eq!(
+            prompt_fields(&PromptSpec::default().with_negative_button("Cancel")),
+            [empty.clone(), empty, "Cancel".to_string()]
+        );
+    }
+
+    #[test]
+    fn each_store_options_builder_sets_only_its_field() {
+        let built = StoreOptions::default().with_accessibility(Accessibility::AfterFirstUnlock);
+        assert_eq!(built.accessibility, Accessibility::AfterFirstUnlock);
+        assert!(matches!(built.auth, AuthPolicy::None));
+        assert!(!built.insecure_file_fallback);
+
+        let auth = AuthOptions::default().with_allow_device_credential(true);
+        let built = StoreOptions::default().with_auth(AuthPolicy::Required(auth.clone()));
+        assert_eq!(built.accessibility, Accessibility::default());
+        let AuthPolicy::Required(set) = &built.auth else {
+            panic!("with_auth stored the policy it was given");
+        };
+        assert_eq!(auth_fields(set), auth_fields(&auth));
+        assert!(!built.insecure_file_fallback);
     }
 }

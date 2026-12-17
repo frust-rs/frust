@@ -909,8 +909,11 @@ impl<State: 'static> Router<State> {
     ///     router: Router<AppState>,
     /// }
     ///
-    /// impl Component<AppState> for Library {
-    ///     fn build(&self, _state: &AppState) -> impl View<AppState> {
+    /// impl Component for Library {
+    ///     type State = AppState;
+    ///
+    ///     // `init` left out.
+    ///     fn build(&self, _state: &mut AppState) -> impl View<AppState> {
     ///         button("Open first note", |state: &mut AppState| {
     ///             state.router.push_with(
     ///                 "/notes/1",
@@ -928,8 +931,11 @@ impl<State: 'static> Router<State> {
     ///     next: String,
     /// }
     ///
-    /// impl Component<AppState> for Editor {
-    ///     fn build(&self, _state: &AppState) -> impl View<AppState> {
+    /// impl Component for Editor {
+    ///     type State = AppState;
+    ///
+    ///     // `init` left out.
+    ///     fn build(&self, _state: &mut AppState) -> impl View<AppState> {
     ///         let next = self.next.clone();
     ///         button("Next note", move |state: &mut AppState| {
     ///             // No `on_result`: the library's callback moves to the next editor.

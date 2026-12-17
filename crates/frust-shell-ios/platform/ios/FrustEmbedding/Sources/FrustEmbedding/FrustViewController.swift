@@ -619,9 +619,8 @@ open class FrustViewController: UIViewController {
     // in the responder chain and receives presses in both cases, which makes
     // it the one interception point: it becomes first responder itself
     // whenever nothing else is, and offers each press to the tree through
-    // `frust_key`. The Rust router keeps typing, Backspace, Return, the edit
-    // chords and the caret keys on the UIKit text routes while a field is
-    // focused, so they come back "not delivered" and go on to `super`.
+    // `frust_key`, also while a field is focused. A press no widget took goes
+    // on to `super` and the UIKit text routes.
 
     /// Lets the controller hold the keys while no field is focused.
     public override var canBecomeFirstResponder: Bool { true }

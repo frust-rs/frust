@@ -24,9 +24,9 @@
 //!
 //! - **As a transparent navigator page** — [`show_modal`] (and each component's
 //!   `show_*` wrapper) pushes one through
-//!   [`NavigatorController::push_transparent_for_result`](frust::NavigatorController::push_transparent_for_result),
-//!   so the page below stays visible under the scrim, dismissal is
-//!   `controller.pop()`, and a value travels back through the navigator's own
+//!   [`NavigatorController::push_with_options`](frust::NavigatorController::push_with_options),
+//!   so the page below stays visible under the scrim, dismissal
+//!   removes that page by its token, and a value travels back through the navigator's own
 //!   pop-result machinery. This is the **primary, documented path** (the
 //!   `frust_material::dialog` precedent; Flutter's dialogs-are-routes model),
 //!   and the navigator routes input to the top page only, so everything below

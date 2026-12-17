@@ -31,8 +31,8 @@
 //! - **As a transparent navigator page** — [`show_overlay_modal`] pushes one
 //!   through
 //!   [`NavigatorController::push_with_options`](frust::NavigatorController::push_with_options),
-//!   so the page below stays visible under the scrim, dismissal is
-//!   `controller.pop()`, a value travels back through the navigator's own
+//!   so the page below stays visible under the scrim, dismissal
+//!   removes that page by its token, a value travels back through the navigator's own
 //!   pop-result machinery, and an Android back press routes through the page's
 //!   [`BackPolicy`](frust::BackPolicy) (see [`mod@modal`]'s back-dismiss
 //!   section). This is the **primary, documented path** — the

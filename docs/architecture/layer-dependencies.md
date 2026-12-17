@@ -84,6 +84,5 @@ frust-scene/frust-text ──► frust-core ──► frust-widgets/frust-theme 
 ```
 
 Desktop tier: `frust` target-gates all three of `frust-shell-{macos,windows,linux}` (each depends on
-`frust-shell-desktop`); `frust-shell-macos`/`frust-shell-windows` also pull `frust-reactive`, and
-`frust-shell-windows` additionally `frust-theme`; `frust-shell-macos` also `frust-shell-common` and
-`frust-plugin`.
+`frust-shell-desktop`); `frust-shell-windows` also pulls `frust-theme`, and `frust-shell-macos`
+also `frust-reactive`, `frust-shell-common` and `frust-plugin`.

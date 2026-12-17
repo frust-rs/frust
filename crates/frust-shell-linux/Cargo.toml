@@ -12,7 +12,7 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
-# `frust-shell-desktop` compiles on every non-mobile host; the menu is widget-drawn, so no target gate.
+# `frust-shell-desktop` compiles on every non-mobile host, and Linux has no native menu bar, so no target gate.
 frust-shell-desktop = { workspace = true }
 winit = { workspace = true }
 log = { workspace = true }

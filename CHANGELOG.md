@@ -321,7 +321,8 @@ refused, and an import and a download of one model id exclude each other.
 - `edge_pan(child)`, a screen-edge pan detector: a drag that starts in a thin zone along one edge
   of the child and travels inward reports start, update, end and cancel, with `.edge`, `.zone`,
   `.extent` and `.enabled`. It exports `EdgePanEdge`, `EdgePanUpdate` and `EdgePanEnd`.
-- `animated_size(child)`, a box that animates its own extent when its child's size changes.
+- `animated_size(child)`, a box that animates its own width or height when its `.width(..)` or
+  `.height(..)` target changes; an axis without a target takes its child's size.
 - `request_semantics_refresh()`, flat and under `frust::authoring`: asks every live root to
   republish its accessibility tree on the next frame without a rebuild and without re-recording
   retained paint. Call it when published geometry moved outside a rebuild, once the motion is at
@@ -466,8 +467,8 @@ refused, and an import and a download of one model id exclude each other.
   `max_columns`.
 - `frust_beui::theme_with_metrics` and `install_with_metrics`: attach an app's own `BeuiMetrics`
   instead of a `Density` preset, for example larger sizes on a large desktop display.
-- `BeuiMetrics` gains the text steps `text_xs`, `text_sm`, `text_base`, `text_lg`, `text_xl`,
-  `text_2xl` and `text_3xl` (comfortable 12/14/16/18/20/24/30, touch 13/15/17/19/22/26/32).
+- `BeuiMetrics` gains the text steps `text_lg`, `text_xl`, `text_2xl` and `text_3xl` (comfortable
+  18/20/24/30, touch 19/22/26/32) next to `text_xs`, `text_sm` and `text_base`.
 - `frust_beui` tint tokens: `StatusTone`, `Tint` and `tint(theme, tone)`, an opaque fill, a border
   and an ink per tone whose ink reaches a 4.5:1 contrast against the fill (black or white when
   `on_surface` cannot).
@@ -503,9 +504,16 @@ refused, and an import and a download of one model id exclude each other.
   copy as verified only when its SHA-256 matches the expected digest, in either case. A mismatch
   deletes the copy, keeps any model already stored under the id and returns
   `HubError::Integrity`; a malformed digest is refused before copying.
+- `frust-secure-storage` option builders, so an app no longer assigns fields on a `Default`:
+  `AuthOptions::with_allow_device_credential`, `with_invalidate_on_enrollment`, `with_validity` and
+  `with_prompt`; `PromptSpec::new(title)` with `with_subtitle` and `with_negative_button`; and
+  `StoreOptions::with_accessibility` and `with_auth`. Each sets one field; the fields stay public
+  and the defaults are unchanged.
 
 ### Changed
 
+- The VS Code extension no longer offers a `projectRoot` launch setting: the debug adapter never used
+  it. A `launch.json` that still has the key keeps working.
 - With the `hub` feature, `ModelStore::import` records the SHA-256 of the copied bytes in the
   model's manifest; the model stays unverified.
 
@@ -596,6 +604,13 @@ refused, and an import and a download of one model id exclude each other.
   and the tag characters as `?`; the URL filter also replaces the variation selectors. Body text
   keeps emoji presentation and the England, Scotland and Wales flag tag sequences, and no other tag
   run.
+- The shadcn `input` and `textarea` paint upstream's `dark:bg-input/30` in a dark theme: the
+  `--input` token at 30 % over what is behind the field, halved when disabled, where they painted
+  the opaque `surface` role. An `input_group` paints the same wash behind its addons and control,
+  and a flush field inside it paints none of its own. Light themes are unchanged.
+- A shadcn `radio_group` whose app rejects the value an arrow key reports tells assistive
+  technology that focus moved to the new item. Before, the published tree kept naming the previous
+  item until something else in it changed.
 
 ## 0.6.8 — 2026-12-06
 

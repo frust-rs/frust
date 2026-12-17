@@ -22,8 +22,7 @@
 //! themselves by calling `frust_reactive::ReactiveRuntime::take_signals_dirty`
 //! after their per-frame `pump_local` (that crate's documented
 //! pump-first ordering contract). This keeps shell-common's compiles-everywhere,
-//! reactive-free charter intact (see `docs/ARCHITECTURE.md`'s Layer
-//! Dependencies).
+//! reactive-free charter intact.
 //!
 //! # The layout-skip seam
 //!
@@ -37,7 +36,7 @@
 //! display link and to decide layout, and the frame gate above still decides
 //! whether the frame runs at all (the layout skip only elides the layout call
 //! inside a running frame). The `set_theme ⇒ LAYOUT|PAINT` contract
-//! (`docs/ARCHITECTURE.md`'s Theme delivery) is the correctness anchor there:
+//! (`docs/widgets/theme-token-resolution.md`) is the correctness anchor there:
 //! `Text` bakes its themed glyph color at layout time, so a bare theme swap
 //! must force relayout even though no view changed — which
 //! `RenderRoot::set_theme` guarantees by marking `LAYOUT` pending. Encode and

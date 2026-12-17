@@ -705,7 +705,7 @@ const SHADCN: PluginSpec = PluginSpec {
     id: Cow::Borrowed("shadcn"),
     summary: Cow::Borrowed(
         "shadcn/ui catalog; needs frust_shadcn::install() in app! setup \
-              (48 components + tokens + bundled Inter/JetBrains Mono fonts).",
+              (components + tokens + bundled Inter/JetBrains Mono fonts).",
     ),
     crate_dir: Cow::Borrowed("shadcn"),
     base: Cow::Borrowed(&[Contribution::CargoDep {
@@ -1871,6 +1871,23 @@ mod tests {
                 spec.base
             );
         }
+    }
+
+    /// The `shadcn` summary names what the crate bundles without a component
+    /// count, which would go stale as the catalog grows.
+    #[test]
+    fn shadcn_summary_names_no_component_count() {
+        let spec = find_plugin("shadcn").unwrap();
+        assert_eq!(
+            spec.summary,
+            "shadcn/ui catalog; needs frust_shadcn::install() in app! setup \
+             (components + tokens + bundled Inter/JetBrains Mono fonts)."
+        );
+        assert!(
+            !spec.summary.chars().any(|c| c.is_ascii_digit()),
+            "{}",
+            spec.summary
+        );
     }
 
     /// The `haptics` entry is exactly a `CargoDep` plus one
