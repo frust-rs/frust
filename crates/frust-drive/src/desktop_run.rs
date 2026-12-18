@@ -15,20 +15,34 @@
 //! two halves are one behavior: a `--profile` preview needs `FRUST_TRACE=1` set
 //! for the same reason it needs `--features frust/perf-trace` compiled in, and
 //! a front-end that resolved only the args would silently drop half of it.
+//!
+//! An app declaring `[[native-library]]` entries gets them built and copied
+//! into `build/desktop/run` by [`stage_native_libraries`], and every plan
+//! points `FRUST_NATIVE_LIBRARY_DIR` there. An app declaring none gets neither.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::build_dirs::BuildLayout;
 use crate::build_info::{BuildInfo, BuildMode};
+use crate::desktop_build::{DesktopBundleTarget, prepare_dir};
+use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::{FacadeKey, FacadeKeyError};
 use crate::lock_refresh;
+use crate::manifest;
+use crate::native_libs::desktop::{BuildContext, library_sources, stage};
+use crate::native_libs::{self, NativeLibrary};
 use crate::process::{ProcessRunner, StreamHandle};
 
 /// The env var a `--profile` desktop preview needs set for the shell's perf
 /// instrumentation to actually emit trace lines — the same variable
 /// `BuildInfo::from_args` auto-injects as a define for a `--profile` build.
 const TRACE_ENV_VAR: &str = "FRUST_TRACE";
+
+/// The env var `frust::paths::native_library` reads first on desktop: the
+/// directory [`stage_native_libraries`] copies the declared libraries into.
+pub const NATIVE_LIBRARY_DIR_ENV: &str = "FRUST_NATIVE_LIBRARY_DIR";
 
 /// The resolved `cargo run` desktop-preview invocation for a [`BuildInfo`] in
 /// `root`: which program to spawn, its arguments in order, the working
@@ -44,7 +58,8 @@ pub struct DesktopPlan {
     /// Extra environment for the child only (added/overridden, never touching
     /// the parent's environment): every `--define KEY=VALUE` from `info`, plus
     /// the auto-injected [`TRACE_ENV_VAR`] for a profile build that doesn't
-    /// already define it. Sorted by key, so a plan (and any test scripting it)
+    /// already define it, plus [`NATIVE_LIBRARY_DIR_ENV`] when the app declares
+    /// a native library. Sorted by key, so a plan (and any test scripting it)
     /// is deterministic despite the defines living in a `HashMap`.
     pub env: Vec<(String, String)>,
 }
@@ -118,7 +133,7 @@ fn keyed_desktop_plan(
         program: "cargo".to_string(),
         args,
         cwd: root.to_path_buf(),
-        env: desktop_env(info),
+        env: desktop_child_env(root, info),
     }
 }
 
@@ -160,6 +175,92 @@ pub(crate) fn desktop_env(info: &BuildInfo) -> Vec<(String, String)> {
     env
 }
 
+/// [`desktop_env`] for a child launched from `root`: adds
+/// [`NATIVE_LIBRARY_DIR_ENV`] (the absolute `build/desktop/run`) when `root`'s
+/// `frust.toml` declares a native library, and nothing otherwise. An explicit
+/// `--define` of the same name wins.
+pub(crate) fn desktop_child_env(root: &Path, info: &BuildInfo) -> Vec<(String, String)> {
+    let mut env = desktop_env(info);
+    let declared = declared_libraries(root).is_ok_and(|libs| !libs.is_empty());
+    if declared && !env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV) {
+        let dir = run_staging_dir(root).to_string_lossy().into_owned();
+        env.push((NATIVE_LIBRARY_DIR_ENV.to_string(), dir));
+        env.sort();
+    }
+    env
+}
+
+/// The app's resolved `[[native-library]]` entries. A `root` whose
+/// `frust.toml` is absent or unreadable declares none, so a preview that ran
+/// before this key existed still runs; an invalid declaration is an error.
+fn declared_libraries(root: &Path) -> Result<Vec<NativeLibrary>> {
+    let Ok(Some(manifest)) = manifest::load_optional(root) else {
+        return Ok(Vec::new());
+    };
+    Ok(native_libs::resolve(root, &manifest)?)
+}
+
+/// The absolute `build/desktop/run` of `root`.
+fn run_staging_dir(root: &Path) -> PathBuf {
+    let dir = root.join(BuildLayout::desktop_run_staging());
+    std::path::absolute(&dir).unwrap_or(dir)
+}
+
+/// Builds every native library `root` declares for `info`'s mode, copies them
+/// into a freshly cleared `build/desktop/run`, and returns that directory
+/// (absolute). Declaring none stages nothing, touches nothing and returns
+/// `None`. Call it before spawning a plan from [`desktop_plan`], whose env
+/// already points there. Compile output reaches `on_line` prefixed `[cargo]`.
+pub fn stage_native_libraries(
+    runner: &dyn ProcessRunner,
+    root: &Path,
+    info: &BuildInfo,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<PathBuf>> {
+    stage_native_libraries_for(
+        runner,
+        &RealEnv,
+        root,
+        info,
+        DesktopBundleTarget::host(),
+        on_line,
+    )
+}
+
+/// [`stage_native_libraries`] with the environment and the host injected.
+fn stage_native_libraries_for(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    root: &Path,
+    info: &BuildInfo,
+    host: Option<DesktopBundleTarget>,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<PathBuf>> {
+    let libraries = declared_libraries(root)
+        .with_context(|| format!("reading the native libraries `{}` declares", root.display()))?;
+    if libraries.is_empty() {
+        return Ok(None);
+    }
+    let target = host.context("native libraries run only on a macOS, Linux or Windows host")?;
+    let cx = BuildContext {
+        runner,
+        env,
+        project_dir: root,
+        mode: info.mode,
+        target,
+    };
+    let sources = library_sources(&cx, &libraries, on_line)?;
+    let dir = root.join(BuildLayout::desktop_run_staging());
+    prepare_dir(&dir, root)?;
+    stage(&sources, &dir, target)?;
+    on_line(&format!(
+        "native libraries: staged {} in {}",
+        sources.len(),
+        dir.display()
+    ));
+    Ok(Some(run_staging_dir(root)))
+}
+
 /// Resolves [`desktop_plan`] for `info` in `root` and spawns it through
 /// `runner` (`docs/CODE_STANDARDS.md`'s "shelling out through `ProcessRunner`"
 /// contract — never `std::process` directly), handing back the caller's
@@ -177,7 +278,8 @@ pub(crate) fn desktop_env(info: &BuildInfo) -> Vec<(String, String)> {
 /// `cargo run`. `on_line` receives the single line announcing a refresh. The
 /// resolve blocks the calling thread for one `cargo metadata` (two, plus a
 /// `cargo add --dry-run`, on a refresh). Release adds no crate, so it resolves
-/// nothing.
+/// nothing. Declared native libraries are then staged
+/// ([`stage_native_libraries`]), their compile output reaching `on_line` too.
 pub fn spawn_desktop_session(
     runner: &dyn ProcessRunner,
     root: &Path,
@@ -189,6 +291,7 @@ pub fn spawn_desktop_session(
     if info.mode != BuildMode::Release {
         lock_refresh::ensure_resolves(runner, root, &plan_features(&plan), on_line)?;
     }
+    stage_native_libraries(runner, root, info, on_line)?;
     spawn_desktop_plan(runner, &plan)
 }
 
@@ -213,7 +316,7 @@ pub fn desktop_exe_plan(root: &Path, exe: &Path, info: &BuildInfo) -> DesktopPla
         program: exe.to_string_lossy().into_owned(),
         args: Vec::new(),
         cwd: root.to_path_buf(),
-        env: desktop_env(info),
+        env: desktop_child_env(root, info),
     }
 }
 
@@ -736,5 +839,120 @@ mod tests {
             runner.calls(),
             vec!["spawn cargo run --release --features lean"]
         );
+    }
+
+    /// A project dir holding `frust.toml` with `extra` appended to its `[app]`.
+    fn project_with_manifest(tag: &str, extra: &str) -> PathBuf {
+        let dir = project_with_deps(tag, "frust = \"0.6.0\"\n");
+        std::fs::write(
+            dir.join("frust.toml"),
+            format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{extra}"),
+        )
+        .unwrap();
+        dir
+    }
+
+    const PROBE: &str = "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+
+    fn lib_dir(env: &[(String, String)]) -> Option<&str> {
+        env.iter()
+            .find(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn the_library_dir_is_in_the_env_only_when_a_library_is_declared() {
+        let info = build_info(BuildMode::Debug);
+        let none = project_with_manifest("env-none", "");
+        assert_eq!(lib_dir(&desktop_child_env(&none, &info)), None);
+        assert_eq!(desktop_child_env(&none, &info), desktop_env(&info));
+        assert_eq!(
+            lib_dir(&desktop_child_env(Path::new("/nonexistent/x"), &info)),
+            None
+        );
+
+        let declared = project_with_manifest("env-declared", PROBE);
+        let env = desktop_child_env(&declared, &info);
+        let expected = declared.join("build").join("desktop").join("run");
+        assert_eq!(lib_dir(&env), Some(expected.to_string_lossy().as_ref()));
+        assert!(Path::new(lib_dir(&env).unwrap()).is_absolute());
+        assert_eq!(
+            lib_dir(&desktop_plan(&declared, &info).unwrap().env),
+            lib_dir(&env)
+        );
+        assert_eq!(
+            lib_dir(&desktop_exe_plan(&declared, Path::new("/x/app"), &info).env),
+            lib_dir(&env)
+        );
+
+        let mut defined = info.clone();
+        defined
+            .defines
+            .insert(NATIVE_LIBRARY_DIR_ENV.into(), "/mine".into());
+        assert_eq!(
+            lib_dir(&desktop_child_env(&declared, &defined)),
+            Some("/mine")
+        );
+        let _ = std::fs::remove_dir_all(&none);
+        let _ = std::fs::remove_dir_all(&declared);
+    }
+
+    #[test]
+    fn staging_with_nothing_declared_runs_nothing_and_creates_nothing() {
+        let root = project_with_manifest("stage-none", "");
+        let staged = stage_native_libraries_for(
+            &FakeProcessRunner::new(),
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(staged, None);
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_builds_each_package_and_copies_it_into_build_desktop_run() {
+        let root = project_with_manifest("stage-probe", PROBE);
+        let built = root.join("target").join("debug").join("libprobe.so");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, b"cdylib").unwrap();
+        let stale = root
+            .join("build")
+            .join("desktop")
+            .join("run")
+            .join("libold.so");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"stale").unwrap();
+        let runner = FakeProcessRunner::new().with(
+            "cargo build -p probe --lib",
+            Output {
+                success: true,
+                stdout: "Finished".to_string(),
+                stderr: String::new(),
+            },
+        );
+        let mut lines = Vec::new();
+        let staged = stage_native_libraries_for(
+            &runner,
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |line| lines.push(line.to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(staged, root.join("build").join("desktop").join("run"));
+        assert_eq!(
+            std::fs::read(staged.join("libprobe.so")).unwrap(),
+            b"cdylib"
+        );
+        assert!(!stale.exists());
+        assert!(lines.contains(&"[cargo] Finished".to_string()), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
