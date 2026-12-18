@@ -40,6 +40,16 @@ a desktop-lane plugin contribution.
   (see [LIMITATIONS.md](../LIMITATIONS.md)) — rendering each `BundleNote`/`InstallerReport` line the
   same way `build_android`/`build_ios` render their own artifacts.
 
+- Native libraries on desktop: `build macos|windows|linux` places each declared library in the
+  assembled bundle (`Contents/Frameworks/lib<name>.dylib` on macOS, `lib/lib<name>.so` on Linux,
+  `<name>.dll` beside the exe on Windows). On macOS each library gets the install name
+  `@rpath/lib<name>.dylib` and, with a `signing-identity`, is signed before the `.app`, without
+  `--deep`. `--installer` carries the libraries in all five formats through the pinned
+  `cargo-packager`'s own fields: `macos.frameworks` for dmg, `resources` for NSIS and WiX,
+  `deb.files` (at `usr/lib/<binary>/`) and `appimage.files` (at `usr/bin/lib/`) for deb and
+  AppImage. A declared library missing from the bundle fails the installer build, naming the format
+  and asking for a fresh `frust build`. See [native-libraries.md](native-libraries.md).
+
 - `build --release` (Android): `android_build::signing` resolves the four release-signing values
   (`storeFile`/`storePassword`/`keyAlias`/`keyPassword`) **once**, from the properties file named by
   `frust.toml`'s `[signing]` section (default `android/key.properties`, optionally key-prefixed)

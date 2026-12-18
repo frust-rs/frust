@@ -89,6 +89,19 @@ impl BuildLayout {
         Self::android_root().join("jniLibs")
     }
 
+    /// Where declared native libraries are staged for the iOS bundle embed
+    /// step: `build/ios/bundle/<sdk>`, with `sdk` being `iphoneos` or
+    /// `iphonesimulator`.
+    pub fn ios_bundle_staging(sdk: &str) -> PathBuf {
+        Self::ios().join("bundle").join(sdk)
+    }
+
+    /// Where declared native libraries are staged next to a desktop `run`:
+    /// `build/desktop/run`.
+    pub fn desktop_run_staging() -> PathBuf {
+        Path::new(BUILD_ROOT).join("desktop").join("run")
+    }
+
     /// The per-module Gradle `buildDirectory` redirect for a plugin's Android
     /// library module (`:frust-<plugin>`, e.g. `frust-camera`) — the same
     /// `<app>/build/android/<module>` root [`Self::android_embedding`] uses
@@ -180,6 +193,14 @@ mod tests {
     fn build_layout_accessors_resolve_the_expected_relative_paths() {
         assert_eq!(BuildLayout::rust_dir(), Path::new("build/rust"));
         assert_eq!(BuildLayout::android_root(), Path::new("build/android"));
+        assert_eq!(
+            BuildLayout::ios_bundle_staging("iphoneos"),
+            Path::new("build/ios/bundle/iphoneos")
+        );
+        assert_eq!(
+            BuildLayout::desktop_run_staging(),
+            Path::new("build/desktop/run")
+        );
         assert_eq!(BuildLayout::android_app(), Path::new("build/android/app"));
         assert_eq!(
             BuildLayout::android_embedding(),

@@ -1,0 +1,11 @@
+# The playground's native-library probe: built by `frust` from the `[[native-library]]` row in
+# `../frust.toml`, bundled with the app and loaded at run time by `src/pages/native_library.rs`.
+# A workspace member only; the app crate does not depend on it.
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]

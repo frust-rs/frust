@@ -157,7 +157,10 @@ fn profile_dir(mode: BuildMode) -> &'static str {
 ///    and assuming `<project>/target` silently loses the binary on such a
 ///    machine);
 /// 3. `<project>/target`, cargo's default, if metadata can't be read at all.
-fn resolve_target_dir(
+///
+/// Shared with [`crate::native_libs::desktop::build_package`], so a declared
+/// library is looked for where the app's binary is.
+pub(crate) fn resolve_target_dir(
     runner: &dyn ProcessRunner,
     env: &dyn EnvLookup,
     project_dir: &Path,

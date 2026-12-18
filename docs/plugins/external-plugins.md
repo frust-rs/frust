@@ -24,6 +24,9 @@ manifest data: [PLUGINS_CODE_STANDARDS.md](../PLUGINS_CODE_STANDARDS.md).
   is wired, synced or reported as added; where two versions or two packages claim one id, the one
   the app depends on directly as a normal dependency is kept, and with no single direct candidate
   neither is used and a warning says so.
+- **Native libraries.** A plugin that must ship a separate dynamic library lists it under
+  `[[package.metadata.frust.plugin.native-library]]` with the same fields and rules as an app's
+  `[[native-library]]`; see [native-libraries.md](../cli/native-libraries.md).
 - **Consumer keep rules.** The app template minifies release builds. A class the Rust side loads by
   name over JNI is never referenced from app code, so the module must ship `consumer-rules.pro` with
   a `-keep` for it and declare `consumerProguardFiles("consumer-rules.pro")` in its `defaultConfig`;

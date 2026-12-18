@@ -36,6 +36,8 @@ manifest data.
     narrow character set before they are used as an identifier or path component;
   - a Maven repository always names its groups (an empty list is refused), so a plugin cannot add an
     unfiltered repository;
-  - an unknown key is an error, never ignored, so a typo cannot silently drop a requirement;
+  - an unknown key is an error, never ignored, so a typo cannot silently drop a requirement (this
+    covers the `native-library` entries, whose prebuilt paths follow the same no-`..` rule; see
+    [native-libraries.md](../cli/native-libraries.md));
   - a broken manifest skips that whole plugin with a warning and is never applied in part; one bad
     plugin does not fail discovery or the build of the others.

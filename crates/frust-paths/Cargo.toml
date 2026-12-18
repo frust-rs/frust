@@ -14,3 +14,8 @@ readme = "README.md"
 [dependencies]
 # Debug-logs an ignored relative XDG var; the only dependency of this leaf crate (no `frust-*` deps).
 log = { workspace = true }
+
+[features]
+# Opt-in, never default: compiles in `native_library`'s read of `FRUST_NATIVE_LIBRARY_DIR`. The `frust`
+# tool is its sole enabler (through the facade), for development runs only; a built app lacks it.
+dev-native-library-dir = []

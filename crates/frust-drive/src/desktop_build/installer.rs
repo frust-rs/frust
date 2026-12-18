@@ -97,6 +97,20 @@
 //! since that is the only case in which the packager reaches its notarization
 //! branch at all.
 //!
+//! **Declared native libraries are carried by every format**, at the place
+//! `frust::paths::native_library` looks relative to the installed binary,
+//! read from the assembled bundle (where `frust build` put them) through
+//! fields the pinned release supports: `.dmg` — `macos.frameworks` (a
+//! `.dylib` path lands in `Contents/Frameworks/`, and the packager's own
+//! signing pass signs it); NSIS/WiX — top-level `resources`, which both put
+//! beside the `.exe`; AppImage — `appimage.files` mapped to `usr/bin/lib/`,
+//! beside `usr/bin/<binary>` (private to the image); `.deb` — `deb.files`
+//! mapped to `usr/lib/<binary>/`, because `usr/bin/lib/` would be shared by
+//! every app installed system-wide. The run-time lookup tries `<exe dir>/lib/`
+//! first and `<exe dir>/../lib/<binary>/` second. No format refuses them. A
+//! declared library missing from the bundle fails the installer build
+//! ([`InstallerError::NativeLibraryNotInBundle`]) instead of shipping without it.
+//!
 //! **`.rpm` is a typed refusal, not a supported format.** `cargo-packager`
 //! 0.11 has no RPM backend at all (only `.deb`, AppImage, and pacman on
 //! Linux) — [`InstallerFormat::requested`] refuses `"rpm"` up front and names
@@ -107,6 +121,7 @@
 //! sink, prefixed `[cargo-packager]`, exactly like [`super::cargo::build`]'s
 //! `[cargo]` prefix.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,6 +130,8 @@ use serde::Serialize;
 
 use crate::build_info::{BuildInfo, resolve_version};
 use crate::manifest;
+use crate::native_libs::desktop::{bundle_library_dir, desktop_file_name};
+use crate::native_libs::{self, NativeLibraryError};
 use crate::process::{ProcessRunner, tail_lines};
 
 use super::config::DesktopConfig;
@@ -317,6 +334,25 @@ pub enum InstallerError {
         "`codesign` could not strip the suppressed identity's signature from the installer's binary copy '{path}':\n{tail}"
     )]
     StripSignature { path: PathBuf, tail: String },
+
+    /// A `[[native-library]]` declaration in `frust.toml` or a plugin is
+    /// invalid, or the dependency graph naming the plugins' could not be read.
+    #[error(transparent)]
+    NativeLibraryDeclaration(#[from] NativeLibraryError),
+
+    /// The bundle lacks a declared library, so the installer would too.
+    #[error(
+        "the {format} installer must carry the declared native libraries ({libraries}), but \
+         '{}' is not in the bundle — rebuild it with `frust build {}` first",
+        missing.display(),
+        format.target()
+    )]
+    NativeLibraryNotInBundle {
+        format: InstallerFormat,
+        /// Every declared library name, comma-separated.
+        libraries: String,
+        missing: PathBuf,
+    },
 }
 
 /// A non-fatal observation about an installer build, returned instead of
@@ -436,6 +472,12 @@ pub fn build_installer(
             project_dir: project_dir.to_path_buf(),
             reason: err.to_string(),
         })?;
+    let libraries = bundled_libraries(
+        format,
+        bundle,
+        // Strict: an installer never ships without a plugin's library.
+        &native_libs::resolve(project_dir, &manifest, runner)?.strict()?,
+    )?;
 
     let out_dir = format
         .target()
@@ -455,6 +497,7 @@ pub fn build_installer(
         project_dir,
         &mut notes,
     );
+    packager_config.carry_native_libraries(format, &libraries);
     // A `.dmg` whose identity was suppressed still points `binaries` at the
     // assembled bundle's executable — a binary that suppressed identity
     // already signed. `cargo-packager` reassembles its own bundle around the
@@ -542,6 +585,36 @@ pub fn build_installer(
         artifacts,
         notes,
     })
+}
+
+/// The bundled file of every declared library, as `(file name, path)`, or
+/// [`InstallerError::NativeLibraryNotInBundle`] for the first one missing.
+fn bundled_libraries(
+    format: InstallerFormat,
+    bundle: &BundleReport,
+    declared: &[native_libs::NativeLibrary],
+) -> Result<Vec<(String, PathBuf)>, InstallerError> {
+    let dir = bundle_library_dir(bundle.target, &bundle.root);
+    declared
+        .iter()
+        .map(|lib| {
+            let file = desktop_file_name(&lib.name, bundle.target);
+            let path = dir.join(&file);
+            if path.is_file() {
+                Ok((file, path))
+            } else {
+                Err(InstallerError::NativeLibraryNotInBundle {
+                    format,
+                    libraries: declared
+                        .iter()
+                        .map(|lib| lib.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    missing: path,
+                })
+            }
+        })
+        .collect()
 }
 
 /// Copies `executable` to `<out_dir>/unsigned/<name>` and runs
@@ -701,12 +774,35 @@ struct PackagerConfig {
     /// this key out of the written JSON entirely.
     #[serde(skip_serializing_if = "Option::is_none")]
     macos: Option<PackagerMacosConfig>,
+    /// Native libraries for NSIS/WiX, which place `resources` beside the `.exe`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<Vec<PackagerResource>>,
+    /// Native libraries for `.deb`: source path to path inside the package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deb: Option<PackagerFiles>,
+    /// Native libraries for AppImage: source path to path inside the AppDir.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appimage: Option<PackagerFiles>,
 }
 
 #[derive(Debug, Serialize)]
 struct PackagerBinary {
     path: String,
     main: bool,
+}
+
+/// `cargo-packager`'s mapped `Resource` (`{ src, target }`), `target`
+/// relative to the install root.
+#[derive(Debug, Serialize)]
+struct PackagerResource {
+    src: String,
+    target: String,
+}
+
+/// The `files` map `cargo-packager`'s `deb` and `appimage` blocks take.
+#[derive(Debug, Serialize)]
+struct PackagerFiles {
+    files: BTreeMap<String, String>,
 }
 
 /// `cargo-packager` 0.11.8's `MacOsConfig` fields this pipeline actually
@@ -743,6 +839,10 @@ struct PackagerMacosConfig {
     /// hand (see that function's doc).
     #[serde(skip_serializing_if = "Option::is_none")]
     entitlements: Option<String>,
+    /// The bundled native libraries; a `.dylib` path is copied into the
+    /// packager's own `.app` at `Contents/Frameworks/<file name>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frameworks: Option<Vec<String>>,
 }
 
 /// The `.icns` this bundle's assembly really wrote, read off
@@ -811,6 +911,7 @@ impl PackagerConfig {
                 .clone()
                 .or_else(|| super::contributions::entitlements_for_packaging(project_dir, config))
                 .map(|path| path.to_string_lossy().into_owned()),
+            frameworks: None,
         });
 
         PackagerConfig {
@@ -828,6 +929,59 @@ impl PackagerConfig {
             icons,
             formats: vec![format.as_str()],
             macos,
+            resources: None,
+            deb: None,
+            appimage: None,
+        }
+    }
+
+    /// Adds the bundled native `libraries` (`(file name, path)`) to the field
+    /// `format` reads, at the location the runtime lookup expects. Nothing is
+    /// written for an empty list, so the config is unchanged.
+    fn carry_native_libraries(&mut self, format: InstallerFormat, libraries: &[(String, PathBuf)]) {
+        if libraries.is_empty() {
+            return;
+        }
+        let src = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let files_in = |dir: &str| PackagerFiles {
+            files: libraries
+                .iter()
+                .map(|(file, path)| (src(path), format!("{dir}/{file}")))
+                .collect(),
+        };
+        // The executable's file name as the package installs it in `usr/bin`.
+        let binary = self
+            .binaries
+            .first()
+            .and_then(|binary| Path::new(&binary.path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        match format {
+            InstallerFormat::Dmg => {
+                if let Some(macos) = self.macos.as_mut() {
+                    macos.frameworks = Some(libraries.iter().map(|(_, path)| src(path)).collect());
+                }
+            }
+            InstallerFormat::NsisExe | InstallerFormat::WixMsi => {
+                self.resources = Some(
+                    libraries
+                        .iter()
+                        .map(|(file, path)| PackagerResource {
+                            src: src(path),
+                            target: file.clone(),
+                        })
+                        .collect(),
+                );
+            }
+            InstallerFormat::Deb => {
+                // A per-app directory: every .deb shares `usr/bin`, so a
+                // `usr/bin/lib/` would collide between packages.
+                let dir = match &binary {
+                    Some(binary) => format!("usr/lib/{binary}"),
+                    None => "usr/bin/lib".to_string(),
+                };
+                self.deb = Some(files_in(&dir));
+            }
+            InstallerFormat::AppImage => self.appimage = Some(files_in("usr/bin/lib")),
         }
     }
 
@@ -1235,6 +1389,228 @@ mod tests {
                 );
             }
         }
+    }
+
+    const LIBS_MANIFEST: &str = "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+         [desktop]\nname = \"My App\"\nidentifier = \"dev.f0x.my_app\"\n\n\
+         [[native-library]]\nname = \"probe\"\npackage = \"probe\"\n\
+         [[native-library]]\nname = \"codec\"\n[native-library.prebuilt]\n\
+         macos = \"v/libcodec.dylib\"\nlinux-x64 = \"v/libcodec.so\"\nlinux-arm64 = \"v/libcodec.so\"\n\
+         windows-x64 = \"v/codec.dll\"\n";
+
+    /// The five formats, each with the bundle target and binary it needs.
+    const FORMATS: [(DesktopBundleTarget, &str, InstallerFormat); 5] = [
+        (DesktopBundleTarget::Macos, "my_app", InstallerFormat::Dmg),
+        (
+            DesktopBundleTarget::Windows,
+            "my_app.exe",
+            InstallerFormat::NsisExe,
+        ),
+        (
+            DesktopBundleTarget::Windows,
+            "my_app.exe",
+            InstallerFormat::WixMsi,
+        ),
+        (DesktopBundleTarget::Linux, "my_app", InstallerFormat::Deb),
+        (
+            DesktopBundleTarget::Linux,
+            "my_app",
+            InstallerFormat::AppImage,
+        ),
+    ];
+
+    /// Runs `format` over a bundle carrying `libs` (file names placed where
+    /// `frust build` puts them) and returns the result plus the config JSON.
+    fn installer_with_libraries(
+        tag: &str,
+        manifest: &str,
+        target: DesktopBundleTarget,
+        binary: &str,
+        format: InstallerFormat,
+        libs: &[&str],
+    ) -> (
+        Result<InstallerReport, InstallerError>,
+        Option<serde_json::Value>,
+        Vec<PathBuf>,
+    ) {
+        let fixture = Fixture::new(&format!("{tag}-{format}")).manifest(manifest);
+        let bundle = if target == DesktopBundleTarget::Macos {
+            fixture.macos_app(binary, false)
+        } else {
+            fixture.bundle(target, binary)
+        };
+        let dir = bundle_library_dir(target, &bundle.root);
+        fs::create_dir_all(&dir).unwrap();
+        let placed: Vec<PathBuf> = libs.iter().map(|file| dir.join(file)).collect();
+        for path in &placed {
+            fs::write(path, b"lib").unwrap();
+        }
+        let out_dir = target
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join(format.as_str());
+        let config_path = out_dir.join("packager.json");
+        let runner = version_ok().with(
+            format!("cargo packager --config {}", config_path.to_string_lossy()),
+            Output {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        );
+        let result = build_installer(&runner, &fixture.dir, &info(), &bundle, format, &mut |_| {});
+        let config = fs::read_to_string(&config_path)
+            .ok()
+            .map(|text| serde_json::from_str(&text).unwrap());
+        (result, config, placed)
+    }
+
+    /// Every format carries the declared libraries, at the place the runtime
+    /// lookup expects relative to the installed binary.
+    #[test]
+    fn every_format_carries_the_bundled_native_libraries() {
+        for (target, binary, format) in FORMATS {
+            let files = [
+                crate::native_libs::desktop::desktop_file_name("probe", target),
+                crate::native_libs::desktop::desktop_file_name("codec", target),
+            ];
+            let names: Vec<&str> = files.iter().map(String::as_str).collect();
+            let (result, config, placed) =
+                installer_with_libraries("libs", LIBS_MANIFEST, target, binary, format, &names);
+            result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            let config = config.unwrap();
+            let srcs: Vec<String> = placed
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            match format {
+                InstallerFormat::Dmg => {
+                    assert_eq!(
+                        config["macos"]["frameworks"],
+                        serde_json::json!(srcs),
+                        "{config}"
+                    );
+                }
+                InstallerFormat::NsisExe | InstallerFormat::WixMsi => {
+                    assert_eq!(
+                        config["resources"],
+                        serde_json::json!([
+                            {"src": srcs[0], "target": "probe.dll"},
+                            {"src": srcs[1], "target": "codec.dll"},
+                        ]),
+                        "{format}: {config}"
+                    );
+                }
+                InstallerFormat::Deb | InstallerFormat::AppImage => {
+                    let key = if format == InstallerFormat::Deb {
+                        "deb"
+                    } else {
+                        "appimage"
+                    };
+                    let dir = if format == InstallerFormat::Deb {
+                        format!("usr/lib/{binary}")
+                    } else {
+                        "usr/bin/lib".to_string()
+                    };
+                    assert_eq!(
+                        config[key]["files"],
+                        serde_json::json!({
+                            srcs[0].clone(): format!("{dir}/libprobe.so"),
+                            srcs[1].clone(): format!("{dir}/libcodec.so"),
+                        }),
+                        "{format}: {config}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// No declared library: none of the library fields appear, so the config
+    /// is exactly what it was before libraries existed.
+    #[test]
+    fn no_declared_library_adds_nothing_to_any_config() {
+        for (target, binary, format) in FORMATS {
+            let (result, config, _) = installer_with_libraries(
+                "nolibs",
+                "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n",
+                target,
+                binary,
+                format,
+                &[],
+            );
+            result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            let config = config.unwrap();
+            for key in ["resources", "deb", "appimage"] {
+                assert!(config.get(key).is_none(), "{format}: {config}");
+            }
+            if let Some(macos) = config.get("macos") {
+                assert!(macos.get("frameworks").is_none(), "{config}");
+            }
+        }
+    }
+
+    /// A bundle missing a declared library never becomes an installer without
+    /// it: the build fails naming the format and the declared libraries, and
+    /// `cargo packager` is never run.
+    #[test]
+    fn a_library_missing_from_the_bundle_fails_the_installer() {
+        for (target, binary, format) in FORMATS {
+            let probe = crate::native_libs::desktop::desktop_file_name("probe", target);
+            let (result, _, _) = installer_with_libraries(
+                "missing",
+                LIBS_MANIFEST,
+                target,
+                binary,
+                format,
+                &[probe.as_str()],
+            );
+            let err = result.unwrap_err();
+            assert!(
+                matches!(err, InstallerError::NativeLibraryNotInBundle { .. }),
+                "{format}: {err}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(format.as_str()) && msg.contains("probe, codec"),
+                "{msg}"
+            );
+        }
+    }
+
+    /// An installer whose app's dependency graph cannot be read fails naming
+    /// cargo's text before its output directory is prepared: no config is
+    /// written and `cargo packager` never runs.
+    #[test]
+    fn an_unreadable_graph_fails_the_installer_before_packaging() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let (target, binary, format) = (DesktopBundleTarget::Linux, "my_app", InstallerFormat::Deb);
+        let fixture = Fixture::new("unreadable-graph").manifest(LIBS_MANIFEST);
+        crate::native_libs::test_support::write_cargo_toml(&fixture.dir);
+        let bundle = fixture.bundle(target, binary);
+        let out_dir = target
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join(format.as_str());
+        let runner = version_ok()
+            .with(graph_read_key(&fixture.dir), unreadable_graph())
+            .with(
+                "cargo packager",
+                Output {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            );
+        let err = build_installer(&runner, &fixture.dir, &info(), &bundle, format, &mut |_| {})
+            .expect_err("an unreadable graph fails the installer");
+        assert!(
+            matches!(err, InstallerError::NativeLibraryDeclaration(_)),
+            "{err}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(msg.contains("declared by plugins"), "{msg}");
+        assert!(!out_dir.exists(), "{}", out_dir.display());
     }
 
     /// A `.dmg` build's config names the *assembled* bundle's own

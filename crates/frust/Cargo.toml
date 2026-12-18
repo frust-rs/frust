@@ -125,6 +125,9 @@ hotpatch = [
     "frust-shell-android/hotpatch",
     "frust-shell-ios/hotpatch",
 ]
+# Opt-in, never default (the CLI is the sole enabler, for development runs only): `frust::paths::native_library`
+# reads `FRUST_NATIVE_LIBRARY_DIR` only with it, so a `frust build` bundle or installer never does.
+dev-native-library-dir = ["frust-paths/dev-native-library-dir"]
 # Opt-in `frust::gpu` seam. `frust-shell-common/gpu` is the device slot `with_context` reads; every shell
 # (desktop, Android, iOS) publishes its live device into it after each surface install.
 gpu = [
