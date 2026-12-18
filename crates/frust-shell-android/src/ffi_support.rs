@@ -579,6 +579,17 @@ pub(crate) enum PlatformViewCommandJson {
     },
     /// Mirrors `frust_shell_common::ViewCommand::DisposeOverlay`.
     DisposeOverlay { overlay_id: u64 },
+    /// Mirrors `frust_shell_common::ViewCommand::HostedSurface`: create or
+    /// update the hosted surface `surface_id`. `size` is the last reported
+    /// size in **physical** px (converted at the mapping site, like every rect
+    /// here), `None` before the first report or after a withdrawal.
+    HostedSurface {
+        surface_id: u64,
+        size: Option<(f32, f32)>,
+        drawable: bool,
+    },
+    /// Mirrors `frust_shell_common::ViewCommand::DisposeHostedSurface`.
+    DisposeHostedSurface { surface_id: u64 },
 }
 
 /// Whether `nativePlatformViewCommands`'s no-change fast path applies:
@@ -663,6 +674,20 @@ fn platform_view_command_json(cmd: &PlatformViewCommandJson) -> String {
         PlatformViewCommandJson::DisposeOverlay { overlay_id } => {
             format!("{{\"op\":\"disposeOverlay\",\"overlay\":{overlay_id}}}")
         }
+        PlatformViewCommandJson::HostedSurface {
+            surface_id,
+            size,
+            drawable,
+        } => format!(
+            "{{\"op\":\"hostedSurface\",\"surface\":{surface_id},\"size\":{},\"drawable\":{drawable}}}",
+            size.map_or_else(
+                || "null".to_string(),
+                |(w, h)| format!("[{},{}]", json_number(w), json_number(h))
+            ),
+        ),
+        PlatformViewCommandJson::DisposeHostedSurface { surface_id } => {
+            format!("{{\"op\":\"disposeHostedSurface\",\"surface\":{surface_id}}}")
+        }
     }
 }
 
@@ -685,6 +710,16 @@ fn platform_view_command_json(cmd: &PlatformViewCommandJson) -> String {
 /// `{"op":"disposeOverlay","overlay":N}` (tear it down). Neither op is emitted
 /// unless overlays are switched on (`FRUST_OVERLAYS`).
 ///
+/// Two hosted-surface ops extend it the same additive way, whatever the overlay
+/// switch says:
+///
+/// `{"op":"hostedSurface","surface":N,"size":[w,h]|null,"drawable":bool}`
+/// (create the hosted surface's view on a new id, otherwise an update; `size` is
+/// the last reported size in **physical** px, informational for the host, which
+/// sizes the view from its own container) and
+/// `{"op":"disposeHostedSurface","surface":N}` (drop the view; a later create
+/// builds a new one).
+///
 /// An empty `commands` slice still yields a valid (if pointless — the caller
 /// should have taken the [`platform_view_commands_up_to_date`] fast path
 /// instead) `{"generation":N,"commands":[]}`.
@@ -700,6 +735,78 @@ pub(crate) fn build_platform_view_commands_json(
         cmds.push_str(&platform_view_command_json(cmd));
     }
     format!("{{\"generation\":{generation},\"commands\":[{cmds}]}}")
+}
+
+// ---------------------------------------------------------------------
+// Hosted surfaces: the host-testable halves of the hosted-surface JNI entries
+// (`crate::jni_glue`'s `nativeHostedSurface*` exports and the hosted arm of
+// `platform_view_commands_to_json`). Everything crossing the boundary is
+// physical px; everything handed to `frust_shell_common::hosted_surface` is
+// logical px. Every `scale` here is already sanitised by the caller
+// (`frust_shell_common::sanitize_scale`, an Android-only dependency).
+// ---------------------------------------------------------------------
+
+/// The hosted-surface id a `jlong` from Kotlin names: `None` for a negative
+/// value, which no record carries (`HostedSurfaceId::value` is an unsigned
+/// counter Kotlin received through the JSON and hands back unchanged).
+#[inline]
+pub(crate) fn hosted_surface_id_from_jlong(id: i64) -> Option<u64> {
+    u64::try_from(id).ok()
+}
+
+/// One hosted-surface report, as `HostedSurfaceReports::record` takes it:
+/// the surface's **logical** size and whether it is live and ready.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HostedReportWire {
+    /// Logical `(width, height)`; `None` while the surface has no extent.
+    pub(crate) size: Option<(f64, f64)>,
+    /// Whether the surface can be drawn on.
+    pub(crate) ready: bool,
+}
+
+/// The report a hosted `SurfaceView`'s `surfaceDestroyed` makes: no size, not
+/// ready, so the subtree's scene is withdrawn until a surface is back.
+pub(crate) const HOSTED_REPORT_WITHDRAWN: HostedReportWire = HostedReportWire {
+    size: None,
+    ready: false,
+};
+
+/// The report a hosted `SurfaceView`'s `surfaceCreated`/`surfaceChanged`
+/// makes from the **physical** size it delivered: that size divided by
+/// `scale`, ready; a surface with no extent (either side `<= 0`) is reported
+/// withdrawn rather than laid out at zero.
+pub(crate) fn hosted_report_from_physical(width: i32, height: i32, scale: f64) -> HostedReportWire {
+    if width <= 0 || height <= 0 {
+        return HOSTED_REPORT_WITHDRAWN;
+    }
+    HostedReportWire {
+        size: Some((f64::from(width) / scale, f64::from(height) / scale)),
+        ready: true,
+    }
+}
+
+/// A hosted `SurfaceView`'s view-local touch position (physical px) in the
+/// surface-local **logical** space `hosted_pointer_event` takes: divided by
+/// `scale`, never translated (the subtree's origin is the surface's).
+#[inline]
+pub(crate) fn hosted_point_logical(x: f32, y: f32, scale: f64) -> (f64, f64) {
+    (f64::from(x) / scale, f64::from(y) / scale)
+}
+
+/// The wire form of `ViewCommand::HostedSurface`: the record's logical size
+/// multiplied by `scale` to physical px at this boundary, like every rect the
+/// platform-view JSON carries.
+pub(crate) fn hosted_surface_command_json(
+    surface_id: u64,
+    size: Option<(f64, f64)>,
+    drawable: bool,
+    scale: f64,
+) -> PlatformViewCommandJson {
+    PlatformViewCommandJson::HostedSurface {
+        surface_id,
+        size: size.map(|(w, h)| ((w * scale) as f32, (h * scale) as f32)),
+        drawable,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1976,6 +2083,163 @@ mod tests {
         // at the JNI layer, tested here as the boolean the export branches
         // on).
         assert!(platform_view_commands_up_to_date(generation, generation));
+    }
+
+    // -----------------------------------------------------------------
+    // Hosted-surface ops (JSON) and the hosted JNI-side conversions
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn platform_view_json_hosted_surface_golden() {
+        let json = build_platform_view_commands_json(
+            11,
+            &[PlatformViewCommandJson::HostedSurface {
+                surface_id: 5,
+                size: Some((1080.0, 1462.5)),
+                drawable: true,
+            }],
+        );
+        assert_eq!(
+            json,
+            "{\"generation\":11,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":[1080,1462.5],\"drawable\":true}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_hosted_surface_without_size_golden() {
+        let json = build_platform_view_commands_json(
+            2,
+            &[PlatformViewCommandJson::HostedSurface {
+                surface_id: 5,
+                size: None,
+                drawable: false,
+            }],
+        );
+        assert_eq!(
+            json,
+            "{\"generation\":2,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":null,\"drawable\":false}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_dispose_hosted_surface_golden() {
+        let json = build_platform_view_commands_json(
+            12,
+            &[PlatformViewCommandJson::DisposeHostedSurface { surface_id: 5 }],
+        );
+        assert_eq!(
+            json,
+            "{\"generation\":12,\"commands\":[{\"op\":\"disposeHostedSurface\",\"surface\":5}]}"
+        );
+    }
+
+    /// The hosted ops are additive: mixed into a batch, the frozen ops around
+    /// them serialise exactly as before, in order.
+    #[test]
+    fn platform_view_json_hosted_ops_leave_the_frozen_ops_unchanged() {
+        let frozen = [
+            PlatformViewCommandJson::Create {
+                slot_id: 3,
+                view_type: "dev.frust.XFactory".to_string(),
+                params_json: String::new(),
+                interactive: false,
+            },
+            PlatformViewCommandJson::Dispose { slot_id: 3 },
+        ];
+        let alone = build_platform_view_commands_json(4, &frozen);
+        let mut mixed = frozen.to_vec();
+        mixed.insert(
+            1,
+            PlatformViewCommandJson::HostedSurface {
+                surface_id: 9,
+                size: None,
+                drawable: false,
+            },
+        );
+        mixed.push(PlatformViewCommandJson::DisposeHostedSurface { surface_id: 9 });
+        let with_hosted = build_platform_view_commands_json(4, &mixed);
+        let hosted = "{\"op\":\"hostedSurface\",\"surface\":9,\"size\":null,\"drawable\":false},";
+        let dispose = ",{\"op\":\"disposeHostedSurface\",\"surface\":9}";
+        assert_eq!(
+            with_hosted.replacen(hosted, "", 1).replacen(dispose, "", 1),
+            alone
+        );
+    }
+
+    #[test]
+    fn hosted_surface_command_converts_the_logical_size_to_physical_px() {
+        assert_eq!(
+            hosted_surface_command_json(7, Some((360.0, 487.5)), true, 3.0),
+            PlatformViewCommandJson::HostedSurface {
+                surface_id: 7,
+                size: Some((1080.0, 1462.5)),
+                drawable: true,
+            }
+        );
+        assert_eq!(
+            hosted_surface_command_json(7, None, false, 2.75),
+            PlatformViewCommandJson::HostedSurface {
+                surface_id: 7,
+                size: None,
+                drawable: false,
+            }
+        );
+        // Round trip: a reported physical size comes back out unchanged.
+        let report = hosted_report_from_physical(1080, 1463, 2.625);
+        let PlatformViewCommandJson::HostedSurface { size, .. } =
+            hosted_surface_command_json(7, report.size, report.ready, 2.625)
+        else {
+            panic!("a hosted-surface command");
+        };
+        let (w, h) = size.expect("sized");
+        assert!((w - 1080.0).abs() < 1e-3 && (h - 1463.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn hosted_reports_are_logical_and_an_empty_surface_is_withdrawn() {
+        assert_eq!(
+            hosted_report_from_physical(1080, 1500, 2.5),
+            HostedReportWire {
+                size: Some((432.0, 600.0)),
+                ready: true,
+            }
+        );
+        for (w, h) in [(0, 1500), (1080, 0), (-1, 10), (0, 0)] {
+            assert_eq!(
+                hosted_report_from_physical(w, h, 2.5),
+                HOSTED_REPORT_WITHDRAWN,
+                "{w}x{h}"
+            );
+        }
+        assert_eq!(
+            HOSTED_REPORT_WITHDRAWN,
+            HostedReportWire {
+                size: None,
+                ready: false,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_touches_are_surface_local_logical_and_untranslated() {
+        assert_eq!(hosted_point_logical(0.0, 0.0, 3.0), (0.0, 0.0));
+        assert_eq!(hosted_point_logical(300.0, 451.5, 3.0), (100.0, 150.5));
+        // The same action ABI as the main surface's `nativeOnTouch`.
+        assert_eq!(touch_phase_from_action(0), TouchPhase::Down);
+        assert_eq!(touch_phase_from_action(3), TouchPhase::Cancel);
+        assert_eq!(touch_phase_from_action(99), TouchPhase::Cancel);
+    }
+
+    #[test]
+    fn hosted_surface_ids_reject_negative_jlongs() {
+        assert_eq!(hosted_surface_id_from_jlong(0), Some(0));
+        assert_eq!(hosted_surface_id_from_jlong(42), Some(42));
+        assert_eq!(
+            hosted_surface_id_from_jlong(i64::MAX),
+            Some(i64::MAX as u64)
+        );
+        assert_eq!(hosted_surface_id_from_jlong(-1), None);
+        assert_eq!(hosted_surface_id_from_jlong(i64::MIN), None);
     }
 
     // -----------------------------------------------------------------

@@ -4,8 +4,10 @@
 //! keep the two staged against live frames.
 
 use frust_shell_common::ViewCommand;
+use frust_shell_common::hosted_surface::hosted_draws;
 
 use super::AndroidAppHandle;
+use super::executor::HostedScenes;
 
 impl AndroidAppHandle {
     /// Tear the surface down (`surfaceDestroyed`): drop the surface **first**,
@@ -125,6 +127,29 @@ impl AndroidAppHandle {
         }
         self.fold_overlay_commands();
         crate::jni_glue::overlay_ledger().publish_frame(frame_id);
+    }
+
+    /// The hosted-surface half of a painted frame, right after paint and
+    /// whatever the overlay switch says: diff this paint's hosted records into
+    /// the command backlog Kotlin polls (`hostedSurface` /
+    /// `disposeHostedSurface`), then copy the scenes the records carry for the
+    /// executor, drawn at `scale` (the frame's sanitised device scale).
+    ///
+    /// **Not paired with the frame.** The batch this produces is a lifecycle
+    /// batch (create, size and readiness echo, dispose), like a retired slot's
+    /// dispose: it places no geometry over the main frame's content, so the
+    /// platform-view release gate has nothing to hold it for, and holding it
+    /// would only delay the view a sheet needs before its surface, and
+    /// therefore its first hosted frame, can exist. The caller runs this before
+    /// the platform-view ingest, so a pairing that ingest records never covers
+    /// it either.
+    pub(crate) fn ingest_hosted_surfaces(&mut self, scale: f64) -> HostedScenes {
+        let frames = self.app.hosted_surface_frames();
+        self.platform_view_state.ingest_hosted_surfaces(frames);
+        HostedScenes {
+            draws: hosted_draws(frames),
+            scale,
+        }
     }
 
     /// Tell the differ the native side has finished applying everything

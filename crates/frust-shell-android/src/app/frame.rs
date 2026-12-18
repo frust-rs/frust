@@ -261,6 +261,13 @@ impl AndroidAppHandle {
         let focus_generation = self.app.focus_ime_generation();
         let focus_or_ime_changed = focus_generation != self.last_focus_ime_gen;
 
+        // Hosted-surface handshake: the size and readiness reports the hosted
+        // views' surface callbacks parked since the last frame reach the tree
+        // here, ahead of the gate, so a report's change flags run this frame
+        // and its paint lays the subtree out at the reported size. Not gated
+        // on the overlay switch; a report for a gone record is dropped.
+        crate::jni_glue::forward_hosted_reports(&mut *self.app);
+
         let inputs = FrameInputs {
             signals_dirty,
             // Pending buffered pointer samples (a sample too new for this tick's
@@ -272,9 +279,13 @@ impl AndroidAppHandle {
             // ahead of its next frame, so one Run draws the overlay or
             // restores the content that was cut around it. Taken here, past
             // the early returns, so the request is never lost to a skip.
+            // A hosted window that arrived, resized or went, or a parked
+            // hosted report, runs one too: the render side (re)builds the
+            // hosted surface and this frame's paint carries its scene.
             events_since_last_frame: std::mem::take(&mut self.events_since_last_frame)
                 || self.resampler.has_pending()
-                || crate::jni_glue::take_overlay_frame_request(),
+                || crate::jni_glue::take_overlay_frame_request()
+                || crate::jni_glue::take_hosted_frame_request(),
             pointer_capture_active: self.app.is_pointer_captured(),
             // The focus/IME edge peeked above (committed past the skip return).
             focus_or_ime_changed,
@@ -604,6 +615,13 @@ impl AndroidAppHandle {
             self.publish_semantics();
         }
 
+        // The hosted surfaces first, independent of the overlay switch: diff
+        // this paint's hosted records into the backlog and copy the scenes
+        // they carry for the executor. Its batch is not paired with the frame
+        // (see `ingest_hosted_surfaces`), and running it before the
+        // platform-view ingest keeps it below any pairing recorded below.
+        let hosted = self.ingest_hosted_surfaces(scale);
+
         // Ingest this RUN frame's published platform-view frames into the
         // differ, right after paint — the source paint just
         // populated. Never reached on a Skip (this whole block is behind the
@@ -692,6 +710,7 @@ impl AndroidAppHandle {
             size,
             paint_serial,
             perf_on,
+            hosted,
         );
 
         // The frame has left the UI thread (either executor arm): release any `apply_patch` answer parked on

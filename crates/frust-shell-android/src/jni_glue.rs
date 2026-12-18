@@ -22,7 +22,9 @@
 //! render-thread split's [`install_surface`]), the overlay surfaces'
 //! `frust_render::overlay::OverlaySurface::new` over each overlay
 //! `SurfaceView`'s `ANativeWindow*` ([`prepare_overlays`], reached only
-//! under `FRUST_OVERLAYS`), the `unsafe impl Send` for
+//! under `FRUST_OVERLAYS`), the same call over each hosted surface view's
+//! window ([`prepare_hosted_surfaces`], on either executor arm, ungated), the
+//! `unsafe impl Send` for
 //! [`SendableWindowPtr`] — the raw window pointer that crosses the UI→render
 //! channel in the split — and, under the `FRUST_NO_THREAD_TUNING` off-arm only,
 //! the render-thread priority self-boost
@@ -91,7 +93,12 @@ use crate::ffi_support::{
     platform_view_commands_up_to_date, publish_resolved_translucency, spawn_pipeline_cache_writer,
     write_pipeline_cache_in_order, write_pipeline_cache_recording,
 };
+use crate::ffi_support::{
+    HOSTED_REPORT_WITHDRAWN, hosted_report_from_physical, hosted_surface_command_json,
+    hosted_surface_id_from_jlong,
+};
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
+use frust_shell_common::hosted_surface::{HostedSurfaceReports, HostedSurfaceTable};
 use frust_shell_common::overlay::{
     FrameRequest, OverlaySwitch, OverlayTable, SkewWindow, Withdraw, assemble_overlay_cuts,
 };
@@ -793,6 +800,320 @@ impl Drop for FrameOverlays {
                 live,
                 unix_us(main),
                 unix_us(last),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Hosted surfaces
+// ---------------------------------------------------------------------
+//
+// A hosted surface is a `FrustHostedSurfaceView` (a translucent, touchable
+// `SurfaceView`) Kotlin builds per hosted id and hands to whoever places it,
+// possibly in another window (a sheet dialog). The render side draws the
+// hosted record's own scene on it, never a cut of the main frame, so nothing
+// here reads the overlay switch: the hosted path has its own table, its own
+// frame request, its own parked reports and its own drop, each ungated.
+// `frust_shell_common::hosted_surface` is the contract.
+
+/// Engine refusals logged per hosted window before the log goes quiet.
+const HOSTED_ERRORS_LOGGED: u32 = 3;
+
+/// Every hosted surface's window and surface, process-wide, by
+/// `HostedSurfaceId::value` (the overlays' table is a separate instance with
+/// its own ids). The UI thread publishes and withdraws windows from the
+/// hosted views' surface callbacks; the render side takes the surfaces out
+/// for one frame ([`prepare_hosted_surfaces`]) and lands them when that frame
+/// is presented ([`FrameHosted`]'s drop). Neither side holds the lock across
+/// an acquire or a present, so `surfaceDestroyed` never waits on a frame.
+static HOSTED_TABLE: Mutex<HostedTable> = Mutex::new(HostedSurfaceTable::new());
+
+/// The hosted table's concrete type: each hosted view's window, and the
+/// surface the render side builds on it.
+type HostedTable = HostedSurfaceTable<NativeWindow, frust_render::overlay::OverlaySurface>;
+
+/// The hosted surfaces' request for one frame, raised by their surface
+/// callbacks and consumed by the frame gate ([`take_hosted_frame_request`]).
+static HOSTED_FRAME_REQUEST: FrameRequest = FrameRequest::new();
+
+/// Size and readiness reports parked by the hosted surface callbacks for the
+/// UI thread to forward before its next paint ([`forward_hosted_reports`]).
+static HOSTED_REPORTS: Mutex<HostedSurfaceReports> = Mutex::new(HostedSurfaceReports::new());
+
+fn hosted_table() -> std::sync::MutexGuard<'static, HostedTable> {
+    HOSTED_TABLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn hosted_reports() -> std::sync::MutexGuard<'static, HostedSurfaceReports> {
+    HOSTED_REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether a hosted window arrived, changed or was withdrawn, or a report was
+/// parked, since the last call (clears the request). Not gated on anything.
+pub(crate) fn take_hosted_frame_request() -> bool {
+    HOSTED_FRAME_REQUEST.take()
+}
+
+/// Hand every parked hosted report to `app` (latest per id wins; one for an
+/// id with no live record is dropped). Called by the UI thread ahead of its
+/// frame gate, so a report's change flags run the frame that lays the subtree
+/// out at its size. The reports are taken out before they are applied, so the
+/// lock is never held across the tree.
+pub(crate) fn forward_hosted_reports(app: &mut (dyn AppTree + 'static)) -> usize {
+    let mut parked = std::mem::take(&mut *hosted_reports());
+    parked.forward(app)
+}
+
+/// `nativeHostedSurfaceChanged`: hosted surface `surface_id`'s view delivered
+/// its window (`surfaceCreated`/`surfaceChanged`, `width`x`height` physical
+/// px, `density` the display density the main surface uses). The window goes
+/// into the hosted table (the same window is a resize, a new one replaces the
+/// old, whose surface drops first) and the logical size and readiness are
+/// parked for the UI thread. A frame is requested either way.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedSurfaceChanged<'local>(
+    env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    surface_id: jlong,
+    surface: JObject<'local>,
+    width: jint,
+    height: jint,
+    density: jfloat,
+) {
+    guard("nativeHostedSurfaceChanged", (), || {
+        let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
+            return;
+        };
+        // SAFETY: `env`/`surface` are the live JVM handles for this call.
+        let Some(window) = (unsafe { native_window_from_surface(&env, &surface) }) else {
+            log::warn!("frust-hosted: hosted surface {surface_id} delivered a null window");
+            return;
+        };
+        let size = (width.max(1) as u32, height.max(1) as u32);
+        // `NativeWindow`'s equality is the `ANativeWindow*`: an unchanged
+        // republish owes no rebuild and drops the extra reference.
+        let rebuilt = hosted_table().publish(surface_id, window, size);
+        let report = hosted_report_from_physical(width, height, sanitize_scale(density));
+        hosted_reports().record(
+            surface_id,
+            report.size.map(|(w, h)| kurbo::Size::new(w, h)),
+            report.ready,
+        );
+        HOSTED_FRAME_REQUEST.request();
+        if rebuilt {
+            log::debug!("frust-hosted: hosted surface {surface_id} window at {size:?}");
+        }
+    });
+}
+
+/// `nativeHostedSurfaceDestroyed`: hosted surface `surface_id`'s view lost
+/// its window (`surfaceDestroyed`: detached, re-parented, its window hidden,
+/// or the view disposed). Kotlin has already delivered the in-flight
+/// gesture's cancel ([`Java_dev_frust_FrustSurfaceView_nativeHostedTouch`]),
+/// because hosted input is ignored once the surface is not drawable. Parks a
+/// not-ready report, then withdraws the window: an idle surface drops and the
+/// window is released now, one out for a frame is released by that frame's
+/// land. Never waits on the render thread; idempotent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedSurfaceDestroyed<'local>(
+    _env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    surface_id: jlong,
+) {
+    guard("nativeHostedSurfaceDestroyed", (), || {
+        let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
+            return;
+        };
+        let withdrawn_report = HOSTED_REPORT_WITHDRAWN;
+        hosted_reports().record(
+            surface_id,
+            withdrawn_report.size.map(|(w, h)| kurbo::Size::new(w, h)),
+            withdrawn_report.ready,
+        );
+        // Bound first so the lock is released before the window is.
+        let withdrawn = hosted_table().withdraw(surface_id);
+        match withdrawn {
+            Withdraw::Released(window) => {
+                drop(window);
+                log::debug!("frust-hosted: hosted surface {surface_id} window released");
+            }
+            Withdraw::Deferred => log::debug!(
+                "frust-hosted: hosted surface {surface_id} withdrawn mid-frame; its window is \
+                 released after that frame"
+            ),
+            Withdraw::Unknown => {}
+        }
+        HOSTED_FRAME_REQUEST.request();
+    });
+}
+
+/// `nativeHostedTouch`: one touch contact on hosted surface `surface_id`'s
+/// view. `action` is the main surface's `nativeOnTouch` code (`0` down, `1`
+/// move, `2` up, `3` cancel); `x`/`y` are physical px local to the hosted
+/// view. Kotlin forwards one contact per gesture (the first down pointer,
+/// `pointer_id`, carried for the record): `hosted_pointer_event` names no
+/// pointer, so a second finger has nothing to address. Delivered under the
+/// render root's owner like every main-surface touch
+/// ([`AndroidAppHandle::dispatch_hosted_touch`]).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedTouch<'local>(
+    _env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+    action: jint,
+    pointer_id: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    guard("nativeHostedTouch", (), || {
+        pump_reactive_runtime();
+        let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
+            return;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            let phase = crate::ffi_support::touch_phase_from_action(action);
+            app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);
+        }
+    });
+}
+
+/// The render step ahead of a frame, on either executor arm: build a surface
+/// on every hosted window that has none, resize the rest, and take them all
+/// out of the hosted table for the frame. `None` when no hosted surface is
+/// live; a refused surface (no translucent mode, an unsupported window) is
+/// logged and draws nothing, never falling back to the main surface. Needs the
+/// main surface installed first (a hosted surface shares its device).
+pub(crate) fn prepare_hosted_surfaces(
+    renderer: &frust_render::SurfaceRenderer,
+    render_cx: &mut frust_render::RenderContext,
+) -> Option<FrameHosted> {
+    let (flying, refusals) = hosted_table().take_for_frame(
+        |window, (width, height)| {
+            let window = window.ptr().cast::<c_void>();
+            // SAFETY: the hosted table owns this window's `ANativeWindow`
+            // reference and hands it back only after dropping every surface
+            // built on it (`OverlayTable`'s surface-before-window order), so
+            // the window object outlives the surface. After `surfaceDestroyed`
+            // it is a dead window, which fails a present rather than freed
+            // memory.
+            unsafe {
+                frust_render::overlay::OverlaySurface::new(
+                    render_cx,
+                    Some(renderer),
+                    frust_render::overlay::OverlayTarget::android_ndk_window(window),
+                    width,
+                    height,
+                )
+            }
+        },
+        |surface, (width, height)| surface.resize(width, height),
+    );
+    for (surface_id, error) in refusals {
+        log::warn!(
+            "frust-hosted: hosted surface {surface_id} refused ({error}); its subtree draws nowhere"
+        );
+    }
+    (!flying.is_empty()).then(|| FrameHosted {
+        flying,
+        refusals: Vec::new(),
+    })
+}
+
+/// Drop every hosted surface, keeping the windows: the main surface is going
+/// away (destroyed, recreated, or the render loop or handle is exiting) and
+/// the hosted surfaces share its device. Rebuilt by [`prepare_hosted_surfaces`]
+/// once it is back. Not gated on the overlay switch.
+pub(crate) fn drop_hosted_surfaces() {
+    let dropped = hosted_table().drop_surfaces();
+    if dropped > 0 {
+        log::debug!("frust-hosted: dropped {dropped} hosted surface(s) with the main surface");
+    }
+}
+
+/// One frame's hosted surfaces, out of the hosted table for the length of the
+/// frame. Drawn by `crate::app::render_scene` (each with its own record's
+/// scene); dropping it lands them back, which drops any whose window was
+/// withdrawn or replaced meanwhile and releases that window.
+pub(crate) struct FrameHosted {
+    flying: Vec<(u64, frust_render::overlay::OverlaySurface)>,
+    /// Engine refusals this frame, folded into the table's latched log on land.
+    refusals: Vec<(u64, String)>,
+}
+
+impl FrameHosted {
+    /// The ids of the surfaces taken out for this frame, ascending.
+    pub(crate) fn live_ids(&self) -> Vec<u64> {
+        self.flying.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Hosted surface `surface_id`'s surface, when it was taken out.
+    pub(crate) fn surface_mut(
+        &mut self,
+        surface_id: u64,
+    ) -> Option<&mut frust_render::overlay::OverlaySurface> {
+        self.flying
+            .iter_mut()
+            .find(|(id, _)| *id == surface_id)
+            .map(|(_, surface)| surface)
+    }
+
+    /// Note a hosted surface's engine refusal, logged on land (latched).
+    pub(crate) fn note_refusal(
+        &mut self,
+        surface_id: u64,
+        error: &frust_render::overlay::OverlayError,
+    ) {
+        self.refusals.push((surface_id, error.to_string()));
+    }
+}
+
+impl Drop for FrameHosted {
+    /// Land the frame: one short critical section hands the surfaces back and
+    /// counts refusals; logging and window releases happen after it.
+    fn drop(&mut self) {
+        let flying = std::mem::take(&mut self.flying);
+        let mut warnings = Vec::new();
+        let landed = {
+            let mut table = hosted_table();
+            let landed = table.land(flying);
+            for (surface_id, error) in self.refusals.drain(..) {
+                let withdrawn = landed
+                    .released_layers
+                    .iter()
+                    .any(|(id, _)| *id == surface_id);
+                if withdrawn {
+                    log::debug!(
+                        "frust-hosted: hosted surface {surface_id} frame failed after its window \
+                         was withdrawn or replaced ({error})"
+                    );
+                } else if let Some(count) = table.note_error(surface_id, HOSTED_ERRORS_LOGGED) {
+                    warnings.push((surface_id, count, error));
+                }
+            }
+            landed
+        };
+        for (surface_id, count, error) in warnings {
+            log::warn!(
+                "frust-hosted: hosted surface {surface_id} frame refused ({count}): {error}"
+            );
+        }
+        for (surface_id, window) in landed.released_layers {
+            drop(window);
+            log::debug!(
+                "frust-hosted: hosted surface {surface_id} window released after its frame"
+            );
+        }
+        if landed.orphaned > 0 {
+            log::debug!(
+                "frust-hosted: dropped {} surface(s) of hosted surfaces no longer tracked",
+                landed.orphaned
             );
         }
     }
@@ -1547,8 +1868,10 @@ pub(crate) fn render_loop(
                     // `ANativeWindow`, so the window is never touched after
                     // release (a known Android surface-lifecycle-race hazard).
                     // The overlays share the surface's device and go first;
-                    // their windows stay, for a rebuild once it is back.
+                    // their windows stay, for a rebuild once it is back. The
+                    // hosted surfaces share it too: their own, ungated drop.
                     drop_overlay_surfaces();
+                    drop_hosted_surfaces();
                     renderer.on_surface_destroyed();
                     // The empty ledger goes out BEFORE the ack, so the UI
                     // thread's first paint after the surface comes back already
@@ -1625,6 +1948,11 @@ pub(crate) fn render_loop(
                 // off); `render_scene` cuts their ranges out of the frame,
                 // presents them with it and lands them back.
                 prepare_overlays(&renderer, &mut render_cx);
+                // The hosted surfaces live this frame (built or resized and
+                // taken out of their own table, overlay switch or not);
+                // `render_scene` draws each one's own scene on it after the
+                // main frame and lands them back.
+                let hosted_surfaces = prepare_hosted_surfaces(&renderer, &mut render_cx);
                 let encode_time = crate::app::render_scene(
                     &mut renderer,
                     &render_cx,
@@ -1640,6 +1968,9 @@ pub(crate) fn render_loop(
                     // out on an actual present, for the platform-view release
                     // gate to pair a geometry batch against.
                     frame.meta.frame_id,
+                    // This frame's hosted scenes, never part of the main one.
+                    &frame.scene.hosted,
+                    hosted_surfaces,
                 );
                 // One report per frame: the UI thread's rebuild/layout/paint
                 // (carried with the scene) plus this thread's encode. A frame
@@ -1672,8 +2003,10 @@ pub(crate) fn render_loop(
             break;
         }
     }
-    // The renderer goes with this thread; no overlay surface may outlive it.
+    // The renderer goes with this thread; no overlay or hosted surface may
+    // outlive it.
     drop_overlay_surfaces();
+    drop_hosted_surfaces();
 }
 
 /// Borrow the boxed [`AndroidAppHandle`] behind a `jlong`, or `None` if the JVM
@@ -2314,6 +2647,9 @@ pub fn native_on_surface_changed(
         }
 
         let window_ptr = new_window.ptr().as_ptr().cast::<c_void>();
+        // Inline recreate: the hosted surfaces share the old surface's device
+        // (the render loop drops them itself in the split).
+        drop_hosted_surfaces();
         let result = {
             let Some((render_cx, renderer)) = app.inline_renderer_mut() else {
                 // Unreachable: `executor_is_split()` was false just above.
@@ -2345,6 +2681,14 @@ pub fn native_on_surface_changed(
 /// `nativeOnSurfaceDestroyed`: drop the surface and release its window.
 pub fn native_on_surface_destroyed(handle: jlong) {
     guard("nativeOnSurfaceDestroyed", (), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let inline = unsafe { handle_mut(handle) }.is_some_and(|app| !app.executor_is_split());
+        // Inline: the hosted surfaces share the device of the surface going
+        // away, so they drop first (the split's render loop does this on its
+        // side of the destroy barrier).
+        if inline {
+            drop_hosted_surfaces();
+        }
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
             app.destroy_surface();
@@ -2579,6 +2923,10 @@ pub fn native_on_destroy(handle: jlong) {
         // from clean facts, and `reset` holds pushes until it is really resumed.
         crate::lifecycle::apply(|f| f.destroyed = true, |_| true);
         crate::lifecycle::reset();
+        // No hosted surface outlives the renderer it was built from (inline: the
+        // handle owns it; the split's render loop also drops them as it exits).
+        // The windows stay until their views go.
+        drop_hosted_surfaces();
         // SAFETY: `handle` was produced by `Box::into_raw` in `create_handle` and
         // is reclaimed exactly once here; the JVM zeroes its copy afterwards so it
         // is never passed back in.
@@ -3490,8 +3838,8 @@ fn platform_view_commands_to_json(
 ) -> Vec<PlatformViewCommandJson> {
     commands
         .iter()
-        .filter_map(|cmd| {
-            Some(match cmd {
+        .map(|cmd| {
+            match cmd {
                 ViewCommand::Create {
                     slot_id,
                     view_type,
@@ -3546,11 +3894,24 @@ fn platform_view_commands_to_json(
                         overlay_id: *overlay_id,
                     }
                 }
-                // Not sent to Kotlin yet: the Android hosted-surface ops are still to come.
-                ViewCommand::HostedSurface { .. } | ViewCommand::DisposeHostedSurface { .. } => {
-                    return None;
+                // Sent whatever the overlay switch says; the size goes out in
+                // physical px like every rect here.
+                ViewCommand::HostedSurface {
+                    surface_id,
+                    size,
+                    drawable,
+                } => hosted_surface_command_json(
+                    *surface_id,
+                    size.map(|size| (size.width, size.height)),
+                    *drawable,
+                    scale,
+                ),
+                ViewCommand::DisposeHostedSurface { surface_id } => {
+                    PlatformViewCommandJson::DisposeHostedSurface {
+                        surface_id: *surface_id,
+                    }
                 }
-            })
+            }
         })
         .collect()
 }

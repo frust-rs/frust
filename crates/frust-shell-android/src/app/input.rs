@@ -11,12 +11,13 @@ use frust_shell_common::hardware_key::{
     KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
     resolve_key,
 };
+use frust_shell_common::hosted_surface::{hosted_pointer_event, hosted_surface_id};
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
 use frust_shell_common::sanitize_scale;
 use kurbo::Point;
 
-use crate::ffi_support::TouchPhase;
+use crate::ffi_support::{TouchPhase, hosted_point_logical};
 
 use super::AndroidAppHandle;
 
@@ -167,6 +168,54 @@ impl AndroidAppHandle {
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Deliver one touch on hosted surface `surface_id`'s view
+    /// (`nativeHostedTouch`): `(x, y)` are physical px local to that view,
+    /// divided by the same `sanitize_scale` value [`Self::dispatch_touch`]
+    /// uses and never translated, since the hosted subtree's origin is its
+    /// surface's. The id resolves against the last paint's records; one with
+    /// no live record is dropped. Delivered at once through
+    /// `hosted_pointer_event` under [`under_root_owner`], latching the frame
+    /// gate like every other input entry.
+    ///
+    /// Differences from the main surface, all from `hosted_pointer_event`
+    /// naming no pointer: the hosted view forwards one contact per gesture
+    /// (its first down pointer, `android_pointer_id`, kept only for the log)
+    /// and drops the others, so there is no hosted multi-touch; the contact is
+    /// not resampled (the resampler's lanes carry window-space contacts), so
+    /// a hosted move lands at its own event time rather than the frame
+    /// boundary; and the event carries the primary button. Cancel behaves as
+    /// on the main surface, and the view sends its own cancel before its
+    /// surface goes away.
+    pub(crate) fn dispatch_hosted_touch(
+        &mut self,
+        surface_id: u64,
+        phase: TouchPhase,
+        android_pointer_id: i32,
+        x: f32,
+        y: f32,
+    ) {
+        // Frame-gate latch, set even for a dropped event (see `dispatch_touch`).
+        self.events_since_last_frame = true;
+        let Some(id) = hosted_surface_id(self.app.hosted_surface_frames(), surface_id) else {
+            log::debug!(
+                "frust-hosted: touch on hosted surface {surface_id} (pointer \
+                 {android_pointer_id}) has no live record; dropped"
+            );
+            return;
+        };
+        let scale = sanitize_scale(self.scale);
+        let (lx, ly) = hosted_point_logical(x, y, scale);
+        let core_phase = match phase {
+            TouchPhase::Down => PointerPhase::Down,
+            TouchPhase::Move => PointerPhase::Move,
+            TouchPhase::Up => PointerPhase::Up,
+            TouchPhase::Cancel => PointerPhase::Cancel,
+        };
+        let event = hosted_pointer_event(id, core_phase, Point::new(lx, ly));
+        let app = &mut self.app;
+        let _ = under_root_owner(|| app.event(&event));
     }
 
     /// The mouse moved to physical view-local `(x, y)` (`nativeOnMouseHover`),
