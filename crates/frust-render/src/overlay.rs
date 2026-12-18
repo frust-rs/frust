@@ -150,6 +150,14 @@
 //! a quad in its range, and one outside it is rendered and never sampled
 //! there. Each overlay engine schedules its own budget.
 //!
+//! # Hosted surfaces
+//!
+//! A hosted surface (`frust_core::hosted_surface`) is an [`OverlaySurface`] on a layer its shell
+//! placed, drawing a **separate** scene, never a range of the main one, so nothing is cut and
+//! nothing falls back to the main surface: [`OverlaySurface::record_scene`] draws it whole at its
+//! own origin, scaled by [`hosted_transform`]. It owns what an overlay owns (one swapchain, one
+//! [`OverlayRenderer`]), is dropped when its record is disposed and rebuilt at the next create.
+//!
 //! # The sanctioned `unsafe` zone
 //!
 //! [`OverlaySurface::new`] is the one `unsafe` function here: it turns a
@@ -381,14 +389,51 @@ impl OverlayRenderer {
         range: Range<usize>,
         target: frust_engine::EngineTarget<'_>,
     ) -> Result<RangeCut, OverlayError> {
-        self.shader_quads.prepare(
+        self.record_with(
             device,
             queue,
             encoder,
-            scene,
+            (scene, range),
             Affine::IDENTITY,
-            &mut self.engine,
-        );
+            target,
+        )
+    }
+
+    /// Records the whole of `scene`, a hosted surface's own scene (its top-left at the origin,
+    /// logical px), into `encoder`, scaled by `scale` onto `target` cleared to transparent: the
+    /// hosted counterpart of [`Self::record`], whose range is always part of the main scene.
+    /// A non-finite or non-positive `scale` draws at `1.0` ([`hosted_transform`]).
+    ///
+    /// # Errors
+    ///
+    /// [`OverlayError::Engine`] when the engine refuses the frame, as [`Self::record`].
+    pub fn record_scene(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &frust_scene::Scene,
+        scale: f64,
+        target: frust_engine::EngineTarget<'_>,
+    ) -> Result<RangeCut, OverlayError> {
+        let whole = 0..scene.commands().len();
+        let root = hosted_transform(scale);
+        self.record_with(device, queue, encoder, (scene, whole), root, target)
+    }
+
+    /// The body of [`Self::record`] and [`Self::record_scene`]: `root` maps the scene onto the
+    /// target, for the shader-quad pre-pass and the range alike.
+    fn record_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        (scene, range): (&frust_scene::Scene, Range<usize>),
+        root: Affine,
+        target: frust_engine::EngineTarget<'_>,
+    ) -> Result<RangeCut, OverlayError> {
+        self.shader_quads
+            .prepare(device, queue, encoder, scene, root, &mut self.engine);
         self.timestamps.begin_frame(device);
         let result = self.engine.record_range(
             device,
@@ -398,7 +443,7 @@ impl OverlayRenderer {
             range,
             target,
             peniko::Color::TRANSPARENT,
-            Affine::IDENTITY,
+            root,
             frust_engine::FrameTimestamps::new(&self.timestamps),
         );
         match result {
@@ -681,6 +726,38 @@ impl OverlaySurface {
         scene: &frust_scene::Scene,
         range: Range<usize>,
     ) -> Result<OverlayFrame, OverlayError> {
+        self.record_into(encoder, (scene, range), Affine::IDENTITY)
+    }
+
+    /// [`Self::record`] for a hosted surface: the whole of `scene`, the hosted subtree's own
+    /// scene with its top-left at the origin in logical px, scaled by `scale` (the device pixel
+    /// ratio) onto this swapchain. Close it with [`Self::end_frame`] and present it exactly as a
+    /// recorded range; [`Self::render_scene`] does all of that on an encoder of its own.
+    ///
+    /// A hosted surface is this same type, built the same way ([`Self::new`]) on the layer its
+    /// shell placed, so it owns what an overlay surface owns and nothing more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::record`].
+    pub fn record_scene(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &frust_scene::Scene,
+        scale: f64,
+    ) -> Result<OverlayFrame, OverlayError> {
+        let whole = 0..scene.commands().len();
+        self.record_into(encoder, (scene, whole), hosted_transform(scale))
+    }
+
+    /// The body of [`Self::record`] and [`Self::record_scene`]: `root` maps the scene onto the
+    /// swapchain.
+    fn record_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        (scene, range): (&frust_scene::Scene, Range<usize>),
+        root: Affine,
+    ) -> Result<OverlayFrame, OverlayError> {
         let texture = match self.take_held_frame() {
             Some(texture) => texture,
             None => match self.acquire() {
@@ -697,12 +774,12 @@ impl OverlaySurface {
             RenderPath::EngineDirect { depth, .. } => Some(depth.view()),
             RenderPath::EngineDirectUnpremultiply { .. } => None,
         };
-        let result = self.renderer.record(
+        let result = self.renderer.record_with(
             &self.device,
             &self.queue,
             encoder,
-            scene,
-            range,
+            (scene, range),
+            root,
             frust_engine::EngineTarget {
                 view: &view,
                 format,
@@ -795,12 +872,38 @@ impl OverlaySurface {
         scene: &frust_scene::Scene,
         range: Range<usize>,
     ) -> Result<OverlayFrame, OverlayError> {
+        self.render_into((scene, range), Affine::IDENTITY)
+    }
+
+    /// [`Self::record_scene`] into an encoder of the surface's own, submitted on its own: a
+    /// hosted surface's frame for a host with no segmented main frame to ride. Left
+    /// un-presented until [`Self::present`] (or [`Self::take_deferred_present`]), as
+    /// [`Self::render`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::render`].
+    pub fn render_scene(
+        &mut self,
+        scene: &frust_scene::Scene,
+        scale: f64,
+    ) -> Result<OverlayFrame, OverlayError> {
+        let whole = 0..scene.commands().len();
+        self.render_into((scene, whole), hosted_transform(scale))
+    }
+
+    /// The body of [`Self::render`] and [`Self::render_scene`].
+    fn render_into(
+        &mut self,
+        (scene, range): (&frust_scene::Scene, Range<usize>),
+        root: Affine,
+    ) -> Result<OverlayFrame, OverlayError> {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frust-render overlay"),
             });
-        let frame = self.record(&mut encoder, scene, range)?;
+        let frame = self.record_into(&mut encoder, (scene, range), root)?;
         if matches!(frame, OverlayFrame::Rendered(_)) {
             self.queue.submit([encoder.finish()]);
             self.end_frame(true);
@@ -1261,6 +1364,17 @@ fn overlay_acquire_step(status: AcquireStatus, consecutive_transient: u8) -> (Ac
     )
 }
 
+/// The root transform a hosted scene is drawn with: `scale` (logical to physical px) about the
+/// origin, never a translation, so the subtree's top-left lands on the target's. A non-finite or
+/// non-positive `scale` reads as `1.0`.
+pub fn hosted_transform(scale: f64) -> Affine {
+    if scale.is_finite() && scale > 0.0 {
+        Affine::scale(scale)
+    } else {
+        Affine::IDENTITY
+    }
+}
+
 /// Drives `future` to completion on the calling thread. Surface configuration
 /// is `async` only because device creation can be; the overlay never creates a
 /// device (it refused above when there was none), so this resolves without an
@@ -1354,6 +1468,143 @@ mod tests {
             overlay_acquire_step(AcquireStatus::Usable, 0).0,
             AcquireAction::Present
         );
+    }
+
+    #[test]
+    fn a_hosted_scene_is_scaled_about_the_origin() {
+        assert_eq!(hosted_transform(2.0), Affine::scale(2.0));
+        assert_eq!(
+            hosted_transform(3.0) * kurbo::Point::ZERO,
+            kurbo::Point::ZERO
+        );
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(hosted_transform(bad), Affine::IDENTITY, "{bad}");
+        }
+    }
+
+    /// A device on the environment's adapter with the limits the GPU suites ask for.
+    fn gpu_device() -> (wgpu::Device, wgpu::Queue, frust_gpu::TierCaps) {
+        pollster::block_on(async {
+            let instance = wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            );
+            let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, None)
+                .await
+                .expect("no compatible GPU adapter");
+            println!(
+                "frust-render hosted overlay adapter: {:?}",
+                adapter.get_info()
+            );
+            let caps = frust_gpu::TierCaps::probe(&adapter);
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("frust-render hosted overlay test"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: frust_gpu::test_device_limits(&adapter, &caps),
+                    ..Default::default()
+                })
+                .await
+                .expect("failed to create the device");
+            (device, queue, caps)
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with `cargo test -p frust-render --lib -- --ignored --test-threads=1`"]
+    fn a_hosted_scene_renders_at_its_own_origin_into_a_target_of_its_own_size() {
+        use peniko::color::palette::css::{BLUE, RED};
+        // A 12 x 8 logical surface at a device scale of 2: a 24 x 16 target, unlike any window.
+        const SCALE: f64 = 2.0;
+        const WIDTH: u32 = 24;
+        const HEIGHT: u32 = 16;
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+        let (device, queue, caps) = gpu_device();
+        let target = frust_gpu::HeadlessTarget::new(&device, WIDTH, HEIGHT, FORMAT);
+        let mut overlay =
+            OverlayRenderer::new(&device, &queue, &caps, FORMAT, None).expect("the overlay builds");
+
+        // The hosted subtree's own scene, its top-left at the origin: the left half blue, the
+        // top-right quarter red.
+        let mut scene = frust_scene::Scene::new();
+        let mut builder = frust_scene::SceneBuilder::new(&mut scene);
+        let solid = peniko::Brush::Solid;
+        builder.fill_rect(kurbo::Rect::new(0.0, 0.0, 6.0, 8.0), solid(BLUE));
+        builder.fill_rect(kurbo::Rect::new(6.0, 0.0, 12.0, 4.0), solid(RED));
+
+        // The target starts out opaque white, so a missing clear would show.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hosted overlay pre-fill"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target.view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        queue.submit([encoder.finish()]);
+
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let cut = overlay
+            .record_scene(
+                &device,
+                &queue,
+                &mut encoder,
+                &scene,
+                SCALE,
+                frust_engine::EngineTarget {
+                    view: target.view(),
+                    format: FORMAT,
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth: None,
+                    output: frust_engine::OutputAlpha::Premultiplied,
+                },
+            )
+            .expect("the hosted scene encodes");
+        queue.submit([encoder.finish()]);
+        overlay.end_frame(&queue, true);
+        let error = {
+            use std::task::{Context, Poll, Waker};
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut pop = std::pin::pin!(scope.pop());
+            loop {
+                match pop.as_mut().poll(&mut cx) {
+                    Poll::Ready(error) => break error,
+                    Poll::Pending => {
+                        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                    }
+                }
+            }
+        };
+        assert!(error.is_none(), "the hosted frame raised {error:?}");
+        assert_eq!(
+            (cut.start, cut.end),
+            (0, scene.commands().len()),
+            "the whole scene"
+        );
+
+        let frame = target.read_back(&device, &queue);
+        let pixel = |x: u32, y: u32| -> [u8; 4] {
+            let at = ((y * WIDTH + x) * 4) as usize;
+            frame[at..at + 4].try_into().expect("four bytes")
+        };
+        let (blue, red, clear) = ([0, 0, 255, 255], [255, 0, 0, 255], [0, 0, 0, 0]);
+        assert_eq!(pixel(0, 0), blue, "the subtree's origin is the target's");
+        assert_eq!(pixel(11, 15), blue, "the left half, scaled to physical px");
+        assert_eq!(
+            pixel(12, 0),
+            red,
+            "the top-right quarter starts at 6 logical px"
+        );
+        assert_eq!(pixel(23, 7), red);
+        assert_eq!(pixel(12, 8), clear, "unpainted is the transparent clear");
+        assert_eq!(pixel(23, 15), clear);
     }
 
     #[test]
