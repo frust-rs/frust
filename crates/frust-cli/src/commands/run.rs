@@ -365,10 +365,12 @@ pub(crate) fn prepare_native_build(
     ensure_native_library_wiring(&locator, project_dir, on_line)
 }
 
-/// When the app may declare a native library, gives an iOS project scaffolded
-/// before the `Embed Frust bundle` build phase existed that phase, printing
-/// one line when it edits the project file. An app that declares nothing,
-/// read from a dependency graph `locator` could read, is left alone.
+/// When the app may declare a native library or declares assets, gives an iOS
+/// project scaffolded before the `Embed Frust bundle` build phase existed that
+/// phase, printing one line when it edits the project file. An app that
+/// declares neither, read from a dependency graph `locator` could read, is
+/// left alone. Assets are declared in `frust.toml` alone, so they need no
+/// readable graph.
 ///
 /// A graph that cannot be read leaves the plugins' libraries unknown. The
 /// phase is then added only when `frust.toml` itself declares a library; an
@@ -384,12 +386,17 @@ fn ensure_native_library_wiring(
         return Ok(());
     };
     let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
-    let nothing_declared = if resolution.is_complete() {
+    let no_library = if resolution.is_complete() {
         resolution.libraries.is_empty()
     } else {
         manifest.native_library.is_empty()
     };
-    if nothing_declared {
+    // Assets are declared in frust.toml alone, so the graph never matters.
+    let no_assets = manifest
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.include.is_empty());
+    if no_library && no_assets {
         return Ok(());
     }
     if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
@@ -2833,6 +2840,76 @@ mod tests {
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(std::fs::read(plain.join(PBXPROJ)).unwrap(), before);
         let _ = std::fs::remove_dir_all(plain.parent().unwrap());
+    }
+
+    const ASSETS: &str = "\n[assets]\ninclude = [\"notes.txt\"]\n";
+
+    /// Declared assets alone, with no native library, wire the embed phase,
+    /// once; an empty `include` declares nothing.
+    #[test]
+    fn declared_assets_wire_the_ios_embed_phase() {
+        let dir = pre_embed_phase_app("embed-assets", ASSETS);
+        let runner = readable_graph(&dir);
+        let mut lines = Vec::new();
+        wire(&dir, &runner, &mut lines);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Embed Frust bundle"), "{lines:?}");
+        let wired = std::fs::read_to_string(dir.join(PBXPROJ)).unwrap();
+        assert!(wired.contains(&project_wiring::embed_phase_block(
+            project_wiring::EMBED_PHASE_ID
+        )));
+        lines.clear();
+        wire(&dir, &runner, &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+
+        let empty = pre_embed_phase_app("embed-assets-empty", "\n[assets]\ninclude = []\n");
+        let before = std::fs::read(empty.join(PBXPROJ)).unwrap();
+        wire(&empty, &readable_graph(&empty), &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(std::fs::read(empty.join(PBXPROJ)).unwrap(), before);
+        for dir in [dir, empty] {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    /// Assets need no dependency graph: an unreadable one still wires them.
+    #[test]
+    fn declared_assets_wire_the_phase_when_the_graph_is_unreadable() {
+        let dir = pre_embed_phase_app("embed-assets-unreadable", ASSETS);
+        let runner = FakeProcessRunner::new().with(
+            graph_read_key(&dir),
+            frust_drive::process::Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: failed to load manifest".to_string(),
+            },
+        );
+        let mut lines = Vec::new();
+        wire(&dir, &runner, &mut lines);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An app with assets and no library gets the phase on an iOS lane, and
+    /// an Android lane leaves the project file byte-identical.
+    #[test]
+    fn assets_wire_the_phase_on_the_ios_lane_only() {
+        let dir = pre_embed_phase_app("lane-assets", ASSETS);
+        let before = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+
+        let lines = prepare(&dir, NativeLane::Ios).unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_ne!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// [`prepare_native_build`] on `lane` for the app at `dir`, returning the

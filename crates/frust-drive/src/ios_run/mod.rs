@@ -221,6 +221,12 @@ fn prepare_simulator_core(
         },
         on_line,
     )?;
+    crate::ios_build::stage_assets(
+        &project.root,
+        manifest.as_ref(),
+        crate::native_libs::ios::IosSdk::Simulator,
+        on_line,
+    )?;
 
     on_line(&format!("Building `{}`…", project.bundle_id));
     let build_start = Instant::now();
@@ -2088,6 +2094,131 @@ mod tests {
                     "{calls:?}"
                 );
             }
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Declared assets are staged before the plain and the hot simulator
+    /// `xcodebuild`, beside a staged framework, and unstaged once the section
+    /// is removed while the framework stays.
+    #[test]
+    fn declared_assets_are_staged_before_the_simulator_builds_and_unstaged() {
+        use crate::ios_build::asset_probe::AssetProbe;
+        use crate::native_libs::ios::IosSdk;
+        use crate::native_libs::ios::test_support::{RecordingRunner, declare_probe};
+        let hot_features = crate::ios_build::encode_features(&[
+            "frust/perf-trace",
+            "frust/devtools",
+            HOTPATCH_FEATURE,
+        ])
+        .unwrap();
+        let settings = vec![("DEAD_CODE_STRIPPING".to_string(), "NO".to_string())];
+        for hot_run in [false, true] {
+            let dir = unique_project_dir("assets");
+            fs::create_dir_all(dir.join("assets/img")).unwrap();
+            fs::write(dir.join("assets/notes.txt"), "notes").unwrap();
+            fs::write(dir.join("assets/img/a.png"), "png").unwrap();
+            let declared = fs::read_to_string(dir.join("frust.toml")).unwrap();
+            fs::write(
+                dir.join("frust.toml"),
+                format!(
+                    "{declared}\n[assets]\ninclude = [\"assets/notes.txt\", \"assets/img/\"]\n"
+                ),
+            )
+            .unwrap();
+            let app_dir = dir.join("build/ios/Build/Products/Debug-iphonesimulator/Runner.app");
+            fs::create_dir_all(&app_dir).unwrap();
+            let (features, extra) = if hot_run {
+                (hot_features.as_str(), " DEAD_CODE_STRIPPING=NO")
+            } else {
+                ("ZnJ1c3QvcGVyZi10cmFjZSxmcnVzdC9kZXZ0b29scw==", "")
+            };
+            let session = |dir: &Path, with_library: bool| {
+                let fake = FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with("xcode-select -p", ok("/Applications/Xcode.app\n"))
+                    .with(
+                        "rustup target list --installed",
+                        ok("aarch64-apple-ios-sim\n"),
+                    )
+                    .with("xcrun simctl list devices --json", ok(BOOTED_JSON))
+                    .with(
+                        format!(
+                            "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Debug -sdk iphonesimulator -destination id=AAAA -derivedDataPath build/ios ARCHS={} FRUST_FEATURES={features}{extra} build",
+                            host_sim_arch()
+                        ),
+                        ok("Build succeeded"),
+                    )
+                    .with(
+                        format!("xcrun simctl install AAAA {}", app_dir.display()),
+                        ok(""),
+                    )
+                    .with_stream(
+                        "xcrun simctl launch --console-pty AAAA dev.f0x.myapp",
+                        ["dev.f0x.myapp: 1"],
+                        true,
+                    );
+                let fake = if with_library {
+                    declare_probe(dir, IosSdk::Simulator, "", fake)
+                } else {
+                    fake
+                };
+                let probe = AssetProbe::new(RecordingRunner::new(fake), dir, IosSdk::Simulator);
+                let never = AtomicBool::new(false);
+                let mut lines = Vec::new();
+                let launch = if hot_run {
+                    let mut stage = |_: &Path, _: &mut dyn FnMut(&str)| -> Result<()> { Ok(()) };
+                    let mut hot = HotBuild {
+                        settings: &settings,
+                        stage: &mut stage,
+                    };
+                    spawn_hot_session(
+                        &probe,
+                        dir,
+                        &device(),
+                        &debug_info(),
+                        &mut hot,
+                        &mut |l| lines.push(l.to_string()),
+                        &never,
+                    )
+                } else {
+                    spawn_session(
+                        &probe,
+                        dir,
+                        &device(),
+                        &debug_info(),
+                        &mut |l| lines.push(l.to_string()),
+                        &never,
+                    )
+                };
+                let mut launch = launch.unwrap().expect("a launch");
+                assert!(launch.stream.wait());
+                let seen = probe.seen.lock().unwrap().clone();
+                (seen, lines)
+            };
+
+            let (seen, lines) = session(&dir, true);
+            assert_eq!(seen, vec![(true, true)], "hot={hot_run}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("assets: staged 2 file(s)")),
+                "{lines:?}"
+            );
+            let stage = dir.join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+                "iphonesimulator",
+            ));
+            assert_eq!(
+                fs::read_to_string(stage.join("frust_assets/files/assets/notes.txt")).unwrap(),
+                "notes"
+            );
+
+            // Section removed: the assets go and the framework stays.
+            fs::write(dir.join("frust.toml"), &declared).unwrap();
+            let (seen, _) = session(&dir, true);
+            assert_eq!(seen, vec![(false, true)], "hot={hot_run}");
+            assert!(!stage.join("frust_assets").exists());
+            assert!(stage.join("Frameworks/Probe.framework").is_dir());
             let _ = fs::remove_dir_all(&dir);
         }
     }
