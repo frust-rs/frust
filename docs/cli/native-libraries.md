@@ -132,6 +132,6 @@ unchanged and the error points to the manual steps in
 - Hot patch does not cover the library; only the app's own code is patched.
 - Web is not supported: there is no loader, and `native_library` returns `None`.
 - The registered limits and their ids are in
-  [cli-scaffolding.md](../limitations/cli-scaffolding.md): the iOS skip of a prebuilt file, an
-  unsigned macOS prebuilt library, plugin libraries not staged when the graph or a plugin table
-  cannot be read, and the stage-once desktop run.
+  [cli-scaffolding.md](../limitations/cli-scaffolding.md): hot patch, the iOS skip of a prebuilt
+  file, an unsigned macOS prebuilt library, plugin libraries not staged when the graph or a plugin
+  table cannot be read, and the Android library build's missing defines and `--link-libcxx-shared`.
