@@ -376,15 +376,15 @@ requirement.
 
 **Evidence**: `crates/frust-drive/src/native_libs/android.rs` (`stage`, `build_package`).
 
-### `assets-android-extraction-cost` — Android `path` and `dir` extract assets, doubling their storage and reading each into memory
+### `assets-android-extraction-cost` — Android `path` and `dir` extract assets, doubling their storage and blocking on first use
 
-**Observed**: the files of an Android app live inside the APK, so `path(key)` and `dir(prefix)` write them to `<data dir>/frust_assets/<stamp>/files` on the first request for that file or prefix. The copy stays across restarts and is redone after an update changes the stamp, when the older stamp directories are removed. What was extracted is stored twice (APK and data directory), and each asset is read fully into memory while it is written. `load` never extracts and reads the APK directly.
+**Observed**: the files of an Android app live inside the APK, so `path(key)` and `dir(prefix)` write them to `<data dir>/frust_assets/<stamp>/files` on the first request for that file or prefix. The copy stays across restarts and is redone after an update changes the stamp, when the older stamp directories are removed. What was extracted is stored twice (APK and data directory). Each asset streams to disk in chunks, but the first call for a prefix blocks until it is extracted, and one process-wide lock serialises extractions. `load` never extracts and reads the APK directly.
 
 **Applies to**: Android apps that call `path` or `dir` on large assets or large directories.
 
-**Workaround**: read with `load` where bytes do; ask `dir` for the narrowest prefix.
+**Workaround**: read with `load` where bytes do; ask `dir` for the narrowest prefix; call `path`/`dir` off the UI thread.
 
-**Why accepted**: a real path is the only way to hand an APK-resident file to code that needs one; reading each file whole keeps the extraction and its atomic rename simple.
+**Why accepted**: a real path is the only way to hand an APK-resident file to code that needs one; one blocking extraction keeps the atomic rename simple.
 
 **Trigger for removal**: a chunked extraction.
 
