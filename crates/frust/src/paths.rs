@@ -84,6 +84,11 @@
 //! [`native_library`] returns the path to hand to the dynamic loader for a library the `frust` tool
 //! bundled with the app. The app loads it itself; see its documentation for the per-platform layout.
 //!
+//! A development run (`frust run`, the workbench, a hot session) has no bundle, so the `frust` tool
+//! compiles in the facade's `dev-native-library-dir` feature and points `FRUST_NATIVE_LIBRARY_DIR`
+//! at the libraries it staged; the value must be an absolute path. An app built by `frust build`,
+//! bundle or installer, lacks the feature and ignores the variable.
+//!
 //! # Not re-exported
 //!
 //! `legacy_data_dir`, `legacy_cache_dir` and `app_stem` are migration-era internals, and

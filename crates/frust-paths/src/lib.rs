@@ -88,7 +88,9 @@
 //!   Returns `Unsupported` on the web (`wasm32-unknown-unknown`).
 //! - **Bundled native libraries** ([`native_library`]): the run-time path to pass to the dynamic
 //!   loader for a library the `frust` tool bundled with the app. Pure lookup; the app does the
-//!   loading.
+//!   loading. `FRUST_NATIVE_LIBRARY_DIR` is a development-run mechanism: it is read only with the
+//!   `dev-native-library-dir` feature, which the `frust` tool compiles in for `frust run` and the
+//!   workbench, and only when it holds an absolute path. A built or installed app ignores it.
 //!
 //! # Compat contract
 //!

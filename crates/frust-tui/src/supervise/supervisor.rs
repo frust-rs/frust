@@ -727,8 +727,8 @@ impl Supervisor {
     /// and [`Exited(false)`](SessionState::Exited), not as an `Err` here.
     ///
     /// A session whose plan environment names the native library staging
-    /// directory also stages those libraries on that thread, after the
-    /// resolve and before the spawn. A Release session resolves nothing; it
+    /// directory (its argv then also compiles the read of it in) stages those
+    /// libraries on that thread, after the resolve and before the spawn. A Release session resolves nothing; it
     /// spawns immediately unless it has libraries to stage.
     pub fn start(&mut self, spec: &SessionSpec) -> Result<SessionId> {
         match &spec.target {
@@ -3413,6 +3413,9 @@ mod tests {
 
     const LIB_BUILD: &str = "cargo build -p probe --lib";
 
+    /// The facade feature a plan setting the library directory compiles in.
+    const DEV_FEATURE: &str = "frust/dev-native-library-dir";
+
     /// A temp project declaring one package library (and a built artifact for
     /// staging to copy), or none when `declared` is false.
     fn project_declaring(tag: &str, declared: bool) -> PathBuf {
@@ -3469,11 +3472,12 @@ mod tests {
     #[tokio::test]
     async fn a_declared_library_is_built_between_the_resolve_and_the_spawn() {
         let root = project_declaring("order", true);
+        let run = format!("{DEBUG_DESKTOP_RUN} --features {DEV_FEATURE}");
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with(RESOLVE_KEY, resolved())
                 .with(LIB_BUILD, built_ok())
-                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+                .with_stream(&run, ["hello"], true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
         let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
@@ -3484,9 +3488,18 @@ mod tests {
         let resolve = position(RESOLVE_KEY).expect("resolve issued");
         let build = position(LIB_BUILD).expect("library build issued");
         assert!(resolve < build, "{calls:?}");
+        // The plan sets the library directory, so it compiles the read of it
+        // in, and the resolve runs under that same list.
+        assert!(
+            calls[resolve].ends_with(&format!(
+                "--features frust/devtools --features {DEV_FEATURE}"
+            )),
+            "{calls:?}"
+        );
         if artifact_is_found() {
             let spawn = position("spawn cargo run").expect("app spawned");
             assert!(build < spawn, "{calls:?}");
+            assert_eq!(calls[spawn], format!("spawn {run}"));
             assert_eq!(
                 events.last(),
                 Some(&SessionEventKind::State(SessionState::Exited(true)))
@@ -3504,14 +3517,11 @@ mod tests {
     #[tokio::test]
     async fn a_release_launch_declaring_a_library_still_stages_it() {
         let root = project_declaring("release", true);
+        let run = format!("cargo run --release --features lean --features {DEV_FEATURE}");
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with("cargo build -p probe --lib --release", built_ok())
-                .with_stream(
-                    "cargo run --release --features lean",
-                    Vec::<&str>::new(),
-                    true,
-                ),
+                .with_stream(&run, Vec::<&str>::new(), true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
         let id = sup.start(&staging_spec(&root, BuildMode::Release)).unwrap();
@@ -3535,7 +3545,7 @@ mod tests {
             assert!(
                 calls[build + 1..]
                     .iter()
-                    .any(|call| call.starts_with("spawn cargo run")),
+                    .any(|call| *call == format!("spawn {run}")),
                 "{calls:?}"
             );
         }
@@ -3620,7 +3630,7 @@ mod tests {
     #[test]
     fn staging_decision_agrees_with_the_launch_environment() {
         for declared in [false, true] {
-            for mode in [BuildMode::Debug, BuildMode::Release] {
+            for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
                 let root = project_declaring(&format!("agree-{declared}-{mode:?}"), declared);
                 let plan = staging_spec(&root, mode).launch_plan().unwrap();
                 let has_var = plan
@@ -3629,6 +3639,11 @@ mod tests {
                     .any(|(key, _)| key == desktop_run::NATIVE_LIBRARY_DIR_ENV);
                 assert_eq!(stages_native_libraries(&plan), has_var);
                 assert_eq!(has_var, declared);
+                let has_feature = plan
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--features" && pair[1] == DEV_FEATURE);
+                assert_eq!(has_feature, has_var, "{mode:?} {:?}", plan.args);
                 let _ = std::fs::remove_dir_all(&root);
             }
         }

@@ -18,14 +18,17 @@
 //!
 //! An app declaring `[[native-library]]` entries gets them built and copied
 //! into `build/desktop/run` by [`stage_native_libraries`], and every plan
-//! points `FRUST_NATIVE_LIBRARY_DIR` there. An app declaring none gets neither.
+//! points `FRUST_NATIVE_LIBRARY_DIR` there and compiles in
+//! [`DEV_NATIVE_LIBRARY_DIR_FEATURE`], the only thing that makes the app read
+//! the variable. An app declaring none gets neither. This module is the only
+//! place that feature is selected: `frust build` never passes it.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
 use crate::build_dirs::BuildLayout;
-use crate::build_info::{BuildInfo, BuildMode};
+use crate::build_info::{BuildInfo, BuildMode, DEV_NATIVE_LIBRARY_DIR_FEATURE};
 use crate::desktop_build::{DesktopBundleTarget, prepare_dir};
 use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::{FacadeKey, FacadeKeyError};
@@ -40,8 +43,9 @@ use crate::process::{ProcessRunner, RealProcessRunner, StreamHandle};
 /// `BuildInfo::from_args` auto-injects as a define for a `--profile` build.
 const TRACE_ENV_VAR: &str = "FRUST_TRACE";
 
-/// The env var `frust::paths::native_library` reads first on desktop: the
-/// directory [`stage_native_libraries`] copies the declared libraries into.
+/// The env var `frust::paths::native_library` reads first on desktop when the
+/// app is compiled with [`DEV_NATIVE_LIBRARY_DIR_FEATURE`]: the directory
+/// [`stage_native_libraries`] copies the declared libraries into.
 pub const NATIVE_LIBRARY_DIR_ENV: &str = "FRUST_NATIVE_LIBRARY_DIR";
 
 /// The resolved `cargo run` desktop-preview invocation for a [`BuildInfo`] in
@@ -113,18 +117,23 @@ pub fn desktop_plan_with_features(
 }
 
 /// The plan for `features` spelled with `key`: the pure core every
-/// desktop-plan builder shares once the key is known.
+/// desktop-plan builder shares once the key is known. The features are
+/// [`dev_run_features`] of the plan's own environment, so the library
+/// directory variable and the feature that reads it travel together; the
+/// feature is added after any caller filtering (the release-lean preflight),
+/// which therefore never drops it.
 fn keyed_desktop_plan(
     root: &Path,
     info: &BuildInfo,
     features: &[&str],
     key: &FacadeKey,
 ) -> DesktopPlan {
+    let env = desktop_child_env(root, info);
     let mut args = vec!["run".to_string()];
     for arg in info.mode.cargo_profile_arg() {
         args.push((*arg).to_string());
     }
-    for feature in features {
+    for feature in dev_run_features(features, &env) {
         args.push("--features".to_string());
         args.push(key.map(feature));
     }
@@ -133,8 +142,22 @@ fn keyed_desktop_plan(
         program: "cargo".to_string(),
         args,
         cwd: root.to_path_buf(),
-        env: desktop_child_env(root, info),
+        env,
     }
+}
+
+/// `features` followed by [`DEV_NATIVE_LIBRARY_DIR_FEATURE`] when `env` (a
+/// development run's child environment) sets [`NATIVE_LIBRARY_DIR_ENV`], and
+/// `features` unchanged otherwise. Every development launch that sets the
+/// variable compiles the read of it in through this, and none compiles it in
+/// without the variable.
+pub(crate) fn dev_run_features<'a>(features: &[&'a str], env: &[(String, String)]) -> Vec<&'a str> {
+    let mut all = features.to_vec();
+    let sets_dir = env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV);
+    if sets_dir && !all.contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE) {
+        all.push(DEV_NATIVE_LIBRARY_DIR_FEATURE);
+    }
+    all
 }
 
 /// cargo's wording when a `--features <key>/<feature>` names a dependency key
@@ -184,9 +207,19 @@ pub(crate) fn desktop_env(info: &BuildInfo) -> Vec<(String, String)> {
 /// read with the real one and an unreadable graph counts the app's own
 /// libraries alone; [`stage_native_libraries`] reports that case.
 pub(crate) fn desktop_child_env(root: &Path, info: &BuildInfo) -> Vec<(String, String)> {
+    desktop_child_env_with(&RealProcessRunner, root, info)
+}
+
+/// [`desktop_child_env`] reading the dependency graph through `runner`, for a
+/// caller that holds the runner its build uses (a hot-patch session).
+pub(crate) fn desktop_child_env_with(
+    runner: &dyn ProcessRunner,
+    root: &Path,
+    info: &BuildInfo,
+) -> Vec<(String, String)> {
     let mut env = desktop_env(info);
-    let declared = declared_libraries(&RealProcessRunner, root)
-        .is_ok_and(|resolution| !resolution.libraries.is_empty());
+    let declared =
+        declared_libraries(runner, root).is_ok_and(|resolution| !resolution.libraries.is_empty());
     if declared && !env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV) {
         let dir = run_staging_dir(root).to_string_lossy().into_owned();
         env.push((NATIVE_LIBRARY_DIR_ENV.to_string(), dir));
@@ -350,12 +383,26 @@ fn plan_features(plan: &DesktopPlan) -> Vec<String> {
 /// environment [`desktop_plan`] gives `info`. Spawning the image directly
 /// is what keeps the process the builder's symbol cache describes; `cargo
 /// run` would relink it.
+///
+/// The image must have been built with [`dev_run_features`] of that same
+/// environment, or the app ignores the library directory it is given;
+/// `hotpatch::session` builds it that way and spawns it through
+/// [`desktop_exe_plan_with_env`] so the two cannot disagree.
 pub fn desktop_exe_plan(root: &Path, exe: &Path, info: &BuildInfo) -> DesktopPlan {
+    desktop_exe_plan_with_env(root, exe, desktop_child_env(root, info))
+}
+
+/// [`desktop_exe_plan`] over an already-resolved child `env`.
+pub(crate) fn desktop_exe_plan_with_env(
+    root: &Path,
+    exe: &Path,
+    env: Vec<(String, String)>,
+) -> DesktopPlan {
     DesktopPlan {
         program: exe.to_string_lossy().into_owned(),
         args: Vec::new(),
         cwd: root.to_path_buf(),
-        env: desktop_child_env(root, info),
+        env,
     }
 }
 
@@ -937,6 +984,173 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&none);
         let _ = std::fs::remove_dir_all(&declared);
+    }
+
+    fn carries_dev_feature(args: &[String]) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == "--features" && pair[1] == DEV_NATIVE_LIBRARY_DIR_FEATURE)
+    }
+
+    /// A declaring project's Debug, Profile and Release plans each carry both
+    /// the variable and the feature that reads it, the feature last and after
+    /// a caller's filtered list; a project declaring nothing carries neither
+    /// and keeps the argv it always had.
+    #[test]
+    fn the_library_dir_and_its_feature_travel_together_in_every_mode() {
+        let declared = project_with_manifest("feature-declared", PROBE);
+        let none = project_with_manifest("feature-none", "");
+        for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
+            let info = build_info(mode);
+            let baseline = desktop_plan(Path::new("/tmp/project"), &info).unwrap();
+
+            let plan = desktop_plan(&declared, &info).unwrap();
+            assert!(lib_dir(&plan.env).is_some(), "{mode:?}");
+            let mut expected = baseline.args.clone();
+            expected.extend([
+                "--features".to_string(),
+                DEV_NATIVE_LIBRARY_DIR_FEATURE.into(),
+            ]);
+            assert_eq!(plan.args, expected, "{mode:?}");
+            assert!(plan_features(&plan).contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE.to_string()));
+
+            // A legacy release app's filtered (empty) list still gets it.
+            let filtered = desktop_plan_with_features(&declared, &info, &[]).unwrap();
+            assert!(carries_dev_feature(&filtered.args), "{mode:?}");
+
+            let plain = desktop_plan(&none, &info).unwrap();
+            assert_eq!(lib_dir(&plain.env), None, "{mode:?}");
+            assert_eq!(plain.args, baseline.args, "{mode:?}");
+            assert!(!carries_dev_feature(&plain.args), "{mode:?}");
+        }
+        let _ = std::fs::remove_dir_all(&declared);
+        let _ = std::fs::remove_dir_all(&none);
+    }
+
+    /// The feature follows the variable, whoever set it, and is never doubled.
+    #[test]
+    fn dev_run_features_follow_the_variable() {
+        let base = ["frust/perf-trace", "frust/devtools"];
+        assert_eq!(dev_run_features(&base, &[]), base.to_vec());
+        let other = vec![("A_KEY".to_string(), "1".to_string())];
+        assert_eq!(dev_run_features(&base, &other), base.to_vec());
+        let set = vec![(NATIVE_LIBRARY_DIR_ENV.to_string(), "/staged".to_string())];
+        assert_eq!(
+            dev_run_features(&base, &set),
+            vec![
+                "frust/perf-trace",
+                "frust/devtools",
+                DEV_NATIVE_LIBRARY_DIR_FEATURE
+            ]
+        );
+        assert_eq!(
+            dev_run_features(&[DEV_NATIVE_LIBRARY_DIR_FEATURE], &set),
+            vec![DEV_NATIVE_LIBRARY_DIR_FEATURE]
+        );
+        assert_eq!(
+            dev_run_features(&[], &set),
+            vec![DEV_NATIVE_LIBRARY_DIR_FEATURE]
+        );
+
+        // A `--define` of the variable alone also compiles the read in.
+        let mut info = build_info(BuildMode::Debug);
+        info.defines
+            .insert(NATIVE_LIBRARY_DIR_ENV.into(), "/mine".into());
+        let plan = desktop_plan(Path::new("/tmp/project"), &info).unwrap();
+        assert!(carries_dev_feature(&plan.args), "{:?}", plan.args);
+    }
+
+    /// An exe plan over a resolved environment spawns exactly that
+    /// environment, and `desktop_exe_plan` is that over its own.
+    #[test]
+    fn an_exe_plan_with_env_keeps_the_given_environment() {
+        let root = PathBuf::from("/tmp/project");
+        let exe = PathBuf::from("/tmp/fat/app");
+        let env = vec![(NATIVE_LIBRARY_DIR_ENV.to_string(), "/staged".to_string())];
+        let plan = desktop_exe_plan_with_env(&root, &exe, env.clone());
+        assert_eq!(plan.env, env);
+        assert!(plan.args.is_empty());
+        let info = build_info(BuildMode::Debug);
+        assert_eq!(
+            desktop_exe_plan(&root, &exe, &info),
+            desktop_exe_plan_with_env(&root, &exe, desktop_child_env(&root, &info))
+        );
+    }
+
+    /// `frust build`'s desktop compile never passes the feature, even for a
+    /// project declaring a library: the compile is the first cargo build the
+    /// bundle runs, and the bundle stops after it here (no binary).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_bundle_compile_never_selects_the_feature() {
+        for mode in [BuildMode::Debug, BuildMode::Release] {
+            let root = project_with_manifest(&format!("bundle-{mode:?}"), PROBE);
+            let runner = CallLog::over(
+                FakeProcessRunner::new()
+                    .with(graph_read_key(&root), app_only_graph(&root))
+                    .with("cargo build", resolved())
+                    .with("cargo build -p probe --lib", resolved()),
+            );
+            let _ = crate::desktop_build::build_with_env(
+                &runner,
+                &crate::doctor::FakeEnv::new(),
+                &root,
+                &build_info(mode),
+                DesktopBundleTarget::Linux,
+                &mut |_| {},
+            );
+            let calls = runner.calls();
+            let compile = calls
+                .iter()
+                .find(|call| call.starts_with("stream cargo build") && !call.contains(" -p "))
+                .unwrap_or_else(|| panic!("{mode:?}: no app compile in {calls:?}"));
+            assert!(!compile.contains("dev-native-library-dir"), "{compile}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| !call.contains("dev-native-library-dir")),
+                "{calls:?}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// The feature is selected in the run-plan code only: its spelling lives
+    /// in `build_info`, and only the plan builders here and the hot session
+    /// name the constant, so no `frust build` lane can pass it.
+    #[test]
+    fn only_the_run_plan_code_names_the_feature() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut literal = Vec::new();
+        let mut constant = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let rel = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if text.contains(&format!("\"{DEV_NATIVE_LIBRARY_DIR_FEATURE}\"")) {
+                    literal.push(rel.clone());
+                }
+                if text.contains("DEV_NATIVE_LIBRARY_DIR_FEATURE") {
+                    constant.push(rel);
+                }
+            }
+        }
+        literal.sort();
+        constant.sort();
+        assert_eq!(literal, ["build_info.rs"]);
+        assert_eq!(
+            constant,
+            ["build_info.rs", "desktop_run.rs", "hotpatch/session.rs"]
+        );
     }
 
     #[test]
