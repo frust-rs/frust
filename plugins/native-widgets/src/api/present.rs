@@ -215,8 +215,17 @@ pub fn show_native_sheet_into(
 /// presented), `Busy` while a sheet or an alert is live, and otherwise
 /// whatever the platform arm answers.
 ///
-/// **Platform support:** no platform hosts a view body yet. Every target
-/// resolves `Unsupported` once a host is placed, and nothing is mounted.
+/// **Platform support:** Android only, for now. On Android the body is the
+/// Material `BottomSheetDialog`'s content below its grabber and title, filling
+/// the sheet's visible height at every detent and drawn on the shell's hosted
+/// surface; the sheet drags by its grabber and title, so the body can scroll.
+/// The app's frust Android shell must serve hosted surfaces, else the request
+/// resolves [`PresentError::Platform`] and nothing is shown; the same error
+/// arrives, with the sheet closed, if the body's surface is not ready within
+/// two seconds. As for a plain sheet, the Activity theme must derive from
+/// `Theme.Material3.*`. Other platforms (iOS, macOS, desktop, web) do not host
+/// a view body yet: they resolve `Unsupported` once a host is placed, and
+/// nothing is mounted.
 ///
 /// Must be called on the UI thread: the body's hosted-surface id is unique
 /// per UI thread.
@@ -253,12 +262,14 @@ where
 /// Returns the [`SheetHandle`] that moves or dismisses the sheet. Must be
 /// called on the UI thread.
 ///
-/// **Platform support:** no platform hosts a view body yet; every target
-/// answers `Err(Unsupported)` once a host is placed.
+/// **Platform support:** Android only, for now (see
+/// [`show_native_sheet_view`]); other platforms answer `Err(Unsupported)`
+/// once a host is placed.
 ///
 /// # Errors
 /// `InvalidSpec`, [`PresentError::NoViewHost`], `Busy`, or a platform
-/// refusal decided on the spot (`Unsupported` on every target today).
+/// refusal decided on the spot: `NoHost` or `Platform` on Android (no resumed
+/// Activity, a shell without hosted surfaces), `Unsupported` everywhere else.
 pub fn show_native_sheet_view_into<V, F>(
     spec: SheetSpec,
     builder: F,
@@ -650,10 +661,12 @@ mod tests {
         assert_eq!(signal.get_untracked(), None);
     }
 
-    /// No arm hosts a view body yet: with a host placed, both forms answer
-    /// `Unsupported` on the spot, and a body beside native rows is refused.
+    /// Off Android no arm hosts a view body: with a host placed, both forms
+    /// answer `Unsupported` on the spot, and a body beside native rows is
+    /// refused.
+    #[cfg(not(target_os = "android"))]
     #[test]
-    fn the_view_sheet_forms_are_unsupported_on_every_target() {
+    fn the_view_sheet_forms_are_unsupported_off_android() {
         let _guard = crate::present::test_support::serialize();
         view_sheet::test_support::reset();
         view_sheet::test_support::place_host();

@@ -7,7 +7,9 @@
 //! [`NativeWidgetsDemoApp`] whose `build` is one `native_scaffold` tree over a
 //! reach-gated [`indexed_stack`] of four tab components ([`Tab`]), each a
 //! [`navigator`] observed by its own [`RouteObserver`], and the
-//! [`frust::app!`] entry. The tab bodies live in [`pages`].
+//! [`frust::app!`] entry. The tab bodies live in [`pages`]. The scaffold's
+//! body sits under [`native_sheet_host`], placed once above every navigator,
+//! where the Dialogs tab's frust-content sheet mounts its body.
 //!
 //! **Chrome.** At a navigator's root the bar shows the selected tab's title
 //! (the avatar leads on Home); above it, the pushed page's [`DetailRoute`]
@@ -45,7 +47,7 @@ use frust_glyph::{baseline, toast_host};
 use frust_native_widgets::{
     ActionAvatar, ActionId, ActionItem, ChromeEvent, Leading, MenuItem, MenuItemId,
     NativeScaffoldView, SearchEvent, SearchSpec, TabIcon, TabId, TabItem, ToolbarSpec,
-    ToolbarStyle, native_scaffold,
+    ToolbarStyle, native_scaffold, native_sheet_host,
 };
 
 // ---------------------------------------------------------------------------
@@ -857,7 +859,9 @@ impl Component for NativeWidgetsDemoApp {
         let tab = state.tab.get();
         let detail = Self::detail(state, tab);
         let composer_open = state.composer_open.get();
-        native_scaffold(Self::body(state, tab))
+        // The one host a native sheet's frust body mounts under: above the tab
+        // stack and its navigators, so it stays put whichever page shows.
+        native_scaffold(native_sheet_host(Self::body(state, tab)))
             .tabs(Self::tabs(state), tab.slug())
             .title(Self::title(tab, detail.as_ref()))
             .subtitle_if(Self::subtitle(detail.as_ref()))

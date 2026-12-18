@@ -6,7 +6,11 @@
 // `dismiss`/`cancelAlert` calls below), `plugins/native-widgets/src/present/android_sheet.rs`
 // (`showSheet`/`dismissSheet`/`selectSheetDetent`) and
 // `plugins/native-widgets/src/present/android_toast.rs` (`showToast`/`dismissToast`)
-// — see those modules' contract tables. Native presentations (alerts,
+// — see those modules' contract tables. A sheet whose body is a frust view
+// (`hostsSurfaces`, the spec's `hostedSurface` key) parents the view the
+// embedding's `dev.frust.FrustViewHost` serves for that hosted surface: this
+// module depends on `:frust-embedding` at compile time (its build.gradle.kts),
+// so the shell class is referenced directly, never by reflection. Native presentations (alerts,
 // sheets, toasts) are not platform-view slots: they are shown over the
 // resumed Activity, which this object tracks.
 //
@@ -33,9 +37,12 @@ import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -54,6 +61,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.snackbar.BaseTransientBottomBar
 import com.google.android.material.snackbar.Snackbar
+import dev.frust.FrustViewHost
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import kotlin.math.max
@@ -146,6 +154,25 @@ object FrustNativePresenter {
 
     /** A toast's duration ran out. */
     const val OUTCOME_TIMED_OUT = 8
+
+    /**
+     * A sheet whose body is a frust view could not place the body's hosted
+     * surface; `actionIndex` is [SURFACE_NO_SHELL] or [SURFACE_TIMED_OUT].
+     */
+    const val OUTCOME_NO_SURFACE = 9
+
+    /** [OUTCOME_NO_SURFACE]'s reason: the Activity's frust shell serves no hosted surfaces. */
+    private const val SURFACE_NO_SHELL = 0
+
+    /** [OUTCOME_NO_SURFACE]'s reason: the hosted surface view did not appear in time. */
+    private const val SURFACE_TIMED_OUT = 1
+
+    /**
+     * How long, in ms, a sheet with a frust body waits for the shell to create
+     * the body's hosted surface view, retrying once per display frame
+     * ([awaitBody]) — mirrored by the Rust side's `wire::HOSTED_SURFACE_WAIT_MS`.
+     */
+    private const val HOSTED_SURFACE_WAIT_MS = 2000
 
     /** An ordinary action — [showAlert]'s `roles` wire code for `Default`. */
     private const val ROLE_DEFAULT = 0
@@ -250,6 +277,33 @@ object FrustNativePresenter {
     /** Whether [resumedActivity] has one — Rust's host-discovery probe. */
     @JvmStatic
     fun hasResumedActivity(): Boolean = resumedActivity() != null
+
+    /**
+     * Whether the resumed Activity's frust shell serves hosted surfaces — Rust's
+     * probe before it parks a sheet whose body is a frust view
+     * (`android_sheet.rs`'s `admit`). `true` off the main thread or with no
+     * resumed Activity: [showSheetNow] checks again where it can ask, and the
+     * Activity rule is [hasResumedActivity]'s.
+     */
+    @JvmStatic
+    fun hostsSurfaces(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return true
+        val activity = resumedActivity() ?: return true
+        return viewHostOf(activity) != null
+    }
+
+    /**
+     * The embedding's [FrustViewHost] for [activity], or `null` when it has
+     * none (not a frust Activity, not set up yet) or the linked embedding
+     * predates hosted surfaces. Main thread only.
+     */
+    private fun viewHostOf(activity: Activity): FrustViewHost? =
+        try {
+            FrustViewHost.of(activity)
+        } catch (e: LinkageError) {
+            Log.w(TAG, "Frust: the linked frust embedding has no hosted-surface support", e)
+            null
+        }
 
     /**
      * Build and show an `android.app.AlertDialog` over [resumedActivity] —
@@ -377,6 +431,13 @@ object FrustNativePresenter {
      * [OUTCOME_NO_HOST]; an exception building or showing the sheet →
      * [OUTCOME_FAILED]; otherwise the sheet's own listeners report later.
      * `android_sheet.rs`'s module doc maps every spec field.
+     *
+     * A spec carrying `hostedSurface` gets a frust body instead of native rows
+     * (`android_sheet.rs`'s *A frust body*): no [FrustViewHost] for the
+     * Activity → [OUTCOME_NO_SURFACE] ([SURFACE_NO_SHELL]) with nothing shown;
+     * the body's view placed now or on a later frame ([awaitBody]), else
+     * [OUTCOME_NO_SURFACE] ([SURFACE_TIMED_OUT]) with the sheet closed. Every
+     * outcome hands the view back to the shell first ([releaseBody]).
      */
     @JvmStatic
     fun showSheet(generation: Long, specJson: String, image: ByteArray?) {
@@ -387,14 +448,29 @@ object FrustNativePresenter {
      * Take sheet [generation] down programmatically → [OUTCOME_DISMISSED],
      * after the alert above it ([cancelAlertOver]) — `android_sheet.rs`'s
      * `Host::dismiss`, on the main thread. A stale `generation` is ignored.
+     *
+     * A sheet with a frust body is taken down on the next main-loop turn: the
+     * request may come from the body's own handler (its Done button) while the
+     * shell is still dispatching that hosted touch, and handing the view back
+     * then ([releaseBody]) would send the gesture's cancel back into that same
+     * dispatch.
      */
     @JvmStatic
     fun dismissSheet(generation: Long) {
         onMain {
-            val live = liveSheet?.takeIf { it.generation == generation }
-            resolveSheet(generation, OUTCOME_DISMISSED, -1)
-            closeQuietly(live?.dialog)
+            if (liveSheet?.takeIf { it.generation == generation }?.body != null) {
+                mainHandler.post { endSheet(generation) }
+            } else {
+                endSheet(generation)
+            }
         }
+    }
+
+    /** [dismissSheet]'s work: report [OUTCOME_DISMISSED] if [generation] is still live, then close it. */
+    private fun endSheet(generation: Long) {
+        val live = liveSheet?.takeIf { it.generation == generation }
+        resolveSheet(generation, OUTCOME_DISMISSED, -1)
+        closeQuietly(live?.dialog)
     }
 
     /**
@@ -421,8 +497,17 @@ object FrustNativePresenter {
             nativeOnOutcome(generation, OUTCOME_NO_HOST, -1)
             return
         }
+        var created: LiveSheet? = null
         try {
             val spec = JSONObject(specJson)
+            // A frust body: the shell must serve its hosted surface, else nothing shows.
+            val surfaceId = if (spec.has("hostedSurface")) spec.getLong("hostedSurface") else -1L
+            val viewHost = if (surfaceId >= 0) viewHostOf(activity) else null
+            if (surfaceId >= 0 && viewHost == null) {
+                Log.w(TAG, "Frust: a sheet with a frust body needs a frust shell serving hosted surfaces; none for this Activity")
+                nativeOnOutcome(generation, OUTCOME_NO_SURFACE, SURFACE_NO_SHELL)
+                return
+            }
             val detents =
                 (0 until spec.optInt("detentCount")).map {
                     SheetDetent(spec.optBoolean("detent${it}Full"), spec.optDouble("detent${it}Ratio", 0.5).toFloat())
@@ -430,7 +515,8 @@ object FrustNativePresenter {
             val selected = spec.optInt("selected").coerceIn(detents.indices)
             val dismissible = spec.optBoolean("dismissible", true)
             val dialog = BottomSheetDialog(sheetContext(activity, spec))
-            dialog.setContentView(sheetContent(dialog, spec, image, generation))
+            val body = if (viewHost != null) HostedBody(viewHost, surfaceId, SheetBodyFrame(dialog.context)) else null
+            dialog.setContentView(if (body != null) bodySheetContent(dialog, spec, body) else sheetContent(dialog, spec, image, generation))
             val sheet =
                 dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)
                     ?: error("BottomSheetDialog has no design_bottom_sheet")
@@ -439,7 +525,8 @@ object FrustNativePresenter {
             if (spec.has("cornerRadius")) applyCornerRadius(sheet, spec.getDouble("cornerRadius").toFloat())
 
             val behavior = dialog.behavior
-            val live = LiveSheet(generation, dialog, activity, behavior, sheet, detents)
+            val live = LiveSheet(generation, dialog, activity, behavior, sheet, detents, body)
+            created = live
             dialog.setCancelable(dismissible)
             behavior.isFitToContents = false
             behavior.skipCollapsed = true
@@ -452,11 +539,19 @@ object FrustNativePresenter {
             behavior.state = stateOf(detents[selected])
             behavior.addBottomSheetCallback(
                 object : BottomSheetBehavior.BottomSheetCallback() {
-                    override fun onStateChanged(bottomSheet: View, newState: Int) = onSheetState(live, newState)
+                    override fun onStateChanged(bottomSheet: View, newState: Int) {
+                        if (body != null) fitBody(live)
+                        onSheetState(live, newState)
+                    }
 
                     override fun onSlide(bottomSheet: View, slideOffset: Float) {}
                 },
             )
+            if (body != null) {
+                // The behavior offsets the sheet after laying it out, so the visible
+                // height is read once the pass is over; a size or inset change lays out again.
+                sheet.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sheet.post { fitBody(live) } }
+            }
             dialog.setOnCancelListener { resolveSheet(generation, OUTCOME_CANCELLED, -1) }
             dialog.setOnDismissListener {
                 val action = live.pendingAction
@@ -467,12 +562,149 @@ object FrustNativePresenter {
                 }
             }
             liveSheet = live
+            // The body's view usually exists by now; when the frame carrying its
+            // command has not been polled yet, it is attached on a later frame.
+            val attached = body == null || attachBody(live)
+            // A failed attach has already resolved the sheet: show nothing.
+            if (liveSheet !== live) return
             dialog.show()
+            if (!attached) awaitBody(live)
         } catch (t: Throwable) {
             Log.w(TAG, "Frust: native sheet failed to show (the app theme must derive from Theme.Material3.*): $t")
+            created?.let { releaseBody(it) }
             liveSheet = null
             nativeOnOutcome(generation, OUTCOME_FAILED, -1)
         }
+    }
+
+    /**
+     * A frust-body sheet's content: the grabber, the title row and [body]'s
+     * frame taking the rest of the column, which [fitBody] keeps as tall as the
+     * sheet's visible area.
+     */
+    private fun bodySheetContent(dialog: BottomSheetDialog, spec: JSONObject, body: HostedBody): View {
+        val context = dialog.context
+        val grabber = spec.optBoolean("grabber", true)
+        val column = LinearLayout(context)
+        column.orientation = LinearLayout.VERTICAL
+        if (grabber) column.addView(BottomSheetDragHandleView(context))
+        spec.optString("title").takeIf { it.isNotEmpty() }?.let {
+            val title = textRow(context, it, com.google.android.material.R.attr.textAppearanceTitleLarge)
+            val inset = dp(context, SHEET_INSET_DP)
+            title.setPadding(inset, if (grabber) 0 else inset, inset, dp(context, SHEET_ROW_SPACING_DP))
+            column.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        column.addView(body.frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        column.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        body.column = column
+        return column
+    }
+
+    /**
+     * Size [live]'s body column to the part of the sheet on screen: from the
+     * sheet's top edge and padding down to the bottom of its parent, less what
+     * the system bars cover there. Skipped mid-drag and mid-settle (the column
+     * keeps the last settled height until the sheet rests), so the hosted
+     * surface is resized once per detent, not once per frame.
+     */
+    private fun fitBody(live: LiveSheet) {
+        val body = live.body ?: return
+        val column = body.column ?: return
+        if (liveSheet !== live) return
+        val state = live.behavior.state
+        if (state == BottomSheetBehavior.STATE_DRAGGING || state == BottomSheetBehavior.STATE_SETTLING) return
+        val sheet = live.sheet
+        val parent = sheet.parent as? View ?: return
+        if (parent.height <= 0) return
+        val bars = ViewCompat.getRootWindowInsets(parent)?.getInsets(WindowInsetsCompat.Type.systemBars())?.bottom ?: 0
+        val origin = IntArray(2)
+        parent.getLocationInWindow(origin)
+        val covered = max(0, origin[1] + parent.height - (parent.rootView.height - bars))
+        val height = max(0, parent.height - covered - sheet.top - sheet.paddingTop)
+        val params = column.layoutParams ?: return
+        if (params.height == height) return
+        params.height = height
+        column.layoutParams = params
+    }
+
+    /**
+     * Take the body's hosted surface view from the shell and place it in the
+     * body frame. `false` while the shell has not created it yet; `true` once
+     * placed, or once a failure has resolved the sheet.
+     */
+    private fun attachBody(live: LiveSheet): Boolean {
+        val body = live.body ?: return true
+        if (body.attached) return true
+        val view =
+            try {
+                body.host.acquireHostedSurface(body.surfaceId)
+            } catch (e: LinkageError) {
+                Log.w(TAG, "Frust: the linked frust embedding cannot hand out hosted surfaces", e)
+                failBody(live, SURFACE_NO_SHELL)
+                return true
+            } ?: return false
+        // Above the sheet's window, so the sheet's own background shows wherever the
+        // body paints nothing (behind it, the punched hole would show the dimmed app).
+        (view as? SurfaceView)?.setZOrderOnTop(true)
+        body.frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        body.attached = true
+        return true
+    }
+
+    /**
+     * Retry [attachBody] once per display frame until the view is placed, the
+     * sheet is gone, or [HOSTED_SURFACE_WAIT_MS] has passed — then close the
+     * sheet and report [OUTCOME_NO_SURFACE] with [SURFACE_TIMED_OUT].
+     */
+    private fun awaitBody(live: LiveSheet) {
+        val deadline = SystemClock.uptimeMillis() + HOSTED_SURFACE_WAIT_MS
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback(
+            object : Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    if (liveSheet !== live) return
+                    if (attachBody(live)) return
+                    if (SystemClock.uptimeMillis() >= deadline) {
+                        Log.w(TAG, "Frust: the sheet's frust body surface did not appear within $HOSTED_SURFACE_WAIT_MS ms; closing the sheet")
+                        failBody(live, SURFACE_TIMED_OUT)
+                        return
+                    }
+                    choreographer.postFrameCallback(this)
+                }
+            },
+        )
+    }
+
+    /** End [live] with [OUTCOME_NO_SURFACE] for [reason] and take its dialog down. */
+    private fun failBody(live: LiveSheet, reason: Int) {
+        resolveSheet(live.generation, OUTCOME_NO_SURFACE, reason)
+        closeQuietly(live.dialog)
+    }
+
+    /**
+     * Hand [live]'s hosted surface view back to the shell, if it was placed —
+     * before any outcome is reported ([resolveSheet], [closeStaleSheet]). A
+     * no-op once the shell disposed the id (the release finds nothing).
+     *
+     * Called from inside the body's own touch dispatch (a body handler that
+     * ended its sheet some way other than [dismissSheet], which already waits
+     * a turn), the release itself waits for the next main-loop turn: it
+     * cancels the view's gesture, which must not re-enter that dispatch.
+     */
+    private fun releaseBody(live: LiveSheet) {
+        val body = live.body ?: return
+        if (!body.attached) return
+        body.attached = false
+        val release = {
+            try {
+                body.host.releaseHostedSurface(body.surfaceId)
+            } catch (t: Throwable) {
+                // The host may be going away with its Activity; detach it here instead.
+                Log.w(TAG, "Frust: releasing the sheet's hosted surface failed", t)
+                body.frame.removeAllViews()
+            }
+        }
+        if (body.frame.dispatching) mainHandler.post { release() } else release()
     }
 
     /**
@@ -864,6 +1096,46 @@ object FrustNativePresenter {
     private class SheetDetent(val full: Boolean, val ratio: Float)
 
     /**
+     * A sheet's frust body: the shell's [host], the hosted surface id the body
+     * draws on, the frame its view is placed in, the column [fitBody] sizes,
+     * and whether the view is placed now.
+     */
+    private class HostedBody(val host: FrustViewHost, val surfaceId: Long, val frame: SheetBodyFrame) {
+        var column: View? = null
+        var attached = false
+    }
+
+    /**
+     * The frame a frust body's hosted surface view sits in. A drag that starts
+     * on it belongs to the body: it is the sheet's nested-scrolling child and
+     * claims it can scroll, so [BottomSheetBehavior] never captures the drag,
+     * and it stops its parents intercepting once a gesture starts on it. The
+     * sheet drags by its grabber and title. It also records when a touch is
+     * being dispatched to the body, which the shell forwards synchronously.
+     */
+    private class SheetBodyFrame(context: Context) : FrameLayout(context) {
+        /** Whether a touch is being dispatched to the hosted view right now ([releaseBody]). */
+        var dispatching = false
+            private set
+
+        init {
+            isNestedScrollingEnabled = true
+        }
+
+        override fun canScrollVertically(direction: Int): Boolean = true
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            dispatching = true
+            try {
+                return super.dispatchTouchEvent(ev)
+            } finally {
+                dispatching = false
+            }
+        }
+    }
+
+    /**
      * The live alert: its generation, dialog and Activity, and the sheet it
      * is shown over (`0` for none).
      */
@@ -887,6 +1159,8 @@ object FrustNativePresenter {
         val behavior: BottomSheetBehavior<FrameLayout>,
         val sheet: FrameLayout,
         val detents: List<SheetDetent>,
+        /** The frust body, for a sheet whose spec carried `hostedSurface`; else `null`. */
+        val body: HostedBody? = null,
     ) {
         var halfIndex = -1
         var fullIndex = -1
@@ -912,12 +1186,14 @@ object FrustNativePresenter {
 
     /**
      * Resolve sheet `generation` exactly once, like [resolveAlert] — after
-     * taking the alert shown over it down ([cancelAlertOver]), so that alert
-     * always reports before the sheet does.
+     * handing a frust body's hosted surface view back to the shell
+     * ([releaseBody]) and taking the alert shown over it down
+     * ([cancelAlertOver]), so that alert always reports before the sheet does.
      */
     private fun resolveSheet(generation: Long, code: Int, actionIndex: Int) {
         val live = liveSheet ?: return
         if (live.generation != generation) return
+        releaseBody(live)
         cancelAlertOver(live)
         liveSheet = null
         nativeOnOutcome(generation, code, actionIndex)
@@ -947,9 +1223,10 @@ object FrustNativePresenter {
         closeQuietly(live.dialog)
     }
 
-    /** [closeStaleAlert] for an abandoned sheet's dialog. */
+    /** [closeStaleAlert] for an abandoned sheet's dialog, handing its frust body back first. */
     private fun closeStaleSheet() {
         val live = liveSheet ?: return
+        releaseBody(live)
         liveSheet = null
         closeQuietly(live.dialog)
     }
