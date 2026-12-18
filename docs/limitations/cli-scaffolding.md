@@ -348,11 +348,11 @@ requirement.
 
 **Evidence**: `crates/frust-drive/src/native_libs/ios.rs` (`library_binary`, the skipped-library warning and its test).
 
-### `native-library-plugin-libraries-skipped` — a plugin's libraries are not staged when the graph or its table cannot be read
+### `native-library-plugin-libraries-skipped` — a development run stages without plugin libraries when the graph cannot be read
 
-**Observed**: plugin libraries come from the app's dependency graph, read with one `cargo metadata` run. When that run fails, only the app's own libraries are staged and the build that follows reports cargo's own failure. A plugin whose `native-library` table is invalid is dropped from discovery like any plugin with a broken manifest, so its libraries are not staged and the build does not fail on them. Either way the app builds without the library and `native_library` returns `None` (or, on Android, a loader error) at run time.
+**Observed**: plugin libraries come from the app's dependency graph, read with one `cargo metadata` run. `frust build` and installers fail when that read fails, with cargo's own text. A development run (`frust run`, the workbench, a hot session, an Android or iOS device or simulator run) prints one warning and stages only the app's own libraries, so the app starts without the plugin's library and `native_library` returns `None` (or, on Android, a loader error) at run time. A plugin whose `native-library` table is invalid is dropped from discovery like any plugin with a broken manifest, so its libraries are not staged and neither a build nor a run fails on them.
 
-**Applies to**: apps depending on a plugin that ships a native library, when cargo cannot resolve the graph or the plugin's table is invalid.
+**Applies to**: development runs of apps depending on a plugin that ships a native library, when cargo cannot resolve the graph; any lane when the plugin's table is invalid.
 
 **Workaround**: fix the graph or the plugin's table; `frust plugin list` shows whether the plugin was discovered.
 
