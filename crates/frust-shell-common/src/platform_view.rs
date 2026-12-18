@@ -189,6 +189,13 @@
 //! mode; the host decides which to realise. Input is unaffected: the z-shields
 //! above already express "frust content above a slot" for hit-testing.
 //!
+//! # Hosted surfaces
+//!
+//! [`PlatformViewState::ingest_hosted_surfaces`] diffs a paint's hosted-surface records by id
+//! into the same backlog: [`ViewCommand::HostedSurface`] on a new id or a changed size or
+//! drawability, [`ViewCommand::DisposeHostedSurface`] once an id is missing (core publishes one
+//! every paint while mounted). It is independent of `FRUST_OVERLAYS` and of `ingest_scene`.
+//!
 //! # Skip-safety
 //!
 //! Nothing here special-cases a gate-skipped frame
@@ -200,9 +207,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
+use frust_core::hosted_surface::HostedSurfaceFrame;
 use frust_core::widget::PlatformViewFrame;
 use frust_scene::Command;
-use kurbo::Rect;
+use kurbo::{Rect, Size};
 
 /// Below this many logical px of difference on every edge, a rect/clip change
 /// is not worth an [`ViewCommand::Update`] — see the module docs' Command
@@ -332,6 +340,37 @@ pub enum ViewCommand {
         /// Which overlay to tear down.
         overlay_id: u64,
     },
+    /// Create or update the hosted surface `surface_id` (module docs' Hosted
+    /// surfaces): a host with no surface for it places one (a native sheet)
+    /// and reports its size and readiness back
+    /// (`crate::hosted_surface::report_hosted_surface`); otherwise it adopts
+    /// the new state. Its content is drawn only on that surface, never on the
+    /// main one.
+    HostedSurface {
+        /// `HostedSurfaceId::value()`: unique among the hosted surfaces and overlays of one
+        /// render root's thread. A host treats a `DisposeHostedSurface` for an id it never saw
+        /// as a no-op (compaction can emit one for an id created and disposed inside a single
+        /// un-acknowledged window).
+        surface_id: u64,
+        /// The size the subtree was laid out to, logical px: the last size
+        /// the host reported that a layout ran at; `None` before the first.
+        size: Option<Size>,
+        /// Whether the subtree has a scene to draw at `size`.
+        drawable: bool,
+    },
+    /// The hosted subtree unmounted: drop the surface. A later `HostedSurface`
+    /// for a new id builds a new one; nothing is kept for reuse.
+    DisposeHostedSurface {
+        /// Which hosted surface to tear down.
+        surface_id: u64,
+    },
+}
+
+/// Per-hosted-surface last-emitted state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HostedEntry {
+    size: Option<Size>,
+    drawable: bool,
 }
 
 /// Per-slot last-emitted state the differ compares each `ingest` call
@@ -379,6 +418,8 @@ pub struct PlatformViewState {
     overlays: BTreeMap<u64, OverlayEntry>,
     /// The last overlay id handed out; ids start at `1`.
     last_overlay_id: u64,
+    /// Live hosted surfaces by id (module docs' Hosted surfaces).
+    hosted: BTreeMap<u64, HostedEntry>,
     /// Flat, contiguous command backlog — kept flat (rather than one `Vec`
     /// per generation) so [`commands`](Self::commands) can return a zero-copy
     /// `&[ViewCommand]` slice.
@@ -695,6 +736,41 @@ impl PlatformViewState {
         }
     }
 
+    /// Diff one paint's hosted-surface records (`RenderRoot::hosted_surface_frames()`)
+    /// into the backlog — module docs' Hosted surfaces. Call it after every painted frame,
+    /// beside [`ingest`](Self::ingest) or [`ingest_scene`](Self::ingest_scene), whatever
+    /// `FRUST_OVERLAYS` says. Returns whether it produced a command. A repeated id in one
+    /// paint keeps its first record.
+    pub fn ingest_hosted_surfaces(&mut self, frames: &[HostedSurfaceFrame]) -> bool {
+        let mut batch = Vec::new();
+        let mut seen = BTreeSet::new();
+        for frame in frames {
+            let surface_id = frame.id.value();
+            if !seen.insert(surface_id) {
+                continue;
+            }
+            let state = HostedEntry {
+                size: frame.size,
+                drawable: frame.is_drawable(),
+            };
+            if self.hosted.insert(surface_id, state) != Some(state) {
+                batch.push(ViewCommand::HostedSurface {
+                    surface_id,
+                    size: state.size,
+                    drawable: state.drawable,
+                });
+            }
+        }
+        self.hosted.retain(|&surface_id, _| {
+            let live = seen.contains(&surface_id);
+            if !live {
+                batch.push(ViewCommand::DisposeHostedSurface { surface_id });
+            }
+            live
+        });
+        self.push_batch(batch)
+    }
+
     /// Backgrounding path: synthesize
     /// `Update { visible: false }` for every currently-live, currently-visible
     /// slot **immediately**, regardless of its missing streak. A shell calls
@@ -758,7 +834,8 @@ impl PlatformViewState {
 
     /// Append a full `Create` + `Update` replay of every live slot (ascending
     /// `slot_id`, each preserving its last-known rect/clip/visibility), then an
-    /// `Overlay` for every live overlay (ascending above-slot id) — the
+    /// `Overlay` for every live overlay (ascending above-slot id), then a
+    /// `HostedSurface` for every live hosted surface (ascending id) — the
     /// shared body of [`reset_for_surface_recreate`](Self::reset_for_surface_recreate)
     /// and the backlog-cap compaction (module docs' Backlog cap), which are the
     /// same "rebuild everything from this batch alone" statement.
@@ -785,6 +862,13 @@ impl PlatformViewState {
                 above_slot_id,
                 rect: entry.last_rect,
                 command_range: entry.last_range.clone(),
+            });
+        }
+        for (&surface_id, entry) in self.hosted.iter() {
+            batch.push(ViewCommand::HostedSurface {
+                surface_id,
+                size: entry.size,
+                drawable: entry.drawable,
             });
         }
     }
@@ -863,8 +947,9 @@ impl PlatformViewState {
     /// Backlog-cap overflow (module docs' Backlog cap): replace the whole
     /// not-yet-acknowledged backlog with the net effect of applying it — one
     /// `DisposeOverlay` per overlay the backlog tore down (ascending id), one
+    /// `DisposeHostedSurface` per hosted surface it tore down (ascending id), one
     /// `Dispose` per slot the backlog tore down (ascending `slot_id`), then a
-    /// full replay of every live slot and overlay.
+    /// full replay of every live slot, overlay and hosted surface.
     ///
     /// The `Dispose`s must survive: a slot created *before* the un-acked window
     /// and disposed inside it is a native view the host already built and would
@@ -894,11 +979,27 @@ impl PlatformViewState {
                 _ => None,
             })
             .collect();
+        let disposed_hosted: BTreeSet<u64> = self
+            .pending
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ViewCommand::DisposeHostedSurface { surface_id } => Some(*surface_id),
+                _ => None,
+            })
+            .collect();
         let mut compacted = Vec::with_capacity(
-            disposed_overlays.len() + disposed.len() + self.live.len() * 2 + self.overlays.len(),
+            disposed_overlays.len()
+                + disposed_hosted.len()
+                + disposed.len()
+                + self.live.len() * 2
+                + self.overlays.len()
+                + self.hosted.len(),
         );
         for overlay_id in disposed_overlays {
             compacted.push(ViewCommand::DisposeOverlay { overlay_id });
+        }
+        for surface_id in disposed_hosted {
+            compacted.push(ViewCommand::DisposeHostedSurface { surface_id });
         }
         for slot_id in disposed {
             compacted.push(ViewCommand::Dispose { slot_id });
@@ -1683,7 +1784,10 @@ mod tests {
             | ViewCommand::Update { slot_id, .. }
             | ViewCommand::UpdateParams { slot_id, .. }
             | ViewCommand::Dispose { slot_id } => *slot_id == 2,
-            ViewCommand::Overlay { .. } | ViewCommand::DisposeOverlay { .. } => false,
+            ViewCommand::Overlay { .. }
+            | ViewCommand::DisposeOverlay { .. }
+            | ViewCommand::HostedSurface { .. }
+            | ViewCommand::DisposeHostedSurface { .. } => false,
         }));
     }
 
