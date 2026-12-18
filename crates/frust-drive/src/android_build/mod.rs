@@ -5,7 +5,8 @@
 //! release builds on a keystore and hand the resolved material to Gradle as
 //! a short-lived `android/.frust-signing.properties` → build or copy the
 //! declared native libraries into `build/android/jniLibs/<abi>/`
-//! ([`crate::native_libs::android::stage`]) → compute
+//! ([`crate::native_libs::android::stage`]) and the declared assets into
+//! `build/android/assets/frust_assets` ([`stage_assets`]) → compute
 //! the `assemble<Flavor><Mode>`/`bundle<Flavor><Mode>` Gradle task (see
 //! [`tasks::FlavorRoute`]) and its `-P` properties → run `./gradlew` →
 //! glob-verify and report the produced artifact(s) → check what frust.toml
@@ -211,6 +212,10 @@ fn build_with_env(
         env,
         on_line,
     )?;
+    // Declared `[assets]` are staged into `build/android/assets/frust_assets`
+    // for Gradle to package; an app that declares none has the directory
+    // removed.
+    stage_assets(project_dir, manifest.as_ref(), on_line)?;
 
     let task = tasks::task_name(target, info.mode, route.gradle_flavor());
     let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -382,6 +387,45 @@ pub(crate) fn declared_native_libraries(
     let resolution = crate::native_libs::resolve(project_dir, manifest, runner)
         .context("reading `[[native-library]]` in frust.toml")?;
     Ok(resolution.for_lane(lane, on_line)?)
+}
+
+/// Stages the app's declared `[assets]` into
+/// `build/android/assets/frust_assets`, the directory the app module's
+/// Gradle script adds to its assets source set. With nothing declared (or no
+/// `frust.toml`) the directory is removed, so the APK drops assets the app no
+/// longer declares. Hidden entries skipped inside included directories are
+/// noted in one line.
+pub(crate) fn stage_assets(
+    project_dir: &Path,
+    manifest: Option<&Manifest>,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let dest = project_dir
+        .join(crate::build_dirs::BuildLayout::android_assets())
+        .join(crate::build_dirs::ASSETS_DIR_NAME);
+    let set = match manifest {
+        Some(manifest) => crate::assets::collect(project_dir, manifest)
+            .with_context(|| format!("reading the assets `{}` declares", project_dir.display()))?,
+        None => crate::assets::AssetSet::default(),
+    };
+    if set.is_empty() {
+        crate::assets::unstage(&dest)?;
+        return Ok(());
+    }
+    let staged = crate::assets::stage(&set, &dest)?;
+    if set.skipped_hidden > 0 {
+        let count = set.skipped_hidden;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        on_line(&format!(
+            "assets: skipped {count} hidden {noun} (names starting with `.`)"
+        ));
+    }
+    on_line(&format!(
+        "assets: staged {} file(s) in {}",
+        staged.file_count,
+        dest.display()
+    ));
+    Ok(())
 }
 
 /// The Android ABIs `target` hands Gradle as `-Pfrust.targetPlatforms`
@@ -560,6 +604,117 @@ pub(crate) fn check_built_identity(
 /// can be re-explained instead of surfacing Gradle's generic message.
 fn task_not_found(combined_output: &str, task: &str) -> bool {
     combined_output.contains(&format!("'{task}'")) && combined_output.contains("not found")
+}
+
+/// A runner double that notes, at each Gradle invocation, whether the
+/// staged assets manifest exists: the proof the assets were staged before
+/// Gradle ran. Shared by the build-lane and run-lane tests.
+#[cfg(test)]
+pub(crate) mod asset_probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use anyhow::Result;
+
+    use crate::process::{FakeProcessRunner, Output, ProcessRunner, StreamHandle};
+
+    pub(crate) struct AssetProbe {
+        inner: FakeProcessRunner,
+        manifest: PathBuf,
+        /// Whether the staged manifest existed, once per Gradle invocation.
+        pub(crate) seen: Mutex<Vec<bool>>,
+    }
+
+    impl AssetProbe {
+        pub(crate) fn new(inner: FakeProcessRunner, project_dir: &Path) -> Self {
+            Self {
+                inner,
+                manifest: project_dir
+                    .join(crate::build_dirs::BuildLayout::android_assets())
+                    .join(crate::build_dirs::ASSETS_DIR_NAME)
+                    .join(crate::assets::MANIFEST_NAME),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub(crate) fn seen(&self) -> Vec<bool> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn note(&self, args: &[&str]) {
+            if args.contains(&"--project-cache-dir") {
+                self.seen.lock().unwrap().push(self.manifest.is_file());
+            }
+        }
+    }
+
+    impl ProcessRunner for AssetProbe {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.note(args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.note(args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn run_streaming_with_stderr(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+            on_stderr_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.note(args);
+            self.inner
+                .run_streaming_with_stderr(cmd, args, cwd, env, on_line, on_stderr_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.note(args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// Declares two assets, one in a directory that also holds a hidden
+    /// entry, under `[assets]` in `project_dir`'s `frust.toml`, and writes
+    /// the files.
+    pub(crate) fn declare_assets(project_dir: &Path) {
+        let data = project_dir.join("data/_nested");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(project_dir.join("data/notes.txt"), "notes").unwrap();
+        std::fs::write(data.join("a.bin"), "bin").unwrap();
+        std::fs::write(project_dir.join("data/.hidden"), "x").unwrap();
+        let toml = project_dir.join("frust.toml");
+        let mut text = std::fs::read_to_string(&toml).unwrap_or_default();
+        text.push_str("\n[assets]\ninclude = [\"data/\"]\n");
+        std::fs::write(toml, text).unwrap();
+    }
+
+    /// Replaces `project_dir`'s `frust.toml` with one declaring no assets.
+    pub(crate) fn remove_assets(project_dir: &Path) {
+        std::fs::write(
+            project_dir.join("frust.toml"),
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -2466,6 +2621,79 @@ mod tests {
             }),
             vec!["x86_64"]
         );
+    }
+
+    /// Declared assets are staged into `build/android/assets/frust_assets`
+    /// before Gradle runs, with one hidden-entry note; removing the section
+    /// unstages them before the next Gradle run.
+    #[test]
+    fn declared_assets_are_staged_before_gradle_and_unstaged_when_removed() {
+        use super::asset_probe::{AssetProbe, declare_assets, remove_assets};
+        let dir = unique_project_dir("assets");
+        fs::write(
+            dir.join("frust.toml"),
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+        declare_assets(&dir);
+        let out_dir = dir.join("build/android/app/outputs/apk/debug");
+        let target = AndroidArtifact::Apk {
+            split_per_abi: false,
+            abis: vec!["arm64-v8a".to_string()],
+        };
+        let staged = dir
+            .join(crate::build_dirs::BuildLayout::android_assets())
+            .join(crate::build_dirs::ASSETS_DIR_NAME);
+        let build = |lines: &mut Vec<String>| {
+            fs::create_dir_all(&out_dir).unwrap();
+            fs::write(out_dir.join("app-debug.apk"), b"fake-apk-bytes").unwrap();
+            let probe = AssetProbe::new(
+                preflight_ok_runner().with(
+                    gradlew_key(
+                        &dir,
+                        "assembleDebug -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false",
+                    ),
+                    Output {
+                        success: true,
+                        stdout: "BUILD SUCCESSFUL".to_string(),
+                        stderr: String::new(),
+                    },
+                ),
+                &dir,
+            );
+            build_with_env(
+                &probe,
+                &dir,
+                &info(BuildMode::Debug, None),
+                &target,
+                NO_EXTRA,
+                &fake_env(),
+                &mut |line| lines.push(line.to_string()),
+            )
+            .unwrap();
+            probe.seen()
+        };
+
+        let mut lines = Vec::new();
+        assert_eq!(build(&mut lines), vec![true], "staged before Gradle");
+        assert_eq!(
+            lines.iter().filter(|l| l.contains("hidden")).count(),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(staged.join("files/data/notes.txt")).unwrap(),
+            "notes"
+        );
+        assert!(staged.join("files/data/_nested/a.bin").is_file());
+        assert!(!staged.join("files/data/.hidden").exists());
+
+        remove_assets(&dir);
+        let mut lines = Vec::new();
+        assert_eq!(build(&mut lines), vec![false], "unstaged before Gradle");
+        assert!(!staged.exists());
+        assert!(!lines.iter().any(|l| l.starts_with("assets:")), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An invalid declaration fails the build before Gradle (no Gradle
