@@ -324,7 +324,8 @@ fn run_watch_on_device(
 }
 
 /// The platform a lane prepared by [`prepare_native_build`] targets. Only
-/// the iOS lanes touch the Xcode project.
+/// the iOS lanes touch the Xcode project, and only the Android lanes the
+/// Gradle script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeLane {
     /// An Android build, device run or watch.
@@ -339,7 +340,9 @@ pub(crate) enum NativeLane {
 /// stops, the command stops here with its message and nothing built. Wiring
 /// lines go to `on_line`, warnings to `on_warning`. The Xcode embed-phase
 /// step runs only on [`NativeLane::Ios`]; an Android lane never reads or
-/// edits the iOS project.
+/// edits the iOS project. The Gradle assets step runs only on
+/// [`NativeLane::Android`]; an iOS lane never reads or edits the Gradle
+/// script.
 pub(crate) fn prepare_native_build(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
@@ -359,10 +362,35 @@ pub(crate) fn prepare_native_build(
     if stop.stops() {
         bail!("{stop}");
     }
-    if lane != NativeLane::Ios {
+    match lane {
+        NativeLane::Android => ensure_android_assets_wiring(project_dir, on_line),
+        NativeLane::Ios => ensure_native_library_wiring(&locator, project_dir, on_line),
+    }
+}
+
+/// When the app declares assets, gives an Android app module scaffolded
+/// before assets existed the `build/android/assets` source directory
+/// ([`project_wiring::ensure_android_assets_dir`]), printing one line when it
+/// edits the Gradle script. Assets are declared in `frust.toml` alone, so no
+/// dependency graph is read; an app that declares none is left alone.
+fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+    let Some(manifest) = manifest::load_optional(project_dir)? else {
+        return Ok(());
+    };
+    let no_assets = manifest
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.include.is_empty());
+    if no_assets {
         return Ok(());
     }
-    ensure_native_library_wiring(&locator, project_dir, on_line)
+    if project_wiring::ensure_android_assets_dir(project_dir)? == WiringOutcome::Applied {
+        on_line(&format!(
+            "Added the assets source directory to {}",
+            project_wiring::APP_BUILD_GRADLE_REL
+        ));
+    }
+    Ok(())
 }
 
 /// When the app may declare a native library or declares assets, gives an iOS
@@ -2910,6 +2938,105 @@ mod tests {
         );
         assert_ne!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    const GRADLE: &str = "android/app/build.gradle.kts";
+
+    /// Removes the assets lines from the app's Gradle script, as in an app
+    /// scaffolded before assets existed, returning the script as `frust
+    /// create` renders it today.
+    fn strip_gradle_assets(dir: &Path) -> String {
+        let path = dir.join(GRADLE);
+        let fresh = std::fs::read_to_string(&path).unwrap();
+        let mut old = fresh.clone();
+        for statement in [
+            project_wiring::ANDROID_ASSETS_STATEMENT,
+            project_wiring::ANDROID_ASSETS_PATTERN_STATEMENT,
+        ] {
+            let lines = project_wiring::android_gradle_lines(statement);
+            assert!(old.contains(&lines), "{statement}");
+            old = old.replacen(&lines, "", 1);
+        }
+        std::fs::write(&path, old).unwrap();
+        fresh
+    }
+
+    /// An Android lane with assets declared gives an old Gradle script the
+    /// assets lines, once, with one line naming the file, and leaves the
+    /// Xcode project byte-identical.
+    #[test]
+    fn declared_assets_wire_the_gradle_script_on_the_android_lane() {
+        let dir = pre_embed_phase_app("gradle-assets", ASSETS);
+        let fresh = strip_gradle_assets(&dir);
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.as_str()
+                    == "Added the assets source directory to android/app/build.gradle.kts")
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), fresh);
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("assets source directory")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), fresh);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An iOS lane with assets declared never reads or edits the Gradle
+    /// script, nor fails on one the wiring could not parse.
+    #[test]
+    fn an_ios_lane_leaves_the_gradle_script_alone() {
+        let dir = pre_embed_phase_app("gradle-ios", ASSETS);
+        strip_gradle_assets(&dir);
+        let old = std::fs::read(dir.join(GRADLE)).unwrap();
+        let lines = prepare(&dir, NativeLane::Ios).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("assets source directory")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), old);
+
+        std::fs::write(dir.join(GRADLE), "not a gradle script").unwrap();
+        prepare(&dir, NativeLane::Ios).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(GRADLE)).unwrap(),
+            b"not a gradle script"
+        );
+        assert!(prepare(&dir, NativeLane::Android).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An app that declares no assets (and no library) is left untouched on
+    /// both lanes: the Gradle script and the Xcode project stay
+    /// byte-identical.
+    #[test]
+    fn an_app_declaring_nothing_is_untouched_on_both_lanes() {
+        for extra in ["", "\n[assets]\ninclude = []\n"] {
+            let dir = pre_embed_phase_app("gradle-none", extra);
+            strip_gradle_assets(&dir);
+            let gradle = std::fs::read(dir.join(GRADLE)).unwrap();
+            let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+            for lane in [NativeLane::Android, NativeLane::Ios] {
+                let lines = prepare(&dir, lane).unwrap();
+                assert!(
+                    !lines.iter().any(|l| l.contains("assets source directory")
+                        || l.contains("Embed Frust bundle")),
+                    "{lane:?} {extra:?}: {lines:?}"
+                );
+                assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), gradle);
+                assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+            }
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
     }
 
     /// [`prepare_native_build`] on `lane` for the app at `dir`, returning the
