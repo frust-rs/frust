@@ -47,9 +47,11 @@
 //! across the channel. Three iOS-specific contracts:
 //!
 //! - **Drawable acquisition moves to the render thread** — `nextDrawable` now runs
-//!   off the UIKit main thread, so each frame's GPU work is wrapped in an
-//!   `objc2::rc::autoreleasepool` drain (in [`render_scene`]) — that thread has no
-//!   runloop pool.
+//!   off the UIKit main thread, and that thread has no runloop pool. Every
+//!   iteration of [`render_loop`] after the blocking wait (lifecycle commands, the
+//!   frame, overlay landing) runs inside one `objc2::rc::autoreleasepool`, so
+//!   nothing autoreleased there (a retired overlay's layer, a dropped drawable)
+//!   outlives the iteration; [`render_scene`] keeps its own inner drain.
 //! - **`frust_pause` barriers on the render thread's ack** before returning: a
 //!   suspended app that submits Metal work can be killed, so the UI thread blocks
 //!   until the render thread has moved to `Paused` and quiesced (see
@@ -786,252 +788,260 @@ pub(crate) fn render_loop(
     loop {
         let batch = receiver.wait_next();
 
-        // Lifecycle commands first (FIFO), updating the phase machine.
-        for command in batch.commands {
-            phase = next_render_phase(phase, command.event());
-            match command {
-                RenderCommand::SurfaceCreated { window, size } => {
-                    let ptr = window.as_ptr();
-                    metal_layer = Some(ptr);
-                    physical = (size.width, size.height);
-                    let first_install = !first_install_done;
-                    // Present-sync: a frame parked for the UI thread
-                    // belongs to the swapchain about to be replaced — drop it
-                    // rather than let the next tick present a frame from a dead
-                    // surface.
-                    present.clear();
-                    // The overlays share the main surface's device: rebuilt
-                    // on the next frame, against the installed surface.
-                    drop_overlay_surfaces();
-                    match install_surface(
-                        &mut renderer,
-                        &mut render_cx,
-                        ptr,
-                        size.width,
-                        size.height,
-                        &startup_spans,
-                        first_install,
-                        alpha,
-                        &translucent_resolved,
-                    ) {
-                        Ok(()) => {
-                            first_install_done = true;
-                            recreate_failures = 0;
-                            // A (re)installed engine starts with an empty
-                            // retained store: publish it now, and note the
-                            // scale so a later change is recognised.
-                            note_scale(&mut renderer, sanitize_scale(size.scale as f32));
-                            publish_ledger(&mut renderer);
-                            // Strictly after the successful install.
-                            publish_gpu_handle(&mut gpu_publisher, &render_cx);
+        // Everything below runs inside one autorelease pool: this thread has
+        // no run loop, so nothing it autoreleases (a retiring overlay's
+        // `CAMetalLayer`, a dropped drawable) would ever be drained otherwise.
+        // The blocking wait above stays outside the pool.
+        let disconnected = objc2::rc::autoreleasepool(|_pool| {
+            // Lifecycle commands first (FIFO), updating the phase machine.
+            for command in batch.commands {
+                phase = next_render_phase(phase, command.event());
+                match command {
+                    RenderCommand::SurfaceCreated { window, size } => {
+                        let ptr = window.as_ptr();
+                        metal_layer = Some(ptr);
+                        physical = (size.width, size.height);
+                        let first_install = !first_install_done;
+                        // Present-sync: a frame parked for the UI thread
+                        // belongs to the swapchain about to be replaced — drop it
+                        // rather than let the next tick present a frame from a dead
+                        // surface.
+                        present.clear();
+                        // The overlays share the main surface's device: rebuilt
+                        // on the next frame, against the installed surface.
+                        drop_overlay_surfaces();
+                        match install_surface(
+                            &mut renderer,
+                            &mut render_cx,
+                            ptr,
+                            size.width,
+                            size.height,
+                            &startup_spans,
+                            first_install,
+                            alpha,
+                            &translucent_resolved,
+                        ) {
+                            Ok(()) => {
+                                first_install_done = true;
+                                recreate_failures = 0;
+                                // A (re)installed engine starts with an empty
+                                // retained store: publish it now, and note the
+                                // scale so a later change is recognised.
+                                note_scale(&mut renderer, sanitize_scale(size.scale as f32));
+                                publish_ledger(&mut renderer);
+                                // Strictly after the successful install.
+                                publish_gpu_handle(&mut gpu_publisher, &render_cx);
+                            }
+                            Err(err) => {
+                                // A failed (re)install leaves no surface whose
+                                // translucency we can vouch for — clear the flag
+                                // rather than leaving the previous surface's value
+                                // standing (never punch a hole you
+                                // can't prove is a window).
+                                publish_resolved_translucency(&translucent_resolved, None);
+                                log::error!(
+                                    "frust-shell-ios: render-thread surface install failed: {err:#}"
+                                );
+                                // First-install failure is fatal + unrecoverable (an
+                                // incapable GPU/driver can't change mid-process).
+                                // Signal the UI thread so `frust_render_frame` returns
+                                // FRAME_FATAL and Swift stops the CADisplayLink instead
+                                // of driving doomed frames against a permanent black
+                                // screen. Later reinstall/self-heal
+                                // failures below stay log-only.
+                                if first_install {
+                                    fatal.store(true, Ordering::Release);
+                                }
+                            }
                         }
-                        Err(err) => {
-                            // A failed (re)install leaves no surface whose
-                            // translucency we can vouch for — clear the flag
-                            // rather than leaving the previous surface's value
-                            // standing (never punch a hole you
-                            // can't prove is a window).
-                            publish_resolved_translucency(&translucent_resolved, None);
-                            log::error!(
-                                "frust-shell-ios: render-thread surface install failed: {err:#}"
-                            );
-                            // First-install failure is fatal + unrecoverable (an
-                            // incapable GPU/driver can't change mid-process).
-                            // Signal the UI thread so `frust_render_frame` returns
-                            // FRAME_FATAL and Swift stops the CADisplayLink instead
-                            // of driving doomed frames against a permanent black
-                            // screen. Later reinstall/self-heal
-                            // failures below stay log-only.
-                            if first_install {
-                                fatal.store(true, Ordering::Release);
+                    }
+                    RenderCommand::SurfaceChanged { size } => {
+                        physical = (size.width, size.height);
+                        // Present-sync: a parked frame still holds a drawable of
+                        // the swapchain about to be reconfigured — reconfiguring
+                        // over it is a wgpu validation error. Drop it first.
+                        present.clear();
+                        renderer.on_surface_changed(&render_cx, size.width, size.height);
+                        // A scale change rides the same resize.
+                        note_scale(&mut renderer, sanitize_scale(size.scale as f32));
+                    }
+                    RenderCommand::SurfaceDestroyed { ack } => {
+                        // iOS never sends `SurfaceDestroyed` in v1 (the layer is
+                        // permanent, so there is no UI-side destroy path); honor the
+                        // barrier defensively so a stray one can never deadlock the UI
+                        // thread. Its empty ledger still goes out before the ack.
+                        present.clear();
+                        drop_overlay_surfaces();
+                        renderer.on_surface_destroyed();
+                        publish_ledger(&mut renderer);
+                        ack.acknowledge();
+                    }
+                    RenderCommand::Pause { ack } => {
+                        // The iOS backgrounding barrier:
+                        // `next_render_phase` has already moved us to `Paused`, so no
+                        // scene handed off from here on is submitted. Acknowledge only
+                        // now — so `frust_pause` returns (and the app may background)
+                        // strictly AFTER the render thread has quiesced. No Metal
+                        // submission from a suspended app — nor a present of a
+                        // frame (main or overlay) parked before it.
+                        present.clear();
+                        ack.acknowledge();
+                    }
+                    RenderCommand::Resume => {}
+                    RenderCommand::TrimMemory => {
+                        // CPU bookkeeping plus texture drops, no submission — safe
+                        // while `Paused`. Its evictions republish the ledger.
+                        renderer.trim_memory();
+                        publish_ledger(&mut renderer);
+                    }
+                }
+            }
+
+            // Then the freshest scene, only if the phase allows submitting (a scene
+            // handed off while paused is dropped from presentation, not silently
+            // dropped altogether — see the give-back below).
+            if let Some(frame) = batch.scene {
+                if phase.can_render() {
+                    // The first handed-off scene marks the first UI frame produced —
+                    // the render thread's stand-in for `first_rebuild_done` (it owns
+                    // the startup line in the split).
+                    if !first_rebuild_recorded {
+                        record_startup_spans(&startup_spans, &[perf::SPAN_FIRST_REBUILD_DONE]);
+                        first_rebuild_recorded = true;
+                    }
+                    // FFI-path perf convention: read `perf::enabled()` once per
+                    // frame, gate every `Instant::now()` behind it (inside
+                    // `render_scene`).
+                    let perf_on = perf::enabled();
+                    // Build this frame's startup-span recorder handle. Before
+                    // retirement, `Shared` locks `startup_spans`'s mutex only for
+                    // the short body of each individual record/take call inside
+                    // `render_scene` — never across the surrounding GPU tail
+                    // (`nextDrawable` acquire + Metal submit). Once retired, a
+                    // fresh always-`None` owned handle stands in, so this thread
+                    // never touches the mutex again for the steady-state
+                    // per-frame path (see `StartupRecorder`'s docs).
+                    let mut retired_spans: Option<StartupSpans> = None;
+                    let recorder = if startup_retired {
+                        StartupRecorder::Owned(&mut retired_spans)
+                    } else {
+                        StartupRecorder::Shared(&startup_spans)
+                    };
+                    // The paint serial this scene was painted under, so the ledger
+                    // published after submit names the recording it holds (see
+                    // `SurfaceRenderer::note_scene_serial`).
+                    renderer.note_scene_serial(frame.meta.paint_serial);
+                    // Present-sync: nothing may stay parked while this frame
+                    // acquires a drawable or resizes an overlay swapchain (wgpu
+                    // allows one acquired frame per swapchain) — wait for the UI
+                    // thread to present the last frame, dropping it only if it
+                    // does not come within a bounded wait. A no-op unarmed.
+                    present.wait_drained();
+                    // Overlay surfaces (`FRUST_OVERLAYS`): built/resized and taken
+                    // out for this frame, which then renders segmented. `None` —
+                    // one cached read with the switch off, or no overlay surface
+                    // live — keeps the single-surface tail unchanged.
+                    let mut overlays = take_frame_overlays(
+                        &renderer,
+                        &mut render_cx,
+                        &frame.scene.overlay_cuts,
+                        frame.scene.scene.commands().len(),
+                    );
+                    let (_, just_retired) = render_scene(
+                        &mut renderer,
+                        &render_cx,
+                        &frame.scene.scene,
+                        frame.scene.base_color,
+                        frame.ui_spans,
+                        &mut frame_stats,
+                        recorder,
+                        perf_on,
+                        &presented,
+                        // Present-sync: park this frame under its own id so the UI
+                        // thread can tell the platform-view release gate which
+                        // frame it just put on screen.
+                        Some((&present, frame.meta.frame_id)),
+                        overlays.as_mut(),
+                    );
+                    // The frame's presents are issued or parked: hand the overlay
+                    // surfaces back, releasing any layer detached meanwhile.
+                    if let Some(overlays) = overlays {
+                        land_frame_overlays(overlays, &present);
+                    }
+                    if just_retired {
+                        startup_retired = true;
+                    }
+
+                    // iOS self-heals a lost surface from the retained layer (nothing
+                    // external re-drives creation), bounded by the failure budget so
+                    // a persistently-failing recreate cannot storm.
+                    if renderer.phase() == SurfacePhase::SurfaceLost
+                        && recreate_failures < crate::ffi_support::MAX_RECREATE_ATTEMPTS
+                        && let Some(ptr) = metal_layer
+                    {
+                        // Same reason as the `SurfaceCreated` arm above: nothing
+                        // parked for the old (lost) swapchain may survive into the
+                        // new one.
+                        present.clear();
+                        drop_overlay_surfaces();
+                        // Tell the UI thread a self-heal happened
+                        // — set for the ATTEMPT, not just a success: either way
+                        // the frame that was in flight never presented, and the next
+                        // tick must run rather than be skipped by the frame gate. On
+                        // success it repaints the fresh swapchain; on failure it
+                        // hands this arm another scene to retry from, still bounded
+                        // by `MAX_RECREATE_ATTEMPTS` above (once the budget is spent
+                        // this arm stops running, so the flag stops being set and the
+                        // loop settles back to idle instead of storming).
+                        surface_reinstalled.store(true, Ordering::Release);
+                        match install_surface(
+                            &mut renderer,
+                            &mut render_cx,
+                            ptr,
+                            physical.0,
+                            physical.1,
+                            &startup_spans,
+                            false,
+                            alpha,
+                            &translucent_resolved,
+                        ) {
+                            Ok(()) => {
+                                recreate_failures = 0;
+                                // The self-healed engine starts with an empty
+                                // retained store; the UI thread's next paint (the
+                                // reinstall flag above forces one) must name none
+                                // of the lost engine's pages.
+                                publish_ledger(&mut renderer);
+                                // A self-heal may have rebuilt the device: the
+                                // new generation replaces the old one.
+                                publish_gpu_handle(&mut gpu_publisher, &render_cx);
+                            }
+                            Err(err) => {
+                                // Same clear-on-failure contract as the install arm
+                                // above — a failed self-heal must not
+                                // leave the lost surface's translucency standing.
+                                publish_resolved_translucency(&translucent_resolved, None);
+                                recreate_failures = recreate_failures.saturating_add(1);
+                                log::error!(
+                                    "frust-shell-ios: render-thread surface recreate failed \
+                                 ({recreate_failures}): {err:#}"
+                                );
                             }
                         }
                     }
                 }
-                RenderCommand::SurfaceChanged { size } => {
-                    physical = (size.width, size.height);
-                    // Present-sync: a parked frame still holds a drawable of
-                    // the swapchain about to be reconfigured — reconfiguring
-                    // over it is a wgpu validation error. Drop it first.
-                    present.clear();
-                    renderer.on_surface_changed(&render_cx, size.width, size.height);
-                    // A scale change rides the same resize.
-                    note_scale(&mut renderer, sanitize_scale(size.scale as f32));
-                }
-                RenderCommand::SurfaceDestroyed { ack } => {
-                    // iOS never sends `SurfaceDestroyed` in v1 (the layer is
-                    // permanent, so there is no UI-side destroy path); honor the
-                    // barrier defensively so a stray one can never deadlock the UI
-                    // thread. Its empty ledger still goes out before the ack.
-                    present.clear();
-                    drop_overlay_surfaces();
-                    renderer.on_surface_destroyed();
-                    publish_ledger(&mut renderer);
-                    ack.acknowledge();
-                }
-                RenderCommand::Pause { ack } => {
-                    // The iOS backgrounding barrier:
-                    // `next_render_phase` has already moved us to `Paused`, so no
-                    // scene handed off from here on is submitted. Acknowledge only
-                    // now — so `frust_pause` returns (and the app may background)
-                    // strictly AFTER the render thread has quiesced. No Metal
-                    // submission from a suspended app — nor a present of a
-                    // frame (main or overlay) parked before it.
-                    present.clear();
-                    ack.acknowledge();
-                }
-                RenderCommand::Resume => {}
-                RenderCommand::TrimMemory => {
-                    // CPU bookkeeping plus texture drops, no submission — safe
-                    // while `Paused`. Its evictions republish the ledger.
-                    renderer.trim_memory();
-                    publish_ledger(&mut renderer);
-                }
+                // Give the drained scene back for the UI thread to reclaim —
+                // whether it was actually rendered above or
+                // phase-gated out (`Paused`/`NoSurface`); `render_scene`'s encode
+                // step has already fully consumed the scene's commands by this
+                // point, so its buffer is safe to reuse. Never silently dropped.
+                scene_return.give_back(frame.scene.scene);
             }
-        }
 
-        // Then the freshest scene, only if the phase allows submitting (a scene
-        // handed off while paused is dropped from presentation, not silently
-        // dropped altogether — see the give-back below).
-        if let Some(frame) = batch.scene {
-            if phase.can_render() {
-                // The first handed-off scene marks the first UI frame produced —
-                // the render thread's stand-in for `first_rebuild_done` (it owns
-                // the startup line in the split).
-                if !first_rebuild_recorded {
-                    record_startup_spans(&startup_spans, &[perf::SPAN_FIRST_REBUILD_DONE]);
-                    first_rebuild_recorded = true;
-                }
-                // FFI-path perf convention: read `perf::enabled()` once per
-                // frame, gate every `Instant::now()` behind it (inside
-                // `render_scene`).
-                let perf_on = perf::enabled();
-                // Build this frame's startup-span recorder handle. Before
-                // retirement, `Shared` locks `startup_spans`'s mutex only for
-                // the short body of each individual record/take call inside
-                // `render_scene` — never across the surrounding GPU tail
-                // (`nextDrawable` acquire + Metal submit). Once retired, a
-                // fresh always-`None` owned handle stands in, so this thread
-                // never touches the mutex again for the steady-state
-                // per-frame path (see `StartupRecorder`'s docs).
-                let mut retired_spans: Option<StartupSpans> = None;
-                let recorder = if startup_retired {
-                    StartupRecorder::Owned(&mut retired_spans)
-                } else {
-                    StartupRecorder::Shared(&startup_spans)
-                };
-                // The paint serial this scene was painted under, so the ledger
-                // published after submit names the recording it holds (see
-                // `SurfaceRenderer::note_scene_serial`).
-                renderer.note_scene_serial(frame.meta.paint_serial);
-                // Present-sync: nothing may stay parked while this frame
-                // acquires a drawable or resizes an overlay swapchain (wgpu
-                // allows one acquired frame per swapchain) — wait for the UI
-                // thread to present the last frame, dropping it only if it
-                // does not come within a bounded wait. A no-op unarmed.
-                present.wait_drained();
-                // Overlay surfaces (`FRUST_OVERLAYS`): built/resized and taken
-                // out for this frame, which then renders segmented. `None` —
-                // one cached read with the switch off, or no overlay surface
-                // live — keeps the single-surface tail unchanged.
-                let mut overlays = take_frame_overlays(
-                    &renderer,
-                    &mut render_cx,
-                    &frame.scene.overlay_cuts,
-                    frame.scene.scene.commands().len(),
-                );
-                let (_, just_retired) = render_scene(
-                    &mut renderer,
-                    &render_cx,
-                    &frame.scene.scene,
-                    frame.scene.base_color,
-                    frame.ui_spans,
-                    &mut frame_stats,
-                    recorder,
-                    perf_on,
-                    &presented,
-                    // Present-sync: park this frame under its own id so the UI
-                    // thread can tell the platform-view release gate which
-                    // frame it just put on screen.
-                    Some((&present, frame.meta.frame_id)),
-                    overlays.as_mut(),
-                );
-                // The frame's presents are issued or parked: hand the overlay
-                // surfaces back, releasing any layer detached meanwhile.
-                if let Some(overlays) = overlays {
-                    land_frame_overlays(overlays, &present);
-                }
-                if just_retired {
-                    startup_retired = true;
-                }
+            batch.disconnected
+        });
 
-                // iOS self-heals a lost surface from the retained layer (nothing
-                // external re-drives creation), bounded by the failure budget so
-                // a persistently-failing recreate cannot storm.
-                if renderer.phase() == SurfacePhase::SurfaceLost
-                    && recreate_failures < crate::ffi_support::MAX_RECREATE_ATTEMPTS
-                    && let Some(ptr) = metal_layer
-                {
-                    // Same reason as the `SurfaceCreated` arm above: nothing
-                    // parked for the old (lost) swapchain may survive into the
-                    // new one.
-                    present.clear();
-                    drop_overlay_surfaces();
-                    // Tell the UI thread a self-heal happened
-                    // — set for the ATTEMPT, not just a success: either way
-                    // the frame that was in flight never presented, and the next
-                    // tick must run rather than be skipped by the frame gate. On
-                    // success it repaints the fresh swapchain; on failure it
-                    // hands this arm another scene to retry from, still bounded
-                    // by `MAX_RECREATE_ATTEMPTS` above (once the budget is spent
-                    // this arm stops running, so the flag stops being set and the
-                    // loop settles back to idle instead of storming).
-                    surface_reinstalled.store(true, Ordering::Release);
-                    match install_surface(
-                        &mut renderer,
-                        &mut render_cx,
-                        ptr,
-                        physical.0,
-                        physical.1,
-                        &startup_spans,
-                        false,
-                        alpha,
-                        &translucent_resolved,
-                    ) {
-                        Ok(()) => {
-                            recreate_failures = 0;
-                            // The self-healed engine starts with an empty
-                            // retained store; the UI thread's next paint (the
-                            // reinstall flag above forces one) must name none
-                            // of the lost engine's pages.
-                            publish_ledger(&mut renderer);
-                            // A self-heal may have rebuilt the device: the
-                            // new generation replaces the old one.
-                            publish_gpu_handle(&mut gpu_publisher, &render_cx);
-                        }
-                        Err(err) => {
-                            // Same clear-on-failure contract as the install arm
-                            // above — a failed self-heal must not
-                            // leave the lost surface's translucency standing.
-                            publish_resolved_translucency(&translucent_resolved, None);
-                            recreate_failures = recreate_failures.saturating_add(1);
-                            log::error!(
-                                "frust-shell-ios: render-thread surface recreate failed \
-                                 ({recreate_failures}): {err:#}"
-                            );
-                        }
-                    }
-                }
-            }
-            // Give the drained scene back for the UI thread to reclaim —
-            // whether it was actually rendered above or
-            // phase-gated out (`Paused`/`NoSurface`); `render_scene`'s encode
-            // step has already fully consumed the scene's commands by this
-            // point, so its buffer is safe to reuse. Never silently dropped.
-            scene_return.give_back(frame.scene.scene);
-        }
-
-        if batch.disconnected {
+        if disconnected {
             break;
         }
     }
