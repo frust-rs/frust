@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::manifest::{Manifest, NativeLibrarySection};
 use crate::packages::{CargoLocator, GraphLocator};
 use crate::plugin::plugin_native_libraries;
-use crate::process::RealProcessRunner;
+use crate::process::ProcessRunner;
 
 pub mod android;
 pub mod desktop;
@@ -207,7 +207,10 @@ pub enum NativeLibraryError {
         plugin: String,
     },
     /// The dependency graph could not be read to find plugin libraries.
-    #[error("could not read the dependency graph to find plugin native libraries: {reason}")]
+    #[error(
+        "could not read the dependency graph, so native libraries declared by plugins could not \
+         be resolved: {reason}"
+    )]
     PluginDiscovery {
         /// Why the graph could not be read.
         reason: String,
@@ -302,52 +305,154 @@ pub enum NativeLibraryError {
     },
 }
 
+/// Which kind of lane consumes a [`Resolution`], and so what a dependency
+/// graph that cannot be read means for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// A build or bundle lane (`frust build`, installers): the artifact must
+    /// carry every declared library, so an unreadable graph is an error.
+    Build,
+    /// A development run (`frust run` on any target, hot sessions): an
+    /// unreadable graph is one warning line, and the app's own libraries are
+    /// still staged.
+    Run,
+}
+
+/// What [`resolve`] found: the libraries, and whether the plugin half of the
+/// list is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// The app's own libraries in declaration order, then every plugin's.
+    /// Only the app's own when [`plugin_discovery_failure`] is set.
+    ///
+    /// [`plugin_discovery_failure`]: Resolution::plugin_discovery_failure
+    pub libraries: Vec<NativeLibrary>,
+    /// Why the dependency graph could not be read (cargo's own text), when it
+    /// could not: the libraries plugins declare are then unknown, not absent.
+    pub plugin_discovery_failure: Option<String>,
+}
+
+impl Resolution {
+    /// A resolution whose plugin half is known.
+    pub fn complete(libraries: Vec<NativeLibrary>) -> Self {
+        Self {
+            libraries,
+            plugin_discovery_failure: None,
+        }
+    }
+
+    /// Whether the dependency graph was read (or the project has none), so
+    /// [`libraries`](Self::libraries) is every declared library.
+    pub fn is_complete(&self) -> bool {
+        self.plugin_discovery_failure.is_none()
+    }
+
+    /// The libraries of a complete resolution; an incomplete one is
+    /// [`NativeLibraryError::PluginDiscovery`] naming cargo's text.
+    pub fn strict(self) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
+        match self.plugin_discovery_failure {
+            None => Ok(self.libraries),
+            Some(reason) => Err(NativeLibraryError::PluginDiscovery { reason }),
+        }
+    }
+
+    /// The single warning line a development run prints for an incomplete
+    /// resolution, cargo's text folded onto it; `None` when complete.
+    pub fn warning(&self) -> Option<String> {
+        let reason = self.plugin_discovery_failure.as_deref()?;
+        let reason = reason
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(format!(
+            "warning: native libraries declared by plugins are not staged: could not read the \
+             dependency graph: {reason}"
+        ))
+    }
+
+    /// The libraries whatever the graph read did, after sending
+    /// [`warning`](Self::warning), if any, to `on_line`.
+    pub fn lenient(self, on_line: &mut dyn FnMut(&str)) -> Vec<NativeLibrary> {
+        if let Some(warning) = self.warning() {
+            on_line(&warning);
+        }
+        self.libraries
+    }
+
+    /// [`strict`](Self::strict) for [`Lane::Build`],
+    /// [`lenient`](Self::lenient) for [`Lane::Run`].
+    pub fn for_lane(
+        self,
+        lane: Lane,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
+        match lane {
+            Lane::Build => self.strict(),
+            Lane::Run => Ok(self.lenient(on_line)),
+        }
+    }
+}
+
 /// The app's native libraries followed by those of every plugin in the app's
 /// dependency graph: the app's own `[[native-library]]` entries in declaration
 /// order, then each plugin's (plugins ordered by package name, entries in
 /// declaration order). Prebuilt paths are made absolute, against `project_dir`
 /// for the app and against the plugin's package directory for a plugin.
 ///
-/// The dependency graph is read with one `cargo metadata` run, skipped when
-/// `project_dir` has no `Cargo.toml`. When cargo cannot read the graph the
-/// app's own libraries are returned alone: the build that follows runs cargo
-/// on the same manifest and reports the real failure, so nothing ships
-/// silently without a plugin's library. [`resolve_with`] reports that
-/// failure instead. A plugin that declares nothing adds
+/// The dependency graph is read with one `cargo metadata` run through
+/// `runner`, skipped when `project_dir` has no `Cargo.toml`. A graph cargo
+/// cannot read is not an error here: the [`Resolution`] carries the app's own
+/// libraries and cargo's text, and the caller decides what that means for its
+/// lane ([`Resolution::for_lane`]). A plugin that declares nothing adds
 /// nothing. A name declared twice, by the app and a plugin or by two plugins,
 /// is an error naming both origins.
 pub fn resolve(
     project_dir: &Path,
     manifest: &Manifest,
-) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
-    match resolve_with(
-        project_dir,
-        manifest,
-        &CargoLocator::new(&RealProcessRunner),
-    ) {
-        Err(NativeLibraryError::PluginDiscovery { .. }) => resolve_app(project_dir, manifest),
-        other => other,
+    runner: &dyn ProcessRunner,
+) -> Result<Resolution, NativeLibraryError> {
+    resolve_from(project_dir, manifest, &CargoLocator::new(runner))
+}
+
+/// [`resolve`] reading the dependency graph through `locator`, for a caller
+/// that shares one graph read between several steps.
+pub fn resolve_from(
+    project_dir: &Path,
+    manifest: &Manifest,
+    locator: &dyn GraphLocator,
+) -> Result<Resolution, NativeLibraryError> {
+    let app = resolve_app(project_dir, manifest)?;
+    if !project_dir.join("Cargo.toml").is_file() {
+        return Ok(Resolution::complete(app));
+    }
+    match locator.package_graph(project_dir) {
+        Ok(graph) => with_plugins(app, &graph).map(Resolution::complete),
+        Err(err) => Ok(Resolution {
+            libraries: app,
+            plugin_discovery_failure: Some(err.to_string()),
+        }),
     }
 }
 
-/// [`resolve`] reading the dependency graph through `locator`; a graph that
-/// cannot be read is [`NativeLibraryError::PluginDiscovery`].
+/// [`resolve_from`] where a graph that cannot be read is
+/// [`NativeLibraryError::PluginDiscovery`] ([`Resolution::strict`]).
 pub fn resolve_with(
     project_dir: &Path,
     manifest: &Manifest,
     locator: &dyn GraphLocator,
 ) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
-    let mut out = resolve_app(project_dir, manifest)?;
-    if !project_dir.join("Cargo.toml").is_file() {
-        return Ok(out);
-    }
-    let graph =
-        locator
-            .package_graph(project_dir)
-            .map_err(|err| NativeLibraryError::PluginDiscovery {
-                reason: err.to_string(),
-            })?;
-    let plugins = plugin_native_libraries(&graph);
+    resolve_from(project_dir, manifest, locator)?.strict()
+}
+
+/// `app` followed by every plugin library `graph` declares, checked for
+/// packages cargo cannot find and for names used twice.
+fn with_plugins(
+    mut out: Vec<NativeLibrary>,
+    graph: &crate::packages::PackageGraph,
+) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
+    let plugins = plugin_native_libraries(graph);
     for plugin in plugins {
         for library in plugin.libraries? {
             if let NativeLibrarySource::Package { package, .. } = &library.source
@@ -574,15 +679,243 @@ pub fn cdylib_artifact(package: &str) -> String {
     package.replace('-', "_")
 }
 
+/// Canned `cargo metadata` answers for the lanes' tests: a readable graph
+/// with or without a plugin library, and one cargo cannot read.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::fs;
+    use std::path::Path;
+
+    use crate::process::Output;
+
+    /// cargo's text in [`unreadable_graph`].
+    pub(crate) const CARGO_TEXT: &str =
+        "error: failed to load manifest for dependency `vendor-kit`";
+
+    /// The one graph read [`super::resolve`] runs for the project at `dir`.
+    pub(crate) fn graph_read_key(dir: &Path) -> String {
+        format!(
+            "cargo metadata --format-version 1 --manifest-path {}",
+            dir.join("Cargo.toml").display()
+        )
+    }
+
+    /// Writes a minimal `Cargo.toml` for package `app` into `dir`, so the
+    /// graph is read.
+    pub(crate) fn write_cargo_toml(dir: &Path) {
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+    }
+
+    fn package(name: &str, dir: &Path, metadata: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "version": "0.1.0",
+            "id": format!("{name} 0.1.0"),
+            "source": null,
+            "manifest_path": dir.join("Cargo.toml"),
+            "features": {},
+            "metadata": metadata,
+            "dependencies": [],
+        })
+    }
+
+    fn graph(packages: Vec<serde_json::Value>) -> Output {
+        Output {
+            success: true,
+            stdout: serde_json::json!({
+                "packages": packages,
+                "workspace_members": ["app 0.1.0"],
+                "resolve": null,
+                "version": 1,
+            })
+            .to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    /// cargo's answer for the app at `dir` with no dependencies.
+    pub(crate) fn app_only_graph(dir: &Path) -> Output {
+        graph(vec![package("app", dir, serde_json::Value::Null)])
+    }
+
+    /// cargo's answer for the app at `dir` depending on plugin `vendor-kit`
+    /// at `plugin_dir`, which declares the prebuilt library `vendor` with
+    /// `prebuilt` (target key, plugin-relative path) files.
+    pub(crate) fn graph_with_plugin(
+        dir: &Path,
+        plugin_dir: &Path,
+        prebuilt: &[(&str, &str)],
+    ) -> Output {
+        let files: serde_json::Map<String, serde_json::Value> = prebuilt
+            .iter()
+            .map(|(key, path)| (key.to_string(), serde_json::Value::from(*path)))
+            .collect();
+        let metadata = serde_json::json!({
+            "frust": { "plugin": {
+                "id": "vendor-kit",
+                "summary": "Vendor kit",
+                "native-library": [{ "name": "vendor", "prebuilt": files }],
+            }}
+        });
+        graph(vec![
+            package("app", dir, serde_json::Value::Null),
+            package("vendor-kit", plugin_dir, metadata),
+        ])
+    }
+
+    /// A graph read cargo fails with [`CARGO_TEXT`].
+    pub(crate) fn unreadable_graph() -> Output {
+        Output {
+            success: false,
+            stdout: String::new(),
+            stderr: CARGO_TEXT.to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::*;
     use super::*;
     use crate::manifest;
+    use crate::process::FakeProcessRunner;
 
     fn libs(extra: &str) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
         let raw = format!("[app]\nname = \"a\"\norg = \"dev.f0x\"\n{extra}");
         let m = manifest::parse(&raw).unwrap();
-        resolve(Path::new("/proj"), &m)
+        resolve(Path::new("/proj"), &m, &FakeProcessRunner::new()).and_then(Resolution::strict)
+    }
+
+    fn temp_project(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "frust-drive-native-resolve-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_cargo_toml(&dir);
+        dir
+    }
+
+    const OWN: &str = "[[native-library]]\nname = \"own\"\n[native-library.prebuilt]\n\
+                       linux-x64 = \"vendor/libown.so\"\n";
+
+    fn app_manifest(extra: &str) -> Manifest {
+        manifest::parse(&format!(
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n{extra}"
+        ))
+        .unwrap()
+    }
+
+    /// The graph is read through the caller's runner; a plugin's library
+    /// follows the app's own, as before.
+    #[test]
+    fn a_healthy_graph_lists_the_app_then_the_plugin() {
+        let dir = temp_project("healthy");
+        let plugin = dir.join("plugin");
+        let runner = FakeProcessRunner::new().with(
+            graph_read_key(&dir),
+            graph_with_plugin(&dir, &plugin, &[("linux-x64", "lib/libvendor.so")]),
+        );
+        let resolution = resolve(&dir, &app_manifest(OWN), &runner).unwrap();
+        assert!(resolution.is_complete());
+        assert_eq!(resolution.warning(), None);
+        let names: Vec<_> = resolution
+            .libraries
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["own", "vendor"]);
+        assert_eq!(resolution.libraries[0].origin, Origin::App);
+        assert_eq!(
+            resolution.libraries[1].origin,
+            Origin::Plugin {
+                id: "vendor-kit".into()
+            }
+        );
+        assert_eq!(
+            resolution.libraries[1].source,
+            NativeLibrarySource::Prebuilt(BTreeMap::from([(
+                TargetKey::LinuxX64,
+                plugin.join("lib/libvendor.so")
+            )]))
+        );
+        let strict = resolution.clone().strict().unwrap();
+        assert_eq!(strict, resolution.libraries);
+        let mut lines = Vec::new();
+        assert_eq!(
+            resolution
+                .clone()
+                .for_lane(Lane::Run, &mut |l| lines.push(l.to_string()))
+                .unwrap(),
+            strict
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An unreadable graph keeps the app's own libraries and cargo's text:
+    /// a build lane refuses with it, a run lane warns once and goes on.
+    #[test]
+    fn an_unreadable_graph_is_strict_for_builds_and_one_warning_for_runs() {
+        let dir = temp_project("unreadable");
+        let runner = FakeProcessRunner::new().with(graph_read_key(&dir), unreadable_graph());
+        let resolution = resolve(&dir, &app_manifest(OWN), &runner).unwrap();
+        assert!(!resolution.is_complete());
+        let names: Vec<_> = resolution
+            .libraries
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(names, ["own"]);
+
+        let err = resolution
+            .clone()
+            .for_lane(Lane::Build, &mut |l| {
+                panic!("a build lane prints nothing: {l}")
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, NativeLibraryError::PluginDiscovery { .. }),
+            "{err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(
+            msg.contains("native libraries declared by plugins could not be resolved"),
+            "{msg}"
+        );
+
+        let mut lines = Vec::new();
+        let libraries = resolution
+            .for_lane(Lane::Run, &mut |l| lines.push(l.to_string()))
+            .unwrap();
+        assert_eq!(libraries.len(), 1);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("warning: "), "{lines:?}");
+        assert!(lines[0].contains(CARGO_TEXT), "{lines:?}");
+        assert!(!lines[0].contains('\n'), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without a `Cargo.toml` there is no graph to read and nothing runs.
+    #[test]
+    fn no_cargo_manifest_reads_no_graph() {
+        let resolution = resolve(
+            Path::new("/nonexistent/proj"),
+            &app_manifest(OWN),
+            &FakeProcessRunner::new(),
+        )
+        .unwrap();
+        assert!(resolution.is_complete());
+        assert_eq!(resolution.libraries.len(), 1);
     }
 
     fn err(extra: &str) -> String {

@@ -31,6 +31,7 @@ use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::FacadeKey;
 use crate::identity::{self, AppIdentity, IdentityPlatform};
 use crate::manifest::Manifest;
+use crate::native_libs::Lane;
 use crate::process::{ProcessRunner, tail_lines};
 use tasks::FlavorRoute;
 
@@ -133,7 +134,10 @@ fn build_with_env(
         preflight::run_without_device_checks(&preflight_ctx).map_err(|err| anyhow::anyhow!(err))?;
 
     let manifest = crate::manifest::load_optional(project_dir)?;
-    let native_libraries = declared_native_libraries(project_dir, manifest.as_ref())?;
+    // Before any packaging step: a build never ships without a plugin's
+    // library because the dependency graph could not be read.
+    let native_libraries =
+        declared_native_libraries(runner, project_dir, manifest.as_ref(), Lane::Build, on_line)?;
     let resolved = resolve_version(info, manifest.as_ref());
     let (version_name, version_code) = resolved.android_name_and_code();
     if info.mode == BuildMode::Release && resolved.is_defaulted() {
@@ -360,17 +364,24 @@ impl Guidance {
     }
 }
 
-/// The app's validated `[[native-library]]` declarations
-/// ([`crate::native_libs::resolve`]); none when the project has no manifest.
+/// The app's validated `[[native-library]]` declarations and its plugins'
+/// ([`crate::native_libs::resolve`], the graph read through `runner`); none
+/// when the project has no manifest. A graph that cannot be read is an error
+/// for [`Lane::Build`] and one `on_line` warning for [`Lane::Run`], which then
+/// gets the app's own libraries.
 pub(crate) fn declared_native_libraries(
+    runner: &dyn ProcessRunner,
     project_dir: &Path,
     manifest: Option<&Manifest>,
+    lane: Lane,
+    on_line: &mut dyn FnMut(&str),
 ) -> Result<Vec<crate::native_libs::NativeLibrary>> {
-    Ok(manifest
-        .map(|manifest| crate::native_libs::resolve(project_dir, manifest))
-        .transpose()
-        .context("reading `[[native-library]]` in frust.toml")?
-        .unwrap_or_default())
+    let Some(manifest) = manifest else {
+        return Ok(Vec::new());
+    };
+    let resolution = crate::native_libs::resolve(project_dir, manifest, runner)
+        .context("reading `[[native-library]]` in frust.toml")?;
+    Ok(resolution.for_lane(lane, on_line)?)
 }
 
 /// The Android ABIs `target` hands Gradle as `-Pfrust.targetPlatforms`
@@ -2243,8 +2254,21 @@ mod tests {
     /// project whose `frust.toml` is `toml`, and returns every invocation
     /// with the project directory spelled `<dir>`.
     fn recorded_build(tag: &str, toml: &str, abis: &[&str]) -> Vec<String> {
+        recorded_build_with_graph(tag, toml, abis, false)
+    }
+
+    /// [`recorded_build`]; with `graph`, the project also has a `Cargo.toml`,
+    /// so its dependency graph is read (answered with the app alone).
+    fn recorded_build_with_graph(tag: &str, toml: &str, abis: &[&str], graph: bool) -> Vec<String> {
+        use crate::native_libs::test_support::{app_only_graph, graph_read_key, write_cargo_toml};
         let dir = unique_project_dir(tag);
         fs::write(dir.join("frust.toml"), toml).unwrap();
+        let base = if graph {
+            write_cargo_toml(&dir);
+            preflight_ok_runner().with(graph_read_key(&dir), app_only_graph(&dir))
+        } else {
+            preflight_ok_runner()
+        };
         let out_dir = dir.join("build/android/app/outputs/apk/debug");
         fs::create_dir_all(&out_dir).unwrap();
         fs::write(out_dir.join("app-debug.apk"), b"fake-apk-bytes").unwrap();
@@ -2252,22 +2276,20 @@ mod tests {
             split_per_abi: false,
             abis: abis.iter().map(|abi| abi.to_string()).collect(),
         };
-        let runner = crate::native_libs::android::test_support::RecordingRunner::new(
-            preflight_ok_runner().with(
-                gradlew_key(
-                    &dir,
-                    &format!(
-                        "assembleDebug -Pfrust.targetPlatforms={} -Pfrust.splitPerAbi=false",
-                        abis.join(",")
-                    ),
+        let runner = crate::native_libs::android::test_support::RecordingRunner::new(base.with(
+            gradlew_key(
+                &dir,
+                &format!(
+                    "assembleDebug -Pfrust.targetPlatforms={} -Pfrust.splitPerAbi=false",
+                    abis.join(",")
                 ),
-                Output {
-                    success: true,
-                    stdout: "BUILD SUCCESSFUL".to_string(),
-                    stderr: String::new(),
-                },
             ),
-        );
+            Output {
+                success: true,
+                stdout: "BUILD SUCCESSFUL".to_string(),
+                stderr: String::new(),
+            },
+        ));
         build_with_env(
             &runner,
             &dir,
@@ -2350,6 +2372,84 @@ mod tests {
             .filter(|c| !c.starts_with("cargo ndk -t"))
             .collect();
         assert_eq!(without, with_minus_ndk);
+    }
+
+    /// With nothing declared and a readable graph, the build runs the same
+    /// commands as without a graph to read plus exactly one: the dependency
+    /// graph read (`cargo metadata --format-version 1 --manifest-path
+    /// <dir>/Cargo.toml`) that finds the libraries plugins declare.
+    #[test]
+    fn a_readable_graph_adds_only_the_graph_read() {
+        let abis = ["arm64-v8a"];
+        let plain = "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n";
+        let without = recorded_build("native-lib-no-graph", plain, &abis);
+        let with = recorded_build_with_graph("native-lib-graph", plain, &abis, true);
+        let read = format!(
+            "cargo metadata --format-version 1 --manifest-path {}",
+            Path::new("<dir>").join("Cargo.toml").display()
+        );
+        assert_eq!(with.iter().filter(|c| **c == read).count(), 1, "{with:?}");
+        let with_minus_read: Vec<String> = with.into_iter().filter(|c| *c != read).collect();
+        assert_eq!(without, with_minus_read);
+    }
+
+    /// A build whose dependency graph cannot be read fails naming cargo's
+    /// text before anything is staged or packaged: no `cargo ndk`, no Gradle.
+    #[test]
+    fn an_unreadable_graph_fails_the_build_before_packaging() {
+        use crate::native_libs::test_support::{
+            CARGO_TEXT, graph_read_key, unreadable_graph, write_cargo_toml,
+        };
+        let dir = unique_project_dir("native-lib-unreadable");
+        fs::write(dir.join("frust.toml"), NATIVE_LIBRARY_MANIFEST).unwrap();
+        write_cargo_toml(&dir);
+        let runner = crate::native_libs::android::test_support::RecordingRunner::new(
+            preflight_ok_runner()
+                .with(format!("{} --features", graph_read_key(&dir)), ok_output())
+                .with(graph_read_key(&dir), unreadable_graph())
+                .with(
+                    gradlew_key(&dir, "assembleDebug"),
+                    Output {
+                        success: true,
+                        stdout: "BUILD SUCCESSFUL".to_string(),
+                        stderr: String::new(),
+                    },
+                ),
+        );
+        let err = build_with_env(
+            &runner,
+            &dir,
+            &info(BuildMode::Debug, None),
+            &arm64_apk(),
+            NO_EXTRA,
+            &fake_env(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(
+            msg.contains("native libraries declared by plugins could not be resolved"),
+            "{msg}"
+        );
+        let calls = runner.calls();
+        assert!(calls.contains(&graph_read_key(&dir)), "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|c| !c.starts_with("cargo ndk -t") && !c.contains("assemble")),
+            "{calls:?}"
+        );
+        assert!(!dir.join("build/android/jniLibs").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn ok_output() -> Output {
+        Output {
+            success: true,
+            stdout: "{}".to_string(),
+            stderr: String::new(),
+        }
     }
 
     /// An App Bundle stages for every ABI, the list `bundle<Mode>` packages.

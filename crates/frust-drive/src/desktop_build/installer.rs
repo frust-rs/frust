@@ -332,7 +332,8 @@ pub enum InstallerError {
     )]
     StripSignature { path: PathBuf, tail: String },
 
-    /// A `[[native-library]]` declaration in `frust.toml` is invalid.
+    /// A `[[native-library]]` declaration in `frust.toml` or a plugin is
+    /// invalid, or the dependency graph naming the plugins' could not be read.
     #[error(transparent)]
     NativeLibraryDeclaration(#[from] NativeLibraryError),
 
@@ -471,7 +472,8 @@ pub fn build_installer(
     let libraries = bundled_libraries(
         format,
         bundle,
-        &native_libs::resolve(project_dir, &manifest)?,
+        // Strict: an installer never ships without a plugin's library.
+        &native_libs::resolve(project_dir, &manifest, runner)?.strict()?,
     )?;
 
     let out_dir = format
@@ -1551,6 +1553,42 @@ mod tests {
                 "{msg}"
             );
         }
+    }
+
+    /// An installer whose app's dependency graph cannot be read fails naming
+    /// cargo's text before its output directory is prepared: no config is
+    /// written and `cargo packager` never runs.
+    #[test]
+    fn an_unreadable_graph_fails_the_installer_before_packaging() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let (target, binary, format) = (DesktopBundleTarget::Linux, "my_app", InstallerFormat::Deb);
+        let fixture = Fixture::new("unreadable-graph").manifest(LIBS_MANIFEST);
+        crate::native_libs::test_support::write_cargo_toml(&fixture.dir);
+        let bundle = fixture.bundle(target, binary);
+        let out_dir = target
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join(format.as_str());
+        let runner = version_ok()
+            .with(graph_read_key(&fixture.dir), unreadable_graph())
+            .with(
+                "cargo packager",
+                Output {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            );
+        let err = build_installer(&runner, &fixture.dir, &info(), &bundle, format, &mut |_| {})
+            .expect_err("an unreadable graph fails the installer");
+        assert!(
+            matches!(err, InstallerError::NativeLibraryDeclaration(_)),
+            "{err}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(msg.contains("declared by plugins"), "{msg}");
+        assert!(!out_dir.exists(), "{}", out_dir.display());
     }
 
     /// A `.dmg` build's config names the *assembled* bundle's own

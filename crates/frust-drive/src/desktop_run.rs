@@ -32,8 +32,8 @@ use crate::facade_key::{FacadeKey, FacadeKeyError};
 use crate::lock_refresh;
 use crate::manifest;
 use crate::native_libs::desktop::{BuildContext, library_sources, stage};
-use crate::native_libs::{self, NativeLibrary};
-use crate::process::{ProcessRunner, StreamHandle};
+use crate::native_libs::{self, Resolution};
+use crate::process::{ProcessRunner, RealProcessRunner, StreamHandle};
 
 /// The env var a `--profile` desktop preview needs set for the shell's perf
 /// instrumentation to actually emit trace lines — the same variable
@@ -179,9 +179,14 @@ pub(crate) fn desktop_env(info: &BuildInfo) -> Vec<(String, String)> {
 /// [`NATIVE_LIBRARY_DIR_ENV`] (the absolute `build/desktop/run`) when `root`'s
 /// `frust.toml` declares a native library, and nothing otherwise. An explicit
 /// `--define` of the same name wins.
+///
+/// The plan builders behind this have no runner, so the dependency graph is
+/// read with the real one and an unreadable graph counts the app's own
+/// libraries alone; [`stage_native_libraries`] reports that case.
 pub(crate) fn desktop_child_env(root: &Path, info: &BuildInfo) -> Vec<(String, String)> {
     let mut env = desktop_env(info);
-    let declared = declared_libraries(root).is_ok_and(|libs| !libs.is_empty());
+    let declared = declared_libraries(&RealProcessRunner, root)
+        .is_ok_and(|resolution| !resolution.libraries.is_empty());
     if declared && !env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV) {
         let dir = run_staging_dir(root).to_string_lossy().into_owned();
         env.push((NATIVE_LIBRARY_DIR_ENV.to_string(), dir));
@@ -190,14 +195,15 @@ pub(crate) fn desktop_child_env(root: &Path, info: &BuildInfo) -> Vec<(String, S
     env
 }
 
-/// The app's resolved `[[native-library]]` entries. A `root` whose
-/// `frust.toml` is absent or unreadable declares none, so a preview that ran
-/// before this key existed still runs; an invalid declaration is an error.
-fn declared_libraries(root: &Path) -> Result<Vec<NativeLibrary>> {
+/// The app's resolved `[[native-library]]` entries and its plugins', the
+/// graph read through `runner`. A `root` whose `frust.toml` is absent or
+/// unreadable declares none, so a preview that ran before this key existed
+/// still runs; an invalid declaration is an error.
+fn declared_libraries(runner: &dyn ProcessRunner, root: &Path) -> Result<Resolution> {
     let Ok(Some(manifest)) = manifest::load_optional(root) else {
-        return Ok(Vec::new());
+        return Ok(Resolution::complete(Vec::new()));
     };
-    Ok(native_libs::resolve(root, &manifest)?)
+    Ok(native_libs::resolve(root, &manifest, runner)?)
 }
 
 /// The absolute `build/desktop/run` of `root`.
@@ -211,6 +217,11 @@ fn run_staging_dir(root: &Path) -> PathBuf {
 /// (absolute). Declaring none stages nothing, touches nothing and returns
 /// `None`. Call it before spawning a plan from [`desktop_plan`], whose env
 /// already points there. Compile output reaches `on_line` prefixed `[cargo]`.
+///
+/// The dependency graph is read through `runner`. When it cannot be read this
+/// is a development run, so `on_line` gets one warning line naming cargo's
+/// text, the app's own libraries are staged, and the directory is not
+/// cleared: libraries an earlier run staged for plugins stay where they are.
 pub fn stage_native_libraries(
     runner: &dyn ProcessRunner,
     root: &Path,
@@ -256,8 +267,12 @@ fn stage_native_libraries_for(
     host: Option<DesktopBundleTarget>,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<PathBuf>> {
-    let libraries = declared_libraries(root)
+    let resolution = declared_libraries(runner, root)
         .with_context(|| format!("reading the native libraries `{}` declares", root.display()))?;
+    // Only a complete list may clear the directory: an incomplete one lacks
+    // the plugins' libraries.
+    let complete = resolution.is_complete();
+    let libraries = resolution.lenient(on_line);
     if libraries.is_empty() {
         return Ok(None);
     }
@@ -271,7 +286,11 @@ fn stage_native_libraries_for(
     };
     let sources = library_sources(&cx, &libraries, on_line)?;
     let dir = root.join(BuildLayout::desktop_run_staging());
-    prepare_dir(&dir, root)?;
+    if complete {
+        prepare_dir(&dir, root)?;
+    } else {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating `{}`", dir.display()))?;
+    }
     stage(&sources, &dir, target)?;
     on_line(&format!(
         "native libraries: staged {} in {}",
@@ -360,6 +379,9 @@ pub fn spawn_desktop_plan(runner: &dyn ProcessRunner, plan: &DesktopPlan) -> Res
 mod tests {
     use super::*;
     use crate::build_info::BuildMode;
+    use crate::native_libs::test_support::{
+        CARGO_TEXT, app_only_graph, graph_read_key, unreadable_graph,
+    };
     use crate::process::{FakeProcessRunner, Output};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -947,14 +969,16 @@ mod tests {
             .join("libold.so");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, b"stale").unwrap();
-        let runner = FakeProcessRunner::new().with(
-            "cargo build -p probe --lib",
-            Output {
-                success: true,
-                stdout: "Finished".to_string(),
-                stderr: String::new(),
-            },
-        );
+        let runner = FakeProcessRunner::new()
+            .with(graph_read_key(&root), app_only_graph(&root))
+            .with(
+                "cargo build -p probe --lib",
+                Output {
+                    success: true,
+                    stdout: "Finished".to_string(),
+                    stderr: String::new(),
+                },
+            );
         let mut lines = Vec::new();
         let staged = stage_native_libraries_for(
             &runner,
@@ -973,6 +997,79 @@ mod tests {
         );
         assert!(!stale.exists());
         assert!(lines.contains(&"[cargo] Finished".to_string()), "{lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.starts_with("warning:")),
+            "{lines:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With nothing declared and a readable graph, staging runs the one graph
+    /// read and nothing else, and creates nothing.
+    #[test]
+    fn staging_with_a_readable_graph_and_nothing_declared_runs_only_the_graph_read() {
+        let root = project_with_manifest("stage-none-graph", "");
+        let runner = CallLog::over(
+            FakeProcessRunner::new().with(graph_read_key(&root), app_only_graph(&root)),
+        );
+        let mut lines = Vec::new();
+        let staged = stage_native_libraries_for(
+            &runner,
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |line| lines.push(line.to_string()),
+        )
+        .unwrap();
+        assert_eq!(staged, None);
+        assert_eq!(
+            runner.calls(),
+            vec![format!("run {}", graph_read_key(&root))]
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A development run whose graph cannot be read warns once with cargo's
+    /// text, stages the app's own library, and leaves a library an earlier
+    /// run staged for a plugin in place.
+    #[test]
+    fn staging_with_an_unreadable_graph_warns_and_keeps_earlier_libraries() {
+        let root = project_with_manifest("stage-degraded", PROBE);
+        let built = root.join("target").join("debug").join("libprobe.so");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, b"cdylib").unwrap();
+        let earlier = root.join("build/desktop/run/libvendor.so");
+        std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        std::fs::write(&earlier, b"plugin").unwrap();
+        let runner = CallLog::over(
+            FakeProcessRunner::new()
+                .with(graph_read_key(&root), unreadable_graph())
+                .with("cargo build -p probe --lib", resolved()),
+        );
+        let mut lines = Vec::new();
+        let staged = stage_native_libraries_for(
+            &runner,
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |line| lines.push(line.to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(runner.calls()[0], format!("run {}", graph_read_key(&root)));
+        let warnings: Vec<_> = lines.iter().filter(|l| l.starts_with("warning:")).collect();
+        assert_eq!(warnings.len(), 1, "{lines:?}");
+        assert!(warnings[0].contains(CARGO_TEXT), "{lines:?}");
+        assert!(warnings[0].contains("declared by plugins"), "{lines:?}");
+        assert_eq!(
+            std::fs::read(staged.join("libprobe.so")).unwrap(),
+            b"cdylib"
+        );
+        assert_eq!(std::fs::read(&earlier).unwrap(), b"plugin");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -14,7 +14,10 @@ use crate::build_dirs::BuildLayout;
 use crate::build_info::BuildMode;
 use crate::process::{ProcessRunner, tail_lines};
 
-use super::{NativeLibrary, NativeLibrarySource, TargetKey, cdylib_artifact, framework_name};
+use super::{
+    Lane, NativeLibrary, NativeLibrarySource, Resolution, TargetKey, cdylib_artifact,
+    framework_name,
+};
 
 /// The project file the deployment target and version defaults are read from.
 const PBXPROJ_REL: &str = "ios/Runner.xcodeproj/project.pbxproj";
@@ -87,11 +90,21 @@ pub struct IosStageRequest<'a> {
     /// The app's build number, when the build sets one; otherwise the
     /// project file's `CURRENT_PROJECT_VERSION`.
     pub version_number: Option<u32>,
+    /// The lane staging for: a [`Lane::Build`] refuses a dependency graph
+    /// that cannot be read, a [`Lane::Run`] warns and stages the app's own
+    /// libraries.
+    pub lane: Lane,
 }
 
 /// Stages every declared library for `request.sdk` and returns the framework
 /// directories it wrote. With nothing declared it removes the staging
-/// `Frameworks` directory, if any, and runs nothing.
+/// `Frameworks` directory, if any, and runs nothing but the graph read.
+///
+/// The libraries are resolved through `runner` ([`super::resolve`]). When the
+/// dependency graph cannot be read, a [`Lane::Build`] request is an error
+/// before anything is touched, and a [`Lane::Run`] one prints one warning,
+/// stages the app's own libraries and removes nothing: a framework a plugin
+/// staged on an earlier run cannot be told from an undeclared one.
 ///
 /// A `package` library is built with `cargo build -p <package> --lib
 /// --target <triple>` in the project directory; a `prebuilt` one uses the
@@ -106,15 +119,18 @@ pub fn stage(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Vec<PathBuf>> {
     let project_dir = request.project_dir;
-    let libraries = match crate::manifest::load_optional(project_dir)? {
-        Some(manifest) => super::resolve(project_dir, &manifest)?,
-        None => Vec::new(),
+    let resolution = match crate::manifest::load_optional(project_dir)? {
+        Some(manifest) => super::resolve(project_dir, &manifest, runner)?,
+        None => Resolution::complete(Vec::new()),
     };
+    // Only a complete list may prune: an incomplete one lacks the plugins'.
+    let prune = resolution.is_complete();
+    let libraries = resolution.for_lane(request.lane, on_line)?;
     let frameworks_dir = project_dir
         .join(BuildLayout::ios_bundle_staging(request.sdk.platform_name()))
         .join("Frameworks");
     if libraries.is_empty() {
-        if frameworks_dir.exists() {
+        if prune && frameworks_dir.exists() {
             fs::remove_dir_all(&frameworks_dir)
                 .with_context(|| format!("removing `{}`", frameworks_dir.display()))?;
         }
@@ -140,7 +156,9 @@ pub fn stage(
         ));
         staged.push(dir);
     }
-    remove_undeclared(&frameworks_dir, &staged)?;
+    if prune {
+        remove_undeclared(&frameworks_dir, &staged)?;
+    }
     Ok(staged)
 }
 
@@ -590,6 +608,7 @@ mod tests {
             bundle_id: "dev.f0x.myapp",
             version_name: None,
             version_number: None,
+            lane: Lane::Build,
         }
     }
 
@@ -761,6 +780,124 @@ mod tests {
             "dev.f0x.myapp.kiloraw"
         );
         assert_eq!(framework_bundle_id("a.b-c", "P1"), "a.b-c.p1");
+    }
+
+    /// A project with a `Cargo.toml` (so the graph is read) whose app
+    /// declares the prebuilt `kilo_raw` for the device SDK, and whose staging
+    /// already holds `Vendor.framework` from an earlier run.
+    fn graph_project(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = project(tag);
+        crate::native_libs::test_support::write_cargo_toml(&dir);
+        fs::create_dir_all(dir.join("vendor")).unwrap();
+        fs::write(dir.join("vendor/KiloRaw"), b"bin").unwrap();
+        fs::write(
+            dir.join("frust.toml"),
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\n[[native-library]]\nname = \"kilo_raw\"\n\
+             [native-library.prebuilt]\nios = \"vendor/KiloRaw\"\n",
+        )
+        .unwrap();
+        let earlier = dir.join("build/ios/bundle/iphoneos/Frameworks/Vendor.framework");
+        fs::create_dir_all(&earlier).unwrap();
+        fs::write(earlier.join("Vendor"), b"plugin").unwrap();
+        (dir, earlier)
+    }
+
+    /// A run whose graph cannot be read warns once, stages the app's own
+    /// framework and keeps the plugin framework an earlier run staged.
+    #[test]
+    fn a_degraded_run_keeps_previously_staged_frameworks() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let (dir, earlier) = graph_project("degraded-run");
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with(graph_read_key(&dir), unreadable_graph())
+                .with("install_name_tool", ok("")),
+        );
+        let mut req = request(&dir, IosSdk::Device, BuildMode::Debug);
+        req.lane = Lane::Run;
+        let mut lines = Vec::new();
+        let staged = stage(&runner, &req, &mut |l| lines.push(l.to_string())).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].ends_with("KiloRaw.framework"));
+        assert!(earlier.join("Vendor").is_file(), "pruned on a degraded run");
+        let warnings: Vec<_> = lines.iter().filter(|l| l.starts_with("warning:")).collect();
+        assert_eq!(warnings.len(), 1, "{lines:?}");
+        assert!(warnings[0].contains(CARGO_TEXT), "{lines:?}");
+        assert_eq!(runner.calls()[0], graph_read_key(&dir));
+
+        // Nothing of the app's own declared: still nothing removed.
+        fs::write(
+            dir.join("frust.toml"),
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+        assert!(stage(&runner, &req, &mut |_| {}).unwrap().is_empty());
+        assert!(earlier.join("Vendor").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A build whose graph cannot be read refuses before anything is staged
+    /// or removed.
+    #[test]
+    fn a_degraded_build_refuses_and_touches_nothing() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let (dir, earlier) = graph_project("degraded-build");
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with(graph_read_key(&dir), unreadable_graph())
+                .with("install_name_tool", ok("")),
+        );
+        let err = stage(
+            &runner,
+            &request(&dir, IosSdk::Device, BuildMode::Release),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(msg.contains("declared by plugins"), "{msg}");
+        assert_eq!(runner.calls(), vec![graph_read_key(&dir)]);
+        assert!(earlier.join("Vendor").is_file());
+        assert!(
+            !dir.join("build/ios/bundle/iphoneos/Frameworks/KiloRaw.framework")
+                .exists()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A readable graph stages the plugin's framework after the app's and
+    /// still prunes a framework nobody declares.
+    #[test]
+    fn a_healthy_graph_stages_the_plugin_and_prunes_the_undeclared() {
+        use crate::native_libs::test_support::{graph_read_key, graph_with_plugin};
+        let (dir, earlier) = graph_project("healthy");
+        let plugin = dir.join("plugin");
+        fs::create_dir_all(plugin.join("lib")).unwrap();
+        fs::write(plugin.join("lib/Vendor"), b"fresh").unwrap();
+        let gone = dir.join("build/ios/bundle/iphoneos/Frameworks/Gone.framework");
+        fs::create_dir_all(&gone).unwrap();
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with(
+                    graph_read_key(&dir),
+                    graph_with_plugin(&dir, &plugin, &[("ios", "lib/Vendor")]),
+                )
+                .with("install_name_tool", ok("")),
+        );
+        let staged = stage(
+            &runner,
+            &request(&dir, IosSdk::Device, BuildMode::Release),
+            &mut |_| {},
+        )
+        .unwrap();
+        let names: Vec<_> = staged
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["KiloRaw.framework", "Vendor.framework"]);
+        assert_eq!(fs::read(earlier.join("Vendor")).unwrap(), b"fresh");
+        assert!(!gone.exists(), "an undeclared framework is still pruned");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
