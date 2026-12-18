@@ -82,9 +82,10 @@
 //! A sheet whose body is a frust view (`view_sheet`, behind the `frust-api`
 //! feature) rides the same sheet slot and seam: its [`SheetSpec`] carries the
 //! body's hosted-surface id ([`wire::sheet_json`]'s `hostedSurface` key) and
-//! the app-placed host view mounts the body while the sheet is live. No arm
-//! reads that key yet, so a view sheet presents through `UnsupportedSheet` on
-//! every target.
+//! the app-placed host view mounts the body while the sheet is live. Android
+//! reads that key (`android_sheet`'s *A frust body*): the `BottomSheetDialog`
+//! parents the shell's hosted surface view below its grabber and title. Every
+//! other target presents a view sheet through `UnsupportedSheet`.
 //!
 //! # Toasts
 //!
@@ -114,7 +115,9 @@ mod oneshot;
 mod android_alert;
 #[cfg(target_os = "android")]
 mod android_host;
-#[cfg(target_os = "android")]
+// Also built into the host's test binary: its target-neutral request and
+// outcome rules are tested there; the JNI half stays Android-only.
+#[cfg(any(target_os = "android", test))]
 mod android_sheet;
 #[cfg(target_os = "android")]
 mod android_toast;
@@ -1571,6 +1574,41 @@ pub(crate) mod wire {
     pub(crate) const OUTCOME_ROW: i32 = 7;
     /// A toast's duration ran out (`super::toast::wire::toast_outcome`).
     pub(crate) const OUTCOME_TIMED_OUT: i32 = 8;
+    /// A sheet whose body is a frust view could not place the body's hosted
+    /// surface, so the presenter closed it (or never showed it);
+    /// `actionIndex` is one of the `SURFACE_*` reasons below. Terminal:
+    /// decoded as [`no_surface_error`].
+    pub(crate) const OUTCOME_NO_SURFACE: i32 = 9;
+
+    /// [`OUTCOME_NO_SURFACE`]'s reason: the Activity's frust shell serves no
+    /// hosted surfaces (no `dev.frust.FrustViewHost` for it, or an embedding
+    /// that predates hosted surfaces). Nothing was shown.
+    pub(crate) const SURFACE_NO_SHELL: i32 = 0;
+    /// [`OUTCOME_NO_SURFACE`]'s reason: the shell had not created the body's
+    /// hosted surface view [`HOSTED_SURFACE_WAIT_MS`] after the sheet was
+    /// shown. The sheet was closed.
+    pub(crate) const SURFACE_TIMED_OUT: i32 = 1;
+    /// How long the presenter waits for the body's hosted surface view to
+    /// exist, retrying once per display frame — mirrored by the Kotlin
+    /// `HOSTED_SURFACE_WAIT_MS`.
+    pub(crate) const HOSTED_SURFACE_WAIT_MS: u32 = 2000;
+
+    /// The error an [`OUTCOME_NO_SURFACE`] report with `reason` resolves a
+    /// sheet with; also what the Android arm refuses a view sheet with when
+    /// its shell serves no hosted surfaces ([`SURFACE_NO_SHELL`]).
+    pub(crate) fn no_surface_error(reason: i32) -> PresentError {
+        PresentError::Platform(match reason {
+            SURFACE_NO_SHELL => "the sheet's frust body has no surface: this app's frust Android \
+                                 shell serves no hosted surfaces (dev.frust.FrustViewHost missing \
+                                 or predating them)"
+                .to_string(),
+            SURFACE_TIMED_OUT => format!(
+                "the sheet's frust body has no surface: the shell did not create its hosted \
+                 surface view within {HOSTED_SURFACE_WAIT_MS} ms, so the sheet was closed"
+            ),
+            other => format!("the sheet's frust body has no surface (reason {other})"),
+        })
+    }
 
     /// An action's [`ActionRole::Default`] wire code.
     pub(crate) const ROLE_DEFAULT: i32 = 0;
@@ -1645,6 +1683,7 @@ pub(crate) mod wire {
             OUTCOME_FAILED => Err(PresentError::Platform(
                 "the presenter failed to show the sheet".to_string(),
             )),
+            OUTCOME_NO_SURFACE => Err(no_surface_error(action_index)),
             other => Err(unknown(other)),
         }
     }
@@ -3327,6 +3366,7 @@ mod tests {
             ("DETENT".to_string(), wire::OUTCOME_DETENT),
             ("ROW".to_string(), wire::OUTCOME_ROW),
             ("TIMED_OUT".to_string(), wire::OUTCOME_TIMED_OUT),
+            ("NO_SURFACE".to_string(), wire::OUTCOME_NO_SURFACE),
         ]);
         assert_eq!(
             kotlin, rust,
@@ -3366,6 +3406,7 @@ mod tests {
             "fun showSheet(generation: Long, specJson: String, image: ByteArray?)",
             "fun dismissSheet(generation: Long)",
             "fun selectSheetDetent(generation: Long, index: Int)",
+            "fun hostsSurfaces(): Boolean",
         ] {
             assert!(
                 PRESENTER_KT.contains(member),

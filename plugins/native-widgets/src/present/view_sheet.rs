@@ -42,10 +42,13 @@
 //!
 //! # Platform support
 //!
-//! No arm hosts a body yet: every target presents a view sheet through
-//! [`ViewSheetPlatformHost`], today [`UnsupportedSheet`], which resolves
-//! `Unsupported` and mounts nothing. An arm that hosts the body reads the
-//! wire's `hostedSurface` key ([`super::wire::sheet_json`]).
+//! Every target presents a view sheet through [`ViewSheetPlatformHost`]. On
+//! Android that is the sheet arm itself (`super::android_sheet::Host`), which
+//! reads the wire's `hostedSurface` key ([`super::wire::sheet_json`]) and
+//! places the shell's hosted surface view as the `BottomSheetDialog`'s body
+//! (`android_sheet`'s *A frust body*). Every other target, iOS included, has
+//! no hosting arm yet: [`UnsupportedSheet`](super::UnsupportedSheet) resolves
+//! `Unsupported` and mounts nothing.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -60,15 +63,31 @@ use frust_core::{
 };
 use kurbo::{Point, Size};
 
+#[cfg(not(target_os = "android"))]
+use super::UnsupportedSheet;
 use super::{
     Claim, Kind, PresentError, Presentation, SheetHost, SheetOutcome, SheetSender, SheetSpec,
-    UnsupportedSheet, live_kind, next_generation, submit,
+    live_kind, next_generation, submit,
 };
 
-/// The sheet arm a view sheet presents through. Every target answers
-/// `Unsupported` until its arm reads the wire's `hostedSurface` key and hosts
-/// the body's surface.
+/// The sheet arm a view sheet presents through: on Android the sheet arm,
+/// which hosts the body's surface; every other target answers `Unsupported`
+/// until its arm reads the wire's `hostedSurface` key.
+#[cfg(target_os = "android")]
+pub(crate) type ViewSheetPlatformHost = super::android_sheet::Host;
+/// The sheet arm a view sheet presents through: on Android the sheet arm,
+/// which hosts the body's surface; every other target answers `Unsupported`
+/// until its arm reads the wire's `hostedSurface` key.
+#[cfg(not(target_os = "android"))]
 pub(crate) type ViewSheetPlatformHost = UnsupportedSheet;
+
+// Pinned at compile time, so `cargo ndk check` proves the Android half that
+// no host test can run: these coercions only type-check when the alias names
+// exactly that arm.
+#[cfg(target_os = "android")]
+const _: fn(ViewSheetPlatformHost) -> super::android_sheet::Host = |host| host;
+#[cfg(not(target_os = "android"))]
+const _: fn(ViewSheetPlatformHost) -> UnsupportedSheet = |host| host;
 
 /// Builds a view sheet's body. Called only by the host view's build, on the
 /// UI thread; `Send + Sync` so the registry can hold it.
@@ -275,8 +294,9 @@ pub struct NativeSheetHost<V> {
 /// nothing (logged); the child is laid out, painted and routed exactly as
 /// without the host.
 ///
-/// **Platform support:** no platform hosts a view body yet; every target
-/// resolves a view sheet `Unsupported` and the host mounts nothing.
+/// **Platform support:** Android hosts the body in its native
+/// `BottomSheetDialog`. Other platforms do not yet: they resolve a view sheet
+/// `Unsupported`, and the host mounts nothing.
 ///
 /// ```ignore
 /// impl Component for Root {
@@ -668,6 +688,20 @@ mod tests {
         });
     }
 
+    /// Off Android the alias is still [`UnsupportedSheet`] (also pinned at
+    /// compile time above, where the Android half is the sheet arm — checked
+    /// by `cargo ndk check`, not runnable here).
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn off_android_a_view_sheet_presents_through_the_unsupported_arm() {
+        use std::any::TypeId;
+        assert_eq!(
+            TypeId::of::<ViewSheetPlatformHost>(),
+            TypeId::of::<UnsupportedSheet>()
+        );
+    }
+
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn the_unsupported_arm_resolves_unsupported_and_mounts_nothing() {
         isolated_view(|| {

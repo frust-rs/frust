@@ -20,6 +20,17 @@
 //! trigger dismisses the sheet under the alert 3 s after the alert opens:
 //! the alert must resolve `Cancelled` before the sheet.
 //!
+//! **Frust content in a native sheet**: `show_native_sheet_view` opens a
+//! sheet whose native grabber and title sit above a frust body — a line of
+//! shared app state (the taps and the last tapped row, also read out on this
+//! page), a frust text field, a frust `Done` button that closes the sheet
+//! through its `SheetHandle`, and a scrolling list of 30 rows, each with a
+//! `Tap` button. The body is the [`FrustSheetBody`] component, mounted under
+//! the `native_sheet_host` the app places at its root; the readout under the
+//! button shows the last outcome. Android only for now (the
+//! `BottomSheetDialog` parents the shell's hosted surface); every other
+//! target reports `Unsupported`.
+//!
 //! iOS/iPadOS present `UISheetPresentationController`; Android presents a
 //! Material `BottomSheetDialog`: Medium is half height (ratio 0.5), Large is
 //! expanded, `Custom(f)` is half-ratio `f`. Only ONE half ratio is draggable
@@ -36,18 +47,22 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use frust::{AnyView, FlexChild, Get, GetUntracked, Set, Theme, button, inflexible};
+use frust::{
+    AnyView, Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView,
+    Get, GetUntracked, Padding, Set, SizedBox, Theme, View, button, component, flexible,
+    inflexible, list_view, text, text_input,
+};
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
-    SheetOutcome, SheetSpec, show_native_alert, show_native_sheet,
+    SheetOutcome, SheetSpec, show_native_alert, show_native_sheet, show_native_sheet_view,
 };
 
 use crate::push_toast;
 
 use super::alerts::note_outcome;
 use super::common::{
-    S, block, caption, demo_image_bytes, gap, label, local_sig, page_column, page_header, readout,
-    theme,
+    S, block, bump, caption, demo_image_bytes, gap, label, local_sig, page_column, page_header,
+    readout, theme,
 };
 
 /// This page's index in [`SECTION_LABELS`](crate::SECTION_LABELS).
@@ -81,6 +96,133 @@ local_sig!(confirm_status_sig, String, "No request yet.".to_string());
 local_sig!(confirm_order_sig, Vec<String>, Vec::new());
 local_sig!(confirm_probe_sig, String, "(not probed yet)".to_string());
 local_sig!(confirm_sheet_sig, Option<SheetHandle>, None);
+// The frust-content sheet: its handle while it is up, the app state its body
+// and this page share, and its last outcome.
+local_sig!(frust_sheet_handle_sig, Option<SheetHandle>, None);
+local_sig!(frust_sheet_taps_sig, u32, 0);
+local_sig!(frust_sheet_last_sig, String, "(none)".to_string());
+local_sig!(frust_sheet_field_sig, String, String::new());
+local_sig!(
+    frust_sheet_outcome_sig,
+    String,
+    "Last outcome: (none yet)".to_string()
+);
+
+/// Rows in the frust-content sheet's list.
+const FRUST_SHEET_ROWS: usize = 30;
+/// The height of one list row.
+const FRUST_SHEET_ROW_HEIGHT: f64 = 52.0;
+
+/// The frust-content sheet's body: the shared state line, a text field, a
+/// `Done` button and a scrolling list of [`FRUST_SHEET_ROWS`] rows. Its state
+/// is `()`, as a sheet body's is; everything it shows or changes lives in
+/// this page's signals, read here and written only from its handlers. Built
+/// on the UI thread by `native_sheet_host`, again on every rebuild while the
+/// sheet is up.
+struct FrustSheetBody;
+
+impl Component for FrustSheetBody {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let ink = theme().scheme().on_surface;
+        let shared = format!(
+            "Shared app state: {} taps, last {}",
+            frust_sheet_taps_sig().get(),
+            frust_sheet_last_sig().get()
+        );
+        let head = FlexView::new(
+            Axis::Vertical,
+            vec![
+                inflexible(text(shared).size(13.0).color(ink)),
+                inflexible(SizedBox(None, Some(8.0))),
+                inflexible(
+                    text_input(
+                        frust_sheet_field_sig().get(),
+                        |_: &mut (), value: String| frust_sheet_field_sig().set(value),
+                    )
+                    .placeholder("A frust text field"),
+                ),
+                inflexible(SizedBox(None, Some(8.0))),
+                inflexible(
+                    button("Done", |_: &mut ()| {
+                        if let Some(handle) = frust_sheet_handle_sig().get_untracked() {
+                            handle.dismiss();
+                        }
+                    })
+                    .style(ButtonStyle::Primary),
+                ),
+            ],
+        )
+        .cross_axis(CrossAxisAlignment::Stretch);
+        let rows = list_view(FRUST_SHEET_ROWS, FRUST_SHEET_ROW_HEIGHT, move |index| {
+            let row = index + 1;
+            Padding(
+                EdgeInsets::symmetric(16.0, 6.0),
+                FlexView::new(
+                    Axis::Horizontal,
+                    vec![
+                        flexible(1, text(format!("Frust row {row}")).size(15.0).color(ink)),
+                        inflexible(
+                            button("Tap", move |_: &mut ()| {
+                                bump(frust_sheet_taps_sig());
+                                frust_sheet_last_sig().set(format!("row {row}"));
+                            })
+                            .style(ButtonStyle::Secondary)
+                            .small(),
+                        ),
+                    ],
+                )
+                .cross_axis(CrossAxisAlignment::Center),
+            )
+        });
+        FlexView::new(
+            Axis::Vertical,
+            vec![
+                inflexible(Padding(EdgeInsets::symmetric(16.0, 4.0), head)),
+                flexible(1, rows),
+            ],
+        )
+        .cross_axis(CrossAxisAlignment::Stretch)
+    }
+}
+
+/// Present the frust-content sheet — title, medium and large detents, the
+/// grabber, and a [`FrustSheetBody`] body — and write its one outcome into
+/// the readout under the button. The handle is kept while the sheet is up,
+/// for the body's `Done` button.
+fn present_frust_sheet(state: &S, theme: &Theme) {
+    let mut spec = SheetSpec::new(SheetContent::new().with_title("Frust content, native sheet"))
+        .with_theme(theme)
+        .with_detents([Detent::Medium, Detent::Large]);
+    spec.grabber = true;
+    // Send + Sync: the body captures nothing; it reads the page's signals.
+    let presentation = show_native_sheet_view(spec, || component(FrustSheetBody));
+    let handle = presentation.sheet_handle();
+    frust_sheet_handle_sig().set(handle);
+    frust_sheet_outcome_sig().set(if handle.is_some() {
+        "Last outcome: (the sheet is up)".to_string()
+    } else {
+        "Last outcome: (waiting)".to_string()
+    });
+    let (tab, unseen) = (state.tab, state.unseen_outcomes);
+    frust::spawn_local(async move {
+        let line = match presentation.await {
+            Ok(outcome) => {
+                note_outcome(tab, unseen);
+                format!("Last outcome: {outcome:?}")
+            }
+            Err(PresentError::Unsupported) => "Last outcome: Unsupported \u{2014} a frust \
+                                               body is Android-only for now (designed)"
+                .to_string(),
+            Err(err) => format!("Last outcome: refused: {err}"),
+        };
+        frust_sheet_handle_sig().set(None);
+        frust_sheet_outcome_sig().set(line);
+    });
+}
 
 /// The shared content: title, message, the demo image and three action rows.
 fn content() -> SheetContent {
@@ -368,6 +510,30 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
         },
     );
 
+    let t7 = active.clone();
+    let frust_sheet = block(vec![
+        inflexible(label("Frust content in a native sheet")),
+        gap(4.0),
+        inflexible(caption(
+            "show_native_sheet_view: the native grabber and title above a frust body \u{2014} \
+             shared state, a text field, a Done button and 30 rows to scroll and tap. Drag the \
+             grabber between medium and large; the body follows the sheet's height. Android \
+             only for now.",
+        )),
+        gap(6.0),
+        inflexible(button("Show frust-content sheet", move |state: &mut S| {
+            present_frust_sheet(state, &t7)
+        })),
+        gap(4.0),
+        inflexible(readout(frust_sheet_outcome_sig().get())),
+        inflexible(readout(format!(
+            "Shared app state: {} taps, last {}, field \"{}\"",
+            frust_sheet_taps_sig().get(),
+            frust_sheet_last_sig().get(),
+            frust_sheet_field_sig().get()
+        ))),
+    ]);
+
     let t5 = active.clone();
     let confirm = trigger(
         "Alert over a sheet",
@@ -451,6 +617,7 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
     vec![
         readouts,
         arms,
+        frust_sheet,
         standard,
         non_dismissible,
         custom,
