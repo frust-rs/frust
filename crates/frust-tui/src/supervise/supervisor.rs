@@ -186,7 +186,7 @@
 //! is claimed about it until it can be measured on real hardware.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -196,7 +196,6 @@ use anyhow::{Context, Result};
 use frust_drive::build_info::BuildInfo;
 use frust_drive::devices::{Kind, Platform};
 use frust_drive::lock_refresh;
-use frust_drive::manifest;
 use frust_drive::process::{LineReceiver, ProcessRunner, StreamHandle};
 use frust_drive::{android_run, desktop_run, ios_run};
 use tokio::sync::mpsc::error::TrySendError;
@@ -731,12 +730,12 @@ impl Supervisor {
         match &spec.target {
             DeviceTarget::Desktop => {
                 let plan = spec.launch_plan()?;
-                // Staging builds declared native libraries (a blocking cargo
-                // build), so a launch that has any runs on the preflight
-                // thread, even a Release one. A project declaring none keeps
-                // the exact launch it always had.
+                // Staging builds native libraries (a blocking cargo build), so
+                // a launch that stages any runs on the preflight thread, even
+                // a Release one. A project with none keeps the exact launch it
+                // always had.
                 let features = spec.preflight_features(&plan);
-                let staging = declares_native_libraries(&spec.project_root)
+                let staging = stages_native_libraries(&plan)
                     .then(|| (spec.project_root.clone(), spec.build.clone()));
                 if features.is_none() && staging.is_none() {
                     self.start_with_plan(plan)
@@ -1271,13 +1270,15 @@ fn drain_session(
     sender.send_terminal_state(terminal);
 }
 
-/// Whether the project at `root` declares any `[[native-library]]`. An absent
-/// or unreadable manifest declares none, matching what staging itself does.
-fn declares_native_libraries(root: &Path) -> bool {
-    manifest::load_optional(root)
-        .ok()
-        .flatten()
-        .is_some_and(|manifest| !manifest.native_library.is_empty())
+/// Whether a launch stages native libraries before it spawns: exactly when
+/// the plan's environment points the child at the staging directory
+/// ([`desktop_run::NATIVE_LIBRARY_DIR_ENV`]). That environment is built from
+/// the full resolved library set (the app's own entries and those of its
+/// plugins), so deciding from it keeps staging and the variable in agreement.
+fn stages_native_libraries(plan: &LaunchPlan) -> bool {
+    plan.env
+        .iter()
+        .any(|(key, _)| key == desktop_run::NATIVE_LIBRARY_DIR_ENV)
 }
 
 /// The supervision loop of a Debug/Profile desktop session, run on its own std
@@ -1590,6 +1591,7 @@ mod tests {
     use super::*;
     use frust_drive::process::FakeProcessRunner;
     use std::collections::HashMap;
+    use std::path::Path;
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -3593,6 +3595,39 @@ mod tests {
         assert_eq!(calls[1], format!("spawn {DEBUG_DESKTOP_RUN}"));
         assert!(!root.join("build").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The staging decision follows the plan's environment, so a library that
+    /// reaches the environment through a plugin is staged like the app's own
+    /// (plugin discovery cannot be faked here, so the helper is driven with a
+    /// plan whose environment carries the variable).
+    #[test]
+    fn staging_is_decided_by_the_variable_in_the_plan_environment() {
+        let mut with = plan("cargo", &["run"]);
+        assert!(!stages_native_libraries(&with));
+        with.env.push((
+            desktop_run::NATIVE_LIBRARY_DIR_ENV.to_string(),
+            "/staging".to_string(),
+        ));
+        assert!(stages_native_libraries(&with));
+    }
+
+    /// For real projects, the decision and the variable always agree.
+    #[test]
+    fn staging_decision_agrees_with_the_launch_environment() {
+        for declared in [false, true] {
+            for mode in [BuildMode::Debug, BuildMode::Release] {
+                let root = project_declaring(&format!("agree-{declared}-{mode:?}"), declared);
+                let plan = staging_spec(&root, mode).launch_plan().unwrap();
+                let has_var = plan
+                    .env
+                    .iter()
+                    .any(|(key, _)| key == desktop_run::NATIVE_LIBRARY_DIR_ENV);
+                assert_eq!(stages_native_libraries(&plan), has_var);
+                assert_eq!(has_var, declared);
+                let _ = std::fs::remove_dir_all(&root);
+            }
+        }
     }
 
     /// A device launch never reaches the desktop staging: `start` hands it to
