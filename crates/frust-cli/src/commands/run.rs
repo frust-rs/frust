@@ -517,17 +517,13 @@ fn run_desktop_fallback(
     run_desktop_fallback_in(runner, info, extra_features, watch, no_hot, hooks, &cwd)
 }
 
-/// Builds and stages the native libraries `root` declares, once, before the
-/// first desktop spawn of a run. Nothing declared runs nothing. A relaunch
-/// or a hot patch never calls this again: staging clears the directory, and
-/// a library is built once per run. A library that fails to build fails the
-/// run.
-fn stage_desktop_libraries(
-    runner: &dyn ProcessRunner,
-    info: &BuildInfo,
-    root: &Path,
-) -> Result<()> {
-    desktop_run::stage_native_libraries(runner, root, info, &mut |line| println!("{line}"))?;
+/// Builds and stages the native libraries `root` declares, and stages its
+/// declared assets, once, before the first desktop spawn of a run. Nothing
+/// declared runs nothing. A relaunch or a hot patch never calls this again:
+/// a library is built once per run. A library that fails to build, or assets
+/// that fail to stage, fail the run.
+fn stage_desktop_run(runner: &dyn ProcessRunner, info: &BuildInfo, root: &Path) -> Result<()> {
+    desktop_run::stage_desktop_run(runner, root, info, &mut |line| println!("{line}"))?;
     Ok(())
 }
 
@@ -570,12 +566,12 @@ fn run_desktop_fallback_in(
             return run_desktop_hot(runner, info, &plan, &env, &cwd, hooks);
         }
         preflight_desktop_resolve(runner, info, &plan, &cwd)?;
-        stage_desktop_libraries(runner, info, &cwd)?;
+        stage_desktop_run(runner, info, &cwd)?;
         return run_desktop_watch(runner, &plan, &env, &cwd, hooks);
     }
 
     preflight_desktop_resolve(runner, info, &plan, &cwd)?;
-    stage_desktop_libraries(runner, info, &cwd)?;
+    stage_desktop_run(runner, info, &cwd)?;
     let mut on_line = |line: &str| println!("{line}");
     // `cwd` is `None` rather than `plan.cwd`: the plan's working directory IS
     // this process's current directory (that is what it was resolved from), so
@@ -3249,6 +3245,144 @@ mod tests {
         assert!(format!("{err:#}").contains("frustclinlprobe"), "{err:#}");
         let all = runner.all.lock().unwrap().clone();
         assert!(position(&all, "stream cargo run ").is_none(), "{all:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project under the temp dir declaring one asset file and no library.
+    fn project_declaring_assets(tag: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("frust-cli-run-assets-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfrust = \"0.6.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n[assets]\ninclude = [\"notes.txt\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        root
+    }
+
+    /// The Debug `cargo run` of a project declaring assets only.
+    const ASSETS_DEBUG_RUN: &str = "cargo run --features frust/perf-trace \
+         --features frust/devtools --features frust/dev-asset-dir";
+
+    /// A runner that notes, at every `cargo run`, whether the staged asset
+    /// manifest is already on disk and what `FRUST_ASSET_DIR` the child gets.
+    struct SeesAssets {
+        inner: FakeProcessRunner,
+        manifest: PathBuf,
+        runs: Mutex<Vec<(String, bool, Option<String>)>>,
+    }
+
+    impl SeesAssets {
+        fn new(root: &Path) -> Self {
+            Self {
+                inner: FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with(graph_read_key(root), app_only_graph(root))
+                    .with(ASSETS_DEBUG_RUN, ok("")),
+                manifest: root.join("build/desktop/run/frust_assets/manifest.txt"),
+                runs: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn note(&self, kind: &str, cmd: &str, args: &[&str], env: &[(&str, &str)]) {
+            if args.first() == Some(&"run") {
+                let dir = env
+                    .iter()
+                    .find(|(key, _)| *key == "FRUST_ASSET_DIR")
+                    .map(|(_, value)| (*value).to_string());
+                self.runs.lock().unwrap().push((
+                    format!("{kind} {}", invocation(cmd, args)),
+                    self.manifest.is_file(),
+                    dir,
+                ));
+            }
+        }
+    }
+
+    impl ProcessRunner for SeesAssets {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.note("stream", cmd, args, env);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.note("spawn", cmd, args, env);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// Every `cargo run` the runner saw had the assets staged and the
+    /// variable pointing at them, with the feature that reads it compiled in.
+    fn assert_staged_before_every_run(runner: &SeesAssets, root: &Path, kind: &str) {
+        let runs = runner.runs.lock().unwrap().clone();
+        assert!(!runs.is_empty(), "no cargo run");
+        let dir = std::path::absolute(root.join("build/desktop/run/frust_assets")).unwrap();
+        for (call, staged, env) in &runs {
+            assert_eq!(*call, format!("{kind} {ASSETS_DEBUG_RUN}"));
+            assert!(*staged, "{call}: assets not staged before it");
+            assert_eq!(
+                env.as_deref(),
+                Some(dir.to_string_lossy().as_ref()),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_desktop_run_stages_declared_assets_before_cargo_run() {
+        let root = project_declaring_assets("plain");
+        let runner = SeesAssets::new(&root);
+        let out = run_desktop_fallback_in(
+            &runner,
+            &debug_info(),
+            NO_EXTRA,
+            false,
+            false,
+            WatchHooks::fake(),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(out, 0);
+        assert_staged_before_every_run(&runner, &root, "stream");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watch_run_stages_declared_assets_before_the_first_spawn() {
+        let root = project_declaring_assets("watch");
+        let runner = SeesAssets::new(&root);
+        let mut hooks = WatchHooks::fake();
+        hooks.spawn_watcher = Box::new(|_root, tx| {
+            tx.send(()).unwrap();
+            Ok(Box::new(()) as Box<dyn std::any::Any>)
+        });
+        let _ = run_desktop_fallback_in(&runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
+        assert_staged_before_every_run(&runner, &root, "spawn");
         let _ = std::fs::remove_dir_all(&root);
     }
 

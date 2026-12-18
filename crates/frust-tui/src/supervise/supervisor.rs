@@ -726,20 +726,21 @@ impl Supervisor {
     /// [`PendingStream`]). A spawn failure there surfaces as a session line
     /// and [`Exited(false)`](SessionState::Exited), not as an `Err` here.
     ///
-    /// A session whose plan environment names the native library staging
-    /// directory (its argv then also compiles the read of it in) stages those
-    /// libraries on that thread, after the resolve and before the spawn. A Release session resolves nothing; it
-    /// spawns immediately unless it has libraries to stage.
+    /// A session whose plan environment names the native library or asset
+    /// staging directory (its argv then also compiles the read of it in)
+    /// stages those libraries and assets on that thread, after the resolve and
+    /// before the spawn. A Release session resolves nothing; it spawns
+    /// immediately unless it has something to stage.
     pub fn start(&mut self, spec: &SessionSpec) -> Result<SessionId> {
         match &spec.target {
             DeviceTarget::Desktop => {
                 let plan = spec.launch_plan()?;
-                // Staging builds native libraries (a blocking cargo build), so
-                // a launch that stages any runs on the preflight thread, even
-                // a Release one. A project with none keeps the exact launch it
-                // always had.
+                // Staging builds native libraries (a blocking cargo build) and
+                // copies assets, so a launch that stages any runs on the
+                // preflight thread, even a Release one. A project with neither
+                // keeps the exact launch it always had.
                 let features = spec.preflight_features(&plan);
-                let staging = stages_native_libraries(&plan)
+                let staging = stages_run_files(&plan)
                     .then(|| (spec.project_root.clone(), spec.build.clone()));
                 if features.is_none() && staging.is_none() {
                     self.start_with_plan(plan)
@@ -805,9 +806,9 @@ impl Supervisor {
     /// [`Killed`](SessionState::Killed) with no child at all.
     ///
     /// `features` is `None` when nothing needs resolving (Release). `staging`
-    /// is the project root and build to stage declared native libraries for
-    /// after the resolve and before the spawn (`None` stages nothing; a
-    /// project declaring none runs no command either way).
+    /// is the project root and build to stage declared native libraries and
+    /// assets for after the resolve and before the spawn (`None` stages
+    /// nothing; a project declaring none runs no command either way).
     fn start_preflighted(
         &mut self,
         plan: LaunchPlan,
@@ -1274,15 +1275,17 @@ fn drain_session(
     sender.send_terminal_state(terminal);
 }
 
-/// Whether a launch stages native libraries before it spawns: exactly when
-/// the plan's environment points the child at the staging directory
-/// ([`desktop_run::NATIVE_LIBRARY_DIR_ENV`]). That environment is built from
-/// the full resolved library set (the app's own entries and those of its
-/// plugins), so deciding from it keeps staging and the variable in agreement.
-fn stages_native_libraries(plan: &LaunchPlan) -> bool {
-    plan.env
-        .iter()
-        .any(|(key, _)| key == desktop_run::NATIVE_LIBRARY_DIR_ENV)
+/// Whether a launch stages native libraries and assets before it spawns:
+/// exactly when the plan's environment points the child at a staging
+/// directory ([`desktop_run::NATIVE_LIBRARY_DIR_ENV`] or
+/// [`desktop_run::ASSET_DIR_ENV`]). That environment is built from the full
+/// resolved library set (the app's own entries and those of its plugins) and
+/// the declared assets, so deciding from it keeps staging and the variables in
+/// agreement.
+fn stages_run_files(plan: &LaunchPlan) -> bool {
+    plan.env.iter().any(|(key, _)| {
+        key == desktop_run::NATIVE_LIBRARY_DIR_ENV || key == desktop_run::ASSET_DIR_ENV
+    })
 }
 
 /// The supervision loop of a Debug/Profile desktop session, run on its own std
@@ -1331,7 +1334,7 @@ fn run_preflighted_session(
             };
             match (resolved, &staging) {
                 (Ok(()), Some((root, build))) if !pending.is_killed() => {
-                    desktop_run::stage_native_libraries(runner.as_ref(), root, build, &mut on_line)
+                    desktop_run::stage_desktop_run(runner.as_ref(), root, build, &mut on_line)
                         .map(|_| ())
                         .map_err(|err| format!("{err:#}"))
                 }
@@ -3611,6 +3614,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The facade feature a plan setting the asset directory compiles in.
+    const DEV_ASSET_FEATURE: &str = "frust/dev-asset-dir";
+
+    /// A temp project declaring `include` as its only asset (and no library),
+    /// with `notes.txt` on disk.
+    fn project_declaring_assets(tag: &str, include: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("frust-tui-assets-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("frust.toml"),
+            format!(
+                "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n[assets]\ninclude = [\"{include}\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        dir
+    }
+
+    /// A project declaring assets and no library stages them after the
+    /// resolve and before the spawn, and the app runs with the feature that
+    /// reads them.
+    #[tokio::test]
+    async fn declared_assets_without_a_library_are_staged_before_the_spawn() {
+        let root = project_declaring_assets("order", "notes.txt");
+        let run = format!("{DEBUG_DESKTOP_RUN} --features {DEV_ASSET_FEATURE}");
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with_stream(&run, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true))),
+            "{events:?}"
+        );
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(
+            calls[0].contains(RESOLVE_KEY) && calls[0].ends_with(DEV_ASSET_FEATURE),
+            "{calls:?}"
+        );
+        assert_eq!(calls[1], format!("spawn {run}"));
+        let staged = root.join("build/desktop/run/frust_assets");
+        assert_eq!(
+            std::fs::read(staged.join("files/notes.txt")).unwrap(),
+            b"hello"
+        );
+        assert!(staged.join("manifest.txt").is_file());
+        assert!(
+            lines_of(&events)
+                .iter()
+                .any(|line| line.starts_with("assets: staged 1 file(s)")),
+            "{events:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Staging gates the spawn: assets that fail to stage end the session
+    /// `Exited(false)` naming the asset, and the app never starts.
+    #[tokio::test]
+    async fn assets_that_fail_to_stage_end_the_session_without_a_spawn() {
+        let root = project_declaring_assets("fail", "missing.txt");
+        let run = format!("{DEBUG_DESKTOP_RUN} --features {DEV_ASSET_FEATURE}");
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with_stream(&run, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(false)))
+        );
+        assert!(
+            lines_of(&events)
+                .iter()
+                .any(|line| line.contains("missing.txt")),
+            "{events:?}"
+        );
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("spawn ")),
+            "{:?}",
+            runner.calls()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Release launch declaring assets stages them too, with no resolve.
+    #[tokio::test]
+    async fn a_release_launch_declaring_assets_still_stages_them() {
+        let root = project_declaring_assets("release", "notes.txt");
+        let run = format!("cargo run --release --features lean --features {DEV_ASSET_FEATURE}");
+        let runner =
+            GatedRunner::open(FakeProcessRunner::new().with_stream(&run, Vec::<&str>::new(), true));
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Release)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true))),
+            "{events:?}"
+        );
+        assert_eq!(runner.calls(), vec![format!("spawn {run}")]);
+        assert!(
+            root.join("build/desktop/run/frust_assets/manifest.txt")
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The asset variable alone also decides staging, and for real projects
+    /// declaring assets the decision, the variable and the feature agree.
+    #[test]
+    fn the_asset_variable_also_decides_staging() {
+        let mut with = plan("cargo", &["run"]);
+        with.env.push((
+            desktop_run::ASSET_DIR_ENV.to_string(),
+            "/staging/frust_assets".to_string(),
+        ));
+        assert!(stages_run_files(&with));
+        for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
+            let root = project_declaring_assets(&format!("agree-{mode:?}"), "notes.txt");
+            let plan = staging_spec(&root, mode).launch_plan().unwrap();
+            assert!(stages_run_files(&plan), "{mode:?}");
+            assert!(
+                plan.env
+                    .iter()
+                    .all(|(key, _)| key != desktop_run::NATIVE_LIBRARY_DIR_ENV),
+                "{mode:?}"
+            );
+            let features: Vec<&str> = plan
+                .args
+                .windows(2)
+                .filter(|pair| pair[0] == "--features")
+                .map(|pair| pair[1].as_str())
+                .collect();
+            assert!(
+                features.contains(&DEV_ASSET_FEATURE),
+                "{mode:?} {features:?}"
+            );
+            assert!(!features.contains(&DEV_FEATURE), "{mode:?} {features:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// The staging decision follows the plan's environment, so a library that
     /// reaches the environment through a plugin is staged like the app's own
     /// (plugin discovery cannot be faked here, so the helper is driven with a
@@ -3618,12 +3777,12 @@ mod tests {
     #[test]
     fn staging_is_decided_by_the_variable_in_the_plan_environment() {
         let mut with = plan("cargo", &["run"]);
-        assert!(!stages_native_libraries(&with));
+        assert!(!stages_run_files(&with));
         with.env.push((
             desktop_run::NATIVE_LIBRARY_DIR_ENV.to_string(),
             "/staging".to_string(),
         ));
-        assert!(stages_native_libraries(&with));
+        assert!(stages_run_files(&with));
     }
 
     /// For real projects, the decision and the variable always agree.
@@ -3637,7 +3796,7 @@ mod tests {
                     .env
                     .iter()
                     .any(|(key, _)| key == desktop_run::NATIVE_LIBRARY_DIR_ENV);
-                assert_eq!(stages_native_libraries(&plan), has_var);
+                assert_eq!(stages_run_files(&plan), has_var);
                 assert_eq!(has_var, declared);
                 let has_feature = plan
                     .args

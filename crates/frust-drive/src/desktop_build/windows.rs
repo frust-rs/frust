@@ -173,6 +173,8 @@ pub(super) fn assemble(
         // Filled once by the caller: entitlements are a macOS-only concept
         // (always `None` here), notes keep accruing after this assembly.
         entitlements: None,
+        // Filled by the caller once the assets are staged.
+        assets: None,
         notes: Vec::new(),
     })
 }
