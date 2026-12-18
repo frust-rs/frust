@@ -3113,9 +3113,12 @@ mod tests {
 
     /// The Debug `cargo run` of a project declaring a library: the mode's
     /// features, then the one that compiles the library directory's read in.
+    /// Used by the Linux-only staging tests below.
+    #[cfg(target_os = "linux")]
     const DECLARING_DEBUG_RUN: &str = "cargo run --features frust/perf-trace \
          --features frust/devtools --features frust/dev-native-library-dir";
 
+    #[cfg(target_os = "linux")]
     fn position(all: &[String], prefix: &str) -> Option<usize> {
         all.iter().position(|call| call.starts_with(prefix))
     }
