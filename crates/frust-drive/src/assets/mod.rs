@@ -750,11 +750,22 @@ mod tests {
     fn stage_refuses_keys_that_could_leave_the_directory() {
         let t = Temp::new("escape");
         t.write("src.txt", "s");
-        // The would-be root: an unfixed join of `/x` would not land here, but
-        // a `..` key would, so it holds a sentinel the call must not change.
+        // Every key here can only resolve under the temp directory, even if
+        // the check were missing: the `..` keys aim at a sentinel inside it,
+        // and the absolute key is a path inside it (a join with an absolute
+        // key replaces the base, so it would land exactly there).
         let sentinel = t.0.join("sentinel.txt");
         fs::write(&sentinel, "keep").unwrap();
-        for key in ["/x", "../sentinel.txt", "a/../../sentinel.txt", "", "a//b"] {
+        let absolute = t.0.join("absolute.txt");
+        let absolute_key = absolute.to_str().unwrap().replace('\\', "/");
+        assert!(Path::new(&absolute_key).is_absolute());
+        for key in [
+            absolute_key.as_str(),
+            "../sentinel.txt",
+            "a/../../sentinel.txt",
+            "",
+            "a//b",
+        ] {
             let set = AssetSet {
                 entries: vec![AssetEntry {
                     key: key.into(),
@@ -768,6 +779,7 @@ mod tests {
             assert!(matches!(err, AssetError::InvalidKey(_)), "{key:?}");
             assert!(!dest.exists(), "{key:?} created the destination");
             assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+            assert!(!absolute.exists(), "{key:?} wrote through an absolute key");
         }
         let mut top: Vec<_> = fs::read_dir(&t.0)
             .unwrap()
