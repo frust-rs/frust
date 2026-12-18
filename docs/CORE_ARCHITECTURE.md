@@ -86,7 +86,7 @@ declined-key chain; the detail is in the topic doc's "Keys left to the platform"
 
 ## Overlay Portal
 
-[overlay-portal.md](core/overlay-portal.md) — owner-hosted, root-painted, root-routed floated surfaces and the selection toolbar. Read when changing overlays.
+[overlay-portal.md](core/overlay-portal.md) — owner-hosted, root-painted, root-routed floated surfaces, the selection toolbar and `hosted_surface`. Read when changing overlays or hosted surfaces.
 
 ## Key Types
 

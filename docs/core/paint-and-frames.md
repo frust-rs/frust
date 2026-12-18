@@ -28,14 +28,14 @@ pacing.
   global paint epoch (theme, insets, window size, surface translucency).
   `PaintCtx::subtree_clean(pod)` answers for the *child*, `retained_enabled()` says brackets are
   allowed (switch on and a ledger threaded), and `paint_publications()` counts paint-time
-  side-channel publications (IME, platform view, input shield, overlay, shortcut, selection toolbar,
-  hero) so a boundary can tell its body must repaint every frame. `RenderRoot::set_retained_layers`
-  is the kill switch (a shell wires `FRUST_NO_RETAINED_LAYERS`; off, every pod is unclean and
-  boundaries paint plain) and `set_retained_ledger` accepts the shell's ledger. `RenderRoot::paint`
-  mints a monotonic paint serial (1 on first paint, +1 per paint), readable as
-  `PaintCtx::paint_serial()` and reported on `PaintOutcome.paint_serial`. `RetainedLedger.frame` is
-  the serial of the last scene whose retained commit the renderer completed
-  (`RetainedLedger::covers(serial)`); `PaintCtx::retained_available(key, extent, scale,
+  side-channel publications (IME, platform view, input shield, overlay, hosted surface record,
+  shortcut, selection toolbar, hero) so a boundary can tell its body must repaint every frame.
+  `RenderRoot::set_retained_layers` is the kill switch (a shell wires `FRUST_NO_RETAINED_LAYERS`;
+  off, every pod is unclean and boundaries paint plain) and `set_retained_ledger` accepts the
+  shell's ledger. `RenderRoot::paint` mints a monotonic paint serial (1 on first paint, +1 per
+  paint), readable as `PaintCtx::paint_serial()` and reported on `PaintOutcome.paint_serial`.
+  `RetainedLedger.frame` is the serial of the last scene whose retained commit the renderer
+  completed (`RetainedLedger::covers(serial)`); `PaintCtx::retained_available(key, extent, scale,
   recorded_serial)` answers only when the ledger covers the serial the page was recorded under. A
   hover-link change (claimant pod) or focus-epoch advance bumps the paint epoch at the start of
   paint, so every boundary re-records once per transition (same-claimant moves cost nothing).
@@ -91,5 +91,6 @@ pacing.
 | `DiscardScene` | frust-core's all-no-op `PaintScene` sink: runs a subtree's paint pass purely for its side effects (hero-rect capture through `PaintCtx::with_hero_registry`, paint-time widget state) with no scene command emitted — see WIDGETS_ARCHITECTURE.md's "Alpha-zero paint redirect" for the consumer-side detail |
 | `CornerRadii` / `DashPattern` / `TextAlign` / `TextOverflow` | Re-exported through `frust-core` and `frust::authoring`; the per-corner-rounding, dashed-stroke, and text-overflow vocabulary `PaintScene`/`frust-text` consume (see RENDER_ARCHITECTURE.md) |
 | `Scene` / `SceneBuilder` / `Command` | The renderer-agnostic vector display list |
+| `HostedSurface` / `HostedSurfaceFrame` / `HostedSurfaceId` | A subtree painted into a scene of its own for a shell-placed surface, its per-paint record and its identity (see [overlay-portal.md](overlay-portal.md)) |
 | `GlyphRun` / `ShaderProgram` | Shaped-text carrier and opaque shader handle riding through `Scene` |
 | `request_repaint` / `request_semantics_refresh` / `repaint_on` / `RepaintBinding` | Paint-only repaint request and its semantics-only sibling (flat and under `frust::authoring`), and the rebuild-free signal bridge |
