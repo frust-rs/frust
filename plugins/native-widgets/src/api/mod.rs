@@ -64,6 +64,12 @@
 //! idiom the builders' `on_...` callbacks follow, spawned on
 //! `frust::spawn_local`.
 //!
+//! [`show_native_sheet_view`] / [`show_native_sheet_view_into`] present a
+//! sheet whose body is a frust view instead, mounted as a hosted surface
+//! under [`native_sheet_host`], the one host view the app places above its
+//! navigator. No platform hosts the body yet: every target answers
+//! `Unsupported`.
+//!
 //! # Theme ladder L2
 //!
 //! Each builder's `Component::build` reads the active theme
@@ -90,6 +96,9 @@ pub use crate::chrome::{
 /// event vocabulary carries it too, and re-exported here as the builder's
 /// public vocabulary.
 pub use crate::controls::date_picker::CivilDate;
+/// The host view a sheet's frust body mounts under, placed once by the app
+/// above its navigator — see [`native_sheet_host`].
+pub use crate::present::view_sheet::{NativeSheetHost, native_sheet_host};
 pub use builders::{
     NativeButtonStyle, NativeButtonView, NativeDatePickerStyle, NativeDatePickerView,
     NativeImageFit, NativeImageView, NativeLabelView, NativeProgressView, NativeSegmentedView,
@@ -104,7 +113,7 @@ pub use mount::{NativeComponentView, native_component};
 /// events-as-signals form — see the `present` submodule doc.
 pub use present::{
     show_native_alert, show_native_alert_into, show_native_sheet, show_native_sheet_into,
-    show_native_toast, show_native_toast_into,
+    show_native_sheet_view, show_native_sheet_view_into, show_native_toast, show_native_toast_into,
 };
 pub use scaffold::{EdgeFade, NativeScaffoldView, native_scaffold};
 
