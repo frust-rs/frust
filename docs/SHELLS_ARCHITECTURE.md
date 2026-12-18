@@ -24,8 +24,8 @@ Each module is a row in the Module Structure section of the topic file for its s
   `shortcut_publish`. Read when changing mobile hardware-key delivery or the published shortcut set.
 - [input-and-pointer.md](shells/input-and-pointer.md) — `mouse_pointer`. Read when changing mobile
   mouse and trackpad routing.
-- [native-view-hosting.md](shells/native-view-hosting.md) — the platform-view differ and the overlay
-  core. Read when changing native-view hosting.
+- [native-view-hosting.md](shells/native-view-hosting.md) — the platform-view differ, the overlay
+  core and the hosted-surface commands. Read when changing native-view hosting.
 - [frame-pipeline.md](shells/frame-pipeline.md) — render-thread scheduling. Read when changing
   mobile thread priority.
 - [desktop-extension-seam.md](shells/desktop-extension-seam.md) — `frust-shell-desktop` and its
