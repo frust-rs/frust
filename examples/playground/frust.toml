@@ -25,3 +25,9 @@ app-name-suffix = " Dev"
 # The iOS bundle identifier (the derived default is `org.camelCase(name)`).
 [ios]
 identifier = "it.f0x.playground"
+
+# A native library built from the `probe-lib` workspace member and loaded by the Native library page.
+[[native-library]]
+name = "probe"
+package = "probe"
+profile = "probe"
