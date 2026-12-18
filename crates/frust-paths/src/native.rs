@@ -114,7 +114,17 @@ pub(crate) fn resolve(
             )
         }),
         Target::Unix => from_env(format!("lib{name}.so"))
-            .or_else(|| found(exe_dir.join("lib").join(format!("lib{name}.so")))),
+            .or_else(|| found(exe_dir.join("lib").join(format!("lib{name}.so"))))
+            .or_else(|| {
+                let exe_name = exe.file_name()?.to_str()?;
+                found(
+                    exe_dir
+                        .join("..")
+                        .join("lib")
+                        .join(exe_name)
+                        .join(format!("lib{name}.so")),
+                )
+            }),
         Target::Windows => {
             from_env(format!("{name}.dll")).or_else(|| found(exe_dir.join(format!("{name}.dll"))))
         }
@@ -135,7 +145,9 @@ pub(crate) fn resolve(
 ///   UpperCamelCase of the name with underscores removed (`probe` -> `Probe`, `kilo_raw` ->
 ///   `KiloRaw`). `None` when the file does not exist.
 /// - **macOS**: `<exe dir>/../Frameworks/lib<name>.dylib` when it exists, else `None`.
-/// - **Linux and other Unix**: `<exe dir>/lib/lib<name>.so` when it exists, else `None`.
+/// - **Linux and other Unix**: `<exe dir>/lib/lib<name>.so` when it exists (a bundle directory,
+///   an AppImage), else `<exe dir>/../lib/<exe file name>/lib<name>.so` (a `.deb`, which installs
+///   the executable in `/usr/bin` and its libraries in `/usr/lib/<exe file name>/`), else `None`.
 /// - **Windows**: `<exe dir>/<name>.dll` when it exists, else `None`.
 /// - **Web and any other target**: `None`.
 ///
@@ -372,6 +384,28 @@ mod tests {
         let never = |key: &str| -> Option<std::ffi::OsString> { panic!("looked up {key}") };
         for target in [Target::Android, Target::Ios, Target::Other] {
             assert_eq!(dev_library_dir(target, &never), None, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn unix_finds_the_bundle_then_the_per_app_directory() {
+        let exe = Path::new("/usr/bin/app");
+        let bundle = "/usr/bin/lib/libprobe.so";
+        let per_app = "/usr/bin/../lib/app/libprobe.so";
+        let go = |files: &[&str]| resolve("probe", Target::Unix, exe, None, &present(files));
+        assert_eq!(go(&[bundle]), Some(PathBuf::from(bundle)));
+        assert_eq!(go(&[per_app]), Some(PathBuf::from(per_app)));
+        assert_eq!(go(&[bundle, per_app]), Some(PathBuf::from(bundle)));
+        assert_eq!(go(&[]), None);
+        // Another executable's directory is never searched.
+        assert_eq!(go(&["/usr/bin/../lib/other/libprobe.so"]), None);
+    }
+
+    #[test]
+    fn unix_without_an_executable_file_name_does_not_panic() {
+        for exe in ["/", "", ".."] {
+            let got = resolve("probe", Target::Unix, Path::new(exe), None, &|_| false);
+            assert_eq!(got, None, "{exe:?}");
         }
     }
 

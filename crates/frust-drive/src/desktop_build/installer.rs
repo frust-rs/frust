@@ -103,8 +103,11 @@
 //! fields the pinned release supports: `.dmg` — `macos.frameworks` (a
 //! `.dylib` path lands in `Contents/Frameworks/`, and the packager's own
 //! signing pass signs it); NSIS/WiX — top-level `resources`, which both put
-//! beside the `.exe`; `.deb`/AppImage — `deb.files`/`appimage.files` mapped
-//! to `usr/bin/lib/`, beside `usr/bin/<binary>`. No format refuses them. A
+//! beside the `.exe`; AppImage — `appimage.files` mapped to `usr/bin/lib/`,
+//! beside `usr/bin/<binary>` (private to the image); `.deb` — `deb.files`
+//! mapped to `usr/lib/<binary>/`, because `usr/bin/lib/` would be shared by
+//! every app installed system-wide. The run-time lookup tries `<exe dir>/lib/`
+//! first and `<exe dir>/../lib/<binary>/` second. No format refuses them. A
 //! declared library missing from the bundle fails the installer build
 //! ([`InstallerError::NativeLibraryNotInBundle`]) instead of shipping without it.
 //!
@@ -940,12 +943,18 @@ impl PackagerConfig {
             return;
         }
         let src = |path: &PathBuf| path.to_string_lossy().into_owned();
-        let usr_bin_lib = || PackagerFiles {
+        let files_in = |dir: &str| PackagerFiles {
             files: libraries
                 .iter()
-                .map(|(file, path)| (src(path), format!("usr/bin/lib/{file}")))
+                .map(|(file, path)| (src(path), format!("{dir}/{file}")))
                 .collect(),
         };
+        // The executable's file name as the package installs it in `usr/bin`.
+        let binary = self
+            .binaries
+            .first()
+            .and_then(|binary| Path::new(&binary.path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
         match format {
             InstallerFormat::Dmg => {
                 if let Some(macos) = self.macos.as_mut() {
@@ -963,8 +972,16 @@ impl PackagerConfig {
                         .collect(),
                 );
             }
-            InstallerFormat::Deb => self.deb = Some(usr_bin_lib()),
-            InstallerFormat::AppImage => self.appimage = Some(usr_bin_lib()),
+            InstallerFormat::Deb => {
+                // A per-app directory: every .deb shares `usr/bin`, so a
+                // `usr/bin/lib/` would collide between packages.
+                let dir = match &binary {
+                    Some(binary) => format!("usr/lib/{binary}"),
+                    None => "usr/bin/lib".to_string(),
+                };
+                self.deb = Some(files_in(&dir));
+            }
+            InstallerFormat::AppImage => self.appimage = Some(files_in("usr/bin/lib")),
         }
     }
 
@@ -1490,11 +1507,16 @@ mod tests {
                     } else {
                         "appimage"
                     };
+                    let dir = if format == InstallerFormat::Deb {
+                        format!("usr/lib/{binary}")
+                    } else {
+                        "usr/bin/lib".to_string()
+                    };
                     assert_eq!(
                         config[key]["files"],
                         serde_json::json!({
-                            srcs[0].clone(): "usr/bin/lib/libprobe.so",
-                            srcs[1].clone(): "usr/bin/lib/libcodec.so",
+                            srcs[0].clone(): format!("{dir}/libprobe.so"),
+                            srcs[1].clone(): format!("{dir}/libcodec.so"),
                         }),
                         "{format}: {config}"
                     );
