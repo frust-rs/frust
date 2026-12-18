@@ -31,3 +31,7 @@ identifier = "it.f0x.playground"
 name = "probe"
 package = "probe"
 profile = "probe"
+
+# Bundled assets read by the Assets page through frust::assets.
+[assets]
+include = ["assets/probe/"]
