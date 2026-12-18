@@ -21,6 +21,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         &self.platform_view_frames
     }
 
+    /// The routing half of every surface the last paint floated, for tests of what registered.
+    #[cfg(test)]
+    pub(crate) fn overlay_hits_for_test(&self) -> Vec<crate::overlay::OverlayHit> {
+        self.overlay_hits.clone()
+    }
+
     /// The hosted-surface records the most recent paint published, in paint order: one per live
     /// [`HostedSurface`](crate::hosted_surface::HostedSurface), drawable or not.
     pub fn hosted_surface_frames(&self) -> &[HostedSurfaceFrame] {
@@ -29,14 +35,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Report hosted surface `id`'s current size and whether its surface is live and ready to
     /// present. A size change lays the whole tree out again next frame; any change marks a frame
-    /// and republishes semantics. `false` when the last paint published no live record for `id`.
+    /// and republishes semantics, and a change drops the stored record's scene at once, so a
+    /// record read before the next paint is never drawable at the old size or readiness. `false` when the last paint published no live record for `id`.
     pub fn report_hosted_surface(
         &mut self,
         id: HostedSurfaceId,
         size: Option<Size>,
         ready: bool,
     ) -> bool {
-        let frame = self.hosted_surface_frames.iter().find(|f| f.id == id);
+        let frame = self.hosted_surface_frames.iter_mut().find(|f| f.id == id);
         let Some((size_changed, ready_changed)) = frame.and_then(|f| f.apply_report(size, ready))
         else {
             return false;

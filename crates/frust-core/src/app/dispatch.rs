@@ -871,8 +871,16 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.latch_capture(pointer_id, contact_pass, root.root_opted_in);
         }
         // Released on an overlay `Up`/`Cancel` too, or the standing latch
-        // would short-circuit the overlay route for every surface.
-        if let OverlayEventKind::Pointer(pointer) = &overlay.kind
+        // would short-circuit the overlay route for every surface. Rule: a hosted surface's
+        // event never releases it. Its input quotes a hosted id, not a floated key, and carries
+        // the current pointer id, so it could not tell a main-tree capture from its own; a
+        // capture taken inside a hosted subtree is never latched here (`HostedSurface::forward`).
+        let hosted = self
+            .hosted_surface_frames
+            .iter()
+            .any(|frame| frame.id.overlay_key() == overlay.key);
+        if !hosted
+            && let OverlayEventKind::Pointer(pointer) = &overlay.kind
             && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
             && self
                 .capture_claimant

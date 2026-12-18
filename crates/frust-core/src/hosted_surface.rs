@@ -8,20 +8,20 @@
 //!   [`HostedSurfaceFrame`] (`RenderRoot::hosted_surface_frames`), from the first frame it exists
 //!   to the last. The frame's `scene` holds the subtree's commands with its top-left at the
 //!   origin, and is `Some` only while the surface is ready (below): until then the subtree paints
-//!   nowhere. No fallback onto the main surface exists.
+//!   nowhere, never onto the main surface.
 //! * **Size and readiness.** A shell reports both per id through
 //!   `RenderRoot::report_hosted_surface(id, size, ready)`. The subtree is laid out tight to the
 //!   reported size, and is drawable once a layout ran at that size while the last report said
-//!   `ready`; a later report without a size or with `ready: false` withdraws it at once.
+//!   `ready`; a later report without a size or with `ready: false` withdraws it at once, and the
+//!   record drops its scene in that call.
 //! * **Input.** A shell delivers the surface's input as [`HostedSurfaceId::event`], an overlay
 //!   event quoting the id's key with positions in surface-local space. The marker forwards only
-//!   that, broadcasts, and focus-routed events down a live focus link. A plain positional event is
-//!   window space and never forwarded: that rule alone keeps hit testing apart. A capture taken
-//!   inside stays inside, so the main tree never latches a hosted gesture.
-//! * **Semantics.** See [`hosted_surface_nodes`].
-//!
-//! Not in v1: overlays registered inside the subtree are dropped and its platform views and input
-//! shields are not published; its IME caret and selection-toolbar anchor are surface-local.
+//!   that, broadcasts, and focus-routed events down a live focus link. Pointer, scroll and scale
+//!   input needs a drawable surface. A plain positional event is window space and never
+//!   forwarded. A capture taken inside stays inside; a hosted `Up` frees no main-tree capture.
+//! * **Semantics.** See [`hosted_surface_nodes`]. Not in v1: overlays registered inside the
+//!   subtree are dropped and its platform views and input shields are not published; its IME
+//!   caret and selection-toolbar anchor are surface-local.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -100,11 +100,15 @@ impl HostedSurfaceFrame {
 
     /// Store a report on the marker behind this frame (a non-finite or negative size reads as
     /// none). `None` once the marker is gone, else whether the size and readiness changed.
-    pub(crate) fn apply_report(&self, size: Option<Size>, ready: bool) -> Option<(bool, bool)> {
+    /// Any change also drops `scene`, so the record reads not drawable until the next paint.
+    pub(crate) fn apply_report(&mut self, size: Option<Size>, ready: bool) -> Option<(bool, bool)> {
         let report = self.report.upgrade()?;
         let size = size.filter(|s| s.is_finite() && s.width >= 0.0 && s.height >= 0.0);
         let size_changed = report.size.replace(size) != size;
         let ready_changed = report.ready.replace(ready) != ready;
+        if size_changed || ready_changed {
+            self.scene = None;
+        }
         Some((size_changed, ready_changed))
     }
 }
@@ -244,6 +248,14 @@ impl Widget for HostedSurface {
                 let Some(local) = localize(&overlay.kind) else {
                     return EventResult::Ignored;
                 };
+                // Positions are in the size the child last laid out at: stale unless drawable.
+                let positional = matches!(
+                    local,
+                    InputEvent::Pointer(_) | InputEvent::Scroll { .. } | InputEvent::Scale(_)
+                );
+                if positional && !self.is_drawable() {
+                    return EventResult::Ignored;
+                }
                 let result = self.forward(ctx, &local);
                 if matches!(local, InputEvent::Key(_)) && result == EventResult::Handled {
                     ctx.consume_overlay_key();
@@ -417,6 +429,8 @@ mod tests {
         log: Log,
         laid_out: Rc<Cell<Size>>,
         popup: OverlayPod,
+        /// When set, the root itself takes window pointer input, capturing a `Down`.
+        main_log: Option<Log>,
     }
 
     /// The root: paints a main-tree rect, then holds the marker at [`MARKER_AT`] or floats it,
@@ -425,6 +439,7 @@ mod tests {
         marker: Option<ChildPod>,
         floated: Option<OverlayPod>,
         key: OverlayKey,
+        main_log: Option<Log>,
     }
 
     impl Root {
@@ -437,6 +452,7 @@ mod tests {
                 };
                 ChildPod::new(Box::new(HostedSurface::new(fixture.id, Box::new(body))))
             };
+            self.main_log = fixture.main_log.clone();
             self.marker = (fixture.mount == Mount::Main).then(marker);
             self.floated =
                 (fixture.mount == Mount::Floated).then(|| Rc::new(RefCell::new(marker())));
@@ -473,6 +489,13 @@ mod tests {
             }
         }
         fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let (Some(log), InputEvent::Pointer(pointer)) = (&self.main_log, event) {
+                log.borrow_mut().push((pointer.phase, pointer.position));
+                if pointer.phase == PointerPhase::Down {
+                    ctx.capture_pointer();
+                }
+                return EventResult::Handled;
+            }
             let mut result = EventResult::Ignored;
             if let Some(marker) = &mut self.marker {
                 result = marker.event_child(ctx, event);
@@ -496,6 +519,7 @@ mod tests {
                 marker: None,
                 floated: None,
                 key: OverlayKey::next(),
+                main_log: None,
             };
             root.mount(self);
             root
@@ -516,12 +540,17 @@ mod tests {
 
     impl Harness {
         fn new(mount: Mount) -> Self {
+            Self::with_main_log(mount, None)
+        }
+
+        fn with_main_log(mount: Mount, main_log: Option<Log>) -> Self {
             let fixture = Fixture {
                 id: HostedSurfaceId::next(),
                 mount,
                 log: Log::default(),
                 laid_out: Rc::new(Cell::new(Size::ZERO)),
                 popup: Rc::new(RefCell::new(ChildPod::new(Box::new(Fill(POPUP))))),
+                main_log,
             };
             let mut harness = Self {
                 root: RenderRoot::new(),
@@ -706,9 +735,10 @@ mod tests {
             .event(&mut (), &h.id().event(OverlayEventKind::Pointer(up)));
         h.fixture.log.borrow_mut().clear();
 
-        // The marker sits at MARKER_AT: this window point lands on its local (5, 5).
-        let window = InputEvent::Pointer(down(55.0, 65.0));
+        // The very numbers of the local event, as a window event: never forwarded.
+        let window = InputEvent::Pointer(down(5.0, 5.0));
         assert!(!h.root.event(&mut (), &window).handled);
+        assert!(h.fixture.log.borrow().is_empty());
         let foreign = InputEvent::Overlay(OverlayEvent {
             key: OverlayKey::next(),
             kind: OverlayEventKind::Pointer(down(5.0, 5.0)),
@@ -798,6 +828,106 @@ mod tests {
             let scene = h.record().scene.unwrap();
             assert!(rects_of(&scene, POPUP).is_empty());
             assert!(!h.fixture.popup.borrow().is_floated());
+        }
+    }
+
+    fn hosted_up(h: &Harness, x: f64, y: f64) -> InputEvent {
+        let up = PointerEvent {
+            phase: PointerPhase::Up,
+            ..down(x, y)
+        };
+        h.id().event(OverlayEventKind::Pointer(up))
+    }
+
+    #[test]
+    fn a_report_withdraws_the_stored_record_before_the_next_paint() {
+        let mut h = Harness::new(Mount::Main);
+        h.frame();
+        h.report(Some(SURFACE), true);
+        h.frame();
+        assert!(h.record().is_drawable());
+
+        h.report(Some(SURFACE), false);
+        assert!(!h.record().is_drawable(), "readiness withdrawn");
+        h.report(Some(SURFACE), true);
+        h.frame();
+        assert!(h.record().is_drawable());
+
+        h.report(Some(Size::new(200.0, 150.0)), true);
+        let record = h.record();
+        assert!(!record.is_drawable(), "size changed: nothing to draw yet");
+        assert!(record.scene.is_none());
+        h.frame();
+        assert!(h.record().is_drawable(), "the next paint restores it");
+    }
+
+    #[test]
+    fn a_hosted_up_never_releases_a_capture_the_main_tree_holds() {
+        let mut h = Harness::with_main_log(Mount::Main, Some(Log::default()));
+        h.frame();
+        h.report(Some(SURFACE), true);
+        h.frame();
+        let main_log = h.fixture.main_log.clone().unwrap();
+
+        h.root
+            .event(&mut (), &InputEvent::Pointer(down(300.0, 200.0)));
+        assert!(h.root.is_pointer_captured(), "the main tree captured");
+
+        let local = h.id().event(OverlayEventKind::Pointer(down(5.0, 5.0)));
+        h.root.event(&mut (), &local);
+        h.root.event(&mut (), &hosted_up(&h, 5.0, 5.0));
+        assert!(h.root.is_pointer_captured(), "a hosted Up leaves it held");
+
+        let up = PointerEvent {
+            phase: PointerPhase::Up,
+            ..down(300.0, 200.0)
+        };
+        h.root.event(&mut (), &InputEvent::Pointer(up));
+        assert_eq!(
+            main_log.borrow().last().map(|(phase, _)| *phase),
+            Some(PointerPhase::Up),
+            "the main tree still got its Up"
+        );
+        assert!(!h.root.is_pointer_captured());
+    }
+
+    #[test]
+    fn pointer_scroll_and_scale_input_waits_for_a_drawable_surface() {
+        let mut h = Harness::new(Mount::Main);
+        h.frame();
+        h.report(Some(SURFACE), false);
+        h.frame();
+        let pointer = h.id().event(OverlayEventKind::Pointer(down(5.0, 5.0)));
+        assert!(!h.root.event(&mut (), &pointer).handled);
+        assert!(h.fixture.log.borrow().is_empty(), "sized but not ready");
+
+        h.report(Some(SURFACE), true);
+        h.frame();
+        assert!(h.root.event(&mut (), &pointer).handled);
+        h.root.event(&mut (), &hosted_up(&h, 5.0, 5.0));
+        h.fixture.log.borrow_mut().clear();
+
+        // Withdrawn between a report and the next paint: the stale layout takes no input.
+        h.report(Some(SURFACE), false);
+        assert!(!h.root.event(&mut (), &pointer).handled);
+        h.report(Some(SURFACE), true);
+        h.frame();
+        h.report(Some(Size::new(200.0, 150.0)), true);
+        assert!(!h.root.event(&mut (), &pointer).handled, "stale size");
+        assert!(h.fixture.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_overlay_registered_inside_the_subtree_is_absent_from_the_main_overlay_hits() {
+        for mount in [Mount::Main, Mount::Floated] {
+            let mut h = Harness::new(mount);
+            h.frame();
+            h.report(Some(SURFACE), true);
+            h.frame();
+            let popup_rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+            let hits = h.root.overlay_hits_for_test();
+            assert!(hits.iter().all(|hit| hit.window_rect != popup_rect));
+            assert_eq!(hits.len(), usize::from(mount == Mount::Floated));
         }
     }
 
