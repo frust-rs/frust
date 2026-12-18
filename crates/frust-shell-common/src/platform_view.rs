@@ -346,6 +346,11 @@ pub enum ViewCommand {
     /// (`crate::hosted_surface::report_hosted_surface`); otherwise it adopts
     /// the new state. Its content is drawn only on that surface, never on the
     /// main one.
+    ///
+    /// A host MUST report again whenever a surface it already holds comes back
+    /// as `size: None` with `drawable: false`: a rebuild replaced the marker
+    /// and kept the id, the reported size and readiness lived on the old
+    /// marker, and the host will not otherwise be asked again.
     HostedSurface {
         /// `HostedSurfaceId::value()`: unique among the hosted surfaces and overlays of one
         /// render root's thread. A host treats a `DisposeHostedSurface` for an id it never saw

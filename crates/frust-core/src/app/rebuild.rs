@@ -27,6 +27,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         self.overlay_hits.clone()
     }
 
+    /// The main tree's contact opt-in latch, for tests of what a hosted event leaves alone.
+    #[cfg(test)]
+    pub(crate) fn capture_contacts_for_test(&self) -> bool {
+        self.capture_contacts
+    }
+
     /// The hosted-surface records the most recent paint published, in paint order: one per live
     /// [`HostedSurface`](crate::hosted_surface::HostedSurface), drawable or not.
     pub fn hosted_surface_frames(&self) -> &[HostedSurfaceFrame] {
@@ -34,9 +40,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     }
 
     /// Report hosted surface `id`'s current size and whether its surface is live and ready to
-    /// present. A size change lays the whole tree out again next frame; any change marks a frame
-    /// and republishes semantics, and a change drops the stored record's scene at once, so a
-    /// record read before the next paint is never drawable at the old size or readiness. `false` when the last paint published no live record for `id`.
+    /// present. Returns `false` when the last paint published no live record for `id`.
+    ///
+    /// A size change lays the whole tree out again next frame. Any change marks a frame and
+    /// republishes semantics.
+    ///
+    /// A change also drops the stored record's scene at once, so a record read before the next
+    /// paint is never drawable at the old size or readiness.
     pub fn report_hosted_surface(
         &mut self,
         id: HostedSurfaceId,
@@ -48,6 +58,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         else {
             return false;
         };
+        self.remember_hosted_key(id.overlay_key());
         if size_changed {
             self.bump_layout_epoch();
             self.pending |= ChangeFlags::LAYOUT;

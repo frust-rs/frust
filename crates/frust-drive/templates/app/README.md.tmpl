@@ -23,6 +23,13 @@ Add screens as components in their own modules, and keep `build` shallow by
 pulling pieces out into associated fns or small widget fns.
 {%- endif %}
 
+## Native Libraries
+
+A library that must ship as a separate dynamic library (a replaceable shared library, another
+profile, a prebuilt vendor binary) is declared as a `[[native-library]]` table in `frust.toml`, and
+the app finds it at run time with `frust::paths::native_library(name)`. See `docs/cli/native-libraries.md`
+in the Frust repo, and the playground's `probe-lib` for a worked example.
+
 ## Theming
 
 This app uses the **Material 3 design system** by default — the

@@ -54,6 +54,28 @@ Until step 7 runs, `frust build`/`frust run` print the one-time legacy-layout wa
 [SHELLS_DEVELOPMENT.md](../SHELLS_DEVELOPMENT.md) § "Migrating an already-scaffolded app to
 edge-to-edge" for the separate Android theme migration.
 
+## Adding the `Embed Frust bundle` phase by hand
+
+An app scaffolded before native libraries (`[[native-library]]`) lacks the Runner target's
+`Embed Frust bundle` script phase, which copies the frameworks `frust build`/`frust run` stage under
+`build/ios/bundle/<sdk>` into `Runner.app/Frameworks`. `frust build ios`/`frust run` add it
+automatically once the app declares a library. When they report that they could not (a project
+Xcode has rewritten into a shape the editor does not parse), add it in
+`ios/Runner.xcodeproj/project.pbxproj`:
+
+1. Copy the `ABCDABCDABCDABCDABCD0028 /* Embed Frust bundle */ = { … };` object from a fresh
+   `frust create` into the `PBXShellScriptBuildPhase` section, after `Build Rust staticlib`. If your
+   project already uses that id, pick an unused 24-digit hex id and use it in both places.
+2. Append `ABCDABCDABCDABCDABCD0028 /* Embed Frust bundle */,` as the **last** entry of the Runner
+   target's `buildPhases` list, after `Resources`.
+3. Keep `alwaysOutOfDate = 1;` and `shellPath = /bin/bash;` as copied: the phase must run on every
+   build, and it signs each framework with the build's identity before Xcode signs the app.
+4. Run `frust build ios` once; it prints nothing about the phase when it finds it.
+
+Or in Xcode: Runner target, Build Phases, `+`, New Run Script Phase named `Embed Frust bundle`,
+moved last, shell `/bin/bash`, "Based on dependency analysis" unchecked, script copied from a fresh
+project.
+
 ## Migrating an app scaffolded by the yanked 0.5.0
 
 A project scaffolded by the yanked 0.5.0 `frust-cli`/`frust-tui` depends on `frust` by a path into

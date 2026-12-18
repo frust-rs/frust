@@ -82,6 +82,7 @@
 				ABCDABCDABCDABCDABCD0004 /* Sources */,
 				ABCDABCDABCDABCDABCD0005 /* Frameworks */,
 				ABCDABCDABCDABCDABCD0030 /* Resources */,
+				ABCDABCDABCDABCDABCD0028 /* Embed Frust bundle */,
 			);
 			buildRules = (
 			);
@@ -145,6 +146,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "set -e\n# Xcode runs script phases with its own PATH, which lacks rustup's bin dir.\nexport PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:$PATH\"\ncase \"$PLATFORM_NAME\" in\niphonesimulator)\nif [ \"$ARCHS\" = \"x86_64\" ]; then TRIPLE=\"x86_64-apple-ios\"; else TRIPLE=\"aarch64-apple-ios-sim\"; fi\n;;\n*)\nTRIPLE=\"aarch64-apple-ios\"\n;;\nesac\ncase \"$CONFIGURATION\" in\nRelease*)\nPROFILE_DIR=\"release\"\nCARGO_FLAGS=\"--release\"\n;;\nProfile*)\nPROFILE_DIR=\"profile\"\nCARGO_FLAGS=\"--profile profile\"\n;;\n*)\nPROFILE_DIR=\"debug\"\nCARGO_FLAGS=\"\"\n;;\nesac\nif [ -n \"${FRUST_DEFINES:-}\" ]; then\nfor kv in $(echo \"$FRUST_DEFINES\" | base64 -d | tr ';' ' '); do export \"$kv\"; done\nfi\nCARGO_FEATURES=\"\"\nif [ -n \"${FRUST_FEATURES:-}\" ]; then\nCARGO_FEATURES=\"--features $(echo \"$FRUST_FEATURES\" | base64 -d)\"\nfi\nexport IPHONEOS_DEPLOYMENT_TARGET\ncd \"$SRCROOT/..\"\ncargo build --target \"$TRIPLE\" $CARGO_FLAGS $CARGO_FEATURES\nTARGET_DIR=\"${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*\"target_directory\":\"\\([^\"]*\\)\".*/\\1/p')}\"\nif [ -z \"$TARGET_DIR\" ]; then\necho \"error: could not resolve cargo target directory\" >&2\nexit 1\nfi\ncp \"$TARGET_DIR/$TRIPLE/$PROFILE_DIR/lib{{ project_name }}.a\" \"$BUILT_PRODUCTS_DIR/\"\n";
+		};
+		ABCDABCDABCDABCDABCD0028 /* Embed Frust bundle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Embed Frust bundle";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nSTAGE=\"$SRCROOT/../build/ios/bundle/$PLATFORM_NAME\"\nLIST=\"$DERIVED_FILE_DIR/frust-embedded.txt\"\nNEXT=\"$LIST.next\"\nmkdir -p \"$DERIVED_FILE_DIR\"\n: > \"$NEXT\"\nif [ -d \"$STAGE/Frameworks\" ]; then\nfor fw in \"$STAGE/Frameworks\"/*.framework; do\n[ -d \"$fw\" ] || continue\nname=\"$(basename \"$fw\")\"\nmkdir -p \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\nrsync -a --delete \"$fw/\" \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/$name/\"\nif [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ] && [ \"${CODE_SIGNING_ALLOWED:-}\" != \"NO\" ]; then\ncodesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --preserve-metadata=identifier,entitlements --timestamp=none \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/$name\"\nfi\necho \"$FRAMEWORKS_FOLDER_PATH/$name\" >> \"$NEXT\"\necho \"Embedded $name\"\ndone\nfi\nif [ -d \"$STAGE/frust_assets\" ]; then\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/frust_assets\"\nrsync -a --delete \"$STAGE/frust_assets/\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/frust_assets/\"\necho \"$UNLOCALIZED_RESOURCES_FOLDER_PATH/frust_assets\" >> \"$NEXT\"\necho \"Embedded frust_assets\"\nfi\nif [ -f \"$LIST\" ]; then\nwhile IFS= read -r item; do\ncase \"$item\" in \"\"|/*|*..*) continue ;; esac\nif ! grep -qxF \"$item\" \"$NEXT\"; then\nrm -rf \"${TARGET_BUILD_DIR:?}/$item\"\necho \"Removed $item\"\nfi\ndone < \"$LIST\"\nfi\nif [ -s \"$NEXT\" ]; then mv \"$NEXT\" \"$LIST\"; else rm -f \"$NEXT\" \"$LIST\"; fi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

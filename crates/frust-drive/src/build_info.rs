@@ -171,6 +171,13 @@ fn map_features(features: &[&str], key: &FacadeKey) -> Vec<String> {
 /// [`BuildMode::session_cargo_features`]).
 pub const HOTPATCH_FEATURE: &str = "frust/hotpatch";
 
+/// The facade feature that compiles `frust::paths::native_library`'s read of
+/// `FRUST_NATIVE_LIBRARY_DIR` in. No mode's own list selects it, so no
+/// `frust build` artifact carries it: a development run's plan
+/// (`desktop_run`) adds it exactly when its child environment sets that
+/// variable.
+pub const DEV_NATIVE_LIBRARY_DIR_FEATURE: &str = "frust/dev-native-library-dir";
+
 /// Plain (clap-free) build flags shared by every command that produces a
 /// build. The `frust-cli` clap layer's `build_args::BuildArgs` mirrors this
 /// struct field-for-field and converts into it (`BuildArgs::into_drive`).
@@ -715,6 +722,32 @@ mod tests {
                     mode.session_cargo_features_for(hot, &FacadeKey::default()),
                     mode.session_cargo_features(hot),
                     "mode {mode:?} hot {hot}"
+                );
+            }
+        }
+    }
+
+    /// The development-run library directory feature is in no mode's list,
+    /// hot or cold: every `frust build` lane reads these lists, so none can
+    /// compile the variable's read into a built app.
+    #[test]
+    fn no_mode_selects_the_native_library_dir_feature() {
+        assert_eq!(
+            DEV_NATIVE_LIBRARY_DIR_FEATURE,
+            "frust/dev-native-library-dir"
+        );
+        for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
+            assert!(
+                !mode
+                    .cargo_features()
+                    .contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE)
+            );
+            for hot in [false, true] {
+                assert!(
+                    !mode
+                        .session_cargo_features(hot)
+                        .contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE),
+                    "{mode:?} hot {hot}"
                 );
             }
         }

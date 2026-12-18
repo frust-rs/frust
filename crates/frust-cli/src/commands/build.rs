@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::run::prepare_native_build;
+use super::run::{NativeLane, prepare_native_build};
 use crate::cli::{BuildFlags, BuildTarget, validate_feature_token_charset};
 use frust_drive::android_build::{self, AndroidArtifact};
 use frust_drive::android_run;
@@ -303,6 +303,7 @@ fn build_android(
     prepare_native_build(
         runner,
         project_dir,
+        NativeLane::Android,
         &mut |line| println!("{line}"),
         &mut |line| eprintln!("{line}"),
     )?;
@@ -334,6 +335,7 @@ fn build_ios(
     prepare_native_build(
         runner,
         project_dir,
+        NativeLane::Ios,
         &mut |line| println!("{line}"),
         &mut |line| eprintln!("{line}"),
     )?;

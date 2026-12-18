@@ -44,7 +44,7 @@ use super::{BundleNote, DesktopBuildError, desktop_root};
 /// root. Symlinks are not resolved — [`std::fs::remove_dir_all`] does not
 /// follow a symlinked directory, it unlinks it, so a link inside
 /// `build/desktop/` cannot be used to delete the tree it points at.
-pub(super) fn prepare_dir(dir: &Path, project_dir: &Path) -> Result<(), DesktopBuildError> {
+pub(crate) fn prepare_dir(dir: &Path, project_dir: &Path) -> Result<(), DesktopBuildError> {
     check_bundle_dir_contained(dir, project_dir)?;
     if dir.exists() {
         fs::remove_dir_all(dir).map_err(|source| DesktopBuildError::Io {

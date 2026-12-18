@@ -58,6 +58,12 @@
 //! file when the plugin is added. See [`contributions`] for the merge rules
 //! (an existing key always wins; an unappliable one is a hard refusal).
 //!
+//! **Declared native libraries ride along.** Every `[[native-library]]` is
+//! built (or its prebuilt file picked) after the app compiles, copied where
+//! `frust::paths::native_library` looks once the bundle is assembled, and on
+//! macOS renamed (`install_name_tool -id @rpath/...`) and signed before the
+//! `.app` is. A project declaring none runs exactly the commands it always did.
+//!
 //! **A missing or unusable icon never fails a build.** The bundle is assembled
 //! without one and the reason comes back as a [`BundleNote`] — a bundle with
 //! no icon still runs, and the scaffold's own placeholder logo is deliberately
@@ -93,10 +99,15 @@ use crate::build_dirs::BuildLayout;
 use crate::build_info::BuildInfo;
 use crate::doctor::{EnvLookup, RealEnv};
 use crate::manifest;
+use crate::native_libs::desktop::{self as native_desktop, BuildContext, DesktopLibraryError};
+use crate::native_libs::{self, NativeLibraryError};
 use crate::plugin::DesktopContribution;
 use crate::process::ProcessRunner;
 
 use self::config::DesktopConfig;
+
+pub(crate) use bundle::prepare_dir;
+pub(crate) use cargo::resolve_target_dir;
 
 pub use installer::{
     CARGO_PACKAGER_PINNED, InstallerError, InstallerFormat, InstallerNote, InstallerReport,
@@ -482,6 +493,19 @@ pub enum DesktopBuildError {
         description: String,
         reason: String,
     },
+    /// A `[[native-library]]` declaration in `frust.toml` or a plugin is
+    /// invalid, or the dependency graph naming the plugins' could not be read.
+    #[error(transparent)]
+    NativeLibraryDeclaration(#[from] NativeLibraryError),
+    /// A declared native library could not be built or copied.
+    #[error(transparent)]
+    NativeLibrary(#[from] DesktopLibraryError),
+    /// `install_name_tool` could not be started.
+    #[error("spawning `install_name_tool`: {reason}")]
+    InstallNameSpawn { reason: String },
+    /// `install_name_tool -id` failed on a bundled library.
+    #[error("`install_name_tool -id` failed on '{}':\n{tail}", path.display())]
+    InstallNameFailed { path: PathBuf, tail: String },
     #[error("spawning `codesign`: {reason}")]
     CodesignSpawn { reason: String },
     #[error("`codesign --sign {identity}` failed:\n{tail}")]
@@ -587,6 +611,9 @@ fn build_with_contributions(
     // `build/desktop/` refuses here, before the first directory is created
     // (let alone removed).
     let config = DesktopConfig::resolve(project_dir, &manifest)?;
+    // Strict, and before the compile: a bundle never ships without a plugin's
+    // library because the dependency graph could not be read.
+    let libraries = native_libs::resolve(project_dir, &manifest, runner)?.strict()?;
 
     let mut notes = Vec::new();
     // Windows only: the project's own `windows/build.rs` embeds
@@ -611,6 +638,19 @@ fn build_with_contributions(
 
     cargo::build(runner, project_dir, info, on_line)?;
     let binary = cargo::locate_binary(runner, env, project_dir, info, target, &config)?;
+    // Built before assembly, so a failing library compile leaves the previous
+    // bundle in place, like a failing app compile does.
+    let library_sources = native_desktop::library_sources(
+        &BuildContext {
+            runner,
+            env,
+            project_dir,
+            mode: info.mode,
+            target,
+        },
+        &libraries,
+        on_line,
+    )?;
 
     // Which desktop contributions the installed plugins owe this target, read
     // from the same `Cargo.toml` the compile above just parsed — so a manifest
@@ -645,6 +685,16 @@ fn build_with_contributions(
         DesktopBundleTarget::Linux => linux::assemble(project_dir, &config, &binary, &mut notes)?,
     };
 
+    let placed_libraries = native_desktop::stage(
+        &library_sources,
+        &native_desktop::bundle_library_dir(target, &report.root),
+        target,
+    )?;
+    if target == DesktopBundleTarget::Macos {
+        macos::set_install_names(runner, project_dir, &placed_libraries, on_line)?;
+    }
+    report.artifacts.extend(placed_libraries.iter().cloned());
+
     // The plugin merge runs over the assembled bundle and **before** the
     // signature: `codesign` covers the bundle's files as they are when it
     // runs, so a plist merged afterwards would invalidate it. It also answers
@@ -664,6 +714,7 @@ fn build_with_contributions(
             project_dir,
             &config,
             &report.root,
+            &placed_libraries,
             entitlements.as_deref(),
             &mut notes,
             on_line,
@@ -2251,6 +2302,421 @@ mod tests {
             )),
             "{:?}",
             report.notes
+        );
+    }
+
+    /// A [`ProcessRunner`] that records every invocation, in order, and
+    /// answers through a [`FakeProcessRunner`] — how these tests prove the
+    /// order of the library steps against the app's own `codesign`.
+    struct Recorder<'a> {
+        inner: &'a FakeProcessRunner,
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl<'a> Recorder<'a> {
+        fn new(inner: &'a FakeProcessRunner) -> Self {
+            Recorder {
+                inner,
+                calls: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn record(&self, cmd: &str, args: &[&str]) {
+            let mut call = cmd.to_string();
+            for arg in args {
+                call.push(' ');
+                call.push_str(arg);
+            }
+            self.calls.borrow_mut().push(call);
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl ProcessRunner for Recorder<'_> {
+        fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<Output> {
+            self.record(cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<Output> {
+            self.record(cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> anyhow::Result<crate::process::StreamHandle> {
+            self.record(cmd, args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    fn ok() -> Output {
+        Output {
+            success: true,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    fn run_recorded(
+        runner: &FakeProcessRunner,
+        fixture: &Fixture,
+        target: DesktopBundleTarget,
+    ) -> (Result<BundleReport, DesktopBuildError>, Vec<String>) {
+        let recorder = Recorder::new(runner);
+        let result = build_with_host(
+            &recorder,
+            &FakeEnv::new(),
+            &fixture.dir,
+            &release_info(),
+            target,
+            Some(target),
+            &mut |_| {},
+        );
+        (result, recorder.calls())
+    }
+
+    /// Every file under `dir`, relative and `/`-joined, sorted.
+    fn tree(dir: &Path) -> Vec<String> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else {
+                    let rel = path.strip_prefix(base).unwrap();
+                    let parts: Vec<String> = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    out.push(parts.join("/"));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    const SIGNED_MANIFEST: &str = "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+         [desktop]\nname = \"My App\"\n\n\
+         [macos]\nsigning-identity = \"Developer ID Application: Example\"\n";
+
+    const PROBE_PACKAGE: &str = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+
+    /// Plants the `cdylib` a successful `cargo build -p probe --lib --release`
+    /// would leave in the default target directory.
+    fn plant_library(fixture: Fixture, file: &str) -> Fixture {
+        fixture.file(&format!("target/release/{file}"), "cdylib")
+    }
+
+    /// The pre-feature contract, pinned: a project declaring no library runs
+    /// exactly these commands and gets exactly these files, on every target.
+    #[test]
+    fn no_declared_library_leaves_commands_and_bundle_contents_unchanged() {
+        let metadata = format!(
+            "cargo metadata --no-deps --format-version 1 --manifest-path {}",
+            Path::new("PROJECT").join("Cargo.toml").display()
+        );
+        for (target, binary, files) in [
+            (
+                DesktopBundleTarget::Macos,
+                "my_app",
+                vec!["Contents/Info.plist", "Contents/MacOS/my_app"],
+            ),
+            (
+                DesktopBundleTarget::Linux,
+                "my_app",
+                vec!["dev.f0x.my_app.desktop", "my_app"],
+            ),
+            (
+                DesktopBundleTarget::Windows,
+                "my_app.exe",
+                vec!["my_app.exe"],
+            ),
+        ] {
+            let fixture = Fixture::new(&format!("nolib-{target}"))
+                .manifest(SIGNED_MANIFEST)
+                .binary(binary);
+            let app = fixture.path("build/desktop/macos/My App.app");
+            let runner = cargo_ok().with(
+                format!(
+                    "codesign --force --sign Developer ID Application: Example --options runtime \
+                     --timestamp {}",
+                    app.display()
+                ),
+                ok(),
+            );
+            let (report, calls) = run_recorded(&runner, &fixture, target);
+            let report = report.unwrap_or_else(|err| panic!("{target}: {err}"));
+            let project = fixture.dir.to_string_lossy().into_owned();
+            let calls: Vec<String> = calls
+                .iter()
+                .map(|c| c.replace(&project, "PROJECT"))
+                .collect();
+            let mut expected = vec![RELEASE_BUILD.to_string(), metadata.clone()];
+            if target == DesktopBundleTarget::Macos {
+                expected.push(format!(
+                    "codesign --force --sign Developer ID Application: Example --options runtime \
+                     --timestamp {}",
+                    Path::new("PROJECT")
+                        .join("build")
+                        .join("desktop")
+                        .join("macos")
+                        .join("My App.app")
+                        .display()
+                ));
+            }
+            assert_eq!(calls, expected, "{target}");
+            assert_eq!(tree(&report.root), files, "{target}");
+            assert!(!fixture.path("build/desktop/run").exists());
+        }
+    }
+
+    /// A fixture whose `Cargo.toml` makes the build read the dependency
+    /// graph, its package named like the planted binary and declaring `lean`
+    /// so the release build keeps its pinned argv.
+    fn with_cargo_toml(fixture: Fixture) -> Fixture {
+        fixture.file(
+            "Cargo.toml",
+            "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\nlean = []\n",
+        )
+    }
+
+    /// With nothing declared and a readable graph, a build runs the pinned
+    /// commands plus exactly one, first: the dependency graph read
+    /// (`cargo metadata --format-version 1 --manifest-path <dir>/Cargo.toml`)
+    /// that finds the native libraries plugins declare.
+    #[test]
+    fn a_readable_graph_adds_only_the_graph_read() {
+        use crate::native_libs::test_support::{app_only_graph, graph_read_key};
+        let fixture = with_cargo_toml(
+            Fixture::new("nolib-graph")
+                .manifest(SIGNED_MANIFEST)
+                .binary("my_app"),
+        );
+        let runner = cargo_ok().with(graph_read_key(&fixture.dir), app_only_graph(&fixture.dir));
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Linux);
+        let report = report.unwrap();
+        let project = fixture.dir.to_string_lossy().into_owned();
+        let calls: Vec<String> = calls
+            .iter()
+            .map(|c| c.replace(&project, "PROJECT"))
+            .collect();
+        let shown = |args: &str| {
+            format!(
+                "cargo metadata {args}--format-version 1 --manifest-path {}",
+                Path::new("PROJECT").join("Cargo.toml").display()
+            )
+        };
+        assert_eq!(
+            calls,
+            vec![shown(""), RELEASE_BUILD.to_string(), shown("--no-deps ")]
+        );
+        assert_eq!(tree(&report.root), vec!["dev.f0x.my_app.desktop", "my_app"]);
+    }
+
+    /// A graph that cannot be read fails the build naming cargo's text,
+    /// before the app compiles: nothing is built, bundled or replaced.
+    #[test]
+    fn an_unreadable_graph_fails_before_the_compile() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let fixture = with_cargo_toml(plant_library(
+            Fixture::new("lib-unreadable")
+                .manifest(&format!("{SIGNED_MANIFEST}{PROBE_PACKAGE}"))
+                .binary("my_app")
+                .file("build/desktop/linux/my_app/my_app", "previous"),
+            "libprobe.so",
+        ));
+        let runner = cargo_ok()
+            .with(graph_read_key(&fixture.dir), unreadable_graph())
+            .with("cargo build -p probe --lib --release", ok());
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Linux);
+        let err = report.expect_err("an unreadable graph fails the build");
+        assert!(
+            matches!(err, DesktopBuildError::NativeLibraryDeclaration(_)),
+            "{err}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(
+            msg.contains("native libraries declared by plugins could not be resolved"),
+            "{msg}"
+        );
+        assert_eq!(calls, vec![graph_read_key(&fixture.dir)]);
+        assert_eq!(
+            fixture.read("build/desktop/linux/my_app/my_app"),
+            "previous"
+        );
+    }
+
+    #[test]
+    fn a_package_library_lands_beside_the_linux_binary_under_lib() {
+        let fixture = plant_library(
+            Fixture::new("lib-linux")
+                .manifest(&format!("{SIGNED_MANIFEST}{PROBE_PACKAGE}"))
+                .binary("my_app"),
+            "libprobe.so",
+        );
+        let runner = cargo_ok().with("cargo build -p probe --lib --release", ok());
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Linux);
+        let report = report.unwrap();
+        assert!(calls.contains(&"cargo build -p probe --lib --release".to_string()));
+        let placed = fixture.path("build/desktop/linux/my_app/lib/libprobe.so");
+        assert!(placed.is_file());
+        assert!(report.artifacts.contains(&placed), "{:?}", report.artifacts);
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("install_name_tool") || c.starts_with("codesign"))
+        );
+    }
+
+    #[test]
+    fn a_package_library_lands_beside_the_windows_exe() {
+        let fixture = Fixture::new("lib-windows")
+            .manifest(&format!(
+                "{SIGNED_MANIFEST}\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n\
+                 profile = \"bench\"\n"
+            ))
+            .binary("my_app.exe")
+            .file("target/bench/probe.dll", "cdylib");
+        let runner = cargo_ok().with("cargo build -p probe --lib --profile bench", ok());
+        let report = run(&runner, &fixture, DesktopBundleTarget::Windows).unwrap();
+        let placed = fixture.path("build/desktop/windows/probe.dll");
+        assert!(placed.is_file());
+        assert!(report.artifacts.contains(&placed), "{:?}", report.artifacts);
+    }
+
+    /// macOS: the library goes into `Contents/Frameworks`, gets its install
+    /// name, and is signed before the `.app` — in exactly that order, after
+    /// the app's and the library's compiles.
+    #[test]
+    fn macos_renames_and_signs_each_library_before_the_app() {
+        let fixture = plant_library(
+            Fixture::new("lib-macos")
+                .manifest(&format!("{SIGNED_MANIFEST}{PROBE_PACKAGE}"))
+                .binary("my_app"),
+            "libprobe.dylib",
+        );
+        let app = fixture.path("build/desktop/macos/My App.app");
+        let dylib =
+            fixture.path("build/desktop/macos/My App.app/Contents/Frameworks/libprobe.dylib");
+        let sign = |target: &Path| {
+            format!(
+                "codesign --force --sign Developer ID Application: Example --options runtime \
+                 --timestamp {}",
+                target.display()
+            )
+        };
+        let install_name = format!(
+            "install_name_tool -id @rpath/libprobe.dylib {}",
+            dylib.display()
+        );
+        let runner = cargo_ok()
+            .with("cargo build -p probe --lib --release", ok())
+            .with(install_name.clone(), ok())
+            .with(sign(&dylib), ok())
+            .with(sign(&app), ok());
+
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Macos);
+        let report = report.unwrap();
+        assert!(dylib.is_file());
+        assert!(report.artifacts.contains(&dylib), "{:?}", report.artifacts);
+        let at = |needle: &str| {
+            calls
+                .iter()
+                .position(|c| c == needle)
+                .unwrap_or_else(|| panic!("{needle} not in {calls:?}"))
+        };
+        let order = [
+            at(RELEASE_BUILD),
+            at("cargo build -p probe --lib --release"),
+            at(&install_name),
+            at(&sign(&dylib)),
+            at(&sign(&app)),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("--deep")), "{calls:?}");
+    }
+
+    /// A prebuilt library is copied as declared: no `cargo build -p` is
+    /// registered, so one would fail the build.
+    #[test]
+    fn a_prebuilt_library_is_copied_without_a_cargo_build() {
+        let fixture = Fixture::new("lib-prebuilt")
+            .manifest(
+                "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n[desktop]\nname = \"My App\"\n\n\
+                 [[native-library]]\nname = \"codec\"\n[native-library.prebuilt]\n\
+                 macos = \"vendor/libcodec.dylib\"\n",
+            )
+            .binary("my_app")
+            .file("vendor/libcodec.dylib", "prebuilt");
+        let dylib =
+            fixture.path("build/desktop/macos/My App.app/Contents/Frameworks/libcodec.dylib");
+        let runner = cargo_ok().with(
+            format!(
+                "install_name_tool -id @rpath/libcodec.dylib {}",
+                dylib.display()
+            ),
+            ok(),
+        );
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Macos);
+        let report = report.unwrap();
+        assert_eq!(fs::read_to_string(&dylib).unwrap(), "prebuilt");
+        assert!(report.notes.contains(&BundleNote::Unsigned));
+        assert!(!calls.iter().any(|c| c.contains("-p codec")), "{calls:?}");
+    }
+
+    #[test]
+    fn a_prebuilt_library_without_the_host_key_fails_the_build() {
+        let fixture = Fixture::new("lib-no-key")
+            .manifest(
+                "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+                 [[native-library]]\nname = \"codec\"\n[native-library.prebuilt]\n\
+                 linux-x64 = \"vendor/libcodec.so\"\n",
+            )
+            .binary("my_app");
+        let err = run(&cargo_ok(), &fixture, DesktopBundleTarget::Macos).unwrap_err();
+        assert!(matches!(err, DesktopBuildError::NativeLibrary(_)), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("`codec`") && msg.contains("`macos`"), "{msg}");
+    }
+
+    #[test]
+    fn an_invalid_declaration_fails_before_cargo_runs() {
+        let fixture = Fixture::new("lib-invalid")
+            .manifest(
+                "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+                 [[native-library]]\nname = \"Probe\"\npackage = \"Probe\"\n",
+            )
+            .binary("my_app");
+        let err = run(
+            &FakeProcessRunner::new(),
+            &fixture,
+            DesktopBundleTarget::Linux,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, DesktopBuildError::NativeLibraryDeclaration(_)),
+            "{err}"
         );
     }
 

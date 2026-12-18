@@ -25,6 +25,15 @@ use include_dir::{Dir, include_dir};
 /// checkout at runtime.
 static EMBEDDED_APP_TEMPLATE: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/app");
 
+/// The unrendered text of one embedded app-template file, by its path inside
+/// the template root (`ios.tmpl/Runner.xcodeproj/project.pbxproj.tmpl`).
+/// `None` for a path the template does not hold or a non-UTF-8 file.
+pub(crate) fn embedded_app_template_text(relative: &str) -> Option<&'static str> {
+    EMBEDDED_APP_TEMPLATE
+        .get_file(relative)
+        .and_then(|file| file.contents_utf8())
+}
+
 /// The `crates/frust-drive/templates/design-system/` tree — the second
 /// template root [`generate_design_system`] selects, alongside
 /// [`EMBEDDED_APP_TEMPLATE`] above (the root [`generate`] renders). A
@@ -1497,6 +1506,54 @@ mod tests {
         // No template placeholders survived rendering.
         assert!(!pbxproj.contains("{{"), "{pbxproj}");
 
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    /// The Runner target's last build phase is `Embed Frust bundle`, a
+    /// script phase that runs on every build, and the project stays well
+    /// formed with it.
+    #[test]
+    fn generate_ios_pbxproj_ends_runner_phases_with_the_embed_phase() {
+        let dest = unique_temp_dir("ios-pbxproj-embed-phase");
+        generate(&dest, &test_context(), None, false, None).unwrap();
+        let pbxproj =
+            fs::read_to_string(dest.join("ios/Runner.xcodeproj/project.pbxproj")).unwrap();
+        crate::plugin::apply::tests::assert_pbxproj_well_formed(&pbxproj);
+
+        let target = pbx_section(&pbxproj, "PBXNativeTarget");
+        let phases = &target[target.find("buildPhases = (").unwrap()..];
+        let phases = &phases[..phases.find(");").unwrap()];
+        let entries: Vec<&str> = phases
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            entries.first().copied(),
+            Some("ABCDABCDABCDABCDABCD0006 /* Build Rust staticlib */,")
+        );
+        assert_eq!(
+            entries.last().copied(),
+            Some("ABCDABCDABCDABCDABCD0028 /* Embed Frust bundle */,"),
+            "{phases}"
+        );
+
+        let id = crate::project_wiring::EMBED_PHASE_ID;
+        let block = pbx_section(&pbxproj, "PBXShellScriptBuildPhase");
+        let block = &block[block
+            .find(&format!("\t\t{id} /* Embed Frust bundle */ = {{"))
+            .unwrap()..];
+        for needle in [
+            "isa = PBXShellScriptBuildPhase;",
+            "alwaysOutOfDate = 1;",
+            "name = \"Embed Frust bundle\";",
+            "shellPath = /bin/bash;",
+            "set -euo pipefail",
+        ] {
+            assert!(block.contains(needle), "{needle} missing:\n{block}");
+        }
+        assert!(pbxproj.contains(&crate::project_wiring::embed_phase_block(id)));
         let _ = fs::remove_dir_all(&dest);
     }
 
