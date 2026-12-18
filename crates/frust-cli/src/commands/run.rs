@@ -178,9 +178,14 @@ fn run_on_device_in(
     info: &BuildInfo,
     extra_features: &[String],
 ) -> Result<u8> {
+    let lane = match device.platform {
+        Platform::Android => NativeLane::Android,
+        Platform::Ios => NativeLane::Ios,
+    };
     prepare_native_build(
         runner,
         project_dir,
+        lane,
         &mut |line| println!("{line}"),
         &mut |line| eprintln!("{line}"),
     )?;
@@ -301,23 +306,44 @@ fn run_watch_on_device(
         );
     }
     let cwd = std::env::current_dir().context("reading current directory")?;
-    prepare_native_build(runner, &cwd, &mut |line| println!("{line}"), &mut |line| {
-        eprintln!("{line}")
-    })?;
+    let lane = match watched {
+        WatchedDevice::Android => NativeLane::Android,
+        WatchedDevice::Simulator => NativeLane::Ios,
+    };
+    prepare_native_build(
+        runner,
+        &cwd,
+        lane,
+        &mut |line| println!("{line}"),
+        &mut |line| eprintln!("{line}"),
+    )?;
     match watched {
         WatchedDevice::Android => run_android_watch(&cwd, device, info, no_hot, hooks),
         WatchedDevice::Simulator => run_simulator_watch(&cwd, device, info, no_hot, hooks),
     }
 }
 
+/// The platform a lane prepared by [`prepare_native_build`] targets. Only
+/// the iOS lanes touch the Xcode project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeLane {
+    /// An Android build, device run or watch.
+    Android,
+    /// An iOS build, simulator or device run, or watch.
+    Ios,
+}
+
 /// The step `frust run`'s device lanes and `frust build`'s Android/iOS lanes
 /// take before any build process: [`refresh_platform_wiring_through`], then
 /// frust-drive's [`pending_stop`] over the catalog it wired with. When it
 /// stops, the command stops here with its message and nothing built. Wiring
-/// lines go to `on_line`, warnings to `on_warning`.
+/// lines go to `on_line`, warnings to `on_warning`. The Xcode embed-phase
+/// step runs only on [`NativeLane::Ios`]; an Android lane never reads or
+/// edits the iOS project.
 pub(crate) fn prepare_native_build(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
+    lane: NativeLane,
     on_line: &mut dyn FnMut(&str),
     on_warning: &mut dyn FnMut(&str),
 ) -> Result<()> {
@@ -332,6 +358,9 @@ pub(crate) fn prepare_native_build(
     }
     if stop.stops() {
         bail!("{stop}");
+    }
+    if lane != NativeLane::Ios {
+        return Ok(());
     }
     ensure_native_library_wiring(&locator, project_dir, on_line)
 }
@@ -354,7 +383,12 @@ fn ensure_native_library_wiring(
         return Ok(());
     };
     let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
-    if resolution.is_complete() && resolution.libraries.is_empty() {
+    let nothing_declared = if resolution.is_complete() {
+        resolution.libraries.is_empty()
+    } else {
+        manifest.native_library.is_empty()
+    };
+    if nothing_declared {
         return Ok(());
     }
     if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
@@ -2748,12 +2782,13 @@ mod tests {
     }
 
     /// A graph that cannot be read leaves the plugins' libraries unknown, so
-    /// an app declaring none of its own is not left without the phase a
-    /// plugin's library would need. The step adds no warning of its own: the
-    /// lane that follows reports the unreadable graph.
+    /// an app declaring a library of its own is not left without the phase.
+    /// The step adds no warning of its own: the lane that follows reports the
+    /// unreadable graph.
     #[test]
     fn an_unreadable_graph_is_not_read_as_nothing_declared() {
-        let plain = pre_embed_phase_app("embed-unreadable", "");
+        let library = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+        let plain = pre_embed_phase_app("embed-unreadable", library);
         let runner = FakeProcessRunner::new().with(
             graph_read_key(&plain),
             frust_drive::process::Output {
@@ -2780,6 +2815,75 @@ mod tests {
                 ))
         );
         let _ = std::fs::remove_dir_all(plain.parent().unwrap());
+    }
+
+    /// An unreadable graph and no library in the app's own `frust.toml`: the
+    /// project file is left byte-identical.
+    #[test]
+    fn an_unreadable_graph_with_no_declared_library_leaves_the_project_alone() {
+        let plain = pre_embed_phase_app("embed-unreadable-none", "");
+        let runner = FakeProcessRunner::new().with(
+            graph_read_key(&plain),
+            frust_drive::process::Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: failed to load manifest".to_string(),
+            },
+        );
+        let before = std::fs::read(plain.join(PBXPROJ)).unwrap();
+        let mut lines = Vec::new();
+        wire(&plain, &runner, &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(std::fs::read(plain.join(PBXPROJ)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(plain.parent().unwrap());
+    }
+
+    /// [`prepare_native_build`] on `lane` for the app at `dir`, returning the
+    /// lines it printed.
+    fn prepare(dir: &Path, lane: NativeLane) -> Result<Vec<String>> {
+        let runner = readable_graph(dir);
+        let mut lines = Vec::new();
+        prepare_native_build(
+            &runner,
+            dir,
+            lane,
+            &mut |l| lines.push(l.to_string()),
+            &mut |_| {},
+        )?;
+        Ok(lines)
+    }
+
+    /// An Android lane never edits the iOS project, nor fails on one it
+    /// cannot parse; an iOS lane adds the phase and refuses the unparsable
+    /// one.
+    #[test]
+    fn only_the_ios_lane_wires_the_embed_phase() {
+        let library = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+        let dir = pre_embed_phase_app("lane-android", library);
+        let before = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+
+        std::fs::write(dir.join(PBXPROJ), "not a project file").unwrap();
+        prepare(&dir, NativeLane::Android).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(PBXPROJ)).unwrap(),
+            b"not a project file"
+        );
+        assert!(prepare(&dir, NativeLane::Ios).is_err());
+
+        std::fs::write(dir.join(PBXPROJ), &before).unwrap();
+        let lines = prepare(&dir, NativeLane::Ios).unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_ne!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// The plan the desktop fallback resolves for `info`, with the mode's own
