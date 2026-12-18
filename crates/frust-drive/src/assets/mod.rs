@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::manifest::Manifest;
 use crate::native_libs::project_relative;
-use manifest_file::{ManifestEntry, ManifestFile};
+use manifest_file::{ManifestEntry, ManifestFile, is_valid_key};
 
 /// The staged manifest's file name.
 pub const MANIFEST_NAME: &str = "manifest.txt";
@@ -90,9 +90,20 @@ pub enum AssetError {
     /// A file name is not valid UTF-8.
     #[error("asset path `{}` is not valid UTF-8", .0.display())]
     NonUtf8(PathBuf),
-    /// A file name holds a tab, newline or carriage return.
-    #[error("asset path `{}` contains a tab or line break", .0.display())]
+    /// A file name holds a backslash or a control character.
+    #[error("asset path `{}` contains a backslash or control character", .0.display())]
     ForbiddenCharacter(PathBuf),
+    /// A declaration names the project root, which has no asset key.
+    #[error("`[assets] include` path `{0}` names the project root; name a subdirectory instead")]
+    ProjectRoot(String),
+    /// A declared path has a dot-named component.
+    #[error(
+        "`[assets] include` path `{0}` has a dot-named component; hidden files and directories are not assets"
+    )]
+    HiddenPath(String),
+    /// A key breaks the asset key rule the run-time reader applies.
+    #[error("asset key `{0}` is not a valid asset key")]
+    InvalidKey(String),
     /// A symlink resolves outside the project.
     #[error("asset `{}` is a symlink pointing outside the project", .0.display())]
     SymlinkOutsideProject(PathBuf),
@@ -128,6 +139,12 @@ pub fn collect(project_dir: &Path, manifest: &Manifest) -> Result<AssetSet, Asse
                 path: declared.clone(),
                 reason,
             })?;
+        let hidden = Path::new(declared).components().any(|c| {
+            matches!(c, Component::Normal(name) if name.to_str().is_some_and(|n| n.starts_with('.')))
+        });
+        if hidden {
+            return Err(AssetError::HiddenPath(declared.clone()));
+        }
         let is_dir_decl = declared.ends_with('/');
         let resolved = if is_dir_decl {
             resolved.components().collect::<PathBuf>()
@@ -143,6 +160,12 @@ pub fn collect(project_dir: &Path, manifest: &Manifest) -> Result<AssetSet, Asse
         };
         check_inside(&root, &resolved)?;
         let key = key_of(Path::new(declared))?;
+        if key.is_empty() {
+            return Err(AssetError::ProjectRoot(declared.clone()));
+        }
+        if !is_valid_key(&key) {
+            return Err(AssetError::InvalidKey(key));
+        }
         if is_dir_decl {
             if !meta.is_dir() {
                 return Err(AssetError::FileMarkedAsDirectory(declared.clone()));
@@ -180,8 +203,8 @@ fn insert(
     Ok(())
 }
 
-/// The forward-slash key of a relative path, refusing non-UTF-8 and the
-/// characters the manifest format cannot carry.
+/// The forward-slash key of a relative path, refusing non-UTF-8. Current-
+/// directory components are dropped, so `./assets/` has the key `assets`.
 fn key_of(relative: &Path) -> Result<String, AssetError> {
     let mut parts = Vec::new();
     for component in relative.components() {
@@ -192,11 +215,7 @@ fn key_of(relative: &Path) -> Result<String, AssetError> {
             parts.push(name);
         }
     }
-    let key = parts.join("/");
-    if key.contains(['\t', '\n', '\r']) {
-        return Err(AssetError::ForbiddenCharacter(relative.to_path_buf()));
-    }
-    Ok(key)
+    Ok(parts.join("/"))
 }
 
 fn check_inside(root: &Path, path: &Path) -> Result<(), AssetError> {
@@ -231,12 +250,15 @@ fn walk(
             *skipped_hidden += 1;
             continue;
         }
-        if name_str.contains(['\t', '\n', '\r']) {
+        if name_str.contains('\\') || name_str.chars().any(char::is_control) {
             return Err(AssetError::ForbiddenCharacter(path));
         }
         check_inside(root, &path)?;
         let meta = fs::metadata(&path).map_err(io_err(&path))?;
         let key = format!("{key_prefix}/{name_str}");
+        if !is_valid_key(&key) {
+            return Err(AssetError::InvalidKey(key));
+        }
         if meta.is_dir() {
             let canonical = fs::canonicalize(&path).map_err(io_err(&path))?;
             // A symlink back to an ancestor would recurse forever.
@@ -276,6 +298,17 @@ fn modified(path: &Path) -> Option<SystemTime> {
 /// deleted.
 pub fn stage(set: &AssetSet, dest: &Path) -> Result<StagedAssets, AssetError> {
     let files_dir = dest.join(FILES_DIR_NAME);
+    // Refuse every unsafe key before any filesystem call, so a bad entry
+    // touches nothing.
+    for entry in &set.entries {
+        let target = files_dir.join(&entry.key);
+        let plain = Path::new(&entry.key)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if !is_valid_key(&entry.key) || !plain || !target.starts_with(&files_dir) {
+            return Err(AssetError::InvalidKey(entry.key.clone()));
+        }
+    }
     fs::create_dir_all(&files_dir).map_err(io_err(&files_dir))?;
     let mut copied = 0;
     for entry in &set.entries {
@@ -335,7 +368,8 @@ pub fn stage(set: &AssetSet, dest: &Path) -> Result<StagedAssets, AssetError> {
             })
             .collect(),
     }
-    .render();
+    .render()
+    .map_err(|e| AssetError::InvalidKey(e.0))?;
     let manifest_path = dest.join(MANIFEST_NAME);
     if fs::read_to_string(&manifest_path).ok().as_deref() != Some(text.as_str()) {
         fs::write(&manifest_path, text).map_err(io_err(&manifest_path))?;
@@ -653,5 +687,93 @@ mod tests {
         unstage(&dest).unwrap();
         assert!(!dest.exists());
         unstage(&dest).unwrap();
+    }
+
+    #[test]
+    fn a_root_declaration_is_refused_and_writes_nothing() {
+        let t = Temp::new("root");
+        t.write("Cargo.toml", "x");
+        for bad in ["./", ".", "././"] {
+            let err = collect(&t.0, &manifest_with(&[bad])).unwrap_err();
+            assert!(
+                matches!(err, AssetError::ProjectRoot(_) | AssetError::HiddenPath(_)),
+                "{bad:?}: {err}"
+            );
+            assert!(
+                err.to_string().contains(bad.trim_end_matches('/')),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_leading_dot_slash_is_normalised_away() {
+        let t = Temp::new("dotslash");
+        t.write("assets/a.txt", "a");
+        let set = collect(&t.0, &manifest_with(&["./assets/"])).unwrap();
+        assert_eq!(keys(&set), ["assets/a.txt"]);
+        let set = collect(&t.0, &manifest_with(&["./assets/a.txt"])).unwrap();
+        assert_eq!(keys(&set), ["assets/a.txt"]);
+    }
+
+    #[test]
+    fn a_declared_dot_named_path_is_refused() {
+        let t = Temp::new("dotdecl");
+        t.write("config/.env", "s");
+        t.write(".hidden/x.txt", "x");
+        for bad in ["config/.env", ".hidden/", ".hidden/x.txt"] {
+            let err = collect(&t.0, &manifest_with(&[bad])).unwrap_err();
+            assert!(
+                matches!(&err, AssetError::HiddenPath(p) if p == bad),
+                "{bad:?}"
+            );
+            assert!(err.to_string().contains("hidden"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_or_control_file_name_in_a_directory_is_an_error() {
+        let t = Temp::new("badname");
+        t.write("d/a\\b.txt", "x");
+        let err = collect(&t.0, &manifest_with(&["d/"])).unwrap_err();
+        assert!(matches!(&err, AssetError::ForbiddenCharacter(p) if p.ends_with("a\\b.txt")));
+        assert!(err.to_string().contains("a\\b.txt"));
+        let t = Temp::new("badname2");
+        t.write("d/a\u{7}b.txt", "x");
+        let err = collect(&t.0, &manifest_with(&["d/"])).unwrap_err();
+        assert!(matches!(err, AssetError::ForbiddenCharacter(_)));
+    }
+
+    #[test]
+    fn stage_refuses_keys_that_could_leave_the_directory() {
+        let t = Temp::new("escape");
+        t.write("src.txt", "s");
+        // The would-be root: an unfixed join of `/x` would not land here, but
+        // a `..` key would, so it holds a sentinel the call must not change.
+        let sentinel = t.0.join("sentinel.txt");
+        fs::write(&sentinel, "keep").unwrap();
+        for key in ["/x", "../sentinel.txt", "a/../../sentinel.txt", "", "a//b"] {
+            let set = AssetSet {
+                entries: vec![AssetEntry {
+                    key: key.into(),
+                    source: t.0.join("src.txt"),
+                    size: 1,
+                }],
+                skipped_hidden: 0,
+            };
+            let dest = t.0.join("out").join("stage");
+            let err = stage(&set, &dest).unwrap_err();
+            assert!(matches!(err, AssetError::InvalidKey(_)), "{key:?}");
+            assert!(!dest.exists(), "{key:?} created the destination");
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+        }
+        let mut top: Vec<_> = fs::read_dir(&t.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        top.sort();
+        assert_eq!(top, ["sentinel.txt", "src.txt"]);
     }
 }

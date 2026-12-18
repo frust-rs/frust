@@ -11,6 +11,19 @@
 
 use std::fmt::Write as _;
 
+/// Whether `key` is a valid asset key: non-empty, no `\\`, no control
+/// character, and no empty, `.` or `..` component (so it neither starts nor
+/// ends with `/`).
+///
+/// This is the same rule as `check_key` in the run-time `frust-assets` crate,
+/// which this crate must not depend on; the two must change together.
+pub fn is_valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains('\\')
+        && !key.chars().any(char::is_control)
+        && key.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 /// The header word every manifest starts with.
 pub const MAGIC: &str = "frust-assets";
 /// The format version this module writes and reads.
@@ -54,14 +67,22 @@ pub enum ManifestParseError {
     },
 }
 
+/// A manifest entry whose key breaks the asset key rule.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[error("asset key `{0}` is not a valid asset key")]
+pub struct InvalidKey(pub String);
+
 impl ManifestFile {
-    /// Renders the manifest text.
-    pub fn render(&self) -> String {
+    /// Renders the manifest text, refusing a key that fails [`is_valid_key`].
+    pub fn render(&self) -> Result<String, InvalidKey> {
+        if let Some(bad) = self.entries.iter().find(|e| !is_valid_key(&e.key)) {
+            return Err(InvalidKey(bad.key.clone()));
+        }
         let mut out = format!("{MAGIC} {VERSION} {}\n", self.stamp);
         for entry in &self.entries {
             let _ = writeln!(out, "{}\t{}", entry.size, entry.key);
         }
-        out
+        Ok(out)
     }
 
     /// Parses manifest text.
@@ -96,7 +117,7 @@ impl ManifestFile {
             }
             let malformed = ManifestParseError::MalformedLine { line: index + 2 };
             let (size, key) = line.split_once('\t').ok_or(malformed.clone())?;
-            if key.is_empty() || key.contains(['\t', '\r']) {
+            if !is_valid_key(key) {
                 return Err(malformed);
             }
             let size = size.parse::<u64>().map_err(|_| malformed)?;
@@ -134,7 +155,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let text = sample().render();
+        let text = sample().render().unwrap();
         assert_eq!(
             text,
             "frust-assets 1 0123456789abcdef\n0\ta.txt\n42\tdir/b c.png\n"
@@ -148,7 +169,10 @@ mod tests {
             stamp: "0000000000000000".into(),
             entries: vec![],
         };
-        assert_eq!(ManifestFile::parse(&empty.render()).unwrap(), empty);
+        assert_eq!(
+            ManifestFile::parse(&empty.render().unwrap()).unwrap(),
+            empty
+        );
     }
 
     #[test]
@@ -180,13 +204,38 @@ mod tests {
 
     #[test]
     fn rejects_a_malformed_line() {
-        for tail in ["no-tab\n", "x\ta.txt\n", "5\t\n", "-1\ta\n"] {
+        for tail in [
+            "no-tab\n",
+            "x\ta.txt\n",
+            "5\t\n",
+            "-1\ta\n",
+            "1\t/a\n",
+            "1\ta/../b\n",
+            "1\t./a\n",
+            "1\ta//b\n",
+            "1\ta/\n",
+            "1\ta\\b\n",
+        ] {
             let text = format!("frust-assets 1 0123456789abcdef\n{tail}");
             assert_eq!(
                 ManifestFile::parse(&text),
                 Err(ManifestParseError::MalformedLine { line: 2 }),
                 "{tail:?}"
             );
+        }
+    }
+
+    #[test]
+    fn render_refuses_an_invalid_key() {
+        for key in ["", "/a", "a/../b", "a/./b", "a\\b", "a\u{7}b", "a/"] {
+            let manifest = ManifestFile {
+                stamp: "0123456789abcdef".into(),
+                entries: vec![ManifestEntry {
+                    size: 1,
+                    key: key.into(),
+                }],
+            };
+            assert_eq!(manifest.render(), Err(InvalidKey(key.into())), "{key:?}");
         }
     }
 }
