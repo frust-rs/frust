@@ -375,3 +375,59 @@ requirement.
 **Trigger for removal**: none planned.
 
 **Evidence**: `crates/frust-drive/src/native_libs/android.rs` (`stage`, `build_package`).
+
+### `assets-android-extraction-cost` — Android `path` and `dir` extract assets, doubling their storage and reading each into memory
+
+**Observed**: the files of an Android app live inside the APK, so `path(key)` and `dir(prefix)` write them to `<data dir>/frust_assets/<stamp>/files` on the first request for that file or prefix. The copy stays across restarts and is redone after an update changes the stamp, when the older stamp directories are removed. What was extracted is stored twice (APK and data directory), and each asset is read fully into memory while it is written. `load` never extracts and reads the APK directly.
+
+**Applies to**: Android apps that call `path` or `dir` on large assets or large directories.
+
+**Workaround**: read with `load` where bytes do; ask `dir` for the narrowest prefix.
+
+**Why accepted**: a real path is the only way to hand an APK-resident file to code that needs one; reading each file whole keeps the extraction and its atomic rename simple.
+
+**Trigger for removal**: a chunked extraction.
+
+**Evidence**: `crates/frust-assets/src/android.rs` (`Bundle::path`, `Bundle::dir`, `extract`).
+
+### `assets-web-async-only` — web assets are read with `load_async` only, and `list`, `exists` and `stamp` wait for the first load
+
+**Observed**: a page cannot read files synchronously, so `load`, `path` and `dir` return `Unsupported` on web. The manifest is fetched by the first `load_async`; until then `list` and `stamp` return `Unsupported` and `exists` returns `false`.
+
+**Applies to**: web builds of apps that read assets.
+
+**Workaround**: call `load_async` on any key first, then list.
+
+**Why accepted**: the browser offers only asynchronous fetches; fetching the manifest at start-up would add a request to apps that never read an asset.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-assets/src/web.rs`.
+
+### `assets-desktop-run-staged-once` — a desktop development run stages assets once, so an edit shows on the next run
+
+**Observed**: `frust run` (plain and `--watch`), the workbench and a hot session copy the declared assets into `build/desktop/run/frust_assets` before the first launch. A relaunch or a hot patch does not stage again, so an asset edited during `--watch` is read from the old copy until the next run.
+
+**Applies to**: desktop development runs that edit an asset.
+
+**Workaround**: stop and start `frust run`.
+
+**Why accepted**: staging once matches the native libraries and keeps a relaunch free of file copies.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-drive/src/desktop_run.rs` (`stage_run_assets`); `crates/frust-cli/src/commands/run.rs` (`stage_desktop_run`).
+
+### `assets-android-ignore-pattern` — the Android asset ignore pattern also applies to the app's own `src/main/assets`
+
+**Observed**: the scaffold and the lanes that wire an older app add `androidResources.ignoreAssetsPatterns += "!.*"` so declared assets in `_`-prefixed directories package. The setting is module-wide: in the app's own `src/main/assets` only names starting with a dot are ignored, and AAPT's other default ignores (`_*` directories, `*~`, `thumbs.db` and the like) no longer apply, so a file the old pattern dropped is packaged.
+
+**Applies to**: Android apps that declare assets and keep files in `src/main/assets`.
+
+**Workaround**: remove unwanted files from `src/main/assets`, or add the names to `ignoreAssetsPatterns` after the frust line.
+
+**Why accepted**: the property is not scoped to one source directory.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-drive/templates/app/android.tmpl/app/build.gradle.kts.tmpl`; `crates/frust-drive/src/project_wiring.rs` (`ANDROID_ASSETS_PATTERN_STATEMENT`).

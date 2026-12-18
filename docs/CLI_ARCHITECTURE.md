@@ -47,6 +47,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [signing-and-desktop-bundles.md](cli/signing-and-desktop-bundles.md) — `desktop_build` and `desktop_build::contributions`. Read when changing bundles, installers or signing.
 - [web-build.md](cli/web-build.md) — `web_build`, `web_build::serve`. Read when changing the browser tier.
 - [native-libraries.md](cli/native-libraries.md) — `native_libs`, `project_wiring`, `frust::paths::native_library`. Read when changing how a native dynamic library is declared, staged, packaged or loaded.
+- [assets.md](cli/assets.md) — `assets`, `frust::assets`. Read when changing how asset files are declared, staged, packaged or read.
 - [hot-patch.md](cli/hot-patch.md) — `hotpatch` (capture, replay, gates, link, devices) and `hotpatch::session`. Read when changing hot patching.
 - [plugins.md](cli/plugins.md) — `plugin`, `plugin::{catalog, manifest, pending}`, `packages` (graph). Read when changing the plugin registry.
 - [mcp-server.md](cli/mcp-server.md) — `frust-mcp::{config, backend, clients, server, handler, engine, tools}`. Read when changing the MCP crate.

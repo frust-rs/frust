@@ -30,6 +30,14 @@ profile, a prebuilt vendor binary) is declared as a `[[native-library]]` table i
 the app finds it at run time with `frust::paths::native_library(name)`. See `docs/cli/native-libraries.md`
 in the Frust repo, and the playground's `probe-lib` for a worked example.
 
+## Assets
+
+Files and directories the app should carry (a database seed, a model, a font or image set) are
+declared in `frust.toml` as `[assets] include = ["data/", "config.json"]` and read at run time by
+key with `frust::assets::load("data/seed.db")`. Keep `include_bytes!` for a few small files the code
+always needs. See `docs/cli/assets.md` in the Frust repo, and the playground's `Assets` section for
+a worked example.
+
 ## Theming
 
 This app uses the **Material 3 design system** by default — the

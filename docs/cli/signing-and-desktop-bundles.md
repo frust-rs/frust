@@ -50,6 +50,12 @@ a desktop-lane plugin contribution.
   AppImage. A declared library missing from the bundle fails the installer build, naming the format
   and asking for a fresh `frust build`. See [native-libraries.md](native-libraries.md).
 
+- Declared `[assets]` are staged into the bundle's `frust_assets` directory (`Contents/Resources/`
+  on macOS, `data/` on Linux and Windows) and carried into every installer format: dmg and
+  NSIS/WiX as `resources`, `.deb` at `usr/lib/<binary>/frust_assets`, AppImage at
+  `usr/bin/data/frust_assets`. A bundle lacking them fails the installer build. See
+  [assets.md](assets.md).
+
 - `build --release` (Android): `android_build::signing` resolves the four release-signing values
   (`storeFile`/`storePassword`/`keyAlias`/`keyPassword`) **once**, from the properties file named by
   `frust.toml`'s `[signing]` section (default `android/key.properties`, optionally key-prefixed)
