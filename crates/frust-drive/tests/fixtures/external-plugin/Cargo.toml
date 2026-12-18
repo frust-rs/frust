@@ -20,3 +20,10 @@ swift-package = { name = "ExtPlugin", path = "platform/ios" }
 frameworks = ["CoreNFC"]
 plist = { NSExtFixtureUsageDescription = "Reads the fixture tag." }
 plist-arrays = { "dev.example.extplugin.formats" = ["NDEF", "TEXT"] }
+
+# A native dynamic library every app depending on this plugin ships, built from
+# the cdylib package in `native/` (cargo must find it in the app's dependency
+# graph or workspace; the canned metadata in the tests lists it as a member).
+[[package.metadata.frust.plugin.native-library]]
+name = "frust_ext_fixture_codec"
+package = "frust-ext-fixture-codec"

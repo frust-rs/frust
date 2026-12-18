@@ -6,10 +6,13 @@
 //! in the [`desktop`], [`android`] and [`ios`] submodules, filled by later
 //! steps. Nothing here changes build, run or packaging behaviour.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::manifest::{Manifest, NativeLibrarySection};
+use crate::packages::{CargoLocator, GraphLocator};
+use crate::plugin::plugin_native_libraries;
+use crate::process::RealProcessRunner;
 
 pub mod android;
 pub mod desktop;
@@ -107,11 +110,20 @@ impl TargetKey {
 pub enum Origin {
     /// The app's own `frust.toml`.
     App,
-    /// A plugin's manifest table (filled by a later step).
+    /// A plugin's manifest table.
     Plugin {
         /// The plugin's id.
         id: String,
     },
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Origin::App => f.write_str("the app's `frust.toml`"),
+            Origin::Plugin { id } => write!(f, "plugin `{id}`"),
+        }
+    }
 }
 
 /// Where a library's binary comes from.
@@ -158,6 +170,47 @@ pub enum NativeLibraryError {
     DuplicateName {
         /// The repeated name.
         name: String,
+    },
+    /// Two entries from different origins, or two plugin entries, share a name.
+    #[error(
+        "native library `{name}` is declared by {first} and by {second}: names must be unique, \
+         rename one of them"
+    )]
+    DuplicateAcrossOrigins {
+        /// The repeated name.
+        name: String,
+        /// The origin that declared it first.
+        first: String,
+        /// The origin that declared it again.
+        second: String,
+    },
+    /// A plugin's declaration is invalid.
+    #[error("plugin `{plugin}`: {source}")]
+    InPlugin {
+        /// The plugin's id.
+        plugin: String,
+        /// What is wrong with the declaration.
+        source: Box<NativeLibraryError>,
+    },
+    /// A plugin builds a package that is not in the app's dependency graph.
+    #[error(
+        "plugin `{plugin}` ships native library `{name}` built from package `{package}`, which \
+         cargo cannot find in this app's dependency graph or workspace: add `{package}` as a \
+         dependency of the plugin or the app"
+    )]
+    PluginPackageNotFound {
+        /// The library.
+        name: String,
+        /// The cargo package that is missing.
+        package: String,
+        /// The plugin's id.
+        plugin: String,
+    },
+    /// The dependency graph could not be read to find plugin libraries.
+    #[error("could not read the dependency graph to find plugin native libraries: {reason}")]
+    PluginDiscovery {
+        /// Why the graph could not be read.
+        reason: String,
     },
     /// Two names map to one iOS framework name.
     #[error(
@@ -249,39 +302,130 @@ pub enum NativeLibraryError {
     },
 }
 
-/// Validates the app's `[[native-library]]` entries and returns them in
-/// declaration order, with prebuilt paths made absolute against
-/// `project_dir`. A manifest without the key resolves to an empty list.
+/// The app's native libraries followed by those of every plugin in the app's
+/// dependency graph: the app's own `[[native-library]]` entries in declaration
+/// order, then each plugin's (plugins ordered by package name, entries in
+/// declaration order). Prebuilt paths are made absolute, against `project_dir`
+/// for the app and against the plugin's package directory for a plugin.
+///
+/// The dependency graph is read with one `cargo metadata` run, skipped when
+/// `project_dir` has no `Cargo.toml`. When cargo cannot read the graph the
+/// app's own libraries are returned alone: the build that follows runs cargo
+/// on the same manifest and reports the real failure, so nothing ships
+/// silently without a plugin's library. [`resolve_with`] reports that
+/// failure instead. A plugin that declares nothing adds
+/// nothing. A name declared twice, by the app and a plugin or by two plugins,
+/// is an error naming both origins.
 pub fn resolve(
     project_dir: &Path,
     manifest: &Manifest,
 ) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut frameworks: BTreeMap<String, &str> = BTreeMap::new();
-    let mut out = Vec::with_capacity(manifest.native_library.len());
-    for section in &manifest.native_library {
-        let name = section.name.as_str();
-        check_name(name)?;
-        if !seen.insert(name) {
-            return Err(NativeLibraryError::DuplicateName {
-                name: name.to_string(),
-            });
+    match resolve_with(
+        project_dir,
+        manifest,
+        &CargoLocator::new(&RealProcessRunner),
+    ) {
+        Err(NativeLibraryError::PluginDiscovery { .. }) => resolve_app(project_dir, manifest),
+        other => other,
+    }
+}
+
+/// [`resolve`] reading the dependency graph through `locator`; a graph that
+/// cannot be read is [`NativeLibraryError::PluginDiscovery`].
+pub fn resolve_with(
+    project_dir: &Path,
+    manifest: &Manifest,
+    locator: &dyn GraphLocator,
+) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
+    let mut out = resolve_app(project_dir, manifest)?;
+    if !project_dir.join("Cargo.toml").is_file() {
+        return Ok(out);
+    }
+    let graph =
+        locator
+            .package_graph(project_dir)
+            .map_err(|err| NativeLibraryError::PluginDiscovery {
+                reason: err.to_string(),
+            })?;
+    let plugins = plugin_native_libraries(&graph);
+    for plugin in plugins {
+        for library in plugin.libraries? {
+            if let NativeLibrarySource::Package { package, .. } = &library.source
+                && !graph.packages.iter().any(|p| p.name == *package)
+            {
+                return Err(NativeLibraryError::PluginPackageNotFound {
+                    name: library.name,
+                    package: package.clone(),
+                    plugin: plugin.plugin_id,
+                });
+            }
+            out.push(library);
         }
-        let framework = framework_name(name);
-        if let Some(first) = frameworks.insert(framework.clone(), name) {
+    }
+    check_unique(&out)?;
+    Ok(out)
+}
+
+/// Rejects a name, or an iOS framework name, used by two entries, naming the
+/// origin of each.
+fn check_unique(libraries: &[NativeLibrary]) -> Result<(), NativeLibraryError> {
+    let mut names: BTreeMap<&str, &Origin> = BTreeMap::new();
+    let mut frameworks: BTreeMap<String, &NativeLibrary> = BTreeMap::new();
+    for library in libraries {
+        if let Some(first) = names.insert(&library.name, &library.origin) {
+            return Err(
+                if *first == library.origin && library.origin == Origin::App {
+                    NativeLibraryError::DuplicateName {
+                        name: library.name.clone(),
+                    }
+                } else {
+                    NativeLibraryError::DuplicateAcrossOrigins {
+                        name: library.name.clone(),
+                        first: first.to_string(),
+                        second: library.origin.to_string(),
+                    }
+                },
+            );
+        }
+        let framework = framework_name(&library.name);
+        if let Some(first) = frameworks.insert(framework.clone(), library) {
             return Err(NativeLibraryError::DuplicateFramework {
-                first: first.to_string(),
-                second: name.to_string(),
+                first: first.name.clone(),
+                second: library.name.clone(),
                 framework,
             });
         }
-        out.push(NativeLibrary {
-            name: name.to_string(),
-            source: resolve_source(project_dir, section)?,
-            origin: Origin::App,
-        });
     }
+    Ok(())
+}
+
+/// Validates the app's own `[[native-library]]` entries.
+fn resolve_app(
+    project_dir: &Path,
+    manifest: &Manifest,
+) -> Result<Vec<NativeLibrary>, NativeLibraryError> {
+    let mut out = Vec::with_capacity(manifest.native_library.len());
+    for section in &manifest.native_library {
+        out.push(resolve_section(project_dir, section, Origin::App)?);
+    }
+    check_unique(&out)?;
     Ok(out)
+}
+
+/// Validates one declaration, whichever manifest it came from, and resolves
+/// its prebuilt paths against `base_dir`. The one place the rules live: the
+/// app's `frust.toml` and a plugin's manifest table both go through it.
+pub(crate) fn resolve_section(
+    base_dir: &Path,
+    section: &NativeLibrarySection,
+    origin: Origin,
+) -> Result<NativeLibrary, NativeLibraryError> {
+    check_name(&section.name)?;
+    Ok(NativeLibrary {
+        name: section.name.clone(),
+        source: resolve_source(base_dir, section)?,
+        origin,
+    })
 }
 
 fn check_name(name: &str) -> Result<(), NativeLibraryError> {

@@ -21,6 +21,10 @@
 //! plist = { NSBluetoothAlwaysUsageDescription = "Finds nearby Acme devices." }
 //! plist-arrays = { "com.example.key" = ["a", "b"] }
 //! entitlements = { "com.example.flag" = true, "com.example.mode" = "development" }
+//! [[package.metadata.frust.plugin.native-library]]  # a native dynamic library every app ships:
+//! name = "codec"                 # same fields and rules as `[[native-library]]` in `frust.toml`
+//! package = "acme-ble-codec"     # a cargo package with a cdylib target, or a `prebuilt` table
+//! profile = "release"            # optional; `prebuilt` paths are relative to this package
 //! [package.metadata.frust.plugin.features.<name>]  # summary, min-ios, min-android-sdk,
 //! cargo-feature = "<feature of this crate>"        # android, ios: all optional
 //! ```
@@ -34,8 +38,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::manifest::NativeLibrarySection;
+
 use super::catalog::{CatalogEntry, DepSource, PluginOrigin};
 use super::{Contribution, FeatureSpec, IosEntitlementValue, PluginSpec};
+use crate::native_libs::{NativeLibrary, NativeLibraryError, Origin, resolve_section};
 use crate::packages::{GraphLocator, GraphPackage, PackageGraph, PackagesError};
 
 /// The table a package describes itself as a plugin in.
@@ -299,6 +306,8 @@ struct PluginTable {
     ios: Option<Value>,
     #[serde(default)]
     features: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    native_library: Vec<NativeLibrarySection>,
 }
 
 #[derive(Deserialize)]
@@ -383,6 +392,7 @@ fn plugin_spec(ctx: &Ctx<'_>, table: &Value) -> Result<PluginSpec, ManifestError
         return Err(ctx.err(&summary_key, "must be one non-empty line"));
     }
     let min_ios = ios_floor(ctx, ROOT_KEY, plugin.min_ios)?;
+    native_libraries(ctx, &plugin.id, &plugin.native_library)?;
     // The id is kebab-case, so the comment cannot carry the `--` XML forbids.
     let comment = format!("Added by plugin {}", plugin.id);
 
@@ -458,6 +468,96 @@ fn plugin_spec(ctx: &Ctx<'_>, table: &Value) -> Result<PluginSpec, ManifestError
         min_ios,
         min_android_sdk: plugin.min_android_sdk,
     })
+}
+
+/// Validates a plugin's `native-library` entries by the rules of the app's
+/// `[[native-library]]` key and returns them resolved against the package
+/// directory, with a plugin origin.
+fn native_libraries(
+    ctx: &Ctx<'_>,
+    plugin_id: &str,
+    sections: &[NativeLibrarySection],
+) -> Result<Vec<NativeLibrary>, ManifestError> {
+    let key = format!("{ROOT_KEY}.native-library");
+    let mut out: Vec<NativeLibrary> = Vec::with_capacity(sections.len());
+    for section in sections {
+        let library = resolve_section(
+            ctx.package_dir,
+            section,
+            Origin::Plugin {
+                id: plugin_id.to_string(),
+            },
+        )
+        .map_err(|err| ctx.err(&key, err.to_string()))?;
+        if out.iter().any(|other| other.name == library.name) {
+            return Err(ctx.err(
+                &key,
+                format!("declares `{}` twice; names must be unique", library.name),
+            ));
+        }
+        out.push(library);
+    }
+    Ok(out)
+}
+
+/// The native libraries one plugin ships, as [`plugin_native_libraries`]
+/// found them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginNativeLibraries {
+    /// The plugin's id.
+    pub(crate) plugin_id: String,
+    /// Its libraries, validated and resolved; an error only if the table
+    /// changed since [`discover`] accepted it.
+    pub(crate) libraries: Result<Vec<NativeLibrary>, NativeLibraryError>,
+}
+
+/// The `native-library` entries of every plugin [`discover_in`] keeps from
+/// `graph`, plugins in package-name order. A plugin declaring none is absent.
+pub(crate) fn plugin_native_libraries(graph: &PackageGraph) -> Vec<PluginNativeLibraries> {
+    let mut out = Vec::new();
+    for entry in discover_in(graph).plugins {
+        let PluginOrigin::Manifest {
+            package,
+            package_dir,
+            version,
+            ..
+        } = &entry.origin
+        else {
+            continue;
+        };
+        let Some(table) = graph
+            .packages
+            .iter()
+            .find(|p| p.name == *package && p.version == *version && p.dir() == package_dir)
+            .and_then(|p| p.metadata.get("frust")?.get("plugin"))
+        else {
+            continue;
+        };
+        let ctx = Ctx {
+            package,
+            package_dir,
+            features: None,
+        };
+        let plugin_id = entry.spec.id.to_string();
+        let sections: Vec<NativeLibrarySection> = match ctx
+            .de::<PluginTable>(ROOT_KEY, table)
+            .map(|t| t.native_library)
+        {
+            Ok(sections) if !sections.is_empty() => sections,
+            _ => continue,
+        };
+        let libraries = native_libraries(&ctx, &plugin_id, &sections).map_err(|err| {
+            NativeLibraryError::InPlugin {
+                plugin: plugin_id.clone(),
+                source: Box::new(NativeLibraryError::PluginDiscovery { reason: err.reason }),
+            }
+        });
+        out.push(PluginNativeLibraries {
+            plugin_id,
+            libraries,
+        });
+    }
+    out
 }
 
 /// Appends the contributions of the `android` and `ios` tables under
@@ -1068,6 +1168,110 @@ mod tests {
         ] {
             assert_rejected(tag, body, key);
         }
+    }
+
+    #[test]
+    fn a_native_library_entry_parses_and_resolves_against_the_package() {
+        let dir = package_dir("native-ok");
+        let body = r#"
+            [package.metadata.frust.plugin]
+            id = "acme-ble"
+            summary = "Acme"
+            [[package.metadata.frust.plugin.native-library]]
+            name = "codec"
+            package = "codec"
+            profile = "release"
+            [[package.metadata.frust.plugin.native-library]]
+            name = "radio"
+            [package.metadata.frust.plugin.native-library.prebuilt]
+            macos = "vendor/libradio.dylib"
+        "#;
+        let package = package("frust-acme-ble", &dir, body);
+        let graph = PackageGraph::new(vec![package], None);
+        let found = plugin_native_libraries(&graph);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].plugin_id, "acme-ble");
+        let libs = found[0].libraries.as_ref().unwrap();
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0].name, "codec");
+        assert_eq!(
+            libs[0].origin,
+            Origin::Plugin {
+                id: "acme-ble".into()
+            }
+        );
+        let crate::native_libs::NativeLibrarySource::Prebuilt(files) = &libs[1].source else {
+            panic!("expected prebuilt");
+        };
+        assert_eq!(
+            files[&crate::native_libs::TargetKey::Macos],
+            dir.join("vendor/libradio.dylib")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plugin_without_native_libraries_adds_none() {
+        let dir = package_dir("native-none");
+        let graph = PackageGraph::new(vec![package("frust-acme-ble", &dir, FULL)], None);
+        assert!(plugin_native_libraries(&graph).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_library_entries_follow_the_app_side_rules() {
+        let nl = "[[package.metadata.frust.plugin.native-library]]\n";
+        for (tag, body) in [
+            (
+                "badname",
+                format!("{nl}name = \"Codec\"\npackage = \"Codec\"\n"),
+            ),
+            ("nosource", format!("{nl}name = \"codec\"\n")),
+            (
+                "both",
+                format!(
+                    "{nl}name = \"codec\"\npackage = \"codec\"\n[package.metadata.frust.plugin.native-library.prebuilt]\nios = \"a\"\n"
+                ),
+            ),
+            (
+                "profile-prebuilt",
+                format!(
+                    "{nl}name = \"codec\"\nprofile = \"release\"\n[package.metadata.frust.plugin.native-library.prebuilt]\nios = \"a\"\n"
+                ),
+            ),
+            (
+                "mismatch",
+                format!("{nl}name = \"codec\"\npackage = \"other\"\n"),
+            ),
+            (
+                "target",
+                format!(
+                    "{nl}name = \"codec\"\n[package.metadata.frust.plugin.native-library.prebuilt]\nbeos = \"a\"\n"
+                ),
+            ),
+            (
+                "dotdot",
+                format!(
+                    "{nl}name = \"codec\"\n[package.metadata.frust.plugin.native-library.prebuilt]\nios = \"../a\"\n"
+                ),
+            ),
+            (
+                "twice",
+                format!(
+                    "{nl}name = \"codec\"\npackage = \"codec\"\n{nl}name = \"codec\"\npackage = \"codec\"\n"
+                ),
+            ),
+        ] {
+            assert_rejected(tag, &body, ".native-library");
+        }
+        // Shape errors surface at the table root.
+        assert_rejected(
+            "unknown",
+            "[[package.metadata.frust.plugin.native-library]]\nname = \"codec\"\npackage = \"codec\"\nbogus = 1\n",
+            "",
+        );
+        assert_rejected("noname", &format!("{nl}package = \"x\"\n"), "");
+        assert_rejected("not-array", "native-library = \"codec\"\n", "");
     }
 
     #[test]
