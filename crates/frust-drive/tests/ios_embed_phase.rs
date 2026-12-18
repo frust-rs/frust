@@ -212,6 +212,52 @@ fn staged_frameworks_and_assets_are_embedded() {
     }
 }
 
+/// The phase embeds exactly what `assets::stage` writes: `manifest.txt` and
+/// `files/<key>` land in the app's resources folder, beside a framework.
+#[test]
+fn assets_staged_by_the_driver_are_embedded() {
+    if !tools_available() {
+        return;
+    }
+    let build = FakeBuild::new("driver-assets");
+    let project = build.root.join("app");
+    fs::create_dir_all(project.join("assets/img")).unwrap();
+    fs::write(project.join("assets/notes.txt"), "notes").unwrap();
+    fs::write(project.join("assets/img/a.png"), "png").unwrap();
+    let manifest = frust_drive::manifest::parse(
+        "[app]\nname = \"a\"\norg = \"dev.f0x\"\n[assets]\ninclude = [\"assets/notes.txt\", \"assets/img/\"]\n",
+    )
+    .unwrap();
+    let set = frust_drive::assets::collect(&project, &manifest).unwrap();
+    frust_drive::assets::stage(&set, &build.stage().join("frust_assets")).unwrap();
+    build.stage_framework("Probe");
+
+    let (ok, output) = build.run(None);
+    assert!(ok, "{output}");
+    let app = build.app();
+    let assets = app.join("frust_assets");
+    let listing = fs::read_to_string(assets.join("manifest.txt")).unwrap();
+    assert!(listing.contains("assets/notes.txt"), "{listing}");
+    assert!(listing.contains("assets/img/a.png"), "{listing}");
+    assert_eq!(
+        fs::read_to_string(assets.join("files/assets/notes.txt")).unwrap(),
+        "notes"
+    );
+    assert_eq!(
+        fs::read_to_string(assets.join("files/assets/img/a.png")).unwrap(),
+        "png"
+    );
+    assert!(app.join("Frameworks/Probe.framework/Probe").is_file());
+    assert!(output.contains("Embedded frust_assets"), "{output}");
+
+    // Unstaging through the driver removes them from the app on the next run.
+    frust_drive::assets::unstage(&build.stage().join("frust_assets")).unwrap();
+    let (ok, output) = build.run(None);
+    assert!(ok, "{output}");
+    assert!(!app.join("frust_assets").exists(), "{output}");
+    assert!(app.join("Frameworks/Probe.framework/Probe").is_file());
+}
+
 #[test]
 fn items_no_longer_staged_are_removed_but_foreign_frameworks_survive() {
     if !tools_available() {
