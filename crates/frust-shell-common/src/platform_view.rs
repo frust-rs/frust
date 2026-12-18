@@ -347,7 +347,10 @@ pub enum ViewCommand {
     /// the new state. Its content is drawn only on that surface, never on the
     /// main one.
     HostedSurface {
-        /// `HostedSurfaceId::value()`; never reused within a process.
+        /// `HostedSurfaceId::value()`: unique among the hosted surfaces and overlays of one
+        /// render root's thread. A host treats a `DisposeHostedSurface` for an id it never saw
+        /// as a no-op (compaction can emit one for an id created and disposed inside a single
+        /// un-acknowledged window).
         surface_id: u64,
         /// The size the subtree was laid out to, logical px: the last size
         /// the host reported that a layout ran at; `None` before the first.

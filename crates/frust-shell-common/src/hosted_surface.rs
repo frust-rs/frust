@@ -32,6 +32,7 @@ use frust_core::{RenderRoot, SemanticsUpdate};
 use frust_scene::Scene;
 use kurbo::{Point, Size};
 
+use crate::app_tree::AppTree;
 use crate::overlay::OverlayTable;
 
 /// The `author_id` prefix of a hosted subtree's container: what a main adapter filters on.
@@ -72,6 +73,22 @@ impl<State: 'static, V: View<State>> HostedSurfaceHost for RenderRoot<State, V> 
     }
 }
 
+/// A shell holds its tree as `Box<dyn AppTree>`: the helpers below work on it directly.
+impl HostedSurfaceHost for dyn AppTree {
+    fn hosted_surface_frames(&self) -> &[HostedSurfaceFrame] {
+        AppTree::hosted_surface_frames(self)
+    }
+
+    fn report_hosted_surface(
+        &mut self,
+        id: HostedSurfaceId,
+        size: Option<Size>,
+        ready: bool,
+    ) -> bool {
+        AppTree::report_hosted_surface(self, id, size, ready)
+    }
+}
+
 /// The id of the live record numbered `surface_id` (`HostedSurfaceId::value`).
 pub fn hosted_surface_id(
     frames: &[HostedSurfaceFrame],
@@ -87,6 +104,11 @@ pub fn hosted_surface_id(
 /// it is live and ready, straight to the core setter; `false` without a live record for it.
 /// Hosted pointer input, `Up` and `Cancel` included, is ignored while not drawable: deliver any
 /// in-flight gesture's `Cancel` ([`hosted_pointer_event`]) **before** reporting `ready: false`.
+///
+/// **Ordering.** This is for the render root's own thread and applies at once. A thread that
+/// does not own the root parks its reports in [`HostedSurfaceReports`] instead. A caller that
+/// uses both for one id must not let a parked report outlive a newer direct one: call
+/// [`HostedSurfaceReports::report_now`] (which drops the parked entry), or `forward` first.
 pub fn report_hosted_surface<H: HostedSurfaceHost + ?Sized>(
     host: &mut H,
     surface_id: u64,
@@ -102,6 +124,10 @@ pub fn report_hosted_surface<H: HostedSurfaceHost + ?Sized>(
 /// Reports parked by a thread that does not own the render root (a platform callback), latest
 /// per id wins, for the owning thread to [`forward`](Self::forward) ahead of its next frame —
 /// the way the overlay table hands layers across. Plain data: wrap it in the shell's own lock.
+///
+/// **Ordering rule.** The parked path is the only cross-thread path. On the owning thread, a
+/// newer direct report goes through [`report_now`](Self::report_now), which discards an older
+/// parked one for the same id, so a later `forward` can never reapply stale data.
 #[derive(Debug, Default)]
 pub struct HostedSurfaceReports {
     latest: BTreeMap<u64, (Option<Size>, bool)>,
@@ -118,6 +144,19 @@ impl HostedSurfaceReports {
     /// Park a report for `surface_id`, replacing any earlier one not yet forwarded.
     pub fn record(&mut self, surface_id: u64, size: Option<Size>, ready: bool) {
         self.latest.insert(surface_id, (size, ready));
+    }
+
+    /// A report from the owning thread, applied at once ([`report_hosted_surface`]) and
+    /// superseding any parked report for `surface_id`, which is dropped unapplied.
+    pub fn report_now<H: HostedSurfaceHost + ?Sized>(
+        &mut self,
+        host: &mut H,
+        surface_id: u64,
+        size: Option<Size>,
+        ready: bool,
+    ) -> bool {
+        self.latest.remove(&surface_id);
+        report_hosted_surface(host, surface_id, size, ready)
     }
 
     /// Hand every parked report to `host` ([`report_hosted_surface`]) and forget them all; how
@@ -550,7 +589,22 @@ mod tests {
 
         // An ordinary overlay with no live surface still falls back to the main list.
         let spans = [(7, 2..5)];
-        assert!(assemble_overlay_cuts(&spans, [], 9).is_empty());
+        let scene_len = 9;
+        let cuts = assemble_overlay_cuts(&spans, [], scene_len);
+        let on_main = |cuts: &[(u64, std::ops::Range<usize>)]| {
+            (0..scene_len)
+                .filter(|index| cuts.iter().all(|(_, range)| !range.contains(index)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            on_main(&cuts),
+            (0..scene_len).collect::<Vec<_>>(),
+            "the overlay's commands 2..5 stay in the main range"
+        );
+        assert_eq!(
+            on_main(&assemble_overlay_cuts(&spans, [7], scene_len)),
+            [0, 1, 5, 6, 7, 8]
+        );
         assert_eq!(assemble_overlay_cuts(&spans, [7], 9), [(7, 2..5)]);
     }
 
@@ -777,5 +831,49 @@ mod tests {
             "{backlog:?}"
         );
         assert_eq!(backlog.len(), 2, "one dispose, one replay");
+    }
+
+    #[test]
+    fn a_newer_direct_report_beats_an_older_parked_one() {
+        let mut harness = Harness::new();
+        harness.frame();
+        let id = harness.value();
+        let mut reports = HostedSurfaceReports::new();
+        reports.record(id, Some(Size::new(1.0, 1.0)), false);
+        assert!(reports.report_now(&mut harness.root, id, Some(SURFACE), true));
+        assert!(reports.is_empty(), "the parked report is superseded");
+        assert_eq!(reports.forward(&mut harness.root), 0);
+        harness.frame();
+        let frame = &harness.root.hosted_surface_frames()[0];
+        assert_eq!((frame.size, frame.is_drawable()), (Some(SURFACE), true));
+    }
+
+    #[test]
+    fn the_handshake_and_frames_work_through_a_boxed_app_tree() {
+        let mut harness = Harness::new();
+        harness.frame();
+        let id = harness.value();
+        let app = harness.app.clone();
+        let mut tree: Box<dyn AppTree> =
+            crate::app_tree::new_boxed_app((), move |_: &mut ()| app.clone());
+        tree.rebuild();
+        tree.layout(WINDOW, &mut ());
+        let mut scene = Scene::new();
+        tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
+        assert_eq!(tree.hosted_surface_frames().len(), 1);
+        assert!(!report_hosted_surface(
+            &mut *tree,
+            id + 1,
+            Some(SURFACE),
+            true
+        ));
+        assert!(report_hosted_surface(&mut *tree, id, Some(SURFACE), true));
+        let mut reports = HostedSurfaceReports::new();
+        reports.record(id, Some(SURFACE), false);
+        assert_eq!(reports.forward(&mut *tree), 1);
+        tree.layout(WINDOW, &mut ());
+        tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
+        let frame = &tree.hosted_surface_frames()[0];
+        assert_eq!((frame.size, frame.is_drawable()), (Some(SURFACE), false));
     }
 }

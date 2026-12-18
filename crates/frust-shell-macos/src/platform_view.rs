@@ -412,6 +412,8 @@ impl<O: NativeViewOps> ViewHost<O> {
                 ViewCommand::DisposeOverlay { overlay_id } => {
                     self.dispose_overlay(ops, *overlay_id);
                 }
+                // Hosted surfaces are not implemented on the macOS shell.
+                ViewCommand::HostedSurface { .. } | ViewCommand::DisposeHostedSurface { .. } => {}
             }
         }
     }
