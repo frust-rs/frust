@@ -511,7 +511,8 @@ fn run_desktop_fallback_in(
     // has it dropped here — with a one-time warning to stdout (the CLI
     // front-end owns printing) — so the desktop `cargo run` never carries an
     // undeclared `--features lean` and cargo's opaque hard error. The `frust`
-    // crate's own `perf-trace`/`devtools` (debug/profile) are never filtered.
+    // crate's own `perf-trace`/`devtools` (debug/profile) are never filtered,
+    // nor is `dev-native-library-dir`, which the plan adds after this filter.
     let (features, warning) =
         frust_drive::cargo_manifest::resolve_release_features(&cwd, info.mode, extra_features);
     if let Some(warning) = warning {
@@ -3005,6 +3006,11 @@ mod tests {
         )
     }
 
+    /// The Debug `cargo run` of a project declaring a library: the mode's
+    /// features, then the one that compiles the library directory's read in.
+    const DECLARING_DEBUG_RUN: &str = "cargo run --features frust/perf-trace \
+         --features frust/devtools --features frust/dev-native-library-dir";
+
     fn position(all: &[String], prefix: &str) -> Option<usize> {
         all.iter().position(|call| call.starts_with(prefix))
     }
@@ -3030,6 +3036,17 @@ mod tests {
             .unwrap_or_else(|| panic!("{all:?}"));
         let run = position(&all, "stream cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < run, "{all:?}");
+        // The app is run with the library directory set and the feature that
+        // reads it compiled in; the preflight resolves that same list.
+        assert_eq!(all[run], format!("stream {DECLARING_DEBUG_RUN}"));
+        assert!(
+            all[0].starts_with("stream cargo metadata --format-version 1 --manifest-path ")
+                && all[0].ends_with(
+                    "--features frust/perf-trace --features frust/devtools \
+                     --features frust/dev-native-library-dir"
+                ),
+            "{all:?}"
+        );
         assert_eq!(
             std::fs::read(root.join("build/desktop/run/libfrustclinlprobe.so")).unwrap(),
             b"cdylib"
@@ -3059,6 +3076,13 @@ mod tests {
         let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
         let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < first_spawn, "{all:?}");
+        // Every relaunch of the loop is the same declaring plan.
+        assert!(
+            all.iter()
+                .filter(|call| call.starts_with("spawn cargo run "))
+                .all(|call| *call == format!("spawn {DECLARING_DEBUG_RUN}")),
+            "{all:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1423,10 +1423,17 @@ pub fn start_desktop(
     let budget = Budget::from_section(manifest.as_ref().and_then(|m| m.hotpatch.as_ref()));
     let key = FacadeKey::resolve(start.root).map_err(|err| unsupported(err.to_string()))?;
 
+    // The image's environment, resolved once: the fat build compiles in the
+    // read of the native library directory exactly when this environment
+    // sets it, and the spawn below uses this same environment.
+    let child_env = desktop_run::desktop_child_env_with(runner, start.root, start.info);
+    let features =
+        desktop_run::dev_run_features(start.info.mode.session_cargo_features(true), &child_env);
+
     // Resolve the session's debug-only crates before any cargo call below
     // reads the graph, so a stale index entry reports cargo's own text (and
     // the one-line remedy) instead of a failed fat build.
-    let session_features = argv_features(start.info.mode.session_cargo_features(true), &key);
+    let session_features = argv_features(&features, &key);
     lock_refresh::ensure_resolves(runner, start.root, &session_features, on_line).map_err(
         |err| StartError::FatBuildFailed {
             diagnostics: vec![err.to_string()],
@@ -1454,7 +1461,6 @@ pub fn start_desktop(
 
     let target = Target::from_triple(&triple)?;
     let flavor = LinkerFlavor::for_triple(&triple)?;
-    let features = start.info.mode.session_cargo_features(true);
     let scope = ScopeInputs {
         tip: start.package.to_string(),
         triple: triple.clone(),
@@ -1496,7 +1502,7 @@ pub fn start_desktop(
     let defines = desktop_run::desktop_env(start.info);
     // The scope above hashes the canonical names (a `frust`-keyed app's
     // scope is unchanged); the argv spells them with the app's key.
-    let argv_features = argv_features(features, &key);
+    let argv_features = argv_features(&features, &key);
     let argv_refs: Vec<&str> = argv_features.iter().map(String::as_str).collect();
     let fat = fat_build_command(
         start.package,
@@ -1541,7 +1547,7 @@ pub fn start_desktop(
         },
     )?;
 
-    let plan = desktop_run::desktop_exe_plan(start.root, base.image(), start.info);
+    let plan = desktop_run::desktop_exe_plan_with_env(start.root, base.image(), child_env);
     let mut child =
         desktop_run::spawn_desktop_plan(runner, &plan).map_err(|err| StartError::Launch {
             detail: format!("{err:#}"),
@@ -5098,6 +5104,23 @@ mod tests {
             .unwrap_or_else(|| panic!("no fat build: {invocations:?}"));
         assert!(build < fat, "{invocations:?}");
         assert!(root.join("build/desktop/run/libprobe.so").is_file());
+
+        // The image is spawned with the library directory set, so its fat
+        // build compiles the read of it in, and the preflight resolves that
+        // same list.
+        let dev = format!(
+            "--features {}",
+            crate::build_info::DEV_NATIVE_LIBRARY_DIR_FEATURE
+        );
+        assert!(
+            invocations[fat].contains(&format!("--features frust/hotpatch {dev} --")),
+            "{invocations:?}"
+        );
+        let resolve = invocations
+            .iter()
+            .find(|call| call.starts_with("cargo metadata") && call.contains("--features"))
+            .unwrap_or_else(|| panic!("no preflight resolve: {invocations:?}"));
+        assert!(resolve.ends_with(&dev), "{resolve}");
     }
 
     #[test]

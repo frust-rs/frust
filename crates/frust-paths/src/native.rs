@@ -1,9 +1,16 @@
 //! Run-time lookup of native libraries the `frust` tool bundled with the app.
+//!
+//! A development run (`frust run` is `cargo run`, not a bundle) points at its staged libraries
+//! through `FRUST_NATIVE_LIBRARY_DIR`. That read exists only with the `dev-native-library-dir`
+//! feature, which the `frust` tool compiles in for development runs alone, so a built or installed
+//! app never reads the variable.
 
 use std::path::{Path, PathBuf};
 
-/// Environment variable that points desktop runs (`frust run` is `cargo run`, not a bundle) at the
-/// directory holding the staged library. Read on macOS, Linux and Windows only.
+/// Environment variable that points a development run at the directory holding the staged
+/// library. Read on macOS, Linux and Windows only, and only with the `dev-native-library-dir`
+/// feature.
+#[cfg(feature = "dev-native-library-dir")]
 const LIBRARY_DIR_ENV: &str = "FRUST_NATIVE_LIBRARY_DIR";
 
 /// The platform layouts [`resolve`] knows about.
@@ -65,7 +72,9 @@ fn framework_name(name: &str) -> String {
 /// Pure path logic behind [`native_library`].
 ///
 /// `env_dir` is the value of the library-directory variable (the caller passes `None` where the
-/// variable is not read); `exists` answers whether a file is present.
+/// variable is not read); `exists` answers whether a file is present. `env_dir` counts only with
+/// the `dev-native-library-dir` feature and only when it is an absolute path; otherwise it is
+/// ignored.
 pub(crate) fn resolve(
     name: &str,
     target: Target,
@@ -76,6 +85,8 @@ pub(crate) fn resolve(
     if !valid_name(name) {
         return None;
     }
+    let env_dir =
+        env_dir.filter(|dir| cfg!(feature = "dev-native-library-dir") && dir.is_absolute());
     let exe_dir = exe.parent()?;
     let from_env = |file: String| {
         env_dir
@@ -123,16 +134,18 @@ pub(crate) fn resolve(
 /// - **iOS**: `<exe dir>/Frameworks/<Framework>.framework/<Framework>`, where `<Framework>` is the
 ///   UpperCamelCase of the name with underscores removed (`probe` -> `Probe`, `kilo_raw` ->
 ///   `KiloRaw`). `None` when the file does not exist.
-/// - **macOS**: `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.dylib` when the variable is set and the file
-///   exists, else `<exe dir>/../Frameworks/lib<name>.dylib` when it exists, else `None`.
-/// - **Linux and other Unix**: `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.so` when set and present, else
-///   `<exe dir>/lib/lib<name>.so` when it exists, else `None`.
-/// - **Windows**: `$FRUST_NATIVE_LIBRARY_DIR/<name>.dll` when set and present, else
-///   `<exe dir>/<name>.dll` when it exists, else `None`.
+/// - **macOS**: `<exe dir>/../Frameworks/lib<name>.dylib` when it exists, else `None`.
+/// - **Linux and other Unix**: `<exe dir>/lib/lib<name>.so` when it exists, else `None`.
+/// - **Windows**: `<exe dir>/<name>.dll` when it exists, else `None`.
 /// - **Web and any other target**: `None`.
 ///
-/// The environment variable is how `frust run` (which is `cargo run`, not a bundle) points at the
-/// staged library. It is never read on iOS or Android.
+/// A development run (`frust run`, the workbench, a hot session) is `cargo run`, not a bundle, so
+/// it has no bundled library beside the executable. The `frust` tool then compiles in the
+/// `dev-native-library-dir` feature and sets `FRUST_NATIVE_LIBRARY_DIR` to the directory it staged
+/// the libraries in; on macOS, Linux and Windows `$FRUST_NATIVE_LIBRARY_DIR/<file>` is checked
+/// first when the file exists. The value must be an absolute path: an empty or relative one is
+/// ignored. An app built by `frust build` (a bundle or an installer) lacks the feature and never
+/// reads the variable, and neither does iOS or Android.
 ///
 /// The app loads the library itself; the shell does not. Data that crosses the boundary goes
 /// through a C ABI and is freed on the side that allocated it, because the library carries its own
@@ -148,15 +161,29 @@ pub(crate) fn resolve(
 pub fn native_library(name: &str) -> Option<PathBuf> {
     let target = Target::current();
     let exe = std::env::current_exe().ok()?;
-    let env_dir = match target {
-        Target::Macos | Target::Unix | Target::Windows => std::env::var_os(LIBRARY_DIR_ENV)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from),
-        _ => None,
-    };
+    #[cfg(feature = "dev-native-library-dir")]
+    let env_dir = dev_library_dir(target, &|key| std::env::var_os(key));
+    #[cfg(not(feature = "dev-native-library-dir"))]
+    let env_dir: Option<PathBuf> = None;
     resolve(name, target, &exe, env_dir.as_deref(), &|path| {
         path.is_file()
     })
+}
+
+/// The development-run library directory for `target`, read through `lookup`: the value of
+/// [`LIBRARY_DIR_ENV`] on macOS, Linux and Windows, never looked up anywhere else. Exists only
+/// with the `dev-native-library-dir` feature.
+#[cfg(feature = "dev-native-library-dir")]
+fn dev_library_dir(
+    target: Target,
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    match target {
+        Target::Macos | Target::Unix | Target::Windows => lookup(LIBRARY_DIR_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+        Target::Android | Target::Ios | Target::Other => None,
+    }
 }
 
 #[cfg(test)]
@@ -196,83 +223,167 @@ mod tests {
         assert_eq!(got, None);
     }
 
+    /// An absolute directory on every host (`/env` is not absolute on Windows). Only a path:
+    /// nothing is created there.
+    fn env_dir() -> PathBuf {
+        std::env::temp_dir().join("frust-paths-native-env")
+    }
+
+    /// Each desktop layout: the target, its executable, the library's file name and the bundled
+    /// path `resolve` finds beside that executable.
+    fn desktop_layouts() -> [(Target, &'static str, &'static str, &'static str); 3] {
+        [
+            (
+                Target::Macos,
+                "/A.app/Contents/MacOS/A",
+                "libprobe.dylib",
+                "/A.app/Contents/MacOS/../Frameworks/libprobe.dylib",
+            ),
+            (
+                Target::Unix,
+                "/opt/app/bin",
+                "libprobe.so",
+                "/opt/app/lib/libprobe.so",
+            ),
+            (
+                Target::Windows,
+                "/opt/app/app.exe",
+                "probe.dll",
+                "/opt/app/probe.dll",
+            ),
+        ]
+    }
+
+    /// `exists` for `files` plus the library staged in [`env_dir`].
+    fn present_with_env<'a>(file: &'a str, files: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
+        move |path| path == env_dir().join(file) || files.iter().any(|f| path == Path::new(f))
+    }
+
     #[test]
     fn ios_ignores_the_environment_directory() {
+        let env = env_dir();
         let got = resolve(
             "probe",
             Target::Ios,
             Path::new("/app/Demo"),
-            Some(Path::new("/env")),
-            &present(&["/env/libprobe.dylib"]),
+            Some(&env),
+            &present_with_env("libprobe.dylib", &[]),
         );
         assert_eq!(got, None);
     }
 
     #[test]
-    fn macos_prefers_the_environment_then_the_bundle() {
-        let bundle = "/A.app/Contents/MacOS/../Frameworks/libprobe.dylib";
-        let exe = Path::new("/A.app/Contents/MacOS/A");
-        let files = ["/env/libprobe.dylib", bundle];
+    fn android_ignores_the_environment_directory() {
+        let env = env_dir();
         let got = resolve(
             "probe",
-            Target::Macos,
-            exe,
-            Some(Path::new("/env")),
-            &present(&files),
+            Target::Android,
+            Path::new("/x/app"),
+            Some(&env),
+            &|_| true,
         );
-        assert_eq!(got, Some(PathBuf::from("/env/libprobe.dylib")));
-        let got = resolve("probe", Target::Macos, exe, None, &present(&files));
-        assert_eq!(got, Some(PathBuf::from(bundle)));
-        let got = resolve(
-            "probe",
-            Target::Macos,
-            exe,
-            Some(Path::new("/env")),
-            &present(&[bundle]),
-        );
-        assert_eq!(got, Some(PathBuf::from(bundle)));
+        assert_eq!(got, Some(PathBuf::from("libprobe.so")));
     }
 
+    /// Without the feature (the default, every built app) an environment directory changes
+    /// nothing: the bundled library is found, or nothing is.
+    #[cfg(not(feature = "dev-native-library-dir"))]
     #[test]
-    fn unix_prefers_the_environment_then_the_lib_directory() {
-        let exe = Path::new("/opt/app/bin");
-        let files = ["/env/libprobe.so", "/opt/app/lib/libprobe.so"];
-        let got = resolve(
-            "probe",
-            Target::Unix,
-            exe,
-            Some(Path::new("/env")),
-            &present(&files),
-        );
-        assert_eq!(got, Some(PathBuf::from("/env/libprobe.so")));
-        let got = resolve("probe", Target::Unix, exe, None, &present(&files));
-        assert_eq!(got, Some(PathBuf::from("/opt/app/lib/libprobe.so")));
+    fn without_the_feature_the_environment_directory_is_ignored() {
+        let env = env_dir();
+        for (target, exe, file, bundle) in desktop_layouts() {
+            let exe = Path::new(exe);
+            let got = resolve(
+                "probe",
+                target,
+                exe,
+                Some(&env),
+                &present_with_env(file, &[bundle]),
+            );
+            assert_eq!(got, Some(PathBuf::from(bundle)), "{target:?}");
+            let got = resolve(
+                "probe",
+                target,
+                exe,
+                Some(&env),
+                &present_with_env(file, &[]),
+            );
+            assert_eq!(got, None, "{target:?}: the staged file alone is never used");
+        }
     }
 
+    /// With the feature (a development run) an absolute environment directory wins when the file
+    /// is there, and the bundle answers otherwise.
+    #[cfg(feature = "dev-native-library-dir")]
     #[test]
-    fn windows_prefers_the_environment_then_the_exe_directory() {
-        let exe = Path::new("/opt/app/app.exe");
-        let files = ["/env/probe.dll", "/opt/app/probe.dll"];
-        let got = resolve(
-            "probe",
-            Target::Windows,
-            exe,
-            Some(Path::new("/env")),
-            &present(&files),
-        );
-        assert_eq!(got, Some(PathBuf::from("/env/probe.dll")));
-        let got = resolve("probe", Target::Windows, exe, None, &present(&files));
-        assert_eq!(got, Some(PathBuf::from("/opt/app/probe.dll")));
+    fn with_the_feature_an_absolute_environment_directory_wins() {
+        let env = env_dir();
+        for (target, exe, file, bundle) in desktop_layouts() {
+            let exe = Path::new(exe);
+            let bundled = [bundle];
+            let both = present_with_env(file, &bundled);
+            let got = resolve("probe", target, exe, Some(&env), &both);
+            assert_eq!(got, Some(env.join(file)), "{target:?}");
+            let got = resolve("probe", target, exe, None, &both);
+            assert_eq!(got, Some(PathBuf::from(bundle)), "{target:?}");
+            let got = resolve("probe", target, exe, Some(&env), &present(&[bundle]));
+            assert_eq!(got, Some(PathBuf::from(bundle)), "{target:?}");
+        }
+    }
+
+    /// With the feature, a relative or empty value is ignored even when a file is there.
+    #[cfg(feature = "dev-native-library-dir")]
+    #[test]
+    fn with_the_feature_a_relative_or_empty_directory_is_ignored() {
+        for (target, exe, file, bundle) in desktop_layouts() {
+            let exe = Path::new(exe);
+            for dir in ["env", "./env", ""] {
+                let relative = Path::new(dir).join(file);
+                let exists = |path: &Path| path == relative || path == Path::new(bundle);
+                let got = resolve("probe", target, exe, Some(Path::new(dir)), &exists);
+                assert_eq!(got, Some(PathBuf::from(bundle)), "{target:?} {dir:?}");
+                let got = resolve("probe", target, exe, Some(Path::new(dir)), &|path| {
+                    path == relative
+                });
+                assert_eq!(got, None, "{target:?} {dir:?}");
+            }
+        }
+    }
+
+    /// With the feature, the variable is looked up on the three desktop targets only, and an
+    /// empty value reads as unset.
+    #[cfg(feature = "dev-native-library-dir")]
+    #[test]
+    fn with_the_feature_only_desktop_targets_read_the_variable() {
+        let value = env_dir().into_os_string();
+        let lookup = |key: &str| {
+            assert_eq!(key, LIBRARY_DIR_ENV);
+            Some(value.clone())
+        };
+        for target in [Target::Macos, Target::Unix, Target::Windows] {
+            assert_eq!(
+                dev_library_dir(target, &lookup),
+                Some(env_dir()),
+                "{target:?}"
+            );
+            let empty = |_: &str| Some(std::ffi::OsString::new());
+            assert_eq!(dev_library_dir(target, &empty), None, "{target:?}");
+        }
+        let never = |key: &str| -> Option<std::ffi::OsString> { panic!("looked up {key}") };
+        for target in [Target::Android, Target::Ios, Target::Other] {
+            assert_eq!(dev_library_dir(target, &never), None, "{target:?}");
+        }
     }
 
     #[test]
     fn a_missing_file_is_none_on_desktop() {
+        let env = env_dir();
         for target in [Target::Macos, Target::Unix, Target::Windows] {
             let got = resolve(
                 "probe",
                 target,
                 Path::new("/opt/app/bin"),
-                Some(Path::new("/env")),
+                Some(&env),
                 &|_| false,
             );
             assert_eq!(got, None, "{target:?}");
