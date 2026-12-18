@@ -43,7 +43,8 @@
 //! the [`app!`] macro, which also covers the mobile and web shells) starts it.
 //!
 //! Smaller modules: [`paths`] resolves the platform data and cache directories and writes a file
-//! atomically; [`texture`] and [`input`] cover external textures and gesture helpers.
+//! atomically; [`assets`] reads the assets bundled with the app by key; [`texture`] and [`input`]
+//! cover external textures and gesture helpers.
 //!
 //! ## Low-level escape hatch: `App::new`
 //!
@@ -2217,6 +2218,46 @@ pub use frust_core::CursorIcon;
 
 pub mod paths;
 
+/// Assets the `frust` tool bundled with the app, read by key: the `frust-assets` crate.
+///
+/// A key is the project-relative path the asset was declared with (`images/logo.png`). See the
+/// `frust-assets` crate docs for where each platform keeps the bundle and the manifest format; a
+/// built app never reads the development-run variable `FRUST_ASSET_DIR`.
+///
+/// ```no_run
+/// match frust::assets::load("images/logo.png") {
+///     Ok(bytes) => println!("{} bytes", bytes.len()),
+///     Err(err) => eprintln!("{err}"),
+/// }
+/// ```
+pub mod assets {
+    pub use frust_assets::{AssetError, dir, exists, list, load, path, stamp};
+
+    /// The bytes of the asset `key`, read without blocking the calling thread.
+    ///
+    /// On native targets this runs the blocking [`load`] through [`crate::spawn_blocking`] (the
+    /// reactive runtime must be up, as it is under every shell); `frust_assets::load_async` itself
+    /// reads blocking because that crate has no executor. A read task that panics or is cancelled
+    /// reports [`AssetError::Io`]. On the web it awaits the asset backend's asynchronous fetch.
+    pub async fn load_async(key: &str) -> Result<Vec<u8>, AssetError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let owned = key.to_owned();
+            match frust_reactive::spawn_blocking(move || frust_assets::load(&owned)).await {
+                Ok(result) => result,
+                Err(join) => Err(AssetError::Io {
+                    key: key.to_owned(),
+                    source: std::io::Error::other(join.to_string()),
+                }),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            frust_assets::load_async(key).await
+        }
+    }
+}
+
 /// Pure input/gesture helpers (slop constants, [`input::VelocityTracker`], the
 /// fling-decay math) re-exported for app authors and advanced widgets.
 pub mod input {
@@ -4175,6 +4216,72 @@ mod paths_reexport {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("blob.bin")]);
+    }
+}
+
+/// Build-time proof that `frust::assets` re-exports the `frust-assets` API, plus the
+/// off-thread `load_async` reporting the test executable's missing bundle.
+#[cfg(test)]
+mod assets_reexport {
+    use std::future::Future;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    use crate::assets::AssetError;
+
+    /// Wakes the blocked test thread.
+    struct ThreadWaker(std::thread::Thread);
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Drives `future` to completion on this thread.
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+                return out;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_items_name_resolve_through_the_facade() {
+        let _ = (
+            crate::assets::load as fn(&str) -> Result<Vec<u8>, AssetError>,
+            crate::assets::list as fn() -> Result<Vec<String>, AssetError>,
+            crate::assets::exists as fn(&str) -> bool,
+            crate::assets::path as fn(&str) -> Result<PathBuf, AssetError>,
+            crate::assets::dir as fn(&str) -> Result<PathBuf, AssetError>,
+            crate::assets::stamp as fn() -> Result<String, AssetError>,
+        );
+        fn loads_bytes(_: impl Future<Output = Result<Vec<u8>, AssetError>>) {}
+        loads_bytes(crate::assets::load_async("a.txt"));
+    }
+
+    #[test]
+    fn calls_reach_the_asset_backend() {
+        assert!(matches!(
+            crate::assets::load("../x"),
+            Err(AssetError::InvalidKey { .. })
+        ));
+        assert!(!crate::assets::exists("a.txt"));
+        assert!(matches!(crate::assets::list(), Err(AssetError::NotBundled)));
+    }
+
+    #[test]
+    fn load_async_runs_on_the_blocking_pool() {
+        frust_reactive::ReactiveRuntime::init(Arc::new(|| {}));
+        let got = block_on(crate::assets::load_async("a.txt"));
+        assert!(matches!(got, Err(AssetError::NotBundled)), "{got:?}");
+        let got = block_on(crate::assets::load_async("/abs"));
+        assert!(matches!(got, Err(AssetError::InvalidKey { .. })), "{got:?}");
     }
 }
 
