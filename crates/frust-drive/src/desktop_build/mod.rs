@@ -493,7 +493,8 @@ pub enum DesktopBuildError {
         description: String,
         reason: String,
     },
-    /// A `[[native-library]]` declaration in `frust.toml` is invalid.
+    /// A `[[native-library]]` declaration in `frust.toml` or a plugin is
+    /// invalid, or the dependency graph naming the plugins' could not be read.
     #[error(transparent)]
     NativeLibraryDeclaration(#[from] NativeLibraryError),
     /// A declared native library could not be built or copied.
@@ -610,7 +611,9 @@ fn build_with_contributions(
     // `build/desktop/` refuses here, before the first directory is created
     // (let alone removed).
     let config = DesktopConfig::resolve(project_dir, &manifest)?;
-    let libraries = native_libs::resolve(project_dir, &manifest)?;
+    // Strict, and before the compile: a bundle never ships without a plugin's
+    // library because the dependency graph could not be read.
+    let libraries = native_libs::resolve(project_dir, &manifest, runner)?.strict()?;
 
     let mut notes = Vec::new();
     // Windows only: the project's own `windows/build.rs` embeds
@@ -2484,6 +2487,84 @@ mod tests {
             assert_eq!(tree(&report.root), files, "{target}");
             assert!(!fixture.path("build/desktop/run").exists());
         }
+    }
+
+    /// A fixture whose `Cargo.toml` makes the build read the dependency
+    /// graph, its package named like the planted binary and declaring `lean`
+    /// so the release build keeps its pinned argv.
+    fn with_cargo_toml(fixture: Fixture) -> Fixture {
+        fixture.file(
+            "Cargo.toml",
+            "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\nlean = []\n",
+        )
+    }
+
+    /// With nothing declared and a readable graph, a build runs the pinned
+    /// commands plus exactly one, first: the dependency graph read
+    /// (`cargo metadata --format-version 1 --manifest-path <dir>/Cargo.toml`)
+    /// that finds the native libraries plugins declare.
+    #[test]
+    fn a_readable_graph_adds_only_the_graph_read() {
+        use crate::native_libs::test_support::{app_only_graph, graph_read_key};
+        let fixture = with_cargo_toml(
+            Fixture::new("nolib-graph")
+                .manifest(SIGNED_MANIFEST)
+                .binary("my_app"),
+        );
+        let runner = cargo_ok().with(graph_read_key(&fixture.dir), app_only_graph(&fixture.dir));
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Linux);
+        let report = report.unwrap();
+        let project = fixture.dir.to_string_lossy().into_owned();
+        let calls: Vec<String> = calls
+            .iter()
+            .map(|c| c.replace(&project, "PROJECT"))
+            .collect();
+        let shown = |args: &str| {
+            format!(
+                "cargo metadata {args}--format-version 1 --manifest-path {}",
+                Path::new("PROJECT").join("Cargo.toml").display()
+            )
+        };
+        assert_eq!(
+            calls,
+            vec![shown(""), RELEASE_BUILD.to_string(), shown("--no-deps ")]
+        );
+        assert_eq!(tree(&report.root), vec!["dev.f0x.my_app.desktop", "my_app"]);
+    }
+
+    /// A graph that cannot be read fails the build naming cargo's text,
+    /// before the app compiles: nothing is built, bundled or replaced.
+    #[test]
+    fn an_unreadable_graph_fails_before_the_compile() {
+        use crate::native_libs::test_support::{CARGO_TEXT, graph_read_key, unreadable_graph};
+        let fixture = with_cargo_toml(plant_library(
+            Fixture::new("lib-unreadable")
+                .manifest(&format!("{SIGNED_MANIFEST}{PROBE_PACKAGE}"))
+                .binary("my_app")
+                .file("build/desktop/linux/my_app/my_app", "previous"),
+            "libprobe.so",
+        ));
+        let runner = cargo_ok()
+            .with(graph_read_key(&fixture.dir), unreadable_graph())
+            .with("cargo build -p probe --lib --release", ok());
+        let (report, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Linux);
+        let err = report.expect_err("an unreadable graph fails the build");
+        assert!(
+            matches!(err, DesktopBuildError::NativeLibraryDeclaration(_)),
+            "{err}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains(CARGO_TEXT), "{msg}");
+        assert!(
+            msg.contains("native libraries declared by plugins could not be resolved"),
+            "{msg}"
+        );
+        assert_eq!(calls, vec![graph_read_key(&fixture.dir)]);
+        assert_eq!(
+            fixture.read("build/desktop/linux/my_app/my_app"),
+            "previous"
+        );
     }
 
     #[test]

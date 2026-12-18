@@ -217,6 +217,7 @@ fn prepare_simulator_core(
             bundle_id: &project.bundle_id,
             version_name: version.name.as_deref(),
             version_number: version.number,
+            lane: crate::native_libs::Lane::Run,
         },
         on_line,
     )?;
@@ -479,7 +480,9 @@ fn prepare_physical_session(
 
     on_line(&format!("Building `{}`…", project.bundle_id));
     let build_start = Instant::now();
-    let artifacts = ios_build::build(
+    // A development run: an unreadable dependency graph warns instead of
+    // failing the build (`ios_build::build_for_run`).
+    let artifacts = ios_build::build_for_run(
         runner,
         &project.root,
         info,
@@ -2087,5 +2090,79 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A simulator run whose dependency graph cannot be read warns once with
+    /// cargo's text, still stages the app's own library, and builds.
+    #[test]
+    fn a_run_with_an_unreadable_graph_warns_and_stages_the_apps_library() {
+        use crate::native_libs::ios::IosSdk;
+        use crate::native_libs::ios::test_support::{RecordingRunner, cargo_key, declare_probe};
+        use crate::native_libs::test_support::{
+            CARGO_TEXT, graph_read_key, unreadable_graph, write_cargo_toml,
+        };
+        let dir = unique_project_dir("degraded");
+        write_cargo_toml(&dir);
+        let app_dir = dir.join("build/ios/Build/Products/Debug-iphonesimulator/Runner.app");
+        fs::create_dir_all(&app_dir).unwrap();
+        let fake = FakeProcessRunner::new()
+            // The Debug lock refresh resolves under the session's features;
+            // the native library graph read (no `--features`) fails.
+            .with(format!("{} --features", graph_read_key(&dir)), ok("{}"))
+            .with(graph_read_key(&dir), unreadable_graph())
+            .with("xcode-select -p", ok("/Applications/Xcode.app\n"))
+            .with(
+                "rustup target list --installed",
+                ok("aarch64-apple-ios-sim\n"),
+            )
+            .with("xcrun simctl list devices --json", ok(BOOTED_JSON))
+            .with(
+                format!(
+                    "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Debug -sdk iphonesimulator -destination id=AAAA -derivedDataPath build/ios ARCHS={} FRUST_FEATURES=ZnJ1c3QvcGVyZi10cmFjZSxmcnVzdC9kZXZ0b29scw== build",
+                    host_sim_arch()
+                ),
+                ok("Build succeeded"),
+            )
+            .with(
+                format!("xcrun simctl install AAAA {}", app_dir.display()),
+                ok(""),
+            )
+            .with_stream(
+                "xcrun simctl launch --console-pty AAAA dev.f0x.myapp",
+                ["dev.f0x.myapp: 1"],
+                true,
+            );
+        let runner = RecordingRunner::new(declare_probe(&dir, IosSdk::Simulator, "", fake));
+        let never = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut launch = spawn_session(
+            &runner,
+            &dir,
+            &device(),
+            &debug_info(),
+            &mut |l| lines.push(l.to_string()),
+            &never,
+        )
+        .unwrap()
+        .expect("a launch");
+        assert!(launch.stream.wait());
+
+        let warnings: Vec<_> = lines.iter().filter(|l| l.starts_with("warning:")).collect();
+        assert_eq!(warnings.len(), 1, "{lines:?}");
+        assert!(warnings[0].contains(CARGO_TEXT), "{lines:?}");
+        let calls = runner.calls();
+        let position = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix));
+        let read = calls
+            .iter()
+            .position(|c| *c == graph_read_key(&dir))
+            .unwrap_or_else(|| panic!("no graph read: {calls:?}"));
+        let cargo = position(&cargo_key("probe", IosSdk::Simulator, "")).expect("probe built");
+        let xcodebuild = position("xcrun xcodebuild -project").expect("xcodebuild ran");
+        assert!(read < cargo && cargo < xcodebuild, "{calls:?}");
+        assert!(
+            dir.join("build/ios/bundle/iphonesimulator/Frameworks/Probe.framework/Probe")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

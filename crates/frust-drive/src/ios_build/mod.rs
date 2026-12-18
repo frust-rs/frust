@@ -25,7 +25,7 @@ use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::FacadeKey;
 use crate::identity::{self, AppIdentity, IdentityPlatform};
 use crate::native_libs::{
-    self,
+    self, Lane,
     ios::{IosSdk, IosStageRequest},
 };
 use crate::process::{Output, ProcessRunner, tail_lines};
@@ -68,9 +68,13 @@ pub struct BuiltArtifacts {
 /// invocation exactly. `frust-tui`'s build session has no flag surface for it
 /// and passes an empty slice.
 ///
+/// A build lane: a dependency graph that cannot be read fails it before any
+/// staging or `xcodebuild` build, so nothing ships without a plugin's native
+/// library ([`crate::native_libs::Lane::Build`]).
+///
 /// **Frozen signature** — do not change it without updating every caller
-/// (`commands::build`, `frust-tui`'s build session, `ios_run`'s physical-run
-/// session) and this doc comment. The `on_line` sink was added by the
+/// (`commands::build`, `frust-tui`'s build session, and [`build_for_run`],
+/// which `ios_run`'s physical-run session calls) and this doc comment. The `on_line` sink was added by the
 /// tty-garbling fix; `extra_features` by the cargo-feature passthrough.
 pub fn build(
     runner: &dyn ProcessRunner,
@@ -91,6 +95,29 @@ pub fn build(
     )
 }
 
+/// [`build`] for a development run (`ios_run`'s physical-device session):
+/// a dependency graph that cannot be read is one warning line and the app's
+/// own native libraries are still staged, where [`build`] refuses it.
+pub(crate) fn build_for_run(
+    runner: &dyn ProcessRunner,
+    project_dir: &Path,
+    info: &BuildInfo,
+    target: &IosArtifact,
+    extra_features: &[String],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<BuiltArtifacts> {
+    build_in_lane(
+        runner,
+        &RealEnv,
+        project_dir,
+        info,
+        target,
+        extra_features,
+        Lane::Run,
+        on_line,
+    )
+}
+
 /// The team-resolution-testable core: takes an injected [`EnvLookup`] so
 /// `FRUST_IOS_TEAM` precedence can be exercised without mutating the real
 /// process environment.
@@ -101,6 +128,31 @@ fn build_with_env(
     info: &BuildInfo,
     target: &IosArtifact,
     extra_features: &[String],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<BuiltArtifacts> {
+    build_in_lane(
+        runner,
+        env,
+        project_dir,
+        info,
+        target,
+        extra_features,
+        Lane::Build,
+        on_line,
+    )
+}
+
+/// [`build_with_env`] staging native libraries for `lane`
+/// ([`native_libs::ios::stage`]).
+#[allow(clippy::too_many_arguments)]
+fn build_in_lane(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    project_dir: &Path,
+    info: &BuildInfo,
+    target: &IosArtifact,
+    extra_features: &[String],
+    lane: Lane,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<BuiltArtifacts> {
     let simulator = matches!(
@@ -147,6 +199,7 @@ fn build_with_env(
             bundle_id: &stage_bundle_id,
             version_name: resolved.name.as_deref(),
             version_number: resolved.number,
+            lane,
         },
         on_line,
     )?;
@@ -610,6 +663,13 @@ mod tests {
             )
     }
 
+    /// `runner` answering the native library graph read for the app at
+    /// `dir` with the app alone (for a fixture that writes a `Cargo.toml`).
+    fn with_app_graph(runner: FakeProcessRunner, dir: &Path) -> FakeProcessRunner {
+        use crate::native_libs::test_support::{app_only_graph, graph_read_key};
+        runner.with(graph_read_key(dir), app_only_graph(dir))
+    }
+
     fn temp_project(tag: &str) -> PathBuf {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -733,7 +793,7 @@ mod tests {
         let dir = temp_project("f2-legacy");
         fs::write(dir.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
         plant_products(&dir, "Release", false, "Runner.app");
-        let runner = base_runner().with(
+        let runner = with_app_graph(base_runner(), &dir).with(
             "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build",
             ok("Build succeeded"),
         );
@@ -773,7 +833,7 @@ mod tests {
         )
         .unwrap();
         plant_products(&dir, "Release", false, "Runner.app");
-        let runner = base_runner().with(
+        let runner = with_app_graph(base_runner(), &dir).with(
             "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build",
             ok("Build succeeded"),
         );
@@ -814,7 +874,7 @@ mod tests {
         )
         .unwrap();
         plant_products(&dir, "Release", false, "Runner.app");
-        let runner = base_runner().with(
+        let runner = with_app_graph(base_runner(), &dir).with(
             "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbixoeWJyaWQtdGllcg== CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build",
             ok("Build succeeded"),
         );
@@ -1726,5 +1786,128 @@ mod tests {
         );
         assert!(!dir.join("build/ios/bundle").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The device `.app` build of `nothing_declared_adds_no_command`.
+    const NO_CODESIGN_BUILD: &str = "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build";
+
+    /// With nothing declared and a readable graph, a build runs what it did
+    /// before plus one command: the dependency graph read that finds the
+    /// native libraries plugins declare, now through the injected runner.
+    #[test]
+    fn nothing_declared_with_a_readable_graph_adds_only_the_graph_read() {
+        use crate::native_libs::ios::test_support::RecordingRunner;
+        use crate::native_libs::test_support::{graph_read_key, write_cargo_toml};
+        let dir = temp_project("nothing-declared-graph");
+        write_cargo_toml(&dir);
+        plant_products(&dir, "Release", false, "Runner.app");
+        let runner = RecordingRunner::new(
+            with_app_graph(base_runner(), &dir).with(NO_CODESIGN_BUILD, ok("Build succeeded")),
+        );
+        build_with_env(
+            &runner,
+            &FakeEnv::new(),
+            &dir,
+            &info(BuildMode::Release),
+            &IosArtifact::App {
+                simulator: false,
+                codesign: false,
+            },
+            NO_EXTRA,
+            &mut |_| {},
+        )
+        .unwrap();
+        let read = graph_read_key(&dir);
+        let calls = runner.calls();
+        assert_eq!(
+            calls,
+            vec![
+                "xcode-select -p".to_string(),
+                "rustup target list --installed".to_string(),
+                "xcrun xcodebuild -list -json -project ios/Runner.xcodeproj".to_string(),
+                read,
+                NO_CODESIGN_BUILD.to_string(),
+            ]
+        );
+        assert!(!dir.join("build/ios/bundle").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A build whose dependency graph cannot be read fails naming cargo's
+    /// text, before any staging or `xcodebuild` build or archive, for the
+    /// `.app` and the `.ipa`.
+    #[test]
+    fn an_unreadable_graph_fails_the_build_before_packaging() {
+        use crate::native_libs::ios::test_support::{RecordingRunner, declare_probe};
+        use crate::native_libs::test_support::{
+            CARGO_TEXT, graph_read_key, unreadable_graph, write_cargo_toml,
+        };
+        for artifact in [
+            IosArtifact::App {
+                simulator: true,
+                codesign: false,
+            },
+            IosArtifact::App {
+                simulator: false,
+                codesign: false,
+            },
+            IosArtifact::Ipa {
+                export_method: "debugging".to_string(),
+            },
+        ] {
+            let dir = temp_project("unreadable-graph");
+            write_cargo_toml(&dir);
+            let sdk = if matches!(
+                artifact,
+                IosArtifact::App {
+                    simulator: true,
+                    ..
+                }
+            ) {
+                IosSdk::Simulator
+            } else {
+                IosSdk::Device
+            };
+            let fake = base_runner()
+                .with(graph_read_key(&dir), unreadable_graph())
+                .with(
+                    "security find-identity -v -p codesigning",
+                    ok(r#"  1) H "Apple Development: Ada (TEAMID1234)""#),
+                )
+                .with("xcrun xcodebuild -project", ok("Build succeeded"))
+                .with("xcrun xcodebuild -exportArchive", ok("Export succeeded"));
+            let runner = RecordingRunner::new(declare_probe(&dir, sdk, "--release", fake));
+            let err = build_with_env(
+                &runner,
+                &FakeEnv::new(),
+                &dir,
+                &info(BuildMode::Release),
+                &artifact,
+                NO_EXTRA,
+                &mut |_| {},
+            )
+            .expect_err("an unreadable graph fails a build");
+            let msg = format!("{err:#}");
+            assert!(msg.contains(CARGO_TEXT), "{artifact:?}: {msg}");
+            assert!(
+                msg.contains("native libraries declared by plugins could not be resolved"),
+                "{artifact:?}: {msg}"
+            );
+            let calls = runner.calls();
+            assert!(
+                calls.contains(&graph_read_key(&dir)),
+                "{artifact:?}: {calls:?}"
+            );
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| !c.starts_with("xcrun xcodebuild -project")
+                        && !c.starts_with("cargo build")
+                        && !c.starts_with("install_name_tool")),
+                "{artifact:?}: {calls:?}"
+            );
+            assert!(!dir.join("build/ios/bundle").exists(), "{artifact:?}");
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -31,7 +31,7 @@ use frust_drive::hotpatch::watch::{WATCH_DEBOUNCE, WatchSet, is_relevant, watch_
 use frust_drive::ios_run::{self, IosLaunch, simctl};
 use frust_drive::manifest;
 use frust_drive::native_libs;
-use frust_drive::packages::{CachedLocator, CargoLocator};
+use frust_drive::packages::{CachedLocator, CargoLocator, GraphLocator};
 use frust_drive::platform_wiring;
 use frust_drive::plugin::{PluginCatalog, pending_stop, project_catalog_or_built_in};
 use frust_drive::process::{ProcessRunner, RealProcessRunner, StreamHandle, TryRecvError};
@@ -311,7 +311,7 @@ fn run_watch_on_device(
 }
 
 /// The step `frust run`'s device lanes and `frust build`'s Android/iOS lanes
-/// take before any build process: [`refresh_platform_wiring_with`], then
+/// take before any build process: [`refresh_platform_wiring_through`], then
 /// frust-drive's [`pending_stop`] over the catalog it wired with. When it
 /// stops, the command stops here with its message and nothing built. Wiring
 /// lines go to `on_line`, warnings to `on_warning`.
@@ -321,7 +321,11 @@ pub(crate) fn prepare_native_build(
     on_line: &mut dyn FnMut(&str),
     on_warning: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let catalog = refresh_platform_wiring_with(runner, project_dir, on_line, on_warning);
+    // One graph read serves the wiring, plugin discovery and the native
+    // library check below.
+    let cargo = CargoLocator::new(runner);
+    let locator = CachedLocator::new(&cargo);
+    let catalog = refresh_platform_wiring_through(&locator, project_dir, on_line, on_warning);
     let stop = pending_stop(project_dir, &catalog);
     for warning in &stop.warnings {
         on_warning(&warning.to_string());
@@ -329,18 +333,28 @@ pub(crate) fn prepare_native_build(
     if stop.stops() {
         bail!("{stop}");
     }
-    ensure_native_library_wiring(project_dir, on_line)
+    ensure_native_library_wiring(&locator, project_dir, on_line)
 }
 
-/// When the app declares a native library, gives an iOS project scaffolded
+/// When the app may declare a native library, gives an iOS project scaffolded
 /// before the `Embed Frust bundle` build phase existed that phase, printing
-/// one line when it edits the project file. An app that declares nothing is
-/// left alone.
-fn ensure_native_library_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+/// one line when it edits the project file. An app that declares nothing,
+/// read from a dependency graph `locator` could read, is left alone.
+///
+/// A graph that cannot be read leaves the plugins' libraries unknown, so it
+/// is never taken for "nothing declared": the phase is added, as a new app
+/// carries it anyway. The lane that follows reports the unreadable graph
+/// itself — a build refuses it, a run warns — so this step adds no line.
+fn ensure_native_library_wiring(
+    locator: &dyn GraphLocator,
+    project_dir: &Path,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
     let Some(manifest) = manifest::load_optional(project_dir)? else {
         return Ok(());
     };
-    if native_libs::resolve(project_dir, &manifest)?.is_empty() {
+    let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
+    if resolution.is_complete() && resolution.libraries.is_empty() {
         return Ok(());
     }
     if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
@@ -352,21 +366,9 @@ fn ensure_native_library_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str
     Ok(())
 }
 
-/// Points `project_dir`'s `android/local.properties` keys and `ios/` links
-/// at the embedding modules of the shell crates cargo resolves through
-/// `runner`, and at the native modules of every plugin the app depends on —
-/// built-in ones and those its dependencies describe in their own package
-/// manifest ([`project_catalog_or_built_in`]) — the step that keeps a
-/// project building after `cargo update` moves those crates, or when it was
-/// created with `--no-sync`. Discovery and the wiring read through one
-/// [`CachedLocator`], so they share one `cargo metadata` run. Returns the
-/// catalog it wired with.
-///
-/// Emits one line per location it rewrote (nothing when everything was
-/// already current). A failure is a warning, never an error: the project
-/// may still carry a valid wiring from an earlier run, and when it does not,
-/// the Gradle/Xcode failure that follows names the unresolved path. A failed
-/// plugin discovery is one `on_warning` line and leaves the built-in plugins.
+/// [`refresh_platform_wiring_through`] over a fresh [`CachedLocator`] on
+/// `runner`, for the tests that drive the wiring step alone.
+#[cfg(test)]
 fn refresh_platform_wiring_with(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
@@ -375,11 +377,36 @@ fn refresh_platform_wiring_with(
 ) -> PluginCatalog {
     let cargo = CargoLocator::new(runner);
     let locator = CachedLocator::new(&cargo);
-    let found = project_catalog_or_built_in(&locator, project_dir);
+    refresh_platform_wiring_through(&locator, project_dir, on_line, on_warning)
+}
+
+/// Points `project_dir`'s `android/local.properties` keys and `ios/` links
+/// at the embedding modules of the shell crates cargo resolves through
+/// `locator`, and at the native modules of every plugin the app depends on —
+/// built-in ones and those its dependencies describe in their own package
+/// manifest ([`project_catalog_or_built_in`]) — the step that keeps a
+/// project building after `cargo update` moves those crates, or when it was
+/// created with `--no-sync`. Discovery and the wiring read through one
+/// [`CachedLocator`], so they share one `cargo metadata` run (as does
+/// [`prepare_native_build`]'s native library check). Returns the catalog it
+/// wired with.
+///
+/// Emits one line per location it rewrote (nothing when everything was
+/// already current). A failure is a warning, never an error: the project
+/// may still carry a valid wiring from an earlier run, and when it does not,
+/// the Gradle/Xcode failure that follows names the unresolved path. A failed
+/// plugin discovery is one `on_warning` line and leaves the built-in plugins.
+fn refresh_platform_wiring_through(
+    locator: &CachedLocator<'_>,
+    project_dir: &Path,
+    on_line: &mut dyn FnMut(&str),
+    on_warning: &mut dyn FnMut(&str),
+) -> PluginCatalog {
+    let found = project_catalog_or_built_in(locator, project_dir);
     for warning in &found.warnings {
         on_warning(&warning.to_string());
     }
-    match platform_wiring::sync_with_catalog(&locator, project_dir, &found.catalog) {
+    match platform_wiring::sync_with_catalog(locator, project_dir, &found.catalog) {
         Ok(report) => {
             for line in report.lines() {
                 on_line(&line);
@@ -2641,14 +2668,54 @@ mod tests {
 
     const PBXPROJ: &str = "ios/Runner.xcodeproj/project.pbxproj";
 
+    /// The graph read `native_libs::resolve_from` runs for the app at `dir`.
+    fn graph_read_key(dir: &Path) -> String {
+        format!(
+            "cargo metadata --format-version 1 --manifest-path {}",
+            dir.join("Cargo.toml").display()
+        )
+    }
+
+    /// cargo's graph for the app at `dir` alone: no plugin, so no plugin
+    /// library.
+    fn app_only_graph(dir: &Path) -> Output {
+        let manifest = dir
+            .join("Cargo.toml")
+            .to_string_lossy()
+            .replace('\\', "\\\\");
+        Output {
+            success: true,
+            stdout: format!(
+                "{{\"packages\":[{{\"name\":\"app\",\"version\":\"0.1.0\",\
+                 \"id\":\"app 0.1.0\",\"source\":null,\"manifest_path\":\"{manifest}\",\
+                 \"features\":{{}},\"metadata\":null,\"dependencies\":[]}}],\
+                 \"workspace_members\":[\"app 0.1.0\"],\"resolve\":null,\"version\":1}}"
+            ),
+            stderr: String::new(),
+        }
+    }
+
+    /// A runner whose graph read for `dir` answers [`app_only_graph`].
+    fn readable_graph(dir: &Path) -> FakeProcessRunner {
+        FakeProcessRunner::new().with(graph_read_key(dir), app_only_graph(dir))
+    }
+
+    /// [`ensure_native_library_wiring`] reading the graph through `runner`.
+    fn wire(dir: &Path, runner: &FakeProcessRunner, lines: &mut Vec<String>) {
+        let cargo = CargoLocator::new(runner);
+        ensure_native_library_wiring(&cargo, dir, &mut |l| lines.push(l.to_string())).unwrap();
+    }
+
     /// A declared library gets an old project the embed phase once, with one
-    /// line naming the file; an app that declares nothing is left alone.
+    /// line naming the file; an app that declares nothing, read from a
+    /// readable graph, is left alone.
     #[test]
     fn a_declared_native_library_wires_the_ios_embed_phase_once() {
         let library = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
         let dir = pre_embed_phase_app("embed-declared", library);
+        let runner = readable_graph(&dir);
         let mut lines = Vec::new();
-        ensure_native_library_wiring(&dir, &mut |l| lines.push(l.to_string())).unwrap();
+        wire(&dir, &runner, &mut lines);
         assert_eq!(
             lines,
             vec![
@@ -2662,13 +2729,13 @@ mod tests {
             project_wiring::EMBED_PHASE_ID
         )));
         lines.clear();
-        ensure_native_library_wiring(&dir, &mut |l| lines.push(l.to_string())).unwrap();
+        wire(&dir, &runner, &mut lines);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(std::fs::read_to_string(dir.join(PBXPROJ)).unwrap(), wired);
 
         let plain = pre_embed_phase_app("embed-none", "");
         let before = std::fs::read_to_string(plain.join(PBXPROJ)).unwrap();
-        ensure_native_library_wiring(&plain, &mut |l| lines.push(l.to_string())).unwrap();
+        wire(&plain, &readable_graph(&plain), &mut lines);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(
             std::fs::read_to_string(plain.join(PBXPROJ)).unwrap(),
@@ -2677,6 +2744,41 @@ mod tests {
         for dir in [dir, plain] {
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         }
+    }
+
+    /// A graph that cannot be read leaves the plugins' libraries unknown, so
+    /// an app declaring none of its own is not left without the phase a
+    /// plugin's library would need. The step adds no warning of its own: the
+    /// lane that follows reports the unreadable graph.
+    #[test]
+    fn an_unreadable_graph_is_not_read_as_nothing_declared() {
+        let plain = pre_embed_phase_app("embed-unreadable", "");
+        let runner = FakeProcessRunner::new().with(
+            graph_read_key(&plain),
+            frust_drive::process::Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: failed to load manifest for dependency `frust`".to_string(),
+            },
+        );
+        let mut lines = Vec::new();
+        wire(&plain, &runner, &mut lines);
+        assert_eq!(
+            lines,
+            vec![
+                "Added the `Embed Frust bundle` build phase to \
+                 ios/Runner.xcodeproj/project.pbxproj"
+                    .to_string()
+            ]
+        );
+        assert!(
+            std::fs::read_to_string(plain.join(PBXPROJ))
+                .unwrap()
+                .contains(&project_wiring::embed_phase_block(
+                    project_wiring::EMBED_PHASE_ID
+                ))
+        );
+        let _ = std::fs::remove_dir_all(plain.parent().unwrap());
     }
 
     /// The plan the desktop fallback resolves for `info`, with the mode's own
@@ -2886,10 +2988,15 @@ mod tests {
         root
     }
 
-    fn library_runner() -> Arc<RecordingRunner> {
+    /// The runner a desktop run of `root` meets: the lock refresh's resolve
+    /// (`stream cargo metadata ...`), the native library graph read (`cargo
+    /// metadata ... --manifest-path <root>/Cargo.toml`, answered with the app
+    /// alone), the library build and `cargo run`.
+    fn library_runner(root: &Path) -> Arc<RecordingRunner> {
         RecordingRunner::new(
             FakeProcessRunner::new()
                 .with("cargo metadata --format-version 1", ok("{}"))
+                .with(graph_read_key(root), app_only_graph(root))
                 .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
                 .with(
                     "cargo run --features frust/perf-trace --features frust/devtools",
@@ -2906,7 +3013,7 @@ mod tests {
     #[test]
     fn a_plain_desktop_run_builds_the_declared_library_before_cargo_run() {
         let root = project_declaring_a_library("plain", true);
-        let runner = library_runner();
+        let runner = library_runner(&root);
         let out = run_desktop_fallback_in(
             &*runner,
             &debug_info(),
@@ -2934,7 +3041,7 @@ mod tests {
     #[test]
     fn a_watch_run_stages_once_and_a_relaunch_does_not_stage_again() {
         let root = project_declaring_a_library("watch", true);
-        let runner = library_runner();
+        let runner = library_runner(&root);
         let mut hooks = WatchHooks::fake();
         // A tick after the first launch, then the channel closes.
         hooks.spawn_watcher = Box::new(|_root, tx| {
@@ -2958,7 +3065,7 @@ mod tests {
     #[test]
     fn a_run_declaring_nothing_issues_exactly_the_commands_it_always_did() {
         let root = project_declaring_a_library("none", false);
-        let runner = library_runner();
+        let runner = library_runner(&root);
         let out = run_desktop_fallback_in(
             &*runner,
             &debug_info(),
@@ -2971,9 +3078,12 @@ mod tests {
         .unwrap();
         assert_eq!(out, 0);
         let all = runner.all.lock().unwrap().clone();
-        assert_eq!(all.len(), 2, "{all:?}");
+        // As before, plus one command: the dependency graph read that finds
+        // the native libraries plugins declare, now through this runner.
+        assert_eq!(all.len(), 3, "{all:?}");
         assert!(all[0].starts_with("stream cargo metadata"), "{all:?}");
-        assert!(all[1].starts_with("stream cargo run "), "{all:?}");
+        assert_eq!(all[1], graph_read_key(&root), "{all:?}");
+        assert!(all[2].starts_with("stream cargo run "), "{all:?}");
         assert!(!root.join("build").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
