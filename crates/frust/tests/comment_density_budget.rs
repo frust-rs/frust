@@ -89,6 +89,7 @@ const CAPS: &[(&str, f32)] = &[
     ("crates/frust-core/src/event/pass.rs", 25.0), // measured 22.3
     ("crates/frust-core/src/event/pointer.rs", 25.0), // measured 24.1
     ("crates/frust-core/src/event/tests.rs", 10.7), // measured 7.7
+    ("crates/frust-core/src/hosted_surface.rs", 19.5), // measured 16.5
     ("crates/frust-core/src/hotpatch.rs", 24.6), // measured 21.6
     ("crates/frust-core/src/input.rs", 22.8), // measured 19.8
     ("crates/frust-core/src/feedback.rs", 25.0), // head under 80 lines, exempt
