@@ -1080,6 +1080,23 @@ mod deep_link_tests {
     }
 
     #[test]
+    fn native_library_deep_link_resolves_to_its_section() {
+        let label = parse_section_deep_link("frustplay://section/NativeLib").unwrap();
+        assert_eq!(
+            pages::section_index_for(label),
+            Some(pages::SECTION_LABELS.len() - 1)
+        );
+        let action = plan_deep_link(&link("frustplay://section/NativeLib", 1), None);
+        assert_eq!(
+            action,
+            Some(DeepLinkAction::GoToSection {
+                index: pages::SECTION_LABELS.len() - 1,
+                auto_run_db_smoke: false,
+            })
+        );
+    }
+
+    #[test]
     fn parse_section_deep_link_rejects_empty_label() {
         assert_eq!(parse_section_deep_link("frustplay://section/"), None);
     }

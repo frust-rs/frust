@@ -124,7 +124,7 @@ pub const SECTION_LABELS: [&str; 32] = [
     "Floats",
     "Fade",
     "Pointer",
-    "Native lib",
+    "NativeLib",
 ];
 
 /// How many of [`SECTION_LABELS`], in order, count as "primary" — shown
@@ -232,5 +232,33 @@ mod tests {
         // Test unknown label
         assert_eq!(section_index_for("unknown"), None, "unknown label");
         assert_eq!(section_index_for(""), None, "empty string");
+    }
+
+    #[test]
+    fn native_library_label_resolves_to_the_last_section() {
+        assert_eq!(
+            section_index_for("NativeLib"),
+            Some(SECTION_LABELS.len() - 1),
+            "NativeLib is the last section"
+        );
+        assert_eq!(SECTION_LABELS[SECTION_LABELS.len() - 1], "NativeLib");
+    }
+
+    /// A label with whitespace or a URL delimiter cannot be carried in a
+    /// `frustplay://section/<label>` link (the router compares the raw
+    /// segment). `"GPU pass"` predates this rule and is the one exception;
+    /// do not add another.
+    #[test]
+    fn every_label_can_be_deep_linked() {
+        for label in SECTION_LABELS {
+            if label == "GPU pass" {
+                continue;
+            }
+            assert!(!label.is_empty(), "empty label");
+            assert!(
+                !label.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '%')),
+                "label {label:?} cannot be carried in a frustplay://section/ deep link"
+            );
+        }
     }
 }
