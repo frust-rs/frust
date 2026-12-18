@@ -1,0 +1,9 @@
+[package]
+name = "frust-ext-fixture-codec"
+version = "0.1.0"
+edition = "2024"
+description = "Fixture: the native library the external plugin fixture ships."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
