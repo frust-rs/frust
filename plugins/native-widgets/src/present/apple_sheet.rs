@@ -32,6 +32,12 @@
 //! controller is not a slot), and no frust content either — frust has one
 //! render root.
 //!
+//! SPIKE (not shipped): a [`SheetSpec::with_frust_content`] sheet is the
+//! exception. Below its native title it holds a `FrustSheetContentHost`
+//! (a `UIView` subclass the iOS embedding defines, found by runtime name);
+//! the embedding moves the overlay surface the main root draws the body on
+//! into that host and forwards the host's touches to the main frust view.
+//!
 //! # Availability, checked at runtime
 //!
 //! The crate's floor is iOS 15, which has `UISheetPresentationController`,
@@ -155,7 +161,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
@@ -627,6 +633,67 @@ fn configure_sheet(
     }
 }
 
+/// SPIKE (not shipped): the frust-content body — the native title and a
+/// `FrustSheetContentHost` filling the rest of the sheet edge to edge (so its
+/// local points are the frust window's), or a plain view when the embedding
+/// has no such class (logged).
+fn frust_content_view(mtm: MainThreadMarker, spec: &SheetSpec) -> Retained<UIView> {
+    let root = UIView::new(mtm);
+    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    let host: Retained<UIView> = match AnyClass::get(c"FrustSheetContentHost") {
+        // SAFETY: `FrustSheetContentHost` is the embedding's `UIView`
+        // subclass (`FrustViewHost.swift`); `new` is `alloc` + `init`, which
+        // forwards to `initWithFrame:` with a zero frame. Main thread (mtm).
+        Some(class) => unsafe { msg_send![class, new] },
+        None => {
+            log::warn!(
+                "frust-native-widgets: SPIKE: the embedding has no FrustSheetContentHost; the \
+                 frust-content sheet stays empty"
+            );
+            UIView::new(mtm)
+        }
+    };
+    host.setTranslatesAutoresizingMaskIntoConstraints(false);
+    root.addSubview(&host);
+
+    let guide = root.safeAreaLayoutGuide();
+    let mut constraints: Vec<Retained<NSLayoutConstraint>> = Vec::new();
+    let title = spec.content.title.as_deref().filter(|t| !t.is_empty());
+    let host_top = if let Some(title) = title {
+        let label = wrapping_label(mtm, title);
+        set_label_font(&label, &UIFont::boldSystemFontOfSize(22.0));
+        label.setTranslatesAutoresizingMaskIntoConstraints(false);
+        root.addSubview(&label);
+        constraints.extend([
+            label
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&guide.topAnchor(), TOP_INSET),
+            label
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&guide.leadingAnchor(), SIDE_INSET),
+            guide
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&label.trailingAnchor(), SIDE_INSET),
+        ]);
+        host.topAnchor()
+            .constraintEqualToAnchor_constant(&label.bottomAnchor(), ROW_SPACING)
+    } else {
+        host.topAnchor()
+            .constraintEqualToAnchor_constant(&guide.topAnchor(), TOP_INSET)
+    };
+    constraints.extend([
+        host_top,
+        host.leadingAnchor()
+            .constraintEqualToAnchor(&root.leadingAnchor()),
+        host.trailingAnchor()
+            .constraintEqualToAnchor(&root.trailingAnchor()),
+        host.bottomAnchor()
+            .constraintEqualToAnchor(&root.bottomAnchor()),
+    ]);
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints), mtm);
+    root
+}
+
 /// The sheet's root view: a system-background `UIView` holding the
 /// top-aligned `UIStackView` of rows (module doc's *Mapping*).
 fn content_view(
@@ -634,6 +701,9 @@ fn content_view(
     spec: &SheetSpec,
     target: &FrustNativeSheetController,
 ) -> Retained<UIView> {
+    if spec.frust_content {
+        return frust_content_view(mtm, spec);
+    }
     let root = UIView::new(mtm);
     root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
     if let Some(tint) = spec.tint {

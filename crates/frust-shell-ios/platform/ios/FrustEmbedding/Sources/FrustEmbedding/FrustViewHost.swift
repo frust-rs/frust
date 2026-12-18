@@ -189,6 +189,67 @@ final class FrustViewHost {
         if self.overlaysEnabled {
             NSLog("frust-overlay: overlay views on (Mode A)")
         }
+        // SPIKE: lets the sheet host setter re-home already-live overlays.
+        FrustViewHost.liveHosts.append(WeakHost(host: self))
+    }
+
+    // MARK: - SPIKE (not shipped): frust content in a native sheet
+
+    private struct WeakHost {
+        weak var host: FrustViewHost?
+    }
+
+    private static var liveHosts: [WeakHost] = []
+
+    /// SPIKE: the native container (a `FrustSheetContentHost` inside a
+    /// presented page sheet) that sheet-anchor overlays are hosted in; `nil`
+    /// detaches them. Main thread only.
+    static var sheetOverlayHost: UIView? {
+        didSet {
+            guard oldValue !== sheetOverlayHost else { return }
+            liveHosts.removeAll { $0.host == nil }
+            for entry in liveHosts { entry.host?.rehomeSheetOverlays() }
+        }
+    }
+
+    /// SPIKE: the frust surface a sheet host forwards its touches to.
+    static func sheetTouchTarget() -> FrustView? {
+        for entry in liveHosts {
+            if let view = entry.host?.containerView as? FrustView { return view }
+        }
+        return nil
+    }
+
+    /// SPIKE: whether slot `slotId`'s factory is the sheet anchor's.
+    private func isSheetAnchor(_ slotId: UInt64) -> Bool {
+        slots[slotId]?.factory is FrustSheetAnchorFactory
+    }
+
+    /// SPIKE: put a sheet-anchor overlay's view into the sheet host at the
+    /// host's origin (HACK: the frust body is painted at the frust window's
+    /// origin, so host-local points ARE frust window points), or take it out
+    /// of the hierarchy while there is no host. Its layer stays attached to
+    /// Rust either way; it keeps its full-window size and the host clips it.
+    private func placeSheetOverlay(_ view: FrustOverlayView) {
+        let host = FrustViewHost.sheetOverlayHost
+        if let host {
+            view.frame.origin = .zero
+            if view.superview !== host {
+                view.removeFromSuperview()
+                host.addSubview(view)
+                NSLog("frust-sheet-spike: overlay view re-homed into the sheet host \(host.bounds)")
+            }
+        } else if view.superview != nil {
+            view.removeFromSuperview()
+            NSLog("frust-sheet-spike: overlay view detached (no sheet host)")
+        }
+    }
+
+    /// SPIKE: re-place every sheet-anchor overlay after the host changed.
+    private func rehomeSheetOverlays() {
+        for overlay in overlays.values where isSheetAnchor(overlay.aboveSlot) {
+            placeSheetOverlay(overlay.view)
+        }
     }
 
     /// Pull and apply this frame's platform-view command batch. Cheap when
@@ -279,6 +340,7 @@ final class FrustViewHost {
                 || overlay.pixelHeight != height
             else { return }
             place(overlay.view, frame: frame, width: width, height: height)
+            if isSheetAnchor(overlay.aboveSlot) { placeSheetOverlay(overlay.view) }
             overlay.frame = frame
             overlay.pixelWidth = width
             overlay.pixelHeight = height
@@ -289,6 +351,25 @@ final class FrustViewHost {
             return
         }
 
+        if isSheetAnchor(aboveSlot) {
+            // SPIKE: the overlay above a sheet anchor lives in the sheet's
+            // content host (or nowhere while there is none).
+            let view = FrustOverlayView(frame: frame)
+            view.metalLayer.presentsWithTransaction = overlaysPresentWithTransaction
+            place(view, frame: frame, width: width, height: height)
+            placeSheetOverlay(view)
+            overlays[overlayId] = Overlay(
+                view: view, aboveSlot: aboveSlot, frame: frame, pixelWidth: width,
+                pixelHeight: height)
+            frust_overlay_attach(
+                handle, overlayId, Unmanaged.passUnretained(view.metalLayer).toOpaque(), width,
+                height)
+            NSLog(
+                "frust-sheet-spike: overlay \(overlayId) above sheet anchor \(aboveSlot) (\(width)x\(height) px, frame \(frame), sheet host \(FrustViewHost.sheetOverlayHost != nil))"
+            )
+            frustSheetLogMemory("sheet overlay attached")
+            return
+        }
         guard let slot = slots[aboveSlot], let superview = containerView.superview else {
             // No wrapper to stack above (a dead slot): the content stays on the
             // Frust surface, under where the view would be.
@@ -502,6 +583,144 @@ final class FrustViewHost {
             width: numbers[2] / scale,
             height: numbers[3] / scale
         )
+    }
+}
+
+// MARK: - SPIKE (not shipped): frust content in a native page sheet
+
+/// SPIKE: logs the process's physical footprint (the number Xcode's memory
+/// gauge shows) with `tag`, for the sheet prototype's memory readout.
+func frustSheetLogMemory(_ tag: String) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+        MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    guard result == KERN_SUCCESS else { return }
+    NSLog("frust-sheet-spike: memory \(tag): phys_footprint \(info.phys_footprint / 1_048_576) MB")
+}
+
+/// SPIKE: the platform-view factory of the 1x1 anchor slot a frust-content
+/// sheet's frust side paints right before its content, so the overlay surface
+/// the shell cuts above it carries exactly that content. `FrustViewHost`
+/// recognises the slot by this factory and hosts the overlay in
+/// `FrustViewHost.sheetOverlayHost` instead of above the slot.
+@objc(FrustSheetAnchorFactory)
+final class FrustSheetAnchorFactory: NSObject, FrustPlatformViewFactory {
+    func createView(paramsJson: String) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.backgroundColor = .clear
+        return view
+    }
+}
+
+/// SPIKE: a native sheet's frust-content area, created by the
+/// native-widgets plugin's iOS sheet arm (by this runtime name) below the
+/// sheet's native title. While it is in a window it is
+/// `FrustViewHost.sheetOverlayHost`, so the sheet-anchor overlay view lives
+/// in it at its origin (clipped to it).
+///
+/// The overlay view is input-transparent, so every touch lands here and is
+/// forwarded to the main `FrustView` in THIS view's coordinates (HACK: only
+/// right while the host's origin shows the frust window's origin, and its
+/// width equals the window's).
+///
+/// Drags: by default UIKit's sheet pan recognizer competes for a drag that
+/// starts on the body (and cancels the forwarded touches when it wins). With
+/// `FRUST_SHEET_CLAIM_DRAGS=1` the host adds a pan recognizer the sheet's
+/// own pans must wait on, which never fails for a drag, so the body keeps
+/// every drag and the sheet moves by its grabber and title only (HACK, the
+/// Android prototype's rule).
+///
+/// Accessibility (HACK): it vends the `FrustView`'s accesskit elements as its
+/// own, so they live inside the sheet's modal subtree.
+@objc(FrustSheetContentHost)
+final class FrustSheetContentHost: UIView, UIGestureRecognizerDelegate {
+    private var claimRecognizer: UIPanGestureRecognizer?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+        if ProcessInfo.processInfo.environment["FRUST_SHEET_CLAIM_DRAGS"] == "1" {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(claimPan(_:)))
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = self
+            addGestureRecognizer(pan)
+            claimRecognizer = pan
+            NSLog("frust-sheet-spike: the sheet body claims its drags (FRUST_SHEET_CLAIM_DRAGS=1)")
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            FrustViewHost.sheetOverlayHost = self
+            frustSheetLogMemory("sheet host in window")
+        } else if FrustViewHost.sheetOverlayHost === self {
+            FrustViewHost.sheetOverlayHost = nil
+            frustSheetLogMemory("sheet host left window")
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for view in subviews { view.frame.origin = .zero }
+    }
+
+    @objc private func claimPan(_ recognizer: UIPanGestureRecognizer) {}
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Every other pan outside this view (the sheet's) waits on ours.
+        gestureRecognizer === claimRecognizer && otherGestureRecognizer is UIPanGestureRecognizer
+            && otherGestureRecognizer.view !== self
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        FrustViewHost.sheetTouchTarget()?.forwardSheetTouches(touches, phase: 0, in: self)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        FrustViewHost.sheetTouchTarget()?.forwardSheetTouches(touches, phase: 1, in: self)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        FrustViewHost.sheetTouchTarget()?.forwardSheetTouches(touches, phase: 2, in: self)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        NSLog("frust-sheet-spike: sheet body touches cancelled (UIKit took the gesture)")
+        FrustViewHost.sheetTouchTarget()?.forwardSheetTouches(touches, phase: 3, in: self)
+    }
+
+    override var isAccessibilityElement: Bool {
+        get { false }
+        set {}
+    }
+
+    override var accessibilityElements: [Any]? {
+        get { FrustViewHost.sheetTouchTarget()?.accessibilityElements }
+        set {}
     }
 }
 

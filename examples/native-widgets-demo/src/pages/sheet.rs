@@ -41,6 +41,7 @@ use frust::{
     GetUntracked, OverlayAlign, OverlayPlacement, OverlaySide, Padding, Set, Theme, any, button,
     flexible, inflexible, list_view, overlay_portal, platform_view, text, text_input,
 };
+#[cfg(not(target_os = "ios"))]
 use frust_native_widgets::present::SHEET_ANCHOR_VIEW_TYPE;
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
@@ -93,6 +94,11 @@ local_sig!(frust_sheet_handle_sig, Option<SheetHandle>, None);
 local_sig!(frust_sheet_taps_sig, u32, 0);
 local_sig!(frust_sheet_last_sig, String, "(none)".to_string());
 local_sig!(frust_sheet_text_sig, String, String::new());
+
+/// SPIKE: the anchor slot's view type. On iOS a factory is resolved by its
+/// ObjC runtime name: the embedding's `FrustSheetAnchorFactory`.
+#[cfg(target_os = "ios")]
+const SHEET_ANCHOR_VIEW_TYPE: &str = "FrustSheetAnchorFactory";
 
 /// SPIKE: rows in the frust list inside the sheet.
 const FRUST_SHEET_ROWS: usize = 40;
@@ -496,8 +502,9 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
         inflexible(label("Frust content in the native sheet (spike)")),
         gap(4.0),
         inflexible(caption(
-            "A BottomSheetDialog whose body is a frust list, field and button drawn by the main \
-             root onto an overlay surface hosted in the sheet. Needs FRUST_OVERLAYS=1.",
+            "A native sheet (BottomSheetDialog, UIKit page sheet) whose body is a frust list, \
+             field and button drawn by the main root onto an overlay surface hosted in the sheet. \
+             Needs FRUST_OVERLAYS=1 (and FRUST_DEMO_OPAQUE=1 on iOS).",
         )),
         gap(6.0),
         inflexible(

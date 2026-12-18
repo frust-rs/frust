@@ -388,7 +388,13 @@ open class FrustViewController: UIViewController {
         // one branch. From here the render thread stops presenting and parks
         // each finished frame for `renderFrame` to present below. No-op in the
         // default scaffold (`synchronizesPresentWithPlatformViews == false`).
-        if synchronizesPresentWithPlatformViews {
+        // SPIKE (not shipped): `FRUST_SPIKE_NO_PRESENT_SYNC=1` turns an app's
+        // present-sync opt-in off at run time, to compare a dragged native
+        // sheet's frust body with and without `presentsWithTransaction`.
+        let presentSyncVeto =
+            ProcessInfo.processInfo.environment["FRUST_SPIKE_NO_PRESENT_SYNC"] == "1"
+        if presentSyncVeto { NSLog("frust-sheet-spike: present-sync vetoed by the environment") }
+        if synchronizesPresentWithPlatformViews && !presentSyncVeto {
             frust_set_present_sync(1)
             forgeView.metalLayer.presentsWithTransaction = true
             presentSyncArmed = true
@@ -1187,6 +1193,10 @@ open class FrustViewController: UIViewController {
         }
         let intersection = localFrame.intersection(view.bounds)
         keyboardViewInsetBottom = intersection.isNull ? 0 : intersection.height
+        // SPIKE (not shipped): the sheet prototype's keyboard readout.
+        NSLog(
+            "frust-sheet-spike: keyboard inset \(keyboardViewInsetBottom) pt, frust view first responder \(forgeView.isFirstResponder), presented \(presentedViewController.map { String(describing: type(of: $0)) } ?? "none")"
+        )
         pushInsets()
     }
 

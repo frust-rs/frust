@@ -622,10 +622,10 @@ final class FrustView: UIView {
     /// touch's slot by marking it free — it can be reused by a later touch.
     /// Once no touch is left live, resets [freeSlots] so the next gesture's
     /// first contact is slot 0 again.
-    private func forward(_ touches: Set<UITouch>, phase: UInt32) {
+    private func forward(_ touches: Set<UITouch>, phase: UInt32, in space: UIView? = nil) {
         for touch in touches {
             let touchSlot = slot(for: touch)
-            onTouch?(phase, touchSlot, touch.location(in: self))
+            onTouch?(phase, touchSlot, touch.location(in: space ?? self))
             if phase == 2 || phase == 3 {
                 let id = ObjectIdentifier(touch)
                 touchSlots.removeValue(forKey: id)
@@ -638,6 +638,18 @@ final class FrustView: UIView {
         if touchSlots.isEmpty {
             freeSlots.removeAll()
         }
+    }
+
+    /// SPIKE (not shipped): touches that landed on a native sheet's
+    /// frust-content host (`FrustSheetContentHost`), forwarded as this
+    /// view's own finger contacts at their location in `space` — the host,
+    /// whose origin shows the frust window's origin. Runs the same
+    /// `onTouchDown` / `onTouch` path a direct touch does, so a tap on a
+    /// frust text field in the sheet asks for the keyboard through
+    /// `syncImeFocus` with this view as the first responder.
+    func forwardSheetTouches(_ touches: Set<UITouch>, phase: UInt32, in space: UIView) {
+        if phase == 0 { onTouchDown?() }
+        forward(touches, phase: phase, in: space)
     }
 
     // MARK: - Pointer input (mouse and trackpad)
