@@ -4,7 +4,7 @@ The dependency rules that bind more than one unit: leaf crates, scene-layer puri
 isolation, the facade/plugin boundary and the GPU-substrate boundary.
 
 Owning crates: workspace-wide (`frust-core`, `frust-scene`, `frust-reactive`, `frust-paths`,
-`frust-gpu`, `frust-engine`, `frust-hotpatch`, tooling crates)
+`frust-assets`, `frust-gpu`, `frust-engine`, `frust-hotpatch`, tooling crates)
 
 Read when: adding or changing a crate dependency edge, or checking which side of a layer boundary a
 crate sits on.
@@ -22,6 +22,9 @@ crate sits on.
   data/cache directory calls into it rather than resolving paths itself (`frust-text`'s oracle cache
   is a consumer: a leaf-only edge, no cycle). The `frust` facade re-exports `data_dir`, `cache_dir`
   and `atomic_write` as `frust::paths`, the route apps take.
+- **`frust-assets` leaf** — its only `frust-*` dependency is `frust-paths`; it also takes `log`, and
+  `ndk`/`ndk-sys` on Android and the `wasm-bindgen` family on wasm32. Consumed by the `frust` facade
+  (as `frust::assets`) and by `frust-shell-android`, which installs the asset manager.
 - **Tooling isolation** — `frust-cli`, `frust-drive`, `frust-tui`, `frust-mcp`, and `frust-dap`
   depend on NO framework crate EXCEPT the `frust-devtools-protocol` leaf (`serde`/`serde_json`
   only); otherwise they only shell out to `cargo`/platform toolchains. `frust-mcp` is a fourth
@@ -66,8 +69,8 @@ crate sits on.
   [DEVTOOLS](../DEVTOOLS_ARCHITECTURE.md) and [CLI](../CLI_ARCHITECTURE.md).
 
 ```
-frust-reactive (leaf)              frust-paths (leaf)      tooling: frust-cli/-drive/-tui/-mcp/-dap
-        │                                  │                              (no framework crate)
+frust-reactive (leaf)              frust-paths/-assets (leaf)   tooling: frust-cli/-drive/-tui/-mcp/-dap
+        │                                  │                                 (no framework crate)
 frust-scene/frust-text ──► frust-core ──► frust-widgets/frust-theme ──► frust (facade)
    (kurbo/peniko only)         │                                              │
         │                      └──────────► frust-render (frust-engine/wgpu) ◄┘
