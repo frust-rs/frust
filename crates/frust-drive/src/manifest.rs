@@ -53,10 +53,33 @@ pub struct Manifest {
     pub web: Option<WebSection>,
     #[serde(default)]
     pub hotpatch: Option<HotpatchSection>,
+    /// `[[native-library]]` — extra native dynamic libraries the app ships,
+    /// kept as written and validated by [`crate::native_libs::resolve`].
+    #[serde(default, rename = "native-library")]
+    pub native_library: Vec<NativeLibrarySection>,
     /// `[flavors.<name>]`, keyed by flavor name, each value kept as written:
     /// read through [`Manifest::flavor`], which validates the one selected.
     #[serde(default)]
     flavors: BTreeMap<String, toml::Value>,
+}
+
+/// One `[[native-library]]` entry as written. Only the shape is checked here
+/// (unknown keys are errors); the rules between the fields are enforced by
+/// [`crate::native_libs::resolve`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NativeLibrarySection {
+    /// Library name, without prefix or extension.
+    pub name: String,
+    /// A cargo package with a `cdylib` target to build.
+    #[serde(default)]
+    pub package: Option<String>,
+    /// Cargo profile for a `package` source; absent follows the app's build mode.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Prebuilt files per target key, project-relative.
+    #[serde(default)]
+    pub prebuilt: Option<BTreeMap<String, String>>,
 }
 
 /// `[flavors.<name>]` — how a flavor's identity differs from the base app.

@@ -71,6 +71,9 @@ pub mod manifest;
 /// protocol, this reads OS-level process/host stats a running app never
 /// reports itself.
 pub mod metrics;
+/// Declared extra native dynamic libraries (`[[native-library]]`): the
+/// resolved model, naming helpers and the per-platform staging modules.
+pub mod native_libs;
 /// Where a project's dependency packages live on disk (a framework crate's
 /// shipped platform files, a plugin's Gradle module or Swift package), asked
 /// of `cargo metadata` rather than derived from the project's `frust`
