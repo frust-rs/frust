@@ -9,13 +9,19 @@
 //! prefix spares a second `dir` the walk. One process-wide mutex serialises extraction, and the
 //! first extraction in a process removes the directories of other stamps.
 //!
+//! Extraction streams: each asset is copied from the APK to its temporary file in fixed-size
+//! chunks, so no asset is ever held whole in memory, and the byte count is checked against the
+//! manifest before the file is renamed into place. It is blocking file I/O. On Android `path` and
+//! `dir` must not be called on the UI thread the first time a file or prefix is requested; call
+//! them from a background task (the facade's `spawn_blocking`, as `load_async` does) and prefer
+//! the narrowest prefix. Later calls for an extracted prefix only check for the file or marker.
+//!
 //! The extraction logic reads the bundle through [`Source`], so it is not tied to the asset
 //! manager; only the `AAssetManager` reader and the process-wide state are Android-only.
 
 // Off Android (a host test build) only the reader-independent logic is used.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -38,6 +44,12 @@ pub(crate) trait Source {
     /// The bytes of `relative` (a path inside the bundle directory, `/`-separated), or `None`
     /// when the bundle has no such file.
     fn read(&self, relative: &str) -> std::io::Result<Option<Vec<u8>>>;
+
+    /// Streams the bytes of `relative` into `out` without holding the whole file, returning how
+    /// many were written, or `None` (nothing written) when the bundle has no such file. Used by
+    /// extraction; `read` stays the whole-file path for the manifest and `load`.
+    fn copy_to(&self, relative: &str, out: &mut dyn std::io::Write)
+    -> std::io::Result<Option<u64>>;
 }
 
 /// An opened bundle: its reader and parsed manifest.
@@ -169,22 +181,53 @@ impl<S: Source> Bundle<S> {
         if std::fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.len() == size) {
             return Ok(target);
         }
-        let bytes = self.read_listed(key, size)?;
         let io = |source| AssetError::Io {
             key: key.to_owned(),
             source,
         };
-        let parent = target.parent().expect("a key path has a parent");
+        let parent = target.parent().ok_or_else(|| {
+            io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the extraction path has no parent directory",
+            ))
+        })?;
         std::fs::create_dir_all(parent).map_err(io)?;
         let mut partial = target.clone().into_os_string();
         partial.push(PARTIAL_SUFFIX);
         let partial = PathBuf::from(partial);
-        let mut file = std::fs::File::create(&partial).map_err(io)?;
-        file.write_all(&bytes).map_err(io)?;
-        file.sync_all().map_err(io)?;
-        drop(file);
-        std::fs::rename(&partial, &target).map_err(io)?;
+        let written = self.stream_to(&partial, key, size);
+        if written.is_err() {
+            // Best effort: a leftover would only be replaced by the next attempt.
+            let _ = std::fs::remove_file(&partial);
+        }
+        written?;
+        if let Err(source) = std::fs::rename(&partial, &target) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(io(source));
+        }
         Ok(target)
+    }
+
+    /// Streams `files/<key>` into the new file `partial`, checks it holds `size` bytes, and syncs
+    /// it. The caller removes `partial` on an error.
+    fn stream_to(&self, partial: &Path, key: &str, size: u64) -> Result<(), AssetError> {
+        let io = |source| AssetError::Io {
+            key: key.to_owned(),
+            source,
+        };
+        let mut file = std::fs::File::create(partial).map_err(io)?;
+        let copied = self
+            .source
+            .copy_to(&format!("{FILES}/{key}"), &mut file)
+            .map_err(io)?
+            .ok_or_else(|| missing(key))?;
+        if copied != size {
+            return Err(io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("the APK holds {copied} bytes, the manifest lists {size}"),
+            )));
+        }
+        file.sync_all().map_err(io)
     }
 }
 
@@ -220,7 +263,9 @@ fn marker_name(prefix: &str) -> String {
 pub(crate) struct Extractor {
     /// `<data dir>/frust_assets`, holding one directory per stamp.
     root: PathBuf,
-    /// Held for a whole extraction; `true` once the other stamps' directories were removed.
+    /// Guards extraction: it is held from choosing the stamp directory to the last file renamed
+    /// into place, so two calls never write the same file or race the marker; it is not held for
+    /// the manifest read or key checks. `true` once the other stamps' directories were removed.
     cleaned: Mutex<bool>,
 }
 
@@ -291,6 +336,9 @@ mod apk {
     /// The directory under the APK's assets root that holds the bundle.
     const ROOT_NAME: &str = "frust_assets";
 
+    /// How many bytes of an asset are read from the APK at a time during extraction.
+    const CHUNK: usize = 64 * 1024;
+
     /// The manager [`install`] received; unset until the shell installs one.
     static MANAGER: OnceLock<AssetManager> = OnceLock::new();
 
@@ -307,6 +355,28 @@ mod apk {
             let mut bytes = Vec::with_capacity(asset.length());
             asset.read_to_end(&mut bytes)?;
             Ok(Some(bytes))
+        }
+
+        fn copy_to(
+            &self,
+            relative: &str,
+            out: &mut dyn std::io::Write,
+        ) -> std::io::Result<Option<u64>> {
+            let name = CString::new(format!("{ROOT_NAME}/{relative}"))
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            let Some(mut asset) = self.0.open(&name) else {
+                return Ok(None);
+            };
+            let mut chunk = vec![0u8; CHUNK];
+            let mut total = 0u64;
+            loop {
+                let n = asset.read(&mut chunk)?;
+                if n == 0 {
+                    return Ok(Some(total));
+                }
+                out.write_all(&chunk[..n])?;
+                total += n as u64;
+            }
         }
     }
 
@@ -415,6 +485,7 @@ mod tests {
     struct Fake {
         files: Arc<HashMap<String, Vec<u8>>>,
         reads: Arc<AtomicUsize>,
+        copies: Arc<AtomicUsize>,
     }
 
     impl Fake {
@@ -429,11 +500,18 @@ mod tests {
             Self {
                 files: Arc::new(files),
                 reads: Arc::default(),
+                copies: Arc::default(),
             }
         }
 
+        /// Whole-file reads of assets (never the manifest).
         fn asset_reads(&self) -> usize {
             self.reads.load(Ordering::SeqCst)
+        }
+
+        /// Streamed copies of assets, counted when the file exists.
+        fn asset_copies(&self) -> usize {
+            self.copies.load(Ordering::SeqCst)
         }
     }
 
@@ -443,6 +521,22 @@ mod tests {
                 self.reads.fetch_add(1, Ordering::SeqCst);
             }
             Ok(self.files.get(relative).cloned())
+        }
+
+        fn copy_to(
+            &self,
+            relative: &str,
+            out: &mut dyn std::io::Write,
+        ) -> std::io::Result<Option<u64>> {
+            let Some(bytes) = self.files.get(relative) else {
+                return Ok(None);
+            };
+            self.copies.fetch_add(1, Ordering::SeqCst);
+            // Small writes, like a chunked reader's.
+            for chunk in bytes.chunks(1000) {
+                out.write_all(chunk)?;
+            }
+            Ok(Some(bytes.len() as u64))
         }
     }
 
@@ -537,6 +631,7 @@ mod tests {
         let bad = Fake {
             files: Arc::new(files),
             reads: Arc::default(),
+            copies: Arc::default(),
         };
         assert!(matches!(
             Bundle::open(bad),
@@ -570,7 +665,8 @@ mod tests {
         assert_eq!(path, files.join("img").join("b.png"));
         assert_eq!(std::fs::read(&path).unwrap(), b"png");
         assert_eq!(files_under(&files), ["img/b.png"]);
-        assert_eq!(fake.asset_reads(), 1);
+        assert_eq!(fake.asset_copies(), 1);
+        assert_eq!(fake.asset_reads(), 0, "extraction never reads a whole file");
         assert!(matches!(
             bundle.path(&extractor, "img"),
             Err(AssetError::NotFound { .. })
@@ -606,13 +702,13 @@ mod tests {
     fn present_files_are_skipped_and_a_completed_prefix_is_not_walked_again() {
         let (_scratch, fake, bundle, extractor) = sample("skip");
         bundle.path(&extractor, "img/b.png").unwrap();
-        assert_eq!(fake.asset_reads(), 1);
+        assert_eq!(fake.asset_copies(), 1);
         bundle.path(&extractor, "img/b.png").unwrap();
-        assert_eq!(fake.asset_reads(), 1, "a file of the listed size is kept");
+        assert_eq!(fake.asset_copies(), 1, "a file of the listed size is kept");
         bundle.dir(&extractor, "img").unwrap();
-        assert_eq!(fake.asset_reads(), 2, "only the missing file is read");
+        assert_eq!(fake.asset_copies(), 2, "only the missing file is read");
         bundle.dir(&extractor, "img").unwrap();
-        assert_eq!(fake.asset_reads(), 2, "the marker spares the walk");
+        assert_eq!(fake.asset_copies(), 2, "the marker spares the walk");
     }
 
     #[test]
@@ -625,7 +721,7 @@ mod tests {
         std::fs::write(&leftover, b"stale").unwrap();
         assert_eq!(bundle.path(&extractor, "a.txt").unwrap(), target);
         assert_eq!(std::fs::read(&target).unwrap(), b"hello");
-        assert_eq!(fake.asset_reads(), 1);
+        assert_eq!(fake.asset_copies(), 1);
         assert!(
             !leftover.exists(),
             "the temporary file was renamed into place"
@@ -671,9 +767,58 @@ mod tests {
             files_under(&files),
             ["a.txt", "img/_private/c.bin", "img/b.png", "imgx"]
         );
-        assert_eq!(fake.asset_reads(), ASSETS.len(), "each file is read once");
+        assert_eq!(fake.asset_copies(), ASSETS.len(), "each file is read once");
         for (key, bytes) in ASSETS {
             assert_eq!(std::fs::read(key_path(&files, key)).unwrap(), *bytes);
+        }
+    }
+
+    /// A source whose streamed length differs from what its manifest lists.
+    fn lying(listed: usize, actual: usize) -> (Scratch, Bundle<Fake>, Extractor) {
+        let scratch = Scratch::new("lying");
+        let mut fake = Fake::with("s1", &[("big.bin", &vec![7u8; listed])]);
+        Arc::get_mut(&mut fake.files)
+            .unwrap()
+            .insert(format!("{FILES}/big.bin"), vec![7u8; actual]);
+        let bundle = Bundle::open(fake).unwrap();
+        let extractor = Extractor::new(&scratch.0);
+        (scratch, bundle, extractor)
+    }
+
+    #[test]
+    fn a_large_file_streams_to_identical_bytes_without_a_whole_read() {
+        let scratch = Scratch::new("large");
+        let big: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        let fake = Fake::with("s1", &[("big.bin", &big)]);
+        let bundle = Bundle::open(fake.clone()).unwrap();
+        let extractor = Extractor::new(&scratch.0);
+        let path = bundle.path(&extractor, "big.bin").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), big);
+        assert_eq!(fake.asset_copies(), 1);
+        assert_eq!(fake.asset_reads(), 0);
+        let files = scratch.stamp_dir("s1").join(FILES);
+        assert_eq!(files_under(&files), ["big.bin"]);
+    }
+
+    #[test]
+    fn a_source_with_the_wrong_length_fails_and_leaves_no_file() {
+        for (listed, actual) in [(2000, 1500), (2000, 2500)] {
+            let (scratch, bundle, extractor) = lying(listed, actual);
+            let err = bundle.path(&extractor, "big.bin").unwrap_err();
+            match err {
+                AssetError::Io { key, source } => {
+                    assert_eq!(key, "big.bin");
+                    let text = source.to_string();
+                    assert!(text.contains(&actual.to_string()), "{text}");
+                    assert!(text.contains(&listed.to_string()), "{text}");
+                }
+                other => panic!("expected Io, got {other:?}"),
+            }
+            let files = scratch.stamp_dir("s1").join(FILES);
+            assert_eq!(files_under(&files), Vec::<String>::new());
+            let err = bundle.dir(&extractor, "").unwrap_err();
+            assert!(matches!(err, AssetError::Io { .. }));
+            assert_eq!(files_under(&files), Vec::<String>::new());
         }
     }
 
