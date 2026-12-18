@@ -27,7 +27,7 @@ pub(super) const MANIFEST_REL: &str = "android/app/src/main/AndroidManifest.xml"
 pub(super) const PLIST_REL: &str = "ios/Runner/Info.plist";
 pub(super) const SETTINGS_GRADLE_REL: &str = "android/settings.gradle.kts";
 pub(super) const APP_BUILD_GRADLE_REL: &str = "android/app/build.gradle.kts";
-pub(super) const PBXPROJ_REL: &str = "ios/Runner.xcodeproj/project.pbxproj";
+pub(crate) const PBXPROJ_REL: &str = "ios/Runner.xcodeproj/project.pbxproj";
 pub(super) const LIB_RS_REL: &str = "src/lib.rs";
 pub(super) const THEMES_REL: &str = "android/app/src/main/res/values/themes.xml";
 pub(super) const GRADLE_PROPERTIES_REL: &str = platform_wiring::GRADLE_PROPERTIES;
@@ -700,7 +700,9 @@ fn compare_versions(a: &[u32], b: &[u32]) -> std::cmp::Ordering {
 /// extra configurations count too): its value as written, and that value
 /// parsed. No setting at all, or one that is not a version, is
 /// [`PluginAddError::MalformedProjectFile`].
-fn lowest_ios_deployment_target(src: &str) -> Result<(String, Vec<u32>), PluginAddError> {
+pub(crate) fn lowest_ios_deployment_target(
+    src: &str,
+) -> Result<(String, Vec<u32>), PluginAddError> {
     let mut lowest: Option<(String, Vec<u32>)> = None;
     let objects = pbx_objects(src, pbx_section_range(src, "XCBuildConfiguration")?)?;
     for object in &objects {
@@ -3553,7 +3555,10 @@ fn build_settings_configuration(
 /// The bytes between the braces of a statement value written `{ … }` (`value`
 /// is the text between its `=` and `;`); any other shape is
 /// [`PluginAddError::MalformedProjectFile`].
-fn pbx_dict_body(src: &str, value: Range<usize>) -> Result<Range<usize>, PluginAddError> {
+pub(crate) fn pbx_dict_body(
+    src: &str,
+    value: Range<usize>,
+) -> Result<Range<usize>, PluginAddError> {
     let malformed = || PluginAddError::MalformedProjectFile(PBXPROJ_REL.to_string());
     let code = pbx_code_bytes(src, value);
     let open = code
@@ -3591,33 +3596,33 @@ fn before_statement(src: &str, start: usize) -> PbxInsertion {
 }
 
 /// The byte offset of the start of the line holding `at`.
-fn line_start_of(src: &str, at: usize) -> usize {
+pub(crate) fn line_start_of(src: &str, at: usize) -> usize {
     src[..at].rfind('\n').map_or(0, |nl| nl + 1)
 }
 
 /// One top-level object of a pbxproj section: its id and the bytes between
 /// its braces.
 #[derive(Debug)]
-struct PbxObject {
-    id: String,
-    body: Range<usize>,
+pub(crate) struct PbxObject {
+    pub(crate) id: String,
+    pub(crate) body: Range<usize>,
 }
 
 /// One `key = value;` statement of a pbxproj dictionary.
 #[derive(Debug)]
-struct PbxStatement {
+pub(crate) struct PbxStatement {
     /// The key, unquoted (`"KEY[sdk=…]"` keeps its condition).
-    key: String,
+    pub(crate) key: String,
     /// The bytes between its `=` and `;`.
-    value: Range<usize>,
+    pub(crate) value: Range<usize>,
     /// Where the statement's first byte is.
-    start: usize,
+    pub(crate) start: usize,
 }
 
 /// The `(offset, byte)` pairs of `range` that are pbxproj syntax — outside
 /// every quoted string and `/* … */` comment, so a brace, `=` or `;` inside
 /// a shell script or an object's comment is never taken for structure.
-fn pbx_code_bytes(src: &str, range: Range<usize>) -> Vec<(usize, u8)> {
+pub(crate) fn pbx_code_bytes(src: &str, range: Range<usize>) -> Vec<(usize, u8)> {
     let bytes = src.as_bytes();
     let end = range.end;
     let mut out = Vec::new();
@@ -3650,7 +3655,10 @@ fn pbx_code_bytes(src: &str, range: Range<usize>) -> Vec<(usize, u8)> {
 
 /// Every top-level `<id> … = { … };` object in `section`, in file order. An
 /// unbalanced brace is [`PluginAddError::MalformedProjectFile`].
-fn pbx_objects(src: &str, section: Range<usize>) -> Result<Vec<PbxObject>, PluginAddError> {
+pub(crate) fn pbx_objects(
+    src: &str,
+    section: Range<usize>,
+) -> Result<Vec<PbxObject>, PluginAddError> {
     let malformed = || PluginAddError::MalformedProjectFile(PBXPROJ_REL.to_string());
     let mut objects = Vec::new();
     let mut depth = 0usize;
@@ -3692,7 +3700,10 @@ fn pbx_objects(src: &str, section: Range<usize>) -> Result<Vec<PbxObject>, Plugi
 /// (nested dictionaries and lists stay inside their statement's value). A
 /// statement without `=` or `;`, or an unbalanced bracket, is
 /// [`PluginAddError::MalformedProjectFile`].
-fn pbx_statements(src: &str, body: Range<usize>) -> Result<Vec<PbxStatement>, PluginAddError> {
+pub(crate) fn pbx_statements(
+    src: &str,
+    body: Range<usize>,
+) -> Result<Vec<PbxStatement>, PluginAddError> {
     let malformed = || PluginAddError::MalformedProjectFile(PBXPROJ_REL.to_string());
     let mut statements = Vec::new();
     let mut depth = 0usize;
@@ -3726,7 +3737,7 @@ fn pbx_statements(src: &str, body: Range<usize>) -> Result<Vec<PbxStatement>, Pl
 }
 
 /// The unquoted, comment-free value of the statement keyed `key`.
-fn pbx_lookup(src: &str, statements: &[PbxStatement], key: &str) -> Option<String> {
+pub(crate) fn pbx_lookup(src: &str, statements: &[PbxStatement], key: &str) -> Option<String> {
     statements
         .iter()
         .find(|s| s.key == key)
@@ -3735,7 +3746,7 @@ fn pbx_lookup(src: &str, statements: &[PbxStatement], key: &str) -> Option<Strin
 
 /// `text` without its `/* … */` comments (a comment-like run inside a quoted
 /// string is kept).
-fn pbx_strip_comments(text: &str) -> String {
+pub(crate) fn pbx_strip_comments(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut kept_from = 0usize;
@@ -3768,7 +3779,7 @@ fn pbx_strip_comments(text: &str) -> String {
 
 /// A pbxproj token without its surrounding quotes and `\"`/`\\` escapes; a
 /// bare token is returned as is.
-fn pbx_unquote(token: &str) -> String {
+pub(crate) fn pbx_unquote(token: &str) -> String {
     match token
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
@@ -3845,7 +3856,7 @@ fn pbx_site_body(src: &str, site: PbxSite) -> Result<&str, PluginAddError> {
 /// The body of one `/* Begin <name> section */ … /* End <name> section */`
 /// block, so a section-scoped match can't pick up text from another section
 /// (`files = (` alone appears in four of them).
-fn pbx_section_range(src: &str, name: &str) -> Result<Range<usize>, PluginAddError> {
+pub(crate) fn pbx_section_range(src: &str, name: &str) -> Result<Range<usize>, PluginAddError> {
     let malformed = || PluginAddError::MalformedProjectFile(PBXPROJ_REL.to_string());
     let begin = format!("/* Begin {name} section */");
     let end = format!("/* End {name} section */");
@@ -3942,7 +3953,7 @@ fn resolve_or_mint_ids(src: &str, package_name: &str) -> Result<SwiftPackageIds,
 
 /// One past the highest `PBX_ID_PREFIX` counter in `src` (0 if the file uses
 /// none of them at all).
-fn pbx_next_id_counter(src: &str) -> u32 {
+pub(crate) fn pbx_next_id_counter(src: &str) -> u32 {
     let mut highest: Option<u32> = None;
     for (at, _) in src.match_indices(PBX_ID_PREFIX) {
         let tail = at + PBX_ID_PREFIX.len();
@@ -3961,7 +3972,7 @@ fn pbx_next_id_counter(src: &str) -> u32 {
 
 /// Format `counter` as an object id, refusing a value the scheme can't express
 /// or an id the file already uses.
-fn pbx_mint_id(src: &str, counter: u32) -> Result<String, PluginAddError> {
+pub(crate) fn pbx_mint_id(src: &str, counter: u32) -> Result<String, PluginAddError> {
     if counter > PBX_ID_MAX {
         return Err(PluginAddError::PbxIdSpaceExhausted {
             file: PBXPROJ_REL.to_string(),
@@ -4091,7 +4102,7 @@ fn write_file(path: &Path, rel: &str, contents: &str) -> Result<(), PluginAddErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::android_build::local_properties;
     use crate::packages::{PackagesError, StubLocator};
@@ -6101,7 +6112,7 @@ mod tests {
 
     /// No duplicate definition, no reference to an undefined id, no defined
     /// object nothing points at — the three ways a hand-edited pbxproj breaks.
-    fn assert_pbxproj_well_formed(pbxproj: &str) {
+    pub(crate) fn assert_pbxproj_well_formed(pbxproj: &str) {
         let (defined, referenced) = pbx_ids(pbxproj);
         let mut unique = defined.clone();
         unique.sort_unstable();

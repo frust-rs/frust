@@ -60,6 +60,7 @@ pub use catalog::{
     CatalogEntry, CatalogWarning, DepSource, PluginCatalog, PluginOrigin, ProjectCatalog,
     project_catalog, project_catalog_or_built_in,
 };
+pub(crate) use manifest::plugin_native_libraries;
 pub use manifest::{Discovery, ManifestError, discover};
 pub use pending::{
     ModuleCollision, PendingContribution, PendingPlugin, PendingStop, PendingWarning, PluginStatus,

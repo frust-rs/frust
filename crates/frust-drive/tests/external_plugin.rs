@@ -7,6 +7,8 @@
 //! the shell crates the wiring step locates come from a [`StubLocator`]. All
 //! output lands under the OS temp directory.
 
+use frust_drive::manifest;
+use frust_drive::native_libs::{NativeLibraryError, NativeLibrarySource, Origin, resolve_with};
 use frust_drive::packages::{CargoLocator, StubLocator};
 use frust_drive::platform_wiring::{
     ANDROID_EMBEDDING_REL, ANDROID_SHELL_PACKAGE, IOS_EMBEDDING_REL, IOS_SHELL_PACKAGE,
@@ -84,6 +86,16 @@ fn metadata_runner(app: &Path) -> FakeProcessRunner {
                 "id": "my_app@0.1.0",
                 "source": null,
                 "manifest_path": app.join("Cargo.toml"),
+                "features": {},
+                "metadata": null,
+                "dependencies": [],
+            },
+            {
+                "name": "frust-ext-fixture-codec",
+                "version": "0.1.0",
+                "id": "frust-ext-fixture-codec@0.1.0",
+                "source": null,
+                "manifest_path": fixture_dir().join("native/Cargo.toml"),
                 "features": {},
                 "metadata": null,
                 "dependencies": [],
@@ -392,4 +404,65 @@ fn the_fixture_keeps_its_jni_loaded_host_class_in_release_builds() {
             .any(|l| l.trim() == format!("-keep class {class} {{ *; }}")),
         "`{class}` is not kept by:\n{rules}"
     );
+}
+
+fn app_manifest(extra: &str) -> manifest::Manifest {
+    manifest::parse(&format!(
+        "[app]\nname = \"my_app\"\norg = \"dev.example\"\n{extra}"
+    ))
+    .expect("parse frust.toml")
+}
+
+/// The plugin's library is resolved after the app's own, with a plugin origin.
+#[test]
+fn a_plugin_native_library_follows_the_apps_own() {
+    let app = app_with_fixture("native-libs");
+    let runner = metadata_runner(&app);
+    let locator = CargoLocator::new(&runner);
+    let manifest = app_manifest(
+        "[[native-library]]\nname = \"own\"\n[native-library.prebuilt]\nmacos = \"vendor/libown.dylib\"\n",
+    );
+
+    let libs = resolve_with(&app, &manifest, &locator).expect("resolve");
+    assert_eq!(libs.len(), 2, "{libs:?}");
+    assert_eq!(libs[0].name, "own");
+    assert_eq!(libs[0].origin, Origin::App);
+    assert_eq!(libs[1].name, "frust_ext_fixture_codec");
+    assert_eq!(
+        libs[1].origin,
+        Origin::Plugin {
+            id: "ext-fixture".into()
+        }
+    );
+    assert_eq!(
+        libs[1].source,
+        NativeLibrarySource::Package {
+            package: "frust-ext-fixture-codec".into(),
+            profile: None
+        }
+    );
+
+    // The plugin alone, with no app libraries.
+    let libs = resolve_with(&app, &app_manifest(""), &locator).expect("resolve");
+    assert_eq!(libs.len(), 1);
+    let _ = fs::remove_dir_all(&app);
+}
+
+#[test]
+fn a_name_declared_by_app_and_plugin_names_both_origins() {
+    let app = app_with_fixture("native-libs-dup");
+    let runner = metadata_runner(&app);
+    let manifest = app_manifest(
+        "[[native-library]]\nname = \"frust_ext_fixture_codec\"\npackage = \"frust-ext-fixture-codec\"\n",
+    );
+    let err = resolve_with(&app, &manifest, &CargoLocator::new(&runner)).unwrap_err();
+    assert!(
+        matches!(err, NativeLibraryError::DuplicateAcrossOrigins { .. }),
+        "{err}"
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("frust_ext_fixture_codec"), "{msg}");
+    assert!(msg.contains("frust.toml"), "{msg}");
+    assert!(msg.contains("plugin `ext-fixture`"), "{msg}");
+    let _ = fs::remove_dir_all(&app);
 }

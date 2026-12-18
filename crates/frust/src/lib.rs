@@ -4157,6 +4157,7 @@ mod paths_reexport {
             crate::paths::data_dir as fn() -> Option<std::path::PathBuf>,
             crate::paths::cache_dir as fn() -> Option<std::path::PathBuf>,
             crate::paths::atomic_write as fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
+            crate::paths::native_library as fn(&str) -> Option<std::path::PathBuf>,
         );
     }
 

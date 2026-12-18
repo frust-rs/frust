@@ -1,6 +1,7 @@
 # Standalone workspace (in the root's `[workspace] exclude`): the platform projects build from its own
 # `build/rust` and Cargo.lock, and the `[profile.*]` blocks below only take effect in a workspace root.
 [workspace]
+members = [".", "probe-lib"]
 
 [package]
 name = "playground"
@@ -91,6 +92,10 @@ frust-shared-preferences = { path = "../../plugins/shared-preferences" }
 # own tokio is dev-only, so this row is the playground's. Matches the root's `version = "1"` row.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util"] }
 
+# The Native library page loads the bundled probe library with the platform loader (not on web).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libloading = "0.8"
+
 # Headless test harnesses only (`tests/` and the `#[cfg(test)]` modules under `src/`):
 # `RenderRoot` is deliberately not in `frust::authoring` (shell-owned), so they name these crates
 # directly; production code names none of them.
@@ -152,6 +157,11 @@ opt-level = "z"
 inherits = "release"
 debug = true
 strip = "none"
+
+# The probe native library's build profile (`frust.toml` `[[native-library]]`): release, but unwinding.
+[profile.probe]
+inherits = "release"
+panic = "unwind"
 
 # Shader-compile crates at `opt-level = 2`: unoptimized wgpu/naga translation is slow enough that
 # iOS kills a debug launch. Same values as Frust's root, which also lists the vello/glifo/simd crates.

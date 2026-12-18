@@ -305,3 +305,73 @@ requirement.
 
 **Evidence**: `plugins/models/README.md`, `plugins/onnx/README.md`; the `models` and `onnx` registry entries;
 `plugins/video-player/platform/android/src/main/AndroidManifest.xml`.
+
+### `native-library-hot-patch` — a hot patch never rebuilds or reloads a native library
+
+**Observed**: a hot patch carries only the app's own code. A desktop run or hot session stages the declared libraries once, when it starts; a relaunch or a hot patch does not rebuild them, so a change to a library's source shows only after a fresh `frust run`. On Android and iOS the library is built before Gradle or `xcodebuild` on each build, but a hot patch to a running app does not replace it.
+
+**Applies to**: any app declaring `[[native-library]]` (or a plugin shipping one), run with hot patching or `--watch`; web has no native-library support at all.
+
+**Workaround**: restart `frust run` after changing the library.
+
+**Why accepted**: the library is a separate binary the loader has already mapped; patching it would be a second patch pipeline for a case the feature exists to keep out of the app's own build.
+
+**Trigger for removal**: a hot-patch lane for a separately built library.
+
+**Evidence**: `crates/frust-drive/src/desktop_run.rs` (`stage_native_libraries`); `crates/frust-cli/src/commands/run.rs` (`stage_desktop_libraries`); `docs/cli/native-libraries.md`.
+
+### `native-library-macos-prebuilt-signature` — an unsigned macOS build invalidates a prebuilt library's own signature
+
+**Observed**: every bundled macOS library is given the install name `@rpath/lib<name>.dylib` with `install_name_tool -id`. That rewrite invalidates a signature the file arrived with, and `frust` signs libraries only when `[macos] signing-identity` is set. An unsigned build therefore ships a prebuilt library whose vendor signature is no longer valid, and it is not re-signed.
+
+**Applies to**: `frust build macos` without a signing identity, with a `prebuilt` library that was already signed.
+
+**Workaround**: set `[macos] signing-identity` so the library is signed again before the app, or sign the bundle by hand.
+
+**Why accepted**: an unsigned build is a development artifact; signing with a guessed identity would be worse than leaving the file visibly unsigned.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-drive/src/desktop_build/macos.rs` (`set_install_names`, `codesign`); `crates/frust-drive/src/desktop_build/mod.rs`.
+
+### `native-library-ios-prebuilt-skipped` — an iOS prebuilt library with no file for the SDK is skipped with a warning
+
+**Observed**: a `prebuilt` library that declares neither `ios` nor `ios-sim` for the SDK being built is left out of the iOS app and `frust` prints one warning, where desktop and Android builds treat a missing key for their target as an error. The app builds and runs without the library, and `frust::paths::native_library` returns `None` for it.
+
+**Applies to**: `frust build ios|ipa` and `frust run -d <ios>` with a prebuilt library that lacks the key for that SDK.
+
+**Workaround**: add the `ios` (device) or `ios-sim` (simulator) key.
+
+**Why accepted**: a library shipped for the device only should not stop a simulator build, and the other lanes have no such partial-support case.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-drive/src/native_libs/ios.rs` (`library_binary`, the skipped-library warning and its test).
+
+### `native-library-plugin-libraries-skipped` — a development run stages without plugin libraries when the graph cannot be read
+
+**Observed**: plugin libraries come from the app's dependency graph, read with one `cargo metadata` run. `frust build` and installers fail when that read fails, with cargo's own text. A development run (`frust run`, the workbench, a hot session, an Android or iOS device or simulator run) prints one warning and stages only the app's own libraries, so the app starts without the plugin's library and `native_library` returns `None` (or, on Android, a loader error) at run time. A plugin whose `native-library` table is invalid is dropped from discovery like any plugin with a broken manifest, so its libraries are not staged and neither a build nor a run fails on them.
+
+**Applies to**: development runs of apps depending on a plugin that ships a native library, when cargo cannot resolve the graph; any lane when the plugin's table is invalid.
+
+**Workaround**: fix the graph or the plugin's table; `frust plugin list` shows whether the plugin was discovered.
+
+**Why accepted**: discovery is the shared plugin path, where one bad plugin never fails the build of the others.
+
+**Trigger for removal**: a typed refusal for a plugin that declares a library it cannot resolve.
+
+**Evidence**: `crates/frust-drive/src/native_libs/mod.rs` (`resolve`, `resolve_with`); `crates/frust-drive/src/plugin/manifest.rs` (`plugin_native_libraries`).
+
+### `native-library-android-build-flags` — the Android library build does not receive the app's defines or `--link-libcxx-shared`
+
+**Observed**: a `package` library is built by its own `cargo ndk` call with the library's profile and the NDK platform level. The app's `--define KEY=VALUE` constants and the `--link-libcxx-shared` choice do not reach it, and the library is built for the ABIs Gradle packages. Staging never deletes a file in `build/android/jniLibs`, so a library removed from `frust.toml` stays there until `frust clean`.
+
+**Applies to**: Android builds of an app with a `package` native library.
+
+**Workaround**: set cargo-level configuration for the library in its own package (features, `build.rs` environment); run `frust clean` after removing a declaration.
+
+**Why accepted**: the library is a separate binary with its own profile; sharing the app's compile-time constants would make it a second copy of the app.
+
+**Trigger for removal**: none planned.
+
+**Evidence**: `crates/frust-drive/src/native_libs/android.rs` (`stage`, `build_package`).
