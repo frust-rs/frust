@@ -356,6 +356,40 @@ impl SurfaceFactory {
     }
 }
 
+/// Applies `config` to `surface` and, on Apple targets, commits the Core
+/// Animation transaction the configure opens.
+///
+/// wgpu-hal's Metal `configure` sets properties on the `CAMetalLayer`, which
+/// enrols the layer in the calling thread's implicit `CATransaction`. A thread
+/// with no run loop (frust's iOS render thread, any background thread on macOS)
+/// never commits it, so the transaction keeps the layer and its drawable pool
+/// alive after the surface and view are gone. An explicit begin/commit pair
+/// commits it here; unlike `+flush` it nests safely inside a transaction a
+/// main-thread UIKit/AppKit caller already has open.
+fn configure_committed(
+    surface: &wgpu::Surface<'static>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) {
+    #[cfg(target_vendor = "apple")]
+    {
+        use objc2::{class, msg_send};
+        #[link(name = "QuartzCore", kind = "framework")]
+        unsafe extern "C" {}
+        // SAFETY: `+[CATransaction begin]` takes no arguments and returns void.
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), begin];
+        }
+        surface.configure(device, config);
+        // SAFETY: `+[CATransaction commit]` pairs the `begin` above.
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), commit];
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    surface.configure(device, config);
+}
+
 /// A created-but-not-yet-configured `wgpu::Surface`, produced by
 /// [`SurfaceFactory::create_detached_surface`] on the windowing thread and
 /// configured on the render thread.
@@ -414,7 +448,7 @@ impl ConfiguredSurface {
         present_mode: wgpu::PresentMode,
     ) -> Self {
         let config = surface_config(format, alpha_mode, size, present_mode);
-        surface.configure(device, &config);
+        configure_committed(&surface, device, &config);
         Self {
             surface,
             config,
@@ -426,7 +460,7 @@ impl ConfiguredSurface {
     /// an `Outdated` (or retried `Invalid`) acquire asks for, where the surface
     /// is stale but its geometry has not changed.
     pub fn reconfigure(&self, device: &wgpu::Device) {
-        self.surface.configure(device, &self.config);
+        configure_committed(&self.surface, device, &self.config);
     }
 
     /// Resizes the swapchain in place. `width`/`height` are physical pixels and
