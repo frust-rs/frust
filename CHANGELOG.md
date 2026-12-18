@@ -20,8 +20,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   from a cargo package with a `cdylib` target or taken as a prebuilt file per platform. `frust`
   builds it before Gradle or Xcode, places it in the app on Android, iOS, macOS, Linux and Windows,
   signs it on macOS, and carries it into every desktop installer format. Apps find it with
-  `frust::paths::native_library(name)`. An app scaffolded before this gets the Xcode `Embed Frust
-  bundle` phase added on its first iOS build that needs it. Web is not supported. See
+  `frust::paths::native_library(name)`; the development-run library directory
+  (`FRUST_NATIVE_LIBRARY_DIR`) is ignored by a built app. An app scaffolded before this gets the
+  Xcode `Embed Frust bundle` phase added on its first iOS lane that needs it. A build stops when a
+  plugin's libraries cannot be resolved; a development run warns and goes on. Web is not supported. See
   [docs/cli/native-libraries.md](docs/cli/native-libraries.md).
 
 ### Changed

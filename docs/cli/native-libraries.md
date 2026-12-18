@@ -16,7 +16,8 @@ A library that must stay a separate dynamic library instead of linking into the 
 asks for a replaceable shared library, a different panic strategy or cargo profile, or a prebuilt
 vendor binary. Any app can declare one, and any plugin can ship one for every app that depends on
 it. A library the app can link statically needs none of this. The playground's `probe-lib`
-workspace member and its Native lib page (the 32nd section) are the worked example.
+workspace member and its `NativeLib` section (deep link `frustplay://section/NativeLib`) are the
+worked example.
 
 ## Declaring a Library
 
@@ -50,9 +51,14 @@ A plugin declares the same fields, with the same rules, in its own `Cargo.toml` 
 [external-plugins.md](../plugins/external-plugins.md)). Prebuilt paths resolve against the plugin
 package directory, and a `package` library must be in the app's dependency graph or workspace.
 
-Plugin libraries are discovered from the app's dependency graph at build time and come after the
-app's own. A name declared twice, by the app and a plugin or by two plugins, is an error naming
-both.
+Plugin libraries are discovered by reading the app's dependency graph with one `cargo metadata`
+run and come after the app's own. A name declared twice, by the app and a plugin or by two plugins,
+is an error naming both. When the read fails, every `frust build` lane (Android, iOS, desktop
+bundles and installers) stops before packaging with cargo's own text and a message that native
+libraries declared by plugins could not be resolved. A development run (`frust run` on desktop, an
+Android device, the iOS simulator or an iOS device, and a hot session) prints one warning and stages
+only the app's own libraries. A plugin whose `native-library` table is invalid is dropped by plugin
+discovery in both cases.
 
 ## Where It Lands
 
@@ -61,7 +67,7 @@ both.
 | iOS | `Frameworks/<Name>.framework/<Name>` in the app, install name `@rpath/<Name>.framework/<Name>` | `<Name>` is the UpperCamelCase of `name` with `_` removed (`kilo_raw` is `KiloRaw`) |
 | Android | `lib/<abi>/lib<name>.so` in the APK or App Bundle | staged in `build/android/jniLibs/<abi>/` |
 | macOS | `Contents/Frameworks/lib<name>.dylib`, install name `@rpath/lib<name>.dylib` | |
-| Linux | `lib/lib<name>.so` in the bundle directory | installers place it at `usr/bin/lib/` |
+| Linux | `lib/lib<name>.so` in the bundle directory | a `.deb` places it at `usr/lib/<binary>/lib<name>.so`, `<binary>` being the main executable's file name; an AppImage keeps `usr/bin/lib/` inside the image |
 | Windows | `<name>.dll` beside the exe | |
 | Web | not supported | |
 
@@ -73,12 +79,17 @@ both.
 |----------|--------|
 | Android | the bare file name `lib<name>.so`, always `Some` for a valid name; a missing library is a loader error |
 | iOS | `<exe dir>/Frameworks/<Name>.framework/<Name>` when the file exists |
-| macOS | `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.dylib` when set and present, else `<exe dir>/../Frameworks/lib<name>.dylib` |
-| Linux | `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.so` when set and present, else `<exe dir>/lib/lib<name>.so` |
-| Windows | `$FRUST_NATIVE_LIBRARY_DIR/<name>.dll` when set and present, else `<exe dir>/<name>.dll` |
+| macOS | `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.dylib` when read and present, else `<exe dir>/../Frameworks/lib<name>.dylib` |
+| Linux | `$FRUST_NATIVE_LIBRARY_DIR/lib<name>.so` when read and present, else `<exe dir>/lib/lib<name>.so`, else `<exe dir>/../lib/<exe file name>/lib<name>.so` |
+| Windows | `$FRUST_NATIVE_LIBRARY_DIR/<name>.dll` when read and present, else `<exe dir>/<name>.dll` |
 | Web | `None` |
 
-An invalid name returns `None`. The variable is read on macOS, Linux and Windows only.
+An invalid name returns `None`. `FRUST_NATIVE_LIBRARY_DIR` is a development-run mechanism: it is
+read on macOS, Linux and Windows only, and only when the opt-in cargo feature
+`dev-native-library-dir` (`frust-paths`, forwarded as `frust/dev-native-library-dir`, in no default
+set) is compiled in. The `frust` tool adds it to a desktop development launch exactly when it sets
+the variable; `frust build` and installers never do, so a built or installed app ignores the
+variable. The value must be an absolute path; an empty or relative one is ignored.
 
 ```rust
 if let Some(path) = frust::paths::native_library("probe") {
@@ -105,15 +116,20 @@ Xcode only package what is already staged.
   (`iphoneos` or `iphonesimulator`) before every `xcodebuild`, with a generated `Info.plist` and its
   install name set. A `package` library builds for the SDK's target triple; a prebuilt one uses the
   `ios` or `ios-sim` file and is skipped with a warning when it declares none (desktop and Android
-  treat a missing key as an error). A library no longer declared is removed from staging.
+  treat a missing key as an error). A library no longer declared is removed from staging, except
+  after a failed graph read, which removes nothing.
 - **Desktop bundles.** `frust build macos|linux|windows` builds after the app compiles and copies
   the libraries into the bundle once it is assembled. See
   [signing-and-desktop-bundles.md](signing-and-desktop-bundles.md) for signing and installers.
 - **Desktop development runs.** `frust run` (plain and `--watch`) and the terminal workbench stage
   once per run into `build/desktop/run`, before the first launch, and every launch gets
-  `FRUST_NATIVE_LIBRARY_DIR` pointing there. A hot session stages when it starts. A relaunch or a
-  hot patch does not rebuild the library. Without `-d`, `frust run` with an Android phone attached
-  deploys to the phone; pass `-d` to name the desktop.
+  `FRUST_NATIVE_LIBRARY_DIR` pointing there, with the `dev-native-library-dir` feature added to the
+  build. A hot session stages when it starts, and its build gets the feature too. Run staging does
+  not clear `build/desktop/run` when the graph read fails. For an app that declares a library,
+  switching between `frust run` and `frust build` changes that feature, so the app rebuilds from
+  `frust-paths` up. A relaunch or a hot patch does not rebuild the library.
+  Without `-d`, `frust run` with an Android phone attached deploys to the phone; pass `-d` to name
+  the desktop.
 - **Android Studio and Xcode.** A build started there skips `frust`, so it packages whatever the
   last `frust build` or `frust run` staged. Rebuild a changed library through `frust` first.
 
@@ -121,10 +137,12 @@ Xcode only package what is already staged.
 
 On iOS the Runner target needs the `Embed Frust bundle` script phase, which copies the staged
 frameworks into `Runner.app` (and signs them in a signed build) before Xcode signs the app. New
-apps carry it. For an app scaffolded earlier, the first iOS `frust run` or `frust build` that
-finds a declared library adds the phase to `ios/Runner.xcodeproj/project.pbxproj` and prints one
-line; later runs find it present and write nothing. A project file the edit cannot parse is left
-unchanged and the error points to the manual steps in
+apps carry it. For an app scaffolded earlier, the first iOS lane (`frust build ios|ipa`, or
+`frust run` on a simulator or device) that finds a declared library adds the phase to
+`ios/Runner.xcodeproj/project.pbxproj` and prints one line; later runs find it present and write
+nothing. Android and desktop builds and runs never touch the Xcode project. When the dependency
+graph is unreadable the phase is added only if `frust.toml` itself declares a library. A project
+file the edit cannot parse is left unchanged and the error points to the manual steps in
 [migrating-scaffolded-apps.md](../development/migrating-scaffolded-apps.md).
 
 ## Limits
@@ -133,5 +151,6 @@ unchanged and the error points to the manual steps in
 - Web is not supported: there is no loader, and `native_library` returns `None`.
 - The registered limits and their ids are in
   [cli-scaffolding.md](../limitations/cli-scaffolding.md): hot patch, the iOS skip of a prebuilt
-  file, an unsigned macOS prebuilt library, plugin libraries not staged when the graph or a plugin
-  table cannot be read, and the Android library build's missing defines and `--link-libcxx-shared`.
+  file, an unsigned macOS prebuilt library, development runs staging without plugin libraries
+  when the graph cannot be read, a plugin with an invalid table dropped by discovery, and the
+  Android library build's missing defines and `--link-libcxx-shared`.
