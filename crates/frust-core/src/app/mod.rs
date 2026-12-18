@@ -154,6 +154,7 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     platform_view_frames: Vec<PlatformViewFrame>,
     /// The z-shield rects the last paint reported; replaced wholesale every pass.
     input_shields: Vec<Rect>,
+    hosted_surface_frames: Vec<crate::hosted_surface::HostedSurfaceFrame>,
     /// Dirtiness accumulated since the last [`RenderRoot::take_change_flags`].
     pending: ChangeFlags,
     /// The active theme, type-erased so this crate needs no `frust-theme` dependency.
@@ -262,6 +263,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             focus_ime_gen: 0,
             platform_view_frames: Vec::new(),
             input_shields: Vec::new(),
+            hosted_surface_frames: Vec::new(),
             pending: ChangeFlags::NONE,
             theme: None,
             insets: WindowInsets::default(),

@@ -13,7 +13,7 @@
 //! * [`input`] — slop, timing and wheel constants, [`VelocityTracker`] and fling-decay math.
 //! * [`insets`] — the [`WindowInsets`] safe-area and keyboard inset model.
 //! * [`layout`] — the [`BoxConstraints`] box model.
-//! * [`overlay`] — the portal a widget floats a pod above the whole app through.
+//! * [`overlay`] — floating a pod above the app; [`hosted_surface`] — onto a shell-placed surface.
 //! * [`retained`] — retained-page keys and the renderer's resident-key ledger.
 //! * [`selection_toolbar`] — a text field's toolbar request and the policy/builder slots.
 //! * [`semantics`] — the accessibility tree pass behind [`SemanticsUpdate`].
@@ -32,6 +32,7 @@ pub mod feedback;
 pub mod finals;
 pub mod focus_handle;
 pub mod focus_scope;
+pub mod hosted_surface;
 #[cfg(feature = "hotpatch")]
 pub mod hotpatch;
 pub mod input;
@@ -194,6 +195,9 @@ pub use feedback::{
 pub use finals::{FinalCallbacks, FinalOutcome};
 pub use focus_handle::{AppearFocus, FocusHandle};
 pub use focus_scope::FocusScopeKey;
+pub use hosted_surface::{
+    HostedSurface, HostedSurfaceFrame, HostedSurfaceId, hosted_surface_nodes,
+};
 #[cfg(feature = "hotpatch")]
 pub use hotpatch::{LayoutMismatch, SeamWitness, build_erased, set_patch_listener};
 pub use input::{

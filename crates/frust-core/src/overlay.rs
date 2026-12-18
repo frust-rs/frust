@@ -191,15 +191,15 @@ pub(crate) fn register(entry: OverlayEntry) {
     });
 }
 
-/// Held while the root paints the floated pods; a registration made under it is dropped
-/// (no nesting), so [`PaintCtx::register_overlay`](crate::PaintCtx::register_overlay) leaves
-/// that pod unmarked.
-pub(crate) struct NestedOverlayPaint(());
+/// Held while the root paints the floated pods (or a hosted subtree paints, see
+/// [`crate::hosted_surface`]); a registration made under it is dropped (no nesting), so
+/// [`PaintCtx::register_overlay`](crate::PaintCtx::register_overlay) leaves that pod unmarked.
+/// Dropping it restores the enclosing value.
+pub(crate) struct NestedOverlayPaint(bool);
 
 impl NestedOverlayPaint {
     pub(crate) fn enter() -> Self {
-        thread_state::with(|t| t.overlay_nested.set(true));
-        NestedOverlayPaint(())
+        NestedOverlayPaint(thread_state::with(|t| t.overlay_nested.replace(true)))
     }
 
     /// Whether this thread's root is painting its floated pods right now.
@@ -210,7 +210,7 @@ impl NestedOverlayPaint {
 
 impl Drop for NestedOverlayPaint {
     fn drop(&mut self) {
-        let _ = thread_state::try_with(|t| t.overlay_nested.set(false));
+        let _ = thread_state::try_with(|t| t.overlay_nested.set(self.0));
     }
 }
 
