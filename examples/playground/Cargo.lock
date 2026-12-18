@@ -1251,6 +1251,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-assets"
+version = "0.6.9"
+dependencies = [
+ "frust-paths",
+ "js-sys",
+ "log",
+ "ndk",
+ "ndk-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "frust-auth-session"
 version = "0.6.9"
 dependencies = [
@@ -1838,6 +1852,7 @@ dependencies = [
  "anyhow",
  "console_error_panic_hook",
  "console_log",
+ "frust-assets",
  "frust-core",
  "frust-gpu",
  "frust-paths",
