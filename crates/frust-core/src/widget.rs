@@ -1088,7 +1088,7 @@ impl<'a> PaintCtx<'a> {
         std::mem::take(&mut self.hosted_surfaces)
     }
 
-    /// The root context a hosted subtree of `size` paints under: origin zero, no culling, hero
+    /// The root context a hosted subtree of `size` paints under: origin zero, no culling, and no hero
     /// or retained layers (its scene reaches another renderer); clocks, theme, insets, focus and
     /// hover are copied from `self`.
     pub(crate) fn hosted_child(&self, size: Size) -> PaintCtx<'a> {

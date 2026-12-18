@@ -8,7 +8,9 @@
 //! 2. **Handshake.** For a new id the host places its surface and reports its logical size and
 //!    readiness: [`report_hosted_surface`] on the render root's thread, [`HostedSurfaceReports`]
 //!    from any other. Any change withdraws the scene until the next paint; a size change relays
-//!    out the whole tree.
+//!    out the whole tree. A report lives on the marker, so a host must report again whenever a
+//!    known id's command returns to `size: None` and not drawable (a rebuild replaced the
+//!    marker and kept the id): it holds the id and would otherwise never be asked again.
 //! 3. **Draw.** [`hosted_draws`] copies a frame's scenes for the render thread, where
 //!    [`assemble_hosted_draws`] pairs them with the live surfaces, each drawn by
 //!    `frust_render::overlay::OverlaySurface::record_scene` at the device pixel ratio.
@@ -102,8 +104,13 @@ pub fn hosted_surface_id(
 
 /// The handshake, on the render root's thread: surface `surface_id`'s logical size and whether
 /// it is live and ready, straight to the core setter; `false` without a live record for it.
-/// Hosted pointer input, `Up` and `Cancel` included, is ignored while not drawable: deliver any
-/// in-flight gesture's `Cancel` ([`hosted_pointer_event`]) **before** reporting `ready: false`.
+///
+/// **Gestures.** Hosted pointer input is ignored while not drawable, a new `Down` included. A
+/// report that changes the size or the readiness (a sheet resizing under a finger, a surface
+/// lost) interrupts the gesture in flight, and core ends it itself: the gesture's own `Up` or
+/// `Cancel` is still delivered afterwards, and without one the subtree gets a single `Cancel` at
+/// the next hosted positional event. A shell therefore need not deliver a `Cancel` before such a
+/// report, and need not deliver an end for a gesture it abandons; it may still send one.
 ///
 /// **Ordering.** This is for the render root's own thread and applies at once. A thread that
 /// does not own the root parks its reports in [`HostedSurfaceReports`] instead. A caller that
@@ -356,6 +363,8 @@ mod tests {
     struct App {
         id: Option<HostedSurfaceId>,
         log: Log,
+        /// Bumped to replace the marker while keeping its id.
+        epoch: u32,
     }
 
     impl App {
@@ -374,7 +383,7 @@ mod tests {
             }
         }
         fn rebuild(&self, prev: &Self, root: &mut Root, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
-            if prev.id == self.id {
+            if prev.id == self.id && prev.epoch == self.epoch {
                 return ChangeFlags::NONE;
             }
             root.marker = self.marker();
@@ -394,6 +403,7 @@ mod tests {
                 app: App {
                     id: Some(HostedSurfaceId::next()),
                     log: Log::default(),
+                    epoch: 0,
                 },
             };
             harness.rebuild();
@@ -512,6 +522,35 @@ mod tests {
         assert!(
             !state.reset_for_surface_recreate(),
             "nothing left to replay"
+        );
+    }
+
+    #[test]
+    fn a_replaced_marker_with_the_same_id_asks_the_host_to_report_again() {
+        let mut harness = Harness::new();
+        let mut state = PlatformViewState::new();
+        let id = harness.value();
+        harness.frame();
+        assert!(harness.report(Some(SURFACE), true));
+        harness.frame();
+        assert_eq!(
+            ingest(&mut state, &harness),
+            [hosted(id, Some(SURFACE), true)]
+        );
+
+        harness.app.epoch += 1;
+        harness.rebuild();
+        harness.frame();
+        assert_eq!(
+            ingest(&mut state, &harness),
+            [hosted(id, None, false)],
+            "the new marker holds no report: the host must be told, and report again"
+        );
+        assert!(harness.report(Some(SURFACE), true));
+        harness.frame();
+        assert_eq!(
+            ingest(&mut state, &harness),
+            [hosted(id, Some(SURFACE), true)]
         );
     }
 
