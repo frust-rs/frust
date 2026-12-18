@@ -30,10 +30,12 @@ use frust_drive::hotpatch::session::{
 use frust_drive::hotpatch::watch::{WATCH_DEBOUNCE, WatchSet, is_relevant, watch_set_in};
 use frust_drive::ios_run::{self, IosLaunch, simctl};
 use frust_drive::manifest;
+use frust_drive::native_libs;
 use frust_drive::packages::{CachedLocator, CargoLocator};
 use frust_drive::platform_wiring;
 use frust_drive::plugin::{PluginCatalog, pending_stop, project_catalog_or_built_in};
 use frust_drive::process::{ProcessRunner, RealProcessRunner, StreamHandle, TryRecvError};
+use frust_drive::project_wiring::{self, WiringOutcome};
 use frust_drive::web_build::{self, RequestLog};
 
 /// The testable core of `run`, taking an injected [`ProcessRunner`].
@@ -326,6 +328,26 @@ pub(crate) fn prepare_native_build(
     }
     if stop.stops() {
         bail!("{stop}");
+    }
+    ensure_native_library_wiring(project_dir, on_line)
+}
+
+/// When the app declares a native library, gives an iOS project scaffolded
+/// before the `Embed Frust bundle` build phase existed that phase, printing
+/// one line when it edits the project file. An app that declares nothing is
+/// left alone.
+fn ensure_native_library_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+    let Some(manifest) = manifest::load_optional(project_dir)? else {
+        return Ok(());
+    };
+    if native_libs::resolve(project_dir, &manifest)?.is_empty() {
+        return Ok(());
+    }
+    if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
+        on_line(&format!(
+            "Added the `{}` build phase to ios/Runner.xcodeproj/project.pbxproj",
+            project_wiring::EMBED_PHASE_NAME
+        ));
     }
     Ok(())
 }
@@ -2556,6 +2578,75 @@ mod tests {
             "frust.embedding.dir=unresolved\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scaffolded app whose iOS project predates the `Embed Frust bundle`
+    /// phase, with `extra` appended to its `frust.toml`.
+    fn pre_embed_phase_app(tag: &str, extra: &str) -> std::path::PathBuf {
+        let dir = wiring_project(tag).join("app");
+        let ctx = frust_drive::scaffold::TemplateContext {
+            project_name: "my_app".into(),
+            title_case_name: "My App".into(),
+            org: "dev.f0x".into(),
+            description: "A new Frust application.".into(),
+            frust_version: "0.1.0".into(),
+            frust: frust_drive::scaffold::FrustDependency::Path("/nonexistent/frust".into()),
+            deeplink_scheme: None,
+            deeplink_host: None,
+        };
+        frust_drive::scaffold::generate(&dir, &ctx, None, false, None).unwrap();
+        let pbxproj = dir.join(PBXPROJ);
+        let id = project_wiring::EMBED_PHASE_ID;
+        let old = std::fs::read_to_string(&pbxproj)
+            .unwrap()
+            .replace(&project_wiring::embed_phase_block(id), "")
+            .replace(&format!("\t\t\t\t{id} /* Embed Frust bundle */,\n"), "");
+        assert!(!old.contains(id));
+        std::fs::write(&pbxproj, old).unwrap();
+        let toml = dir.join("frust.toml");
+        let text = std::fs::read_to_string(&toml).unwrap() + extra;
+        std::fs::write(&toml, text).unwrap();
+        dir
+    }
+
+    const PBXPROJ: &str = "ios/Runner.xcodeproj/project.pbxproj";
+
+    /// A declared library gets an old project the embed phase once, with one
+    /// line naming the file; an app that declares nothing is left alone.
+    #[test]
+    fn a_declared_native_library_wires_the_ios_embed_phase_once() {
+        let library = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+        let dir = pre_embed_phase_app("embed-declared", library);
+        let mut lines = Vec::new();
+        ensure_native_library_wiring(&dir, &mut |l| lines.push(l.to_string())).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                "Added the `Embed Frust bundle` build phase to \
+                 ios/Runner.xcodeproj/project.pbxproj"
+                    .to_string()
+            ]
+        );
+        let wired = std::fs::read_to_string(dir.join(PBXPROJ)).unwrap();
+        assert!(wired.contains(&project_wiring::embed_phase_block(
+            project_wiring::EMBED_PHASE_ID
+        )));
+        lines.clear();
+        ensure_native_library_wiring(&dir, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(std::fs::read_to_string(dir.join(PBXPROJ)).unwrap(), wired);
+
+        let plain = pre_embed_phase_app("embed-none", "");
+        let before = std::fs::read_to_string(plain.join(PBXPROJ)).unwrap();
+        ensure_native_library_wiring(&plain, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            std::fs::read_to_string(plain.join(PBXPROJ)).unwrap(),
+            before
+        );
+        for dir in [dir, plain] {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
     }
 
     /// The plan the desktop fallback resolves for `info`, with the mode's own

@@ -204,6 +204,23 @@ fn prepare_simulator_core(
         on_line,
     )?;
 
+    // Declared native libraries are staged as frameworks for the Runner
+    // target's `Embed Frust bundle` phase, for the plain and the hot build.
+    let manifest = crate::manifest::load_optional(&project.root)?;
+    let version = crate::build_info::resolve_version(info, manifest.as_ref());
+    crate::native_libs::ios::stage(
+        runner,
+        &crate::native_libs::ios::IosStageRequest {
+            project_dir: &project.root,
+            sdk: crate::native_libs::ios::IosSdk::Simulator,
+            mode: info.mode,
+            bundle_id: &project.bundle_id,
+            version_name: version.name.as_deref(),
+            version_number: version.number,
+        },
+        on_line,
+    )?;
+
     on_line(&format!("Building `{}`…", project.bundle_id));
     let build_start = Instant::now();
     let build_out = match hot.as_deref() {
@@ -1976,5 +1993,99 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A declared library is built for the simulator triple and renamed
+    /// before the plain and the hot simulator `xcodebuild`; with nothing
+    /// declared neither command runs.
+    #[test]
+    fn declared_library_is_staged_before_the_simulator_builds() {
+        use crate::native_libs::ios::IosSdk;
+        use crate::native_libs::ios::test_support::{RecordingRunner, cargo_key, declare_probe};
+        let hot_features = crate::ios_build::encode_features(&[
+            "frust/perf-trace",
+            "frust/devtools",
+            HOTPATCH_FEATURE,
+        ])
+        .unwrap();
+        let settings = vec![("DEAD_CODE_STRIPPING".to_string(), "NO".to_string())];
+        for (hot_run, declared) in [(false, true), (true, true), (false, false)] {
+            let dir = unique_project_dir("staged");
+            let app_dir = dir.join("build/ios/Build/Products/Debug-iphonesimulator/Runner.app");
+            fs::create_dir_all(&app_dir).unwrap();
+            let (features, extra) = if hot_run {
+                (hot_features.as_str(), " DEAD_CODE_STRIPPING=NO")
+            } else {
+                ("ZnJ1c3QvcGVyZi10cmFjZSxmcnVzdC9kZXZ0b29scw==", "")
+            };
+            let fake = FakeProcessRunner::new()
+                .with("cargo metadata --format-version 1", ok("{}"))
+                .with("xcode-select -p", ok("/Applications/Xcode.app\n"))
+                .with(
+                    "rustup target list --installed",
+                    ok("aarch64-apple-ios-sim\n"),
+                )
+                .with("xcrun simctl list devices --json", ok(BOOTED_JSON))
+                .with(
+                    format!(
+                        "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Debug -sdk iphonesimulator -destination id=AAAA -derivedDataPath build/ios ARCHS={} FRUST_FEATURES={features}{extra} build",
+                        host_sim_arch()
+                    ),
+                    ok("Build succeeded"),
+                )
+                .with(
+                    format!("xcrun simctl install AAAA {}", app_dir.display()),
+                    ok(""),
+                )
+                .with_stream(
+                    "xcrun simctl launch --console-pty AAAA dev.f0x.myapp",
+                    ["dev.f0x.myapp: 1"],
+                    true,
+                );
+            let fake = if declared {
+                declare_probe(&dir, IosSdk::Simulator, "", fake)
+            } else {
+                fake
+            };
+            let runner = RecordingRunner::new(fake);
+            let never = AtomicBool::new(false);
+            let launch = if hot_run {
+                let mut stage = |_: &Path, _: &mut dyn FnMut(&str)| -> Result<()> { Ok(()) };
+                let mut hot = HotBuild {
+                    settings: &settings,
+                    stage: &mut stage,
+                };
+                spawn_hot_session(
+                    &runner,
+                    &dir,
+                    &device(),
+                    &debug_info(),
+                    &mut hot,
+                    &mut |_| {},
+                    &never,
+                )
+            } else {
+                spawn_session(&runner, &dir, &device(), &debug_info(), &mut |_| {}, &never)
+            };
+            let mut launch = launch.unwrap().expect("a launch");
+            assert!(launch.stream.wait());
+
+            let calls = runner.calls();
+            let position = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix));
+            let xcodebuild = position("xcrun xcodebuild -project").expect("xcodebuild ran");
+            let cargo = position(&cargo_key("probe", IosSdk::Simulator, ""));
+            let rename = position("install_name_tool -id @rpath/Probe.framework/Probe ");
+            if declared {
+                let (cargo, rename) = (cargo.unwrap(), rename.unwrap());
+                assert!(cargo < rename && rename < xcodebuild, "{calls:?}");
+            } else {
+                assert_eq!((cargo, rename), (None, None), "{calls:?}");
+                assert!(
+                    calls.iter().all(|c| !c.starts_with("cargo build")),
+                    "{calls:?}"
+                );
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
