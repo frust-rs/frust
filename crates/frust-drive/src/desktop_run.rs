@@ -227,6 +227,26 @@ pub fn stage_native_libraries(
     )
 }
 
+/// [`stage_native_libraries`] reading `env` instead of the process
+/// environment, for a caller that already holds the one its build uses (a
+/// hot-patch session's `SessionHost`).
+pub fn stage_native_libraries_with_env(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    root: &Path,
+    info: &BuildInfo,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<PathBuf>> {
+    stage_native_libraries_for(
+        runner,
+        env,
+        root,
+        info,
+        DesktopBundleTarget::host(),
+        on_line,
+    )
+}
+
 /// [`stage_native_libraries`] with the environment and the host injected.
 fn stage_native_libraries_for(
     runner: &dyn ProcessRunner,

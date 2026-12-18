@@ -452,6 +452,34 @@ fn run_desktop_fallback(
 ) -> Result<u8> {
     println!("No Android device connected; falling back to `cargo run` (desktop preview).");
     let cwd = std::env::current_dir().context("reading current directory")?;
+    run_desktop_fallback_in(runner, info, extra_features, watch, no_hot, hooks, &cwd)
+}
+
+/// Builds and stages the native libraries `root` declares, once, before the
+/// first desktop spawn of a run. Nothing declared runs nothing. A relaunch
+/// or a hot patch never calls this again: staging clears the directory, and
+/// a library is built once per run. A library that fails to build fails the
+/// run.
+fn stage_desktop_libraries(
+    runner: &dyn ProcessRunner,
+    info: &BuildInfo,
+    root: &Path,
+) -> Result<()> {
+    desktop_run::stage_native_libraries(runner, root, info, &mut |line| println!("{line}"))?;
+    Ok(())
+}
+
+/// [`run_desktop_fallback`] over an explicit project `cwd`.
+fn run_desktop_fallback_in(
+    runner: &dyn ProcessRunner,
+    info: &BuildInfo,
+    extra_features: &[String],
+    watch: bool,
+    no_hot: bool,
+    hooks: WatchHooks,
+    cwd: &Path,
+) -> Result<u8> {
+    let cwd = cwd.to_path_buf();
     // Release-lean preflight: a legacy app (no declared `lean`)
     // has it dropped here — with a one-time warning to stdout (the CLI
     // front-end owns printing) — so the desktop `cargo run` never carries an
@@ -479,10 +507,12 @@ fn run_desktop_fallback(
             return run_desktop_hot(runner, info, &plan, &env, &cwd, hooks);
         }
         preflight_desktop_resolve(runner, info, &plan, &cwd)?;
+        stage_desktop_libraries(runner, info, &cwd)?;
         return run_desktop_watch(runner, &plan, &env, &cwd, hooks);
     }
 
     preflight_desktop_resolve(runner, info, &plan, &cwd)?;
+    stage_desktop_libraries(runner, info, &cwd)?;
     let mut on_line = |line: &str| println!("{line}");
     // `cwd` is `None` rather than `plan.cwd`: the plan's working directory IS
     // this process's current directory (that is what it was resolved from), so
@@ -2822,6 +2852,162 @@ mod tests {
             "{all:?}"
         );
         assert!(all[1].starts_with("stream cargo run "), "{all:?}");
+    }
+
+    /// A project under the temp dir whose manifest declares one package
+    /// library, `frustclinlprobe`, with its built cdylib already in `target/debug`.
+    fn project_declaring_a_library(tag: &str, declare: bool) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "frust-cli-run-native-libs-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfrust = \"0.6.0\"\n",
+        )
+        .unwrap();
+        let library = if declare {
+            "[[native-library]]\nname = \"frustclinlprobe\"\npackage = \"frustclinlprobe\"\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            root.join("frust.toml"),
+            format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{library}"),
+        )
+        .unwrap();
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("target"));
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(target.join("debug/libfrustclinlprobe.so"), b"cdylib").unwrap();
+        root
+    }
+
+    fn library_runner() -> Arc<RecordingRunner> {
+        RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with("cargo metadata --format-version 1", ok("{}"))
+                .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
+                .with(
+                    "cargo run --features frust/perf-trace --features frust/devtools",
+                    ok(""),
+                ),
+        )
+    }
+
+    fn position(all: &[String], prefix: &str) -> Option<usize> {
+        all.iter().position(|call| call.starts_with(prefix))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plain_desktop_run_builds_the_declared_library_before_cargo_run() {
+        let root = project_declaring_a_library("plain", true);
+        let runner = library_runner();
+        let out = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            false,
+            false,
+            WatchHooks::fake(),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(out, 0);
+        let all = runner.all.lock().unwrap().clone();
+        let build = position(&all, "stream cargo build -p frustclinlprobe --lib")
+            .unwrap_or_else(|| panic!("{all:?}"));
+        let run = position(&all, "stream cargo run ").unwrap_or_else(|| panic!("{all:?}"));
+        assert!(build < run, "{all:?}");
+        assert_eq!(
+            std::fs::read(root.join("build/desktop/run/libfrustclinlprobe.so")).unwrap(),
+            b"cdylib"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_run_stages_once_and_a_relaunch_does_not_stage_again() {
+        let root = project_declaring_a_library("watch", true);
+        let runner = library_runner();
+        let mut hooks = WatchHooks::fake();
+        // A tick after the first launch, then the channel closes.
+        hooks.spawn_watcher = Box::new(|_root, tx| {
+            tx.send(()).unwrap();
+            Ok(Box::new(()) as Box<dyn std::any::Any>)
+        });
+        let _ =
+            run_desktop_fallback_in(&*runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
+        let all = runner.all.lock().unwrap().clone();
+        let builds = all
+            .iter()
+            .filter(|call| call.starts_with("stream cargo build -p frustclinlprobe --lib"))
+            .count();
+        assert_eq!(builds, 1, "{all:?}");
+        let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
+        let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
+        assert!(build < first_spawn, "{all:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_run_declaring_nothing_issues_exactly_the_commands_it_always_did() {
+        let root = project_declaring_a_library("none", false);
+        let runner = library_runner();
+        let out = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            false,
+            false,
+            WatchHooks::fake(),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(out, 0);
+        let all = runner.all.lock().unwrap().clone();
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[0].starts_with("stream cargo metadata"), "{all:?}");
+        assert!(all[1].starts_with("stream cargo run "), "{all:?}");
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_library_that_does_not_build_fails_the_run_before_the_app_starts() {
+        let root = project_declaring_a_library("fails", true);
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with("cargo metadata --format-version 1", ok("{}"))
+                .with(
+                    "cargo build -p frustclinlprobe --lib",
+                    Output {
+                        success: false,
+                        stdout: String::new(),
+                        stderr: "error".to_string(),
+                    },
+                ),
+        );
+        let err = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            false,
+            false,
+            WatchHooks::fake(),
+            &root,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("frustclinlprobe"), "{err:#}");
+        let all = runner.all.lock().unwrap().clone();
+        assert!(position(&all, "stream cargo run ").is_none(), "{all:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

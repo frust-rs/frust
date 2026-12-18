@@ -1433,6 +1433,15 @@ pub fn start_desktop(
         },
     )?;
 
+    // Declared native libraries are built and staged once here, before the
+    // fat build, so the image this session spawns finds them through the
+    // environment its plan carries. A library that does not build ends the
+    // start with its own message; the app is never launched without it.
+    desktop_run::stage_native_libraries_with_env(runner, host.env, start.root, start.info, on_line)
+        .map_err(|err| StartError::FatBuildFailed {
+            diagnostics: vec![format!("{err:#}")],
+        })?;
+
     // The fat build compiles for the host, so the graph is the host's: a
     // dependency gated to another platform is no edge of it.
     let rustc_version = capture::rustc_version(runner)?;
@@ -5051,6 +5060,44 @@ mod tests {
                 .all(|call| call.starts_with("cargo metadata") || call == "rustc -vV"),
             "nothing but the toolchain probe and metadata may run: {invocations:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_declared_native_library_is_built_and_staged_before_the_fat_build() {
+        let (root, target_dir, runner) = project(
+            "native-lib",
+            Output {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        );
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(target_dir.join("debug")).unwrap();
+        std::fs::write(target_dir.join("debug/libprobe.so"), b"cdylib").unwrap();
+        let _ = start(
+            &runner,
+            &FakeEnv::new(),
+            &root,
+            &debug_info(),
+            &mut Vec::new(),
+        );
+        let invocations = runner.invocations();
+        let build = invocations
+            .iter()
+            .position(|call| call.starts_with("cargo build -p probe --lib"))
+            .unwrap_or_else(|| panic!("no library build: {invocations:?}"));
+        let fat = invocations
+            .iter()
+            .position(|call| call.starts_with("cargo rustc"))
+            .unwrap_or_else(|| panic!("no fat build: {invocations:?}"));
+        assert!(build < fat, "{invocations:?}");
+        assert!(root.join("build/desktop/run/libprobe.so").is_file());
     }
 
     #[test]
