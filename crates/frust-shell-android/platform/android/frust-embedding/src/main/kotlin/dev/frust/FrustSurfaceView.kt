@@ -746,6 +746,33 @@ class FrustSurfaceView(
     )
     private external fun nativeOverlaySurfaceDestroyed(overlayId: Long)
 
+    // Hosted surfaces (always on, whatever `FRUST_OVERLAYS` says): one
+    // [FrustHostedSurfaceView]'s surface lifecycle, keyed by the hosted id the
+    // `hostedSurface` op carried. Its window and size (physical px) with the
+    // density the Rust side divides by on create/change; its withdrawal on
+    // destroy. No handle: the hosted table is process-wide. All three are
+    // hand-written in `jni_glue.rs`.
+    private external fun nativeHostedSurfaceChanged(
+        surfaceId: Long,
+        surface: Surface,
+        width: Int,
+        height: Int,
+        density: Float,
+    )
+    private external fun nativeHostedSurfaceDestroyed(surfaceId: Long)
+
+    // One touch contact on a hosted view: `action` is [nativeOnTouch]'s 0..3
+    // ABI, `x`/`y` physical px local to the hosted view (the Rust side divides
+    // by the density and never translates them).
+    private external fun nativeHostedTouch(
+        handle: Long,
+        surfaceId: Long,
+        action: Int,
+        pointerId: Int,
+        x: Float,
+        y: Float,
+    )
+
     // The registered-shortcut set the shell publishes after each paint: its
     // generation (moves only when the set changed) and the line-format
     // snapshot (`frust_shell_common::shortcut_publish`). Read on demand by
@@ -881,6 +908,35 @@ class FrustSurfaceView(
      */
     internal fun overlaySurfaceDestroyed(overlayId: Long) {
         nativeOverlaySurfaceDestroyed(overlayId)
+    }
+
+    /**
+     * Hosted surface [surfaceId]'s view delivered [surface] at
+     * [width]x[height] physical px — called by [FrustHostedSurfaceView]'s
+     * own `surfaceCreated`/`surfaceChanged`, which is what sizes the hosted
+     * subtree (never this view's or the main window's size). Passes this
+     * view's density, the value the main surface lays out by.
+     */
+    internal fun hostedSurfaceChanged(surfaceId: Long, surface: Surface, width: Int, height: Int) {
+        nativeHostedSurfaceChanged(surfaceId, surface, width, height, scaleFactor)
+    }
+
+    /**
+     * Hosted surface [surfaceId]'s window is going away (or its view is being
+     * disposed): the hosted subtree stops drawing until a window is back.
+     * Does not wait for the render thread. Idempotent.
+     */
+    internal fun hostedSurfaceDestroyed(surfaceId: Long) {
+        nativeHostedSurfaceDestroyed(surfaceId)
+    }
+
+    /**
+     * One touch contact on hosted surface [surfaceId]'s view (see
+     * [nativeHostedTouch]); dropped while there is no native side.
+     */
+    internal fun hostedTouch(surfaceId: Long, action: Int, pointerId: Int, x: Float, y: Float) {
+        if (handle == 0L) return
+        nativeHostedTouch(handle, surfaceId, action, pointerId, x, y)
     }
 
     /** Whether the Choreographer frame loop should keep re-posting itself. */

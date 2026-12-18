@@ -1,0 +1,547 @@
+//! Hosted-surface wiring, checked on the source.
+//!
+//! The hosted path's pure pieces (the JSON ops and the logical/physical
+//! conversions) are unit-tested in `ffi_support`, and the shared contract in
+//! `frust-shell-common`'s `hosted_surface`. What no host test reaches is the
+//! Android-only wiring: the hand-written JNI exports, the frame's handshake
+//! and ingest, both executor arms drawing hosted scenes, and the Kotlin
+//! registry a plugin presenter calls. This file pins that wiring on the
+//! source, following `frame_sync.rs` and `shortcut_publish.rs`; comment-only
+//! lines are dropped before every scan.
+
+const LIB: &str = include_str!("../src/lib.rs");
+const GLUE: &str = include_str!("../src/jni_glue.rs");
+const FRAME: &str = include_str!("../src/app/frame.rs");
+const EXECUTOR: &str = include_str!("../src/app/executor.rs");
+const RENDER: &str = include_str!("../src/app/render.rs");
+const INPUT: &str = include_str!("../src/app/input.rs");
+const PLATFORM_VIEW: &str = include_str!("../src/app/platform_view.rs");
+const SURFACE: &str = include_str!(
+    "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
+);
+const HOST: &str =
+    include_str!("../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustViewHost.kt");
+const HOSTED_VIEW: &str = include_str!(
+    "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustHostedSurfaceView.kt"
+);
+
+/// `source` with every comment-only line dropped.
+fn code(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with("//") || line.starts_with("* ") || line.starts_with("/**"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `source` with every run of whitespace collapsed to one space.
+fn squash(source: &str) -> String {
+    source.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text from the first occurrence of `signature` to the end of the brace
+/// block that follows it.
+fn block<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source
+        .find(signature)
+        .unwrap_or_else(|| panic!("`{signature}` not found"));
+    let open = start + source[start..].find('{').expect("block opens");
+    let mut depth = 0usize;
+    for (offset, ch) in source[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[start..open + offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated block after `{signature}`");
+}
+
+/// The body of the export whose signature contains `name`, which opens with
+/// `) {` after the parameter list.
+fn export_body<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!(
+            "fn Java_dev_frust_FrustSurfaceView_{name}<'local>("
+        ))
+        .unwrap_or_else(|| panic!("{name} export not found"));
+    let params_end = start + source[start..].find(") {").expect("body opens");
+    block(&source[params_end..], ") {")
+}
+
+/// Byte offset of `needle` in `haystack`, failing with `what` when absent.
+fn position(haystack: &str, needle: &str, what: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("{what}: `{needle}` not found"))
+}
+
+/// What the hosted path must never read: the overlay switch, on either side.
+const OVERLAY_SWITCH: [&str; 4] = [
+    "overlays_enabled",
+    "overlay_mode",
+    "overlayMode",
+    "OVERLAY_MODE",
+];
+
+fn assert_ungated(body: &str, what: &str) {
+    for switch in OVERLAY_SWITCH {
+        assert!(!body.contains(switch), "{what} must not read `{switch}`");
+    }
+}
+
+#[test]
+fn the_exports_are_hand_written_in_the_glue_and_declared_in_kotlin() {
+    let glue = squash(&code(GLUE));
+    let surface = squash(&code(SURFACE));
+    for (name, kotlin) in [
+        (
+            "nativeHostedSurfaceChanged",
+            "private external fun nativeHostedSurfaceChanged( surfaceId: Long, surface: Surface, \
+             width: Int, height: Int, density: Float, )",
+        ),
+        (
+            "nativeHostedSurfaceDestroyed",
+            "private external fun nativeHostedSurfaceDestroyed(surfaceId: Long)",
+        ),
+        (
+            "nativeHostedTouch",
+            "private external fun nativeHostedTouch( handle: Long, surfaceId: Long, action: Int, \
+             pointerId: Int, x: Float, y: Float, )",
+        ),
+    ] {
+        let signature = format!(
+            "#[unsafe(no_mangle)] pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_{name}<'local>("
+        );
+        assert!(
+            glue.contains(&signature),
+            "{name} must be hand-written in jni_glue.rs"
+        );
+        assert!(
+            !LIB.contains(name),
+            "{name} must not be in the android_app! macro"
+        );
+        assert!(
+            surface.contains(kotlin),
+            "{name} must be declared in FrustSurfaceView.kt"
+        );
+    }
+    // The wrappers the hosted view calls, and the touch wrapper's handle guard.
+    let wrapper = block(&surface, "internal fun hostedTouch(");
+    let guarded = position(wrapper, "if (handle == 0L) return", "hostedTouch");
+    let called = position(
+        wrapper,
+        "nativeHostedTouch(handle, surfaceId,",
+        "hostedTouch",
+    );
+    assert!(
+        guarded < called,
+        "the handle guard precedes the native call"
+    );
+    assert!(
+        block(&surface, "internal fun hostedSurfaceChanged(")
+            .contains("nativeHostedSurfaceChanged(surfaceId, surface, width, height, scaleFactor)"),
+        "the hosted size is converted by the density the main surface uses"
+    );
+    assert!(
+        block(&surface, "internal fun hostedSurfaceDestroyed(")
+            .contains("nativeHostedSurfaceDestroyed(surfaceId)")
+    );
+}
+
+#[test]
+fn the_kotlin_registry_serves_the_presenter() {
+    let host = squash(&code(HOST));
+    for needle in [
+        "private val hostedSurfaces = HashMap<Long, FrustHostedSurfaceView>()",
+        "fun acquireHostedSurface(surfaceId: Long): View? {",
+        "fun releaseHostedSurface(surfaceId: Long) {",
+        "@JvmStatic fun of(activity: Activity): FrustViewHost? {",
+        "\"hostedSurface\" -> applyHostedSurface(cmd)",
+        "\"disposeHostedSurface\" -> applyDisposeHostedSurface(cmd)",
+    ] {
+        assert!(host.contains(needle), "FrustViewHost.kt: `{needle}`");
+    }
+    // A create builds a view once per id; a dispose of an unknown id does nothing.
+    let create = block(&host, "private fun applyHostedSurface(");
+    assert!(create.contains("if (surfaceId < 0 || hostedSurfaces.containsKey(surfaceId)) return"));
+    assert!(create.contains("FrustHostedSurfaceView(activity, surfaceView, surfaceId)"));
+    let dispose = block(&host, "private fun applyDisposeHostedSurface(");
+    let forgotten = position(
+        dispose,
+        "val view = hostedSurfaces.remove(surfaceId) ?: return",
+        "dispose",
+    );
+    let withdrawn = position(
+        dispose,
+        "surfaceView.hostedSurfaceDestroyed(surfaceId)",
+        "dispose",
+    );
+    assert!(
+        forgotten < withdrawn,
+        "an unknown id returns before any native call"
+    );
+    // Release detaches and keeps the view for a later acquire.
+    let release = block(&host, "fun releaseHostedSurface(");
+    assert!(release.contains("val view = hostedSurfaces[surfaceId] ?: return"));
+    assert!(release.contains("detach(view)"));
+    assert!(!release.contains("hostedSurfaces.remove"));
+}
+
+#[test]
+fn the_hosted_view_is_translucent_touchable_and_sized_by_its_own_surface() {
+    let view = squash(&code(HOSTED_VIEW));
+    assert!(view.contains(
+        "class FrustHostedSurfaceView internal constructor( context: Context, private val \
+         frustView: FrustSurfaceView,"
+    ));
+    assert!(view.contains(") : SurfaceView(context), SurfaceHolder.Callback {"));
+    assert!(view.contains("holder.setFormat(PixelFormat.TRANSLUCENT)"));
+    assert!(view.contains("holder.addCallback(this)"));
+    assert!(view.contains("override fun onTouchEvent(event: MotionEvent): Boolean {"));
+    assert!(
+        !view.contains("setZOrderOnTop") && !view.contains("isClickable = false"),
+        "a touchable view keeps the default stacking"
+    );
+    // Sized from its own surface callbacks, never the main window.
+    assert!(block(&view, "override fun surfaceCreated(").contains(
+        "frustView.hostedSurfaceChanged(surfaceId, holder.surface, frame.width(), frame.height())"
+    ));
+    assert!(
+        block(&view, "override fun surfaceChanged(")
+            .contains("frustView.hostedSurfaceChanged(surfaceId, holder.surface, width, height)")
+    );
+    // The gesture is cancelled before the surface is withdrawn.
+    let destroyed = block(&view, "override fun surfaceDestroyed(");
+    let cancel = position(destroyed, "cancelGesture()", "surfaceDestroyed");
+    let withdraw = position(
+        destroyed,
+        "frustView.hostedSurfaceDestroyed(surfaceId)",
+        "surfaceDestroyed",
+    );
+    assert!(cancel < withdraw, "cancel first, then withdraw readiness");
+    let cancel = block(&view, "internal fun cancelGesture(");
+    assert!(
+        cancel.contains(
+            "frustView.hostedTouch(surfaceId, TOUCH_CANCEL, activePointerId, lastX, lastY)"
+        )
+    );
+    // The touch ABI is the main surface's.
+    for (name, code) in [
+        ("TOUCH_DOWN", 0),
+        ("TOUCH_MOVE", 1),
+        ("TOUCH_UP", 2),
+        ("TOUCH_CANCEL", 3),
+    ] {
+        assert!(
+            view.contains(&format!("const val {name} = {code}")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_handshake_parks_reports_and_the_frame_forwards_them_before_the_gate() {
+    let glue = code(GLUE);
+    let changed = export_body(&glue, "nativeHostedSurfaceChanged");
+    let published = position(changed, "hosted_table().publish(", "changed");
+    let recorded = position(changed, "hosted_reports().record(", "changed");
+    let requested = position(changed, "HOSTED_FRAME_REQUEST.request();", "changed");
+    assert!(published < recorded && recorded < requested);
+    assert!(
+        changed.contains("hosted_report_from_physical(width, height, sanitize_scale(density))")
+    );
+    let destroyed = export_body(&glue, "nativeHostedSurfaceDestroyed");
+    let not_ready = position(destroyed, "hosted_reports().record(", "destroyed");
+    let withdrawn = position(
+        destroyed,
+        "hosted_table().withdraw(surface_id)",
+        "destroyed",
+    );
+    assert!(
+        not_ready < withdrawn,
+        "readiness is withdrawn, then the table entry"
+    );
+    assert!(destroyed.contains("HOSTED_REPORT_WITHDRAWN"));
+    assert!(
+        block(&glue, "pub(crate) fn forward_hosted_reports(").contains("parked.forward(app)"),
+        "the parked reports reach the tree through `HostedSurfaceReports::forward`"
+    );
+
+    let frame = code(FRAME);
+    let ready_gate = position(&frame, "if !self.executor.has_surface() {", "frame.rs");
+    let forwarded = position(
+        &frame,
+        "crate::jni_glue::forward_hosted_reports(&mut *self.app);",
+        "frame.rs",
+    );
+    let flags = position(
+        &frame,
+        "change_flags_pending: self.app.has_pending_change_flags(),",
+        "frame.rs",
+    );
+    let requested = position(
+        &frame,
+        "|| crate::jni_glue::take_hosted_frame_request(),",
+        "frame.rs",
+    );
+    let decided = position(
+        &frame,
+        "let decision = self.frame_gate.decide_paced(inputs, pacing);",
+        "frame.rs",
+    );
+    let paint = position(&frame, "self.app.paint(", "frame.rs");
+    assert!(ready_gate < forwarded && forwarded < flags && flags < decided);
+    assert!(requested < decided && decided < paint);
+}
+
+#[test]
+fn the_frame_ingests_hosted_records_after_paint_without_the_overlay_switch() {
+    let frame = code(FRAME);
+    let paint = position(&frame, "self.app.paint(", "frame.rs");
+    let hosted = position(
+        &frame,
+        "let hosted = self.ingest_hosted_surfaces(scale);",
+        "frame.rs",
+    );
+    let switch = position(
+        &frame,
+        "let overlays_on = crate::jni_glue::overlays_enabled();",
+        "frame.rs",
+    );
+    let submitted = position(&frame, "self.executor.submit_frame(", "frame.rs");
+    assert!(paint < hosted && hosted < switch && switch < submitted);
+    assert!(
+        frame[submitted..].contains("hosted,"),
+        "the hosted scenes ride the frame"
+    );
+
+    let platform_view = code(PLATFORM_VIEW);
+    let ingest = block(&platform_view, "pub(crate) fn ingest_hosted_surfaces(");
+    assert!(ingest.contains("self.platform_view_state.ingest_hosted_surfaces(frames);"));
+    assert!(ingest.contains("draws: hosted_draws(frames),"));
+    assert!(
+        !ingest.contains("platform_view_due"),
+        "the hosted batch is not paired with the frame"
+    );
+    assert_ungated(ingest, "ingest_hosted_surfaces");
+}
+
+#[test]
+fn the_hosted_path_never_reads_the_overlay_switch() {
+    let glue = code(GLUE);
+    for name in [
+        "nativeHostedSurfaceChanged",
+        "nativeHostedSurfaceDestroyed",
+        "nativeHostedTouch",
+    ] {
+        assert_ungated(export_body(&glue, name), name);
+    }
+    for signature in [
+        "pub(crate) fn take_hosted_frame_request(",
+        "pub(crate) fn forward_hosted_reports(",
+        "pub(crate) fn prepare_hosted_surfaces(",
+        "pub(crate) fn drop_hosted_surfaces(",
+        "impl Drop for FrameHosted {",
+    ] {
+        assert_ungated(block(&glue, signature), signature);
+    }
+    assert_ungated(
+        block(&code(RENDER), "fn render_hosted_scenes("),
+        "render_hosted_scenes",
+    );
+    assert_ungated(
+        block(&code(INPUT), "pub(crate) fn dispatch_hosted_touch("),
+        "dispatch_hosted_touch",
+    );
+    let host = code(HOST);
+    for signature in [
+        "fun acquireHostedSurface(",
+        "fun releaseHostedSurface(",
+        "private fun applyHostedSurface(",
+        "private fun applyDisposeHostedSurface(",
+    ] {
+        assert_ungated(block(&host, signature), signature);
+    }
+    assert_ungated(&code(HOSTED_VIEW), "FrustHostedSurfaceView.kt");
+}
+
+#[test]
+fn both_executor_arms_draw_hosted_scenes_after_the_main_frame() {
+    // The shared tail draws them, after the main frame's submit.
+    let render = code(RENDER);
+    let tail = block(&render, "pub(crate) fn render_scene(");
+    let submitted = position(
+        tail,
+        "let render_result = match acquire_result {",
+        "render_scene",
+    );
+    let drawn = position(
+        tail,
+        "render_hosted_scenes(hosted, hosted_surfaces);",
+        "render_scene",
+    );
+    assert!(submitted < drawn);
+    let hosted = block(&render, "fn render_hosted_scenes(");
+    assert!(hosted.contains("assemble_hosted_draws(&hosted.draws, surfaces.live_ids())"));
+    assert!(hosted.contains("surface.render_scene(&draw.scene, hosted.scale)"));
+    assert!(hosted.contains("surface.present();"));
+
+    // Split: the render loop takes the hosted surfaces out and hands the
+    // frame's hosted scenes to the tail.
+    let glue = code(GLUE);
+    let render_loop = block(&glue, "pub(crate) fn render_loop(");
+    let prepared = position(
+        render_loop,
+        "let hosted_surfaces = prepare_hosted_surfaces(&renderer, &mut render_cx);",
+        "render_loop",
+    );
+    let called = position(render_loop, "crate::app::render_scene(", "render_loop");
+    let passed = position(render_loop, "&frame.scene.hosted,", "render_loop");
+    assert!(prepared < called && called < passed);
+
+    // Inline: the executor does the same on the UI thread.
+    let executor = code(EXECUTOR);
+    let inline_impl = block(&executor, "impl InlineExecutor {");
+    let inline = block(inline_impl, "fn submit_frame(");
+    let prepared = position(
+        inline,
+        "let hosted_surfaces = prepare_hosted_surfaces(&self.renderer, &mut self.render_cx);",
+        "inline submit_frame",
+    );
+    let called = position(inline, "render_scene(", "inline submit_frame");
+    assert!(prepared < called);
+    assert!(inline.contains("hosted_surfaces,"));
+    // ...and the split moves the hosted scenes across with the scene.
+    let dispatch = block(&executor, "pub(super) fn submit_frame(");
+    assert!(
+        dispatch
+            .contains("inline.submit_frame(scene, base_color, ui, paint_serial, perf_on, &hosted)")
+    );
+    assert!(squash(dispatch).contains("base_color, hosted, };"));
+}
+
+#[test]
+fn the_hosted_table_has_its_own_ungated_drop_at_surface_loss_and_exit() {
+    let glue = code(GLUE);
+    let render_loop = block(&glue, "pub(crate) fn render_loop(");
+    let destroyed = position(
+        render_loop,
+        "RenderCommand::SurfaceDestroyed",
+        "render_loop",
+    );
+    let dropped = destroyed
+        + position(
+            &render_loop[destroyed..],
+            "drop_hosted_surfaces();",
+            "render_loop",
+        );
+    let ack = destroyed
+        + position(
+            &render_loop[destroyed..],
+            "ack.acknowledge();",
+            "render_loop",
+        );
+    assert!(
+        dropped < ack,
+        "dropped before the destroy ack releases the window"
+    );
+    let after_loop = &glue[glue.find("pub(crate) fn render_loop(").unwrap()..];
+    let end = block(after_loop, "pub(crate) fn render_loop(");
+    assert!(
+        end.trim_end_matches('}')
+            .trim_end()
+            .ends_with("drop_hosted_surfaces();"),
+        "the render thread drops them as it exits"
+    );
+    // Inline: at surface loss, at a recreate and with the handle.
+    let surface_destroyed = block(&glue, "pub fn native_on_surface_destroyed(");
+    let inline_drop = position(
+        surface_destroyed,
+        "drop_hosted_surfaces();",
+        "surface destroyed",
+    );
+    let destroy = position(
+        surface_destroyed,
+        "app.destroy_surface();",
+        "surface destroyed",
+    );
+    assert!(inline_drop < destroy);
+    let changed = block(&glue, "pub fn native_on_surface_changed(");
+    let dropped = position(changed, "drop_hosted_surfaces();", "surface changed");
+    let rebuilt = position(
+        changed,
+        "on_surface_created_from_android_window(",
+        "surface changed",
+    );
+    assert!(dropped < rebuilt);
+    assert!(block(&glue, "pub fn native_on_destroy(").contains("drop_hosted_surfaces();"));
+}
+
+#[test]
+fn touches_reach_the_tree_through_the_hosted_event_under_the_root_owner() {
+    let glue = code(GLUE);
+    let touch = export_body(&glue, "nativeHostedTouch");
+    assert!(touch.contains("app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);"));
+    let input = code(INPUT);
+    let dispatch = block(&input, "pub(crate) fn dispatch_hosted_touch(");
+    for needle in [
+        "self.events_since_last_frame = true;",
+        "hosted_surface_id(self.app.hosted_surface_frames(), surface_id)",
+        "hosted_point_logical(x, y, scale)",
+        "hosted_pointer_event(id, core_phase, Point::new(lx, ly))",
+        "under_root_owner(|| app.event(&event))",
+    ] {
+        assert!(
+            dispatch.contains(needle),
+            "dispatch_hosted_touch: `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn the_wire_mapping_sends_both_hosted_ops() {
+    let glue = code(GLUE);
+    let mapping = block(&glue, "fn platform_view_commands_to_json(");
+    assert!(mapping.contains("ViewCommand::HostedSurface {"));
+    assert!(mapping.contains("hosted_surface_command_json("));
+    assert!(mapping.contains("PlatformViewCommandJson::DisposeHostedSurface {"));
+    assert!(
+        !mapping.contains("return None"),
+        "no command is dropped on the way out"
+    );
+}
+
+#[test]
+fn the_hosted_state_is_process_statics_matching_the_overlay_pattern() {
+    let glue = code(GLUE);
+    for needle in [
+        "static HOSTED_TABLE: Mutex<HostedTable> = Mutex::new(HostedSurfaceTable::new());",
+        "type HostedTable = HostedSurfaceTable<NativeWindow, frust_render::overlay::OverlaySurface>;",
+        "static HOSTED_FRAME_REQUEST: FrameRequest = FrameRequest::new();",
+        "static HOSTED_REPORTS: Mutex<HostedSurfaceReports> = Mutex::new(HostedSurfaceReports::new());",
+    ] {
+        assert!(glue.contains(needle), "jni_glue.rs: `{needle}`");
+    }
+    for (name, source) in [
+        ("jni_glue.rs", GLUE),
+        ("frame.rs", FRAME),
+        ("executor.rs", EXECUTOR),
+        ("render.rs", RENDER),
+        ("input.rs", INPUT),
+        ("platform_view.rs", PLATFORM_VIEW),
+    ] {
+        assert!(
+            !code(source).contains("thread_local!"),
+            "{name} adds no thread_local"
+        );
+    }
+}

@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -144,6 +145,81 @@ class FrustViewHost(
         }
     }
 
+    /**
+     * Live hosted surfaces by hosted id: the [FrustHostedSurfaceView] built on
+     * a `hostedSurface` op for a new id and dropped on `disposeHostedSurface`.
+     * Unlike a slot's view, this host never places one: a caller takes it with
+     * [acquireHostedSurface] and puts it in its own container (possibly in
+     * another window), and hands it back with [releaseHostedSurface]. Realised
+     * whatever the overlay switch says.
+     */
+    private val hostedSurfaces = HashMap<Long, FrustHostedSurfaceView>()
+
+    /**
+     * The view hosted surface [surfaceId] draws on, for a caller to attach to
+     * its own parent (the view is detached first if it sits anywhere else);
+     * `null` when no `hostedSurface` op has created that id yet or it was
+     * disposed. The subtree is laid out to the size the view's own surface
+     * reports once attached, and repaints whenever that surface is recreated.
+     * Main thread only.
+     */
+    fun acquireHostedSurface(surfaceId: Long): View? {
+        val view = hostedSurfaces[surfaceId] ?: return null
+        detach(view)
+        return view
+    }
+
+    /**
+     * Take hosted surface [surfaceId]'s view back from whoever attached it:
+     * it is detached from its parent (its surface is destroyed, so the
+     * subtree stops drawing and any gesture on it is cancelled) and kept for
+     * a later [acquireHostedSurface]. A no-op for an unknown id. Main thread
+     * only.
+     */
+    fun releaseHostedSurface(surfaceId: Long) {
+        val view = hostedSurfaces[surfaceId] ?: return
+        view.cancelGesture()
+        detach(view)
+    }
+
+    /** Remove [view] from whatever parent holds it. */
+    private fun detach(view: View) {
+        (view.parent as? ViewGroup)?.removeView(view)
+    }
+
+    /**
+     * Create hosted surface `surface`'s view on a new id; an id already live
+     * (an update, or a replay after a surface recreate) keeps its view. The
+     * op's `size`/`drawable` echo what the Rust side was told and need no
+     * action here: the view is sized by its container and reports its own
+     * surface.
+     */
+    private fun applyHostedSurface(cmd: JSONObject) {
+        val surfaceId = cmd.optLong("surface", -1L)
+        if (surfaceId < 0 || hostedSurfaces.containsKey(surfaceId)) return
+        val view = try {
+            FrustHostedSurfaceView(activity, surfaceView, surfaceId)
+        } catch (e: Throwable) {
+            Log.w(TAG, "hosted surface $surfaceId: view creation failed", e)
+            return
+        }
+        hostedSurfaces[surfaceId] = view
+    }
+
+    /**
+     * Drop hosted surface `surface`'s view: detached from wherever a caller
+     * put it, its window withdrawn on the native side (a no-op when its own
+     * `surfaceDestroyed` already did), and forgotten, so a later create of
+     * the same id builds a new one. An unknown id is a no-op.
+     */
+    private fun applyDisposeHostedSurface(cmd: JSONObject) {
+        val surfaceId = cmd.optLong("surface", -1L)
+        val view = hostedSurfaces.remove(surfaceId) ?: return
+        view.cancelGesture()
+        detach(view)
+        surfaceView.hostedSurfaceDestroyed(surfaceId)
+    }
+
     /** One live hosted view, its factory, and the reusable per-frame scratch. */
     private class Slot(
         val view: View,
@@ -205,6 +281,8 @@ class FrustViewHost(
                     "dispose" -> applyDispose(cmd)
                     "overlay" -> applyOverlay(cmd)
                     "disposeOverlay" -> applyDisposeOverlay(cmd)
+                    "hostedSurface" -> applyHostedSurface(cmd)
+                    "disposeHostedSurface" -> applyDisposeHostedSurface(cmd)
                     else -> Log.w(TAG, "unknown platform-view op: ${cmd.optString("op")}")
                 }
             }
@@ -487,6 +565,28 @@ class FrustViewHost(
 
     companion object {
         private const val TAG = "frust"
+
+        /**
+         * The host serving [activity]'s frust surface: the
+         * [FrustSurfaceView.platformViewHost] of the first [FrustSurfaceView]
+         * in its content view, or `null` when it has none (not a frust
+         * activity, or not set up yet). How a plugin that only holds the
+         * activity reaches [acquireHostedSurface]. Main thread only.
+         */
+        @JvmStatic
+        fun of(activity: Activity): FrustViewHost? {
+            val content = activity.findViewById<View>(android.R.id.content) ?: return null
+            return findSurfaceView(content)?.platformViewHost
+        }
+
+        private fun findSurfaceView(view: View): FrustSurfaceView? {
+            if (view is FrustSurfaceView) return view
+            if (view !is ViewGroup) return null
+            for (i in 0 until view.childCount) {
+                findSurfaceView(view.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
 
         /** [FrustSurfaceView.overlayMode] answers: no overlays (`FRUST_OVERLAYS` off). */
         private const val OVERLAY_MODE_OFF = 0
