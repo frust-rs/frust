@@ -186,16 +186,19 @@
 //! is claimed about it until it can be measured on real hardware.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use frust_drive::build_info::BuildInfo;
 use frust_drive::devices::{Kind, Platform};
 use frust_drive::lock_refresh;
+use frust_drive::manifest;
 use frust_drive::process::{LineReceiver, ProcessRunner, StreamHandle};
-use frust_drive::{android_run, ios_run};
+use frust_drive::{android_run, desktop_run, ios_run};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
@@ -728,9 +731,17 @@ impl Supervisor {
         match &spec.target {
             DeviceTarget::Desktop => {
                 let plan = spec.launch_plan()?;
-                match spec.preflight_features(&plan) {
-                    Some(features) => self.start_preflighted(plan, features),
-                    None => self.start_with_plan(plan),
+                // Staging builds declared native libraries (a blocking cargo
+                // build), so a launch that has any runs on the preflight
+                // thread, even a Release one. A project declaring none keeps
+                // the exact launch it always had.
+                let features = spec.preflight_features(&plan);
+                let staging = declares_native_libraries(&spec.project_root)
+                    .then(|| (spec.project_root.clone(), spec.build.clone()));
+                if features.is_none() && staging.is_none() {
+                    self.start_with_plan(plan)
+                } else {
+                    self.start_preflighted(plan, features, staging)
                 }
             }
             DeviceTarget::Device(device) => self.start_device(DevicePlan {
@@ -789,7 +800,17 @@ impl Supervisor {
     /// failure as its text followed by [`Exited(false)`](SessionState::Exited)
     /// with no `cargo run` ever spawned, and a `stop` before the spawn ends it
     /// [`Killed`](SessionState::Killed) with no child at all.
-    fn start_preflighted(&mut self, plan: LaunchPlan, features: Vec<String>) -> Result<SessionId> {
+    ///
+    /// `features` is `None` when nothing needs resolving (Release). `staging`
+    /// is the project root and build to stage declared native libraries for
+    /// after the resolve and before the spawn (`None` stages nothing; a
+    /// project declaring none runs no command either way).
+    fn start_preflighted(
+        &mut self,
+        plan: LaunchPlan,
+        features: Option<Vec<String>>,
+        staging: Option<(PathBuf, BuildInfo)>,
+    ) -> Result<SessionId> {
         let id = SessionId(self.next_id);
         let pending = Arc::new(PendingStream::new());
         let runner = Arc::clone(&self.runner);
@@ -799,7 +820,9 @@ impl Supervisor {
             let pending = Arc::clone(&pending);
             thread::Builder::new()
                 .name(format!("frust-tui-session-{}", id.0))
-                .spawn(move || run_preflighted_session(id, plan, features, runner, pending, events))
+                .spawn(move || {
+                    run_preflighted_session(id, plan, features, staging, runner, pending, events)
+                })
                 .context("spawning session supervision thread")?
         };
 
@@ -1248,6 +1271,15 @@ fn drain_session(
     sender.send_terminal_state(terminal);
 }
 
+/// Whether the project at `root` declares any `[[native-library]]`. An absent
+/// or unreadable manifest declares none, matching what staging itself does.
+fn declares_native_libraries(root: &Path) -> bool {
+    manifest::load_optional(root)
+        .ok()
+        .flatten()
+        .is_some_and(|manifest| !manifest.native_library.is_empty())
+}
+
 /// The supervision loop of a Debug/Profile desktop session, run on its own std
 /// thread: resolve the app's dependency graph under `features`, then spawn
 /// `plan` (unless a stop landed first — see [`PendingStream`]) and drain it
@@ -1261,7 +1293,8 @@ fn drain_session(
 fn run_preflighted_session(
     id: SessionId,
     plan: LaunchPlan,
-    features: Vec<String>,
+    features: Option<Vec<String>>,
+    staging: Option<(PathBuf, BuildInfo)>,
     runner: Arc<dyn ProcessRunner + Send + Sync>,
     pending: Arc<PendingStream>,
     events: Sender<SessionEvent>,
@@ -1272,19 +1305,38 @@ fn run_preflighted_session(
         return;
     }
 
-    // A stop that landed before this thread got going skips the resolve.
+    // A stop that landed before this thread got going skips the resolve and
+    // the staging.
     if !pending.is_killed() {
-        let resolved = {
+        let outcome = {
             let sender = &mut sender;
             let mut on_line = |line: &str| {
                 let _ = sender.send_lines(vec![line.to_string()]);
             };
-            lock_refresh::ensure_resolves(runner.as_ref(), &plan.cwd, &features, &mut on_line)
+            let resolved = match &features {
+                Some(features) => lock_refresh::ensure_resolves(
+                    runner.as_ref(),
+                    &plan.cwd,
+                    features,
+                    &mut on_line,
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+                None => Ok(()),
+            };
+            match (resolved, &staging) {
+                (Ok(()), Some((root, build))) if !pending.is_killed() => {
+                    desktop_run::stage_native_libraries(runner.as_ref(), root, build, &mut on_line)
+                        .map(|_| ())
+                        .map_err(|err| format!("{err:#}"))
+                }
+                (resolved, _) => resolved,
+            }
         };
-        if let Err(err) = resolved
+        if let Err(err) = outcome
             && !pending.is_killed()
         {
-            let text = err.to_string();
+            let text = err;
             let _ = sender.send_lines(text.lines().map(str::to_string).collect());
             sender.send_terminal_state(SessionState::Exited(false));
             return;
@@ -1538,7 +1590,6 @@ mod tests {
     use super::*;
     use frust_drive::process::FakeProcessRunner;
     use std::collections::HashMap;
-    use std::path::PathBuf;
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -3344,11 +3395,228 @@ mod tests {
         let runner = GatedRunner::open(FakeProcessRunner::new());
         let (mut sup, _rx) = Supervisor::new(Arc::clone(&runner) as _);
         let mut spec = desktop_spec_in(BuildMode::Debug);
-        spec.project_root = root.clone();
+        spec.project_root = root.to_path_buf();
 
         assert!(sup.start(&spec).is_err());
         assert!(runner.calls().is_empty(), "{:?}", runner.calls());
         assert_eq!(sup.session_ids().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── Native library staging ──────────────────────────────────────────────
+
+    const LIB_BUILD: &str = "cargo build -p probe --lib";
+
+    /// A temp project declaring one package library (and a built artifact for
+    /// staging to copy), or none when `declared` is false.
+    fn project_declaring(tag: &str, declared: bool) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("frust-tui-staging-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let libs = if declared {
+            "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            dir.join("frust.toml"),
+            format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{libs}"),
+        )
+        .unwrap();
+        if declared {
+            for profile in ["debug", "release"] {
+                let built = dir.join("target").join(profile);
+                std::fs::create_dir_all(&built).unwrap();
+                for name in ["libprobe.so", "libprobe.dylib", "probe.dll"] {
+                    std::fs::write(built.join(name), b"cdylib").unwrap();
+                }
+            }
+        }
+        dir
+    }
+
+    fn staging_spec(root: &Path, mode: BuildMode) -> SessionSpec {
+        let mut spec = desktop_spec_in(mode);
+        spec.project_root = root.to_path_buf();
+        spec
+    }
+
+    fn built_ok() -> frust_drive::process::Output {
+        frust_drive::process::Output {
+            success: true,
+            stdout: "Finished".to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    /// Whether this process's cargo output location is the project's own
+    /// `target`, where the fixture's fake library artifact sits. A caller that
+    /// redirects `CARGO_TARGET_DIR` makes staging look elsewhere, so the
+    /// tests below then assert the command order only (never writing into the
+    /// redirected directory).
+    fn artifact_is_found() -> bool {
+        std::env::var_os("CARGO_TARGET_DIR").is_none_or(|dir| dir.is_empty())
+    }
+
+    /// A declared library is built after the resolve and before the spawn.
+    #[tokio::test]
+    async fn a_declared_library_is_built_between_the_resolve_and_the_spawn() {
+        let root = project_declaring("order", true);
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with(LIB_BUILD, built_ok())
+                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+
+        let calls = runner.calls();
+        let position = |needle: &str| calls.iter().position(|call| call.contains(needle));
+        let resolve = position(RESOLVE_KEY).expect("resolve issued");
+        let build = position(LIB_BUILD).expect("library build issued");
+        assert!(resolve < build, "{calls:?}");
+        if artifact_is_found() {
+            let spawn = position("spawn cargo run").expect("app spawned");
+            assert!(build < spawn, "{calls:?}");
+            assert_eq!(
+                events.last(),
+                Some(&SessionEventKind::State(SessionState::Exited(true)))
+            );
+        } else {
+            assert!(
+                position("spawn cargo run").is_none() || position("spawn cargo run") > Some(build)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Release launch that declares a library stages it too, with no
+    /// resolve in front of it.
+    #[tokio::test]
+    async fn a_release_launch_declaring_a_library_still_stages_it() {
+        let root = project_declaring("release", true);
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with("cargo build -p probe --lib --release", built_ok())
+                .with_stream(
+                    "cargo run --release --features lean",
+                    Vec::<&str>::new(),
+                    true,
+                ),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Release)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        let calls = runner.calls();
+        let build = calls
+            .iter()
+            .position(|call| call.contains("cargo build -p probe --lib --release"))
+            .unwrap_or_else(|| panic!("no library build in {calls:?}"));
+        assert!(
+            calls.iter().all(|call| !call.contains(RESOLVE_KEY)),
+            "{calls:?}"
+        );
+        if artifact_is_found() {
+            assert_eq!(
+                events.last(),
+                Some(&SessionEventKind::State(SessionState::Exited(true))),
+                "{events:?}"
+            );
+            assert!(calls[build + 1].starts_with("spawn cargo run"), "{calls:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A failed library build ends the session `Exited(false)`, names the
+    /// library, and never spawns the app.
+    #[tokio::test]
+    async fn a_failed_library_build_ends_the_session_without_a_spawn() {
+        let root = project_declaring("fail", true);
+        let failed = frust_drive::process::Output {
+            success: false,
+            stdout: String::new(),
+            stderr: "error: boom".to_string(),
+        };
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with(LIB_BUILD, failed)
+                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(false)))
+        );
+        assert!(
+            lines_of(&events).iter().any(|line| line.contains("probe")),
+            "{events:?}"
+        );
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("spawn ")),
+            "{:?}",
+            runner.calls()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Declaring nothing issues exactly the commands a launch always did.
+    #[tokio::test]
+    async fn declaring_nothing_issues_only_the_resolve_and_the_spawn() {
+        let root = project_declaring("none", false);
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let _ = events_to_terminal(&mut rx, id).await;
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].contains(RESOLVE_KEY), "{calls:?}");
+        assert_eq!(calls[1], format!("spawn {DEBUG_DESKTOP_RUN}"));
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A device launch never reaches the desktop staging: `start` hands it to
+    /// the device pipeline before any preflight is considered.
+    #[tokio::test]
+    async fn a_device_launch_builds_no_desktop_library() {
+        let root = project_declaring("device", true);
+        let device = Device {
+            id: "emulator-5554".into(),
+            name: "Pixel 7".into(),
+            platform: Platform::Android,
+            kind: Kind::Emulator,
+            os_version: None,
+            connection_state: None,
+        };
+        let mut spec = staging_spec(&root, BuildMode::Debug);
+        spec.target = DeviceTarget::Device(device);
+        let runner = GatedRunner::open(FakeProcessRunner::new());
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&spec).unwrap();
+        let _ = events_to_terminal(&mut rx, id).await;
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.contains("cargo build -p probe")),
+            "{:?}",
+            runner.calls()
+        );
+        assert!(!root.join("build").join("desktop").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
