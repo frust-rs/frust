@@ -8,6 +8,7 @@
 //!     Info.plist
 //!     MacOS/<binary>
 //!     Resources/<binary>.icns
+//!     Frameworks/lib<name>.dylib   (one per declared native library)
 //! ```
 //!
 //! The `.icns` is named after the binary because that is what the scaffolded
@@ -311,6 +312,45 @@ fn icon_stem(name: &str) -> &str {
     name.strip_suffix(ICNS_EXTENSION).unwrap_or(name)
 }
 
+/// Gives each bundled native library the install name
+/// `@rpath/lib<name>.dylib` (`install_name_tool -id`), replacing the build
+/// machine's path cargo or a vendor baked in. Runs before signing, since it
+/// rewrites the file a signature covers.
+pub(super) fn set_install_names(
+    runner: &dyn ProcessRunner,
+    project_dir: &Path,
+    libraries: &[PathBuf],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<(), DesktopBuildError> {
+    for library in libraries {
+        let file_name = library
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let id = format!("@rpath/{file_name}");
+        let path = path_arg(library);
+        let mut prefixed = |line: &str| on_line(&format!("[install_name_tool] {line}"));
+        let out = runner
+            .run_streaming(
+                "install_name_tool",
+                &["-id", &id, &path],
+                Some(project_dir),
+                &[],
+                &mut prefixed,
+            )
+            .map_err(|err| DesktopBuildError::InstallNameSpawn {
+                reason: format!("{err:#}"),
+            })?;
+        if !out.success {
+            return Err(DesktopBuildError::InstallNameFailed {
+                path: library.clone(),
+                tail: tail_lines(&out.stderr, FAILURE_TAIL_LINES),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Codesigns `app` with `[macos] signing-identity`, or records
 /// [`BundleNote::Unsigned`] when none is configured — the whole of the
 /// "invoked iff configured" contract lives in this one branch.
@@ -323,11 +363,17 @@ fn icon_stem(name: &str) -> &str {
 /// is exactly what that resolution answers. Notarization is deliberately not
 /// automated: it needs credentials and a network round trip, and stays a
 /// documented manual step.
+///
+/// Each of `libraries` (the bundled native libraries) is signed first, with
+/// the same identity and flags minus entitlements: signing goes inside out,
+/// and `--deep` is never used.
+#[allow(clippy::too_many_arguments)] // each argument is a distinct input of the signing step
 pub(super) fn codesign(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
     config: &DesktopConfig,
     app: &Path,
+    libraries: &[PathBuf],
     entitlements: Option<&Path>,
     notes: &mut Vec<BundleNote>,
     on_line: &mut dyn FnMut(&str),
@@ -337,29 +383,40 @@ pub(super) fn codesign(
         return Ok(());
     };
 
+    for library in libraries {
+        sign_one(runner, project_dir, &identity, None, library, on_line)?;
+    }
+    sign_one(runner, project_dir, &identity, entitlements, app, on_line)?;
+    notes.push(BundleNote::Signed { identity });
+    Ok(())
+}
+
+/// One `codesign` invocation over `target` (a library or the `.app`).
+fn sign_one(
+    runner: &dyn ProcessRunner,
+    project_dir: &Path,
+    identity: &str,
+    entitlements: Option<&Path>,
+    target: &Path,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<(), DesktopBuildError> {
     let entitlements = entitlements.map(path_arg);
-    let app_arg = path_arg(app);
+    let target_arg = path_arg(target);
 
     // `--force` so re-signing an already-signed bundle (every rebuild) works
     // rather than failing on the existing signature. `--options runtime`
     // always: it enables the Hardened Runtime, which is harmless for an
     // ad-hoc signature and mandatory for a Developer ID one to notarize —
     // there is no case where leaving it off is preferable.
-    let mut args: Vec<&str> = vec![
-        "--force",
-        "--sign",
-        identity.as_str(),
-        "--options",
-        "runtime",
-    ];
+    let mut args: Vec<&str> = vec!["--force", "--sign", identity, "--options", "runtime"];
     if let Some(entitlements) = entitlements.as_deref() {
         args.push("--entitlements");
         args.push(entitlements);
     }
-    if is_apple_issued_identity(&identity) {
+    if is_apple_issued_identity(identity) {
         args.push("--timestamp");
     }
-    args.push(&app_arg);
+    args.push(&target_arg);
 
     let mut prefixed = |line: &str| on_line(&format!("[codesign] {line}"));
     let out = runner
@@ -369,12 +426,10 @@ pub(super) fn codesign(
         })?;
     if !out.success {
         return Err(DesktopBuildError::CodesignFailed {
-            identity,
+            identity: identity.to_string(),
             tail: tail_lines(&out.stderr, FAILURE_TAIL_LINES),
         });
     }
-
-    notes.push(BundleNote::Signed { identity });
     Ok(())
 }
 
