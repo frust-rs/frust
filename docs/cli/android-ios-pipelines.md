@@ -65,6 +65,17 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   carries a parameter for it, so silently dropping the flag would compile an artifact without the
   feature the caller asked for.
 
+- Native libraries: `[[native-library]]` entries are staged before the platform tool, never by it.
+  The Android lanes (`build apk|appbundle`, `run -d <android>`) run `native_libs::android::stage`
+  before Gradle, into `build/android/jniLibs/<abi>` for the ABIs Gradle packages; the iOS lanes run
+  `native_libs::ios::stage` before every `xcodebuild`, writing frameworks under
+  `build/ios/bundle/<sdk>/Frameworks` for the Runner target's `Embed Frust bundle` phase, which runs
+  before Xcode signs the app. The device lanes' `prepare_native_build` also runs
+  `project_wiring::ensure_ios_embed_phase`, adding that phase to an app scaffolded earlier once it
+  declares a library. The desktop preview (`frust run`, `--watch`, the workbench) stages once per
+  run into `build/desktop/run` and points `FRUST_NATIVE_LIBRARY_DIR` there; a hot session stages at
+  start. See [native-libraries.md](native-libraries.md).
+
 ## Key Types
 
 | Type | Purpose |
