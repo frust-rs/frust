@@ -724,8 +724,12 @@ impl Supervisor {
     /// supervision thread: `start` returns as soon as that thread exists, and
     /// the thread spawns `cargo run` itself once the graph resolves (see
     /// [`PendingStream`]). A spawn failure there surfaces as a session line
-    /// and [`Exited(false)`](SessionState::Exited), not as an `Err` here. A
-    /// Release session resolves nothing and spawns immediately.
+    /// and [`Exited(false)`](SessionState::Exited), not as an `Err` here.
+    ///
+    /// A session whose plan environment names the native library staging
+    /// directory also stages those libraries on that thread, after the
+    /// resolve and before the spawn. A Release session resolves nothing; it
+    /// spawns immediately unless it has libraries to stage.
     pub fn start(&mut self, spec: &SessionSpec) -> Result<SessionId> {
         match &spec.target {
             DeviceTarget::Desktop => {
