@@ -13,6 +13,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Changed
+
+- `frust_beui` timeline: a `horizontal` row now shows a step's `leading` view, centred between the
+  marker and the label; it used to leave it out. Every cell of a row keeps the tallest leading
+  view's height free, so the labels stay on one line, and such a row is taller than before. A row
+  with no leading view is unchanged.
+
 ## 0.6.9 — 2026-12-17
 
 A patch release (the 0.6.x line continues) about phones and tablets and the design systems built on

@@ -62,8 +62,9 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   and select (wrapping, skipping disabled cards), Space and Enter select, `.columns_min_width(w)`
   lays cards in `grid()` columns, and it publishes a radio group with the selected card marked.
   `key_value::timeline` runs vertically by default or in a row with `.horizontal()`; a
-  `TimelineStep` may carry `leading` (vertical only) and `trailing` views, and publishes its label,
-  its state as the value and its `detail` line as the description.
+  `TimelineStep` may carry `leading` and `trailing` views (a row centres both in the step's cell,
+  the leading view over the label), and publishes its label, its state as the value and its
+  `detail` line as the description.
 - **Tab stops.** `button` (not while a stateful button is busy), `checkbox`, `radio`, `switch`,
   `range_slider`, the `select` trigger and `tabs` are Tab stops while enabled, as are a pressable
   `card`, `chip` or `grouped_list` row, `disclosure` and `choice_group`. Each reports its focused
