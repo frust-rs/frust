@@ -29,7 +29,7 @@ use std::time::Duration;
 use frust_gpu::SurfaceAlphaRequest;
 use frust_gpu::surface::{ConfiguredSurface, resolve_alpha_mode, select_surface_format};
 use objc2::encode::{Encode, Encoding};
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, class, msg_send};
 
@@ -84,6 +84,61 @@ struct CGSize {
 // SAFETY: matches CoreGraphics' `CGSize` layout and type encoding on 64-bit.
 unsafe impl Encode for CGSize {
     const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+
+/// Regression: a layer whose surface was configured through frust's wrappers on
+/// a thread with no run loop must be freed once the surface is dropped and the
+/// layer released. Without the transaction commit in `ConfiguredSurface`, the
+/// thread's implicit `CATransaction` keeps every such layer alive.
+#[test]
+fn configured_surface_layer_is_freed_on_run_loop_less_thread() {
+    let Some(gpu) = Gpu::try_new() else {
+        eprintln!("no Metal adapter available; skipping");
+        return;
+    };
+    let alive = std::thread::spawn(move || {
+        let mut weak_layers = Vec::new();
+        for _ in 0..4 {
+            autoreleasepool(|_| {
+                // A shell's layer is created by its view on another thread; commit
+                // the transaction its own `init` opens so only frust's configure is
+                // under test.
+                ca_transaction("begin");
+                let layer = new_layer();
+                ca_transaction("commit");
+                weak_layers.push(Weak::from_retained(&layer));
+                // SAFETY: `layer` is a live CAMetalLayer, dropped after the surface.
+                let surface = unsafe {
+                    frust_gpu::lifecycle::create_metal_surface(&gpu.instance, layer_ptr(&layer))
+                }
+                .expect("frust create_metal_surface");
+                let caps = surface.get_capabilities(&gpu.adapter);
+                let format = select_surface_format(&caps).expect("surface format");
+                let alpha = resolve_alpha_mode(SurfaceAlphaRequest::TranslucentPreferred, &caps);
+                let configured = ConfiguredSurface::configure(
+                    surface,
+                    &gpu.device,
+                    format,
+                    alpha,
+                    (WIDTH, HEIGHT),
+                    wgpu::PresentMode::AutoVsync,
+                );
+                render_frames(&gpu, configured.surface(), 3);
+                drop(configured);
+                drop(layer);
+            });
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("device poll");
+        }
+        weak_layers.iter().filter(|w| w.load().is_some()).count()
+    })
+    .join()
+    .expect("render thread");
+    assert_eq!(
+        alive, 0,
+        "CAMetalLayers still alive after their surface was dropped"
+    );
 }
 
 #[test]
@@ -202,23 +257,28 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Self {
+        Self::try_new().expect("no compatible GPU adapter")
+    }
+
+    /// `None` when no adapter is available.
+    fn try_new() -> Option<Self> {
         pollster::block_on(async {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
             );
             let adapter = wgpu::util::initialize_adapter_from_env_or_default(&instance, None)
                 .await
-                .expect("no compatible GPU adapter");
+                .ok()?;
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
-                .expect("request device");
-            Self {
+                .ok()?;
+            Some(Self {
                 instance,
                 adapter,
                 device,
                 queue,
-            }
+            })
         })
     }
 }
@@ -249,7 +309,11 @@ fn run_round(gpu: &Gpu, variant: &str, frames: usize, kept: &mut Option<Kept>) {
             drop(surface);
         }
         "frust_wrappers" | "frust_wrappers_flush" => {
+            // A shell's layer comes from its view on another thread; commit the
+            // transaction its own `init` opens so only frust's configure shows.
+            ca_transaction("begin");
             let layer = new_layer();
+            ca_transaction("commit");
             // SAFETY: `layer` is a live CAMetalLayer that outlives the surface,
             // which is dropped below before the layer is released.
             let surface = unsafe {
