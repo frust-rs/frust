@@ -1,4 +1,6 @@
-//! Android drive pipeline for `frust run`: preflight → gradle build → adb
+//! Android drive pipeline for `frust run`: preflight → declared native
+//! libraries staged for the device ABI ([`crate::native_libs::android`]) →
+//! gradle build → adb
 //! install → launch (against the built APK's own badging-read identity, see
 //! [`badging`]) → pid-scoped logcat streaming.
 //! Device selection (this module's top level) is decoupled from clap/stdin
@@ -292,6 +294,8 @@ fn prepare_session_with(
     }
 
     let manifest = crate::manifest::load_optional(&project.root)?;
+    let native_libraries =
+        crate::android_build::declared_native_libraries(&project.root, manifest.as_ref())?;
     let resolved = crate::build_info::resolve_version(info, manifest.as_ref());
     // The run lane does not warn about a defaulted version (debug installs).
     let (version_name, version_code) = resolved.android_name_and_code();
@@ -397,6 +401,24 @@ fn prepare_session_with(
             &[gradle::CARGO_NDK_BUILD_TASK]
         }
     };
+    // Declared `[[native-library]]` entries for the device's ABI, staged
+    // beside the app library before Gradle packages the directory (a hot
+    // session's included: its `-x cargoNdkBuild` skips the app library only).
+    // An app that declares none runs nothing here.
+    if !native_libraries.is_empty() {
+        crate::native_libs::android::stage(
+            runner,
+            &project.root,
+            &native_libraries,
+            &[abi.as_str()],
+            info.mode,
+            env,
+            on_line,
+        )?;
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+    }
     let build_out = gradle::assemble_excluding(
         runner,
         &project.root,
@@ -2297,6 +2319,116 @@ mod tests {
                 "{lines:?}"
             );
             let _ = fs::remove_dir_all(&dir);
+        }
+
+        /// Runs a debug run lane (plain or hot) over a project whose
+        /// `frust.toml` gains `extra`, stopping at `adb install`, and returns
+        /// every invocation with the jniLibs directory spelled `<jniLibs>`.
+        fn recorded_run(tag: &str, extra: &str, hot: bool) -> Vec<String> {
+            let dir = unique_project_dir(tag);
+            let manifest = fs::read_to_string(dir.join("frust.toml")).unwrap();
+            fs::write(dir.join("frust.toml"), format!("{manifest}{extra}")).unwrap();
+            let out_dir = output_dir(&dir, BuildMode::Debug, None);
+            fs::create_dir_all(&out_dir).unwrap();
+            fs::write(out_dir.join("app-debug.apk"), b"fake").unwrap();
+            let apk_path = out_dir.join("app-debug.apk").to_string_lossy().into_owned();
+            let task = if hot {
+                "assembleDebug -x cargoNdkBuild -Pfrust.targetPlatforms=arm64-v8a \
+                 -Pfrust.splitPerAbi=false"
+            } else {
+                "assembleDebug -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false"
+            };
+            let runner = crate::native_libs::android::test_support::RecordingRunner::new(
+                stop_after_install(
+                    preflight_ok_runner().with(gradlew_key(&dir, task), ok("BUILD SUCCESSFUL")),
+                    &apk_path,
+                ),
+            );
+            let mut stage = |_: &str, on_line: &mut dyn FnMut(&str)| -> Result<()> {
+                on_line("[stage] fat library staged");
+                Ok(())
+            };
+            let native = if hot {
+                NativeLib::Staged(&mut stage)
+            } else {
+                NativeLib::Gradle
+            };
+            let err = prepare_session_with(
+                &runner,
+                &dir,
+                &device(),
+                &info(BuildMode::Debug, None),
+                NO_EXTRA,
+                &fake_env(),
+                &mut |_| {},
+                &AtomicBool::new(false),
+                native,
+                &mut None,
+            )
+            .err()
+            .expect("the scripted install stops the pipeline");
+            assert!(err.to_string().contains("adb install"), "{err}");
+            let jni =
+                std::path::absolute(dir.join(crate::build_dirs::BuildLayout::android_jni_libs()))
+                    .unwrap();
+            let jni_shown = jni.display().to_string();
+            let calls = runner
+                .calls()
+                .into_iter()
+                .map(|call| call.replace(&jni_shown, "<jniLibs>"))
+                .collect();
+            let _ = fs::remove_dir_all(&dir);
+            calls
+        }
+
+        const PROBE_LIBRARY: &str =
+            "[[native-library]]\nname = \"probe_lib\"\npackage = \"probe-lib\"\n";
+
+        /// `frust run` builds a declared package library for the device's
+        /// one ABI, in the debug profile, before Gradle (plain and hot
+        /// sessions alike); with nothing declared it runs the same commands
+        /// minus that one call.
+        #[test]
+        fn a_declared_library_builds_for_the_device_abi_before_gradle() {
+            for hot in [false, true] {
+                let calls = recorded_run("native-lib-run", PROBE_LIBRARY, hot);
+                let ndk = calls
+                    .iter()
+                    .position(|c| c.starts_with("cargo ndk -t"))
+                    .expect("a cargo ndk build");
+                assert_eq!(
+                    calls[ndk],
+                    "cargo ndk -t arm64-v8a --platform 29 -o <jniLibs> build -p probe-lib --lib"
+                );
+                let gradle = calls
+                    .iter()
+                    .position(|c| c.contains("assembleDebug"))
+                    .expect("a Gradle build");
+                assert!(ndk < gradle, "{calls:?}");
+
+                let without = recorded_run("native-lib-run-none", "", hot);
+                assert!(!without.iter().any(|c| c.starts_with("cargo ndk -t")));
+                let strip = |calls: Vec<String>| -> Vec<String> {
+                    calls
+                        .into_iter()
+                        .filter(|c| !c.starts_with("cargo ndk -t"))
+                        .map(|c| {
+                            // Each fixture lives in its own temp directory.
+                            c.split_whitespace()
+                                .map(|w| {
+                                    if w.contains("frust-cli-android-run-pipeline-test") {
+                                        "<path>"
+                                    } else {
+                                        w
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .collect()
+                };
+                assert_eq!(strip(without), strip(calls), "hot: {hot}");
+            }
         }
 
         /// A stage failure (a fat build that did not compile) ends the

@@ -3,7 +3,9 @@
 //! (`crate::identity`), route the flavor and merge-write the identity with
 //! the version into `android/local.properties` ([`prepare_identity`]) → gate
 //! release builds on a keystore and hand the resolved material to Gradle as
-//! a short-lived `android/.frust-signing.properties` → compute
+//! a short-lived `android/.frust-signing.properties` → build or copy the
+//! declared native libraries into `build/android/jniLibs/<abi>/`
+//! ([`crate::native_libs::android::stage`]) → compute
 //! the `assemble<Flavor><Mode>`/`bundle<Flavor><Mode>` Gradle task (see
 //! [`tasks::FlavorRoute`]) and its `-P` properties → run `./gradlew` →
 //! glob-verify and report the produced artifact(s) → check what frust.toml
@@ -131,6 +133,7 @@ fn build_with_env(
         preflight::run_without_device_checks(&preflight_ctx).map_err(|err| anyhow::anyhow!(err))?;
 
     let manifest = crate::manifest::load_optional(project_dir)?;
+    let native_libraries = declared_native_libraries(project_dir, manifest.as_ref())?;
     let resolved = resolve_version(info, manifest.as_ref());
     let (version_name, version_code) = resolved.android_name_and_code();
     if info.mode == BuildMode::Release && resolved.is_defaulted() {
@@ -191,6 +194,19 @@ fn build_with_env(
         crate::lock_refresh::ensure_resolves(runner, project_dir, &features, on_line)
             .map_err(|err| anyhow::anyhow!(err))?;
     }
+
+    // Declared `[[native-library]]` entries are built (or copied) into
+    // `build/android/jniLibs/<abi>/` for the ABIs Gradle is about to package,
+    // before it runs; an app that declares none runs nothing here.
+    crate::native_libs::android::stage(
+        runner,
+        project_dir,
+        &native_libraries,
+        &target_abis(target),
+        info.mode,
+        env,
+        on_line,
+    )?;
 
     let task = tasks::task_name(target, info.mode, route.gradle_flavor());
     let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -341,6 +357,29 @@ impl Guidance {
             "and on <application> in android/app/src/main/AndroidManifest.xml:".to_string(),
             "        android:label=\"${frustAppLabel}\"".to_string(),
         ]
+    }
+}
+
+/// The app's validated `[[native-library]]` declarations
+/// ([`crate::native_libs::resolve`]); none when the project has no manifest.
+pub(crate) fn declared_native_libraries(
+    project_dir: &Path,
+    manifest: Option<&Manifest>,
+) -> Result<Vec<crate::native_libs::NativeLibrary>> {
+    Ok(manifest
+        .map(|manifest| crate::native_libs::resolve(project_dir, manifest))
+        .transpose()
+        .context("reading `[[native-library]]` in frust.toml")?
+        .unwrap_or_default())
+}
+
+/// The Android ABIs `target` hands Gradle as `-Pfrust.targetPlatforms`
+/// ([`tasks::gradle_properties`]): an APK's requested ABIs, every ABI for an
+/// App Bundle.
+pub(crate) fn target_abis(target: &AndroidArtifact) -> Vec<&str> {
+    match target {
+        AndroidArtifact::Apk { abis, .. } => abis.iter().map(String::as_str).collect(),
+        AndroidArtifact::Appbundle => tasks::ALL_ABIS.to_vec(),
     }
 }
 
@@ -2195,5 +2234,151 @@ mod tests {
             assert_eq!(warned, label_key, "{lines:?}");
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    const NATIVE_LIBRARY_MANIFEST: &str = "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\
+         [[native-library]]\nname = \"probe_lib\"\npackage = \"probe-lib\"\n";
+
+    /// Runs a debug APK build for `abis` through a recording runner in a
+    /// project whose `frust.toml` is `toml`, and returns every invocation
+    /// with the project directory spelled `<dir>`.
+    fn recorded_build(tag: &str, toml: &str, abis: &[&str]) -> Vec<String> {
+        let dir = unique_project_dir(tag);
+        fs::write(dir.join("frust.toml"), toml).unwrap();
+        let out_dir = dir.join("build/android/app/outputs/apk/debug");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("app-debug.apk"), b"fake-apk-bytes").unwrap();
+        let target = AndroidArtifact::Apk {
+            split_per_abi: false,
+            abis: abis.iter().map(|abi| abi.to_string()).collect(),
+        };
+        let runner = crate::native_libs::android::test_support::RecordingRunner::new(
+            preflight_ok_runner().with(
+                gradlew_key(
+                    &dir,
+                    &format!(
+                        "assembleDebug -Pfrust.targetPlatforms={} -Pfrust.splitPerAbi=false",
+                        abis.join(",")
+                    ),
+                ),
+                Output {
+                    success: true,
+                    stdout: "BUILD SUCCESSFUL".to_string(),
+                    stderr: String::new(),
+                },
+            ),
+        );
+        build_with_env(
+            &runner,
+            &dir,
+            &info(BuildMode::Debug, None),
+            &target,
+            NO_EXTRA,
+            &fake_env(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let jni = std::path::absolute(dir.join(crate::build_dirs::BuildLayout::android_jni_libs()))
+            .unwrap();
+        for abi in abis {
+            let staged = jni.join(abi).join("libprobe_lib.so").is_file();
+            assert_eq!(staged, toml.contains("probe_lib"), "{abi}");
+        }
+        let (jni_shown, dir_shown) = (jni.display().to_string(), dir.display().to_string());
+        let calls = runner
+            .calls()
+            .into_iter()
+            .map(|call| {
+                call.replace(&jni_shown, "<jniLibs>")
+                    .replace(&dir_shown, "<dir>")
+            })
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        calls
+    }
+
+    /// A declared package library is built by one `cargo ndk` call for every
+    /// ABI Gradle packages, at the minSdk platform, into the absolute jniLibs
+    /// directory, in the build mode's profile, before `./gradlew` runs.
+    #[test]
+    fn a_declared_package_library_builds_for_every_abi_before_gradle() {
+        let calls = recorded_build(
+            "native-lib",
+            NATIVE_LIBRARY_MANIFEST,
+            &["arm64-v8a", "x86_64"],
+        );
+        let ndk = calls
+            .iter()
+            .position(|c| c.starts_with("cargo ndk -t"))
+            .expect("a cargo ndk build");
+        assert_eq!(
+            calls[ndk],
+            "cargo ndk -t arm64-v8a -t x86_64 --platform 29 -o <jniLibs> build -p probe-lib --lib"
+        );
+        let gradle = calls
+            .iter()
+            .position(|c| c.contains("assembleDebug"))
+            .expect("a Gradle build");
+        assert!(ndk < gradle, "{calls:?}");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("cargo ndk -t"))
+                .count(),
+            1
+        );
+    }
+
+    /// With nothing declared the build runs exactly the commands it ran
+    /// before staging existed: the same list as a declaring app's, minus its
+    /// one `cargo ndk` call.
+    #[test]
+    fn no_declared_library_runs_the_same_commands_as_before() {
+        let abis = ["arm64-v8a"];
+        let without = recorded_build(
+            "native-lib-none",
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
+            &abis,
+        );
+        let with = recorded_build("native-lib-one", NATIVE_LIBRARY_MANIFEST, &abis);
+        assert!(
+            !without.iter().any(|c| c.starts_with("cargo ndk -t")),
+            "{without:?}"
+        );
+        let with_minus_ndk: Vec<String> = with
+            .into_iter()
+            .filter(|c| !c.starts_with("cargo ndk -t"))
+            .collect();
+        assert_eq!(without, with_minus_ndk);
+    }
+
+    /// An App Bundle stages for every ABI, the list `bundle<Mode>` packages.
+    #[test]
+    fn target_abis_match_the_gradle_target_platforms() {
+        assert_eq!(
+            target_abis(&AndroidArtifact::Appbundle),
+            vec!["arm64-v8a", "armeabi-v7a", "x86_64"]
+        );
+        assert_eq!(
+            target_abis(&AndroidArtifact::Apk {
+                split_per_abi: true,
+                abis: vec!["x86_64".to_string()],
+            }),
+            vec!["x86_64"]
+        );
+    }
+
+    /// An invalid declaration fails the build before Gradle (no Gradle
+    /// fixture is registered) and names the library.
+    #[test]
+    fn an_invalid_declaration_fails_before_gradle() {
+        let (message, _) = build_stopping_before_gradle(
+            "native-lib-invalid",
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\
+             [[native-library]]\nname = \"zed\"\npackage = \"zed-lib\"\n",
+            "",
+            None,
+        );
+        assert!(message.contains("native library `zed`"), "{message}");
     }
 }
