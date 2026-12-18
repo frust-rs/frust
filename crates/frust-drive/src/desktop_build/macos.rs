@@ -169,6 +169,8 @@ pub(super) fn assemble(
         // plugin merge that resolves the entitlements runs after this
         // assembly, and notes keep accruing through codesign.
         entitlements: None,
+        // Filled by the caller once the assets are staged.
+        assets: None,
         notes: Vec::new(),
     })
 }

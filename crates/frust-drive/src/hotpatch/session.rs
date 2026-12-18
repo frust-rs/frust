@@ -1424,8 +1424,8 @@ pub fn start_desktop(
     let key = FacadeKey::resolve(start.root).map_err(|err| unsupported(err.to_string()))?;
 
     // The image's environment, resolved once: the fat build compiles in the
-    // read of the native library directory exactly when this environment
-    // sets it, and the spawn below uses this same environment.
+    // read of the native library and asset directories exactly when this
+    // environment sets them, and the spawn below uses this same environment.
     let child_env = desktop_run::desktop_child_env_with(runner, start.root, start.info);
     let features =
         desktop_run::dev_run_features(start.info.mode.session_cargo_features(true), &child_env);
@@ -1440,11 +1440,12 @@ pub fn start_desktop(
         },
     )?;
 
-    // Declared native libraries are built and staged once here, before the
+    // Declared native libraries and assets are staged once here, before the
     // fat build, so the image this session spawns finds them through the
-    // environment its plan carries. A library that does not build ends the
-    // start with its own message; the app is never launched without it.
-    desktop_run::stage_native_libraries_with_env(runner, host.env, start.root, start.info, on_line)
+    // environment its plan carries. A library that does not build, or assets
+    // that do not stage, end the start with their own message; the app is
+    // never launched without them.
+    desktop_run::stage_desktop_run_with_env(runner, host.env, start.root, start.info, on_line)
         .map_err(|err| StartError::FatBuildFailed {
             diagnostics: vec![format!("{err:#}")],
         })?;
@@ -5121,6 +5122,59 @@ mod tests {
             .find(|call| call.starts_with("cargo metadata") && call.contains("--features"))
             .unwrap_or_else(|| panic!("no preflight resolve: {invocations:?}"));
         assert!(resolve.ends_with(&dev), "{resolve}");
+    }
+
+    /// A project declaring assets and no library: the assets are staged
+    /// before the fat build (which fails here, so nothing runs after it), and
+    /// the fat build and its preflight carry the asset feature.
+    #[test]
+    fn declared_assets_are_staged_before_the_fat_build_and_compiled_in() {
+        let (root, _, runner) = project(
+            "assets",
+            Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: boom".to_string(),
+            },
+        );
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n[assets]\ninclude = [\"notes.txt\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        let err = start(
+            &runner,
+            &FakeEnv::new(),
+            &root,
+            &debug_info(),
+            &mut Vec::new(),
+        );
+        assert!(matches!(err, StartError::FatBuildFailed { .. }), "{err:?}");
+        let staged = root.join("build/desktop/run/frust_assets");
+        assert!(staged.join("manifest.txt").is_file());
+        assert_eq!(
+            std::fs::read(staged.join("files/notes.txt")).unwrap(),
+            b"hello"
+        );
+
+        let invocations = runner.invocations();
+        let dev = format!("--features {}", crate::build_info::DEV_ASSET_DIR_FEATURE);
+        let fat = invocations
+            .iter()
+            .find(|call| call.starts_with("cargo rustc"))
+            .unwrap_or_else(|| panic!("no fat build: {invocations:?}"));
+        assert!(
+            fat.contains(&format!("--features frust/hotpatch {dev} --")),
+            "{fat}"
+        );
+        assert!(!fat.contains("dev-native-library-dir"), "{fat}");
+        let resolve = invocations
+            .iter()
+            .find(|call| call.starts_with("cargo metadata") && call.contains("--features"))
+            .unwrap_or_else(|| panic!("no preflight resolve: {invocations:?}"));
+        assert!(resolve.ends_with(&dev), "{resolve}");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[test]

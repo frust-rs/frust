@@ -64,6 +64,11 @@
 //! macOS renamed (`install_name_tool -id @rpath/...`) and signed before the
 //! `.app` is. A project declaring none runs exactly the commands it always did.
 //!
+//! **Declared assets ride along too.** `[assets]` is collected before the
+//! compile and staged into the bundle's `frust_assets` directory
+//! ([`bundle_assets_dir`]) once it is assembled, before the plugin merge and
+//! `codesign`, so a signature seals them. Declaring none stages nothing.
+//!
 //! **A missing or unusable icon never fails a build.** The bundle is assembled
 //! without one and the reason comes back as a [`BundleNote`] — a bundle with
 //! no icon still runs, and the scaffold's own placeholder logo is deliberately
@@ -95,7 +100,8 @@ mod windows;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::build_dirs::BuildLayout;
+use crate::assets::{self, AssetError};
+use crate::build_dirs::{ASSETS_DIR_NAME, BuildLayout};
 use crate::build_info::BuildInfo;
 use crate::doctor::{EnvLookup, RealEnv};
 use crate::manifest;
@@ -106,7 +112,28 @@ use crate::process::ProcessRunner;
 
 use self::config::DesktopConfig;
 
-pub(crate) use bundle::prepare_dir;
+/// [`bundle::prepare_dir_keeping`] for the crate's desktop development runs
+/// (`desktop_run`), whose staging directory shares this module's
+/// `build/desktop` containment guard.
+pub(crate) fn prepare_dir_keeping(
+    dir: &Path,
+    project_dir: &Path,
+    keep: &[&Path],
+) -> Result<(), DesktopBuildError> {
+    bundle::prepare_dir_keeping(dir, project_dir, keep)
+}
+
+/// Where a `target` bundle rooted at `root` carries its declared assets — the
+/// directory `frust::assets` looks in beside the executable:
+/// `Contents/Resources/frust_assets` in the `.app` (macOS), and
+/// `data/frust_assets` beside the binary (Linux) or the `.exe` (Windows).
+pub fn bundle_assets_dir(target: DesktopBundleTarget, root: &Path) -> PathBuf {
+    match target {
+        DesktopBundleTarget::Macos => root.join("Contents").join("Resources"),
+        DesktopBundleTarget::Linux | DesktopBundleTarget::Windows => root.join("data"),
+    }
+    .join(ASSETS_DIR_NAME)
+}
 pub(crate) use cargo::resolve_target_dir;
 
 pub use installer::{
@@ -204,9 +231,22 @@ pub struct BundleReport {
     /// output path and trusting whatever file happens to sit there (see
     /// [`installer::build_installer`]).
     pub entitlements: Option<PathBuf>,
+    /// The declared assets this build staged into the bundle, or `None` when
+    /// the project declares none.
+    pub assets: Option<BundledAssets>,
     /// Everything worth telling a human that is not a failure — see
     /// [`BundleNote`].
     pub notes: Vec<BundleNote>,
+}
+
+/// The declared assets a bundle carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundledAssets {
+    /// The staged `frust_assets` directory inside the bundle
+    /// ([`bundle_assets_dir`]).
+    pub dir: PathBuf,
+    /// How many asset files it holds.
+    pub file_count: usize,
 }
 
 /// A non-fatal observation about an assembly, returned instead of printed so
@@ -306,6 +346,9 @@ pub enum BundleNote {
     /// signing-identity`. Entitlements take effect only through a signature,
     /// so none were applied — and none could have been.
     EntitlementsSkippedUnsigned { count: usize },
+    /// Directories listed in `[assets] include` held hidden entries (names
+    /// starting with `.`), which were left out of the bundle.
+    AssetsHiddenSkipped { count: usize },
 }
 
 impl fmt::Display for BundleNote {
@@ -406,6 +449,12 @@ impl fmt::Display for BundleNote {
                 "{count} plugin entitlement(s) not applied — without a `[macos] \
                  signing-identity` there is no signature for an entitlement to travel in"
             ),
+            BundleNote::AssetsHiddenSkipped { count } => write!(
+                f,
+                "{count} hidden entr{} (names starting with `.`) in `[assets] include` \
+                 directories left out of the bundle",
+                if *count == 1 { "y" } else { "ies" }
+            ),
         }
     }
 }
@@ -500,6 +549,9 @@ pub enum DesktopBuildError {
     /// A declared native library could not be built or copied.
     #[error(transparent)]
     NativeLibrary(#[from] DesktopLibraryError),
+    /// The `[assets]` declaration is invalid, or staging it failed.
+    #[error(transparent)]
+    Assets(#[from] AssetError),
     /// `install_name_tool` could not be started.
     #[error("spawning `install_name_tool`: {reason}")]
     InstallNameSpawn { reason: String },
@@ -614,6 +666,8 @@ fn build_with_contributions(
     // Strict, and before the compile: a bundle never ships without a plugin's
     // library because the dependency graph could not be read.
     let libraries = native_libs::resolve(project_dir, &manifest, runner)?.strict()?;
+    // Before the compile too: an invalid declaration fails without a build.
+    let asset_set = assets::collect(project_dir, &manifest)?;
 
     let mut notes = Vec::new();
     // Windows only: the project's own `windows/build.rs` embeds
@@ -694,6 +748,29 @@ fn build_with_contributions(
         macos::set_install_names(runner, project_dir, &placed_libraries, on_line)?;
     }
     report.artifacts.extend(placed_libraries.iter().cloned());
+
+    // Staged before the plugin merge and `codesign`, so the signature seals
+    // them. An empty set stages nothing and removes a stale directory.
+    let assets_dir = bundle_assets_dir(target, &report.root);
+    if asset_set.is_empty() {
+        assets::unstage(&assets_dir)?;
+    } else {
+        let staged = assets::stage(&asset_set, &assets_dir)?;
+        if asset_set.skipped_hidden > 0 {
+            notes.push(BundleNote::AssetsHiddenSkipped {
+                count: asset_set.skipped_hidden,
+            });
+        }
+        on_line(&format!(
+            "assets: staged {} file(s) in {}",
+            staged.file_count,
+            assets_dir.display()
+        ));
+        report.assets = Some(BundledAssets {
+            dir: assets_dir,
+            file_count: staged.file_count,
+        });
+    }
 
     // The plugin merge runs over the assembled bundle and **before** the
     // signature: `codesign` covers the bundle's files as they are when it
@@ -2485,8 +2562,190 @@ mod tests {
             }
             assert_eq!(calls, expected, "{target}");
             assert_eq!(tree(&report.root), files, "{target}");
+            assert_eq!(report.assets, None, "{target}");
             assert!(!fixture.path("build/desktop/run").exists());
         }
+    }
+
+    const ASSETS: &str = "\n[assets]\ninclude = [\"notes.txt\", \"img/\"]\n";
+
+    /// A fixture declaring one file and one directory of assets, the
+    /// directory holding one hidden file the bundle leaves out.
+    fn with_assets(fixture: Fixture) -> Fixture {
+        fixture
+            .file("notes.txt", "hello")
+            .file("img/a.png", "png")
+            .file("img/sub/b.bin", "bin")
+            .file("img/.hidden", "secret")
+    }
+
+    /// Each target's staged directory, project-relative.
+    fn assets_dir_of(target: DesktopBundleTarget) -> &'static str {
+        match target {
+            DesktopBundleTarget::Macos => {
+                "build/desktop/macos/My App.app/Contents/Resources/frust_assets"
+            }
+            DesktopBundleTarget::Linux => "build/desktop/linux/my_app/data/frust_assets",
+            DesktopBundleTarget::Windows => "build/desktop/windows/data/frust_assets",
+        }
+    }
+
+    /// The signed-build runner: the release compile plus the `.app` codesign.
+    fn signing_runner(fixture: &Fixture, codesign: Output) -> FakeProcessRunner {
+        let app = fixture.path("build/desktop/macos/My App.app");
+        cargo_ok().with(
+            format!(
+                "codesign --force --sign Developer ID Application: Example --options runtime \
+                 --timestamp {}",
+                app.display()
+            ),
+            codesign,
+        )
+    }
+
+    /// Declared assets land in each target's `frust_assets` directory with
+    /// the manifest and `files/`, the hidden entry is left out with one note,
+    /// the report names the directory and count, and the compile never
+    /// selects the development-run feature.
+    #[test]
+    fn declared_assets_are_staged_where_each_bundle_looks() {
+        for (target, binary) in [
+            (DesktopBundleTarget::Macos, "my_app"),
+            (DesktopBundleTarget::Linux, "my_app"),
+            (DesktopBundleTarget::Windows, "my_app.exe"),
+        ] {
+            let fixture = with_assets(
+                Fixture::new(&format!("assets-{target}"))
+                    .manifest(&format!("{SIGNED_MANIFEST}{ASSETS}"))
+                    .binary(binary),
+            );
+            let runner = signing_runner(&fixture, ok());
+            let (report, calls) = run_recorded(&runner, &fixture, target);
+            let report = report.unwrap_or_else(|err| panic!("{target}: {err}"));
+            let dir = fixture.path(assets_dir_of(target));
+            assert_eq!(dir, bundle_assets_dir(target, &report.root), "{target}");
+            assert_eq!(
+                tree(&dir),
+                [
+                    "files/img/a.png",
+                    "files/img/sub/b.bin",
+                    "files/notes.txt",
+                    "manifest.txt"
+                ],
+                "{target}"
+            );
+            assert_eq!(fs::read(dir.join("files/notes.txt")).unwrap(), b"hello");
+            let manifest = fs::read_to_string(dir.join("manifest.txt")).unwrap();
+            assert!(manifest.contains("5\tnotes.txt"), "{manifest}");
+            assert_eq!(
+                report.assets,
+                Some(BundledAssets {
+                    dir: dir.clone(),
+                    file_count: 3
+                }),
+                "{target}"
+            );
+            assert!(
+                report
+                    .notes
+                    .contains(&BundleNote::AssetsHiddenSkipped { count: 1 }),
+                "{target}: {:?}",
+                report.notes
+            );
+            assert!(
+                calls.iter().all(|call| !call.contains("dev-asset-dir")),
+                "{target}: {calls:?}"
+            );
+            assert!(!fixture.path("build/desktop/run").exists(), "{target}");
+        }
+    }
+
+    /// Ordering proof: with `codesign` failing, the build stops there and the
+    /// assets are already in the `.app`, so a signature covers them.
+    #[test]
+    fn assets_are_staged_before_the_app_is_signed() {
+        let fixture = with_assets(
+            Fixture::new("assets-before-codesign")
+                .manifest(&format!("{SIGNED_MANIFEST}{ASSETS}"))
+                .binary("my_app"),
+        );
+        let failed = Output {
+            success: false,
+            stdout: String::new(),
+            stderr: "errSecInternalComponent".to_string(),
+        };
+        let runner = signing_runner(&fixture, failed);
+        let (result, calls) = run_recorded(&runner, &fixture, DesktopBundleTarget::Macos);
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, DesktopBuildError::CodesignFailed { .. }),
+            "{err}"
+        );
+        assert!(calls.last().unwrap().starts_with("codesign "), "{calls:?}");
+        let dir = fixture.path(assets_dir_of(DesktopBundleTarget::Macos));
+        assert!(dir.join("manifest.txt").is_file());
+        assert!(dir.join("files/img/sub/b.bin").is_file());
+    }
+
+    /// An `[assets]` section whose set is empty stages nothing: no directory,
+    /// no report entry, and a stale directory from an earlier build is gone.
+    #[test]
+    fn an_empty_asset_set_stages_nothing_and_removes_a_stale_directory() {
+        for (target, binary) in [
+            (DesktopBundleTarget::Macos, "my_app"),
+            (DesktopBundleTarget::Linux, "my_app"),
+            (DesktopBundleTarget::Windows, "my_app.exe"),
+        ] {
+            let empty = "\n[assets]\ninclude = [\"empty/\"]\n";
+            let fixture = Fixture::new(&format!("assets-empty-{target}"))
+                .manifest(&format!("{SIGNED_MANIFEST}{empty}"))
+                .binary(binary)
+                .file("empty/.keep", "")
+                .file(&format!("{}/manifest.txt", assets_dir_of(target)), "stale");
+            let runner = signing_runner(&fixture, ok());
+            let (report, _) = run_recorded(&runner, &fixture, target);
+            let report = report.unwrap_or_else(|err| panic!("{target}: {err}"));
+            assert_eq!(report.assets, None, "{target}");
+            assert!(!fixture.path(assets_dir_of(target)).exists(), "{target}");
+            assert!(
+                !tree(&report.root)
+                    .iter()
+                    .any(|f| f.contains("frust_assets")),
+                "{target}"
+            );
+            // `empty/` holds only a hidden file: nothing is staged, so the
+            // skipped entry is not noted either.
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .all(|note| !matches!(note, BundleNote::AssetsHiddenSkipped { .. })),
+                "{target}: {:?}",
+                report.notes
+            );
+        }
+    }
+
+    /// An invalid declaration fails before the compile: the runner knows no
+    /// command, so reaching `cargo build` would be a different error.
+    #[test]
+    fn an_invalid_asset_declaration_fails_before_the_compile() {
+        let fixture = Fixture::new("assets-missing")
+            .manifest(&format!(
+                "{SIGNED_MANIFEST}\n[assets]\ninclude = [\"missing.txt\"]\n"
+            ))
+            .binary("my_app");
+        let (result, calls) = run_recorded(
+            &FakeProcessRunner::new(),
+            &fixture,
+            DesktopBundleTarget::Linux,
+        );
+        let err = result.unwrap_err();
+        let missing =
+            matches!(&err, DesktopBuildError::Assets(AssetError::Missing(p)) if p == "missing.txt");
+        assert!(missing, "{err}");
+        assert!(calls.is_empty(), "{calls:?}");
+        assert!(!fixture.path("build").exists());
     }
 
     /// A fixture whose `Cargo.toml` makes the build read the dependency

@@ -58,8 +58,10 @@ impl Target {
 ///
 /// On macOS, Linux and Windows an absolute `env_dir` (the development-run directory; the caller
 /// passes `None` where the variable is not read) is tried before the bundle beside `exe`. A
-/// relative or empty `env_dir` is ignored, and iOS never uses one. `NotBundled` when no candidate
-/// holds a manifest, and always on Android and other targets.
+/// relative or empty `env_dir` is ignored, and iOS never uses one. Linux then tries
+/// `<exe dir>/data/frust_assets` and, for a `.deb` install, `<exe dir>/../lib/<exe file name>/
+/// frust_assets` (skipped when the file name is not UTF-8). `NotBundled` when no candidate holds a
+/// manifest, and always on Android and other targets.
 pub(crate) fn locate(
     target: Target,
     exe: &Path,
@@ -78,9 +80,19 @@ pub(crate) fn locate(
         Target::Macos => {
             from_env().or_else(|| found(exe_dir.join("..").join("Resources").join(ROOT_NAME)))
         }
-        Target::Unix | Target::Windows => {
-            from_env().or_else(|| found(exe_dir.join("data").join(ROOT_NAME)))
-        }
+        Target::Unix => from_env()
+            .or_else(|| found(exe_dir.join("data").join(ROOT_NAME)))
+            .or_else(|| {
+                let exe_name = exe.file_name()?.to_str()?;
+                found(
+                    exe_dir
+                        .join("..")
+                        .join("lib")
+                        .join(exe_name)
+                        .join(ROOT_NAME),
+                )
+            }),
+        Target::Windows => from_env().or_else(|| found(exe_dir.join("data").join(ROOT_NAME))),
         Target::Android | Target::Other => None,
     };
     root.ok_or(AssetError::NotBundled)
@@ -356,6 +368,68 @@ mod tests {
     #[test]
     fn an_executable_without_a_parent_is_not_bundled() {
         let got = locate(Target::Unix, Path::new("/"), None, &|_| true);
+        assert!(matches!(got, Err(AssetError::NotBundled)));
+    }
+
+    /// The `.deb` layout: `/usr/bin/<exe>` with its assets in `/usr/lib/<exe>/frust_assets`.
+    const DEB_EXE: &str = "/usr/bin/demo";
+    const DEB_DATA: &str = "/usr/bin/data/frust_assets";
+    const DEB_LIB: &str = "/usr/bin/../lib/demo/frust_assets";
+
+    #[test]
+    fn linux_finds_the_bundle_in_data_when_only_there() {
+        let files = [manifest_of(DEB_DATA)];
+        let got = locate(Target::Unix, Path::new(DEB_EXE), None, &present(&files));
+        assert_eq!(got.unwrap(), PathBuf::from(DEB_DATA));
+    }
+
+    #[test]
+    fn linux_finds_the_per_app_lib_directory_when_only_there() {
+        let files = [manifest_of(DEB_LIB)];
+        let got = locate(Target::Unix, Path::new(DEB_EXE), None, &present(&files));
+        assert_eq!(got.unwrap(), PathBuf::from(DEB_LIB));
+    }
+
+    #[test]
+    fn linux_prefers_data_over_the_per_app_lib_directory() {
+        let files = [manifest_of(DEB_LIB), manifest_of(DEB_DATA)];
+        let got = locate(Target::Unix, Path::new(DEB_EXE), None, &present(&files));
+        assert_eq!(got.unwrap(), PathBuf::from(DEB_DATA));
+    }
+
+    #[test]
+    fn linux_with_neither_directory_is_not_bundled() {
+        let got = locate(Target::Unix, Path::new(DEB_EXE), None, &|_| false);
+        assert!(matches!(got, Err(AssetError::NotBundled)));
+    }
+
+    #[test]
+    fn the_per_app_lib_directory_is_linux_only() {
+        let exe = Path::new("/usr/bin/demo");
+        let files = [manifest_of(DEB_LIB)];
+        for target in [Target::Windows, Target::Macos] {
+            let got = locate(target, exe, None, &present(&files));
+            assert!(matches!(got, Err(AssetError::NotBundled)), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn linux_without_an_executable_file_name_does_not_panic() {
+        for exe in ["/usr/bin/..", "/usr/bin/.", "/"] {
+            let got = locate(Target::Unix, Path::new(exe), None, &|_| false);
+            assert!(matches!(got, Err(AssetError::NotBundled)), "{exe:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_skips_the_lib_directory_for_a_non_utf8_executable_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"demo\xff");
+        let exe = Path::new("/usr/bin").join(name);
+        let lib = Path::new("/usr/bin/../lib").join(name).join(ROOT_NAME);
+        let files = [manifest_of(&lib)];
+        let got = locate(Target::Unix, &exe, None, &present(&files));
         assert!(matches!(got, Err(AssetError::NotBundled)));
     }
 
