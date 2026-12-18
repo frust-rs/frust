@@ -1199,6 +1199,7 @@ dependencies = [
  "accesskit_android",
  "android_logger",
  "anyhow",
+ "frust-assets",
  "frust-core",
  "frust-paths",
  "frust-plugin",
