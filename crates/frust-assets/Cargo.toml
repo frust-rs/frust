@@ -26,7 +26,7 @@ ndk-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Request", "RequestInit", "Response"] }
+web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope", "Request", "RequestInit", "Response"] }
 
 [features]
 # Opt-in, never default: compiles in the read of `FRUST_ASSET_DIR`. The `frust` tool is its sole
