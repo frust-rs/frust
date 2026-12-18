@@ -79,10 +79,15 @@
 //! - On the web (`wasm32-unknown-unknown`) there is no filesystem and it returns an
 //!   `Unsupported` error.
 //!
+//! # Bundled native libraries
+//!
+//! [`native_library`] returns the path to hand to the dynamic loader for a library the `frust` tool
+//! bundled with the app. The app loads it itself; see its documentation for the per-platform layout.
+//!
 //! # Not re-exported
 //!
 //! `legacy_data_dir`, `legacy_cache_dir` and `app_stem` are migration-era internals, and
 //! `install_android_dirs` / `android_dirs` belong to the platform shell. They stay in
 //! `frust-paths`.
 
-pub use frust_paths::{atomic_write, cache_dir, data_dir};
+pub use frust_paths::{atomic_write, cache_dir, data_dir, native_library};
