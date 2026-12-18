@@ -3525,7 +3525,13 @@ mod tests {
                 Some(&SessionEventKind::State(SessionState::Exited(true))),
                 "{events:?}"
             );
-            assert!(calls[build + 1].starts_with("spawn cargo run"), "{calls:?}");
+            // Locating the built artifact may ask cargo for its target directory first.
+            assert!(
+                calls[build + 1..]
+                    .iter()
+                    .any(|call| call.starts_with("spawn cargo run")),
+                "{calls:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
