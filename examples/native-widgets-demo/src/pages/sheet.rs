@@ -48,9 +48,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use frust::{
-    AnyView, Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView,
-    Get, GetUntracked, Padding, Set, SizedBox, Theme, View, button, component, flexible,
-    inflexible, list_view, text, text_input,
+    AnyView, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, Get, GetUntracked,
+    Padding, Set, SizedBox, Theme, View, button, column, component, inflexible, list_view, row,
+    text, text_input,
 };
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
@@ -133,59 +133,47 @@ impl Component for FrustSheetBody {
             frust_sheet_taps_sig().get(),
             frust_sheet_last_sig().get()
         );
-        let head = FlexView::new(
-            Axis::Vertical,
-            vec![
-                inflexible(text(shared).size(13.0).color(ink)),
-                inflexible(SizedBox(None, Some(8.0))),
-                inflexible(
-                    text_input(
-                        frust_sheet_field_sig().get(),
-                        |_: &mut (), value: String| frust_sheet_field_sig().set(value),
-                    )
-                    .placeholder("A frust text field"),
-                ),
-                inflexible(SizedBox(None, Some(8.0))),
-                inflexible(
-                    button("Done", |_: &mut ()| {
-                        if let Some(handle) = frust_sheet_handle_sig().get_untracked() {
-                            handle.dismiss();
-                        }
-                    })
-                    .style(ButtonStyle::Primary),
-                ),
-            ],
-        )
-        .cross_axis(CrossAxisAlignment::Stretch);
+        let head = column()
+            .child(text(shared).size(13.0).color(ink))
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                text_input(
+                    frust_sheet_field_sig().get(),
+                    |_: &mut (), value: String| frust_sheet_field_sig().set(value),
+                )
+                .placeholder("A frust text field"),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                button("Done", |_: &mut ()| {
+                    if let Some(handle) = frust_sheet_handle_sig().get_untracked() {
+                        handle.dismiss();
+                    }
+                })
+                .style(ButtonStyle::Primary),
+            )
+            .cross_axis(CrossAxisAlignment::Stretch);
         let rows = list_view(FRUST_SHEET_ROWS, FRUST_SHEET_ROW_HEIGHT, move |index| {
-            let row = index + 1;
+            let number = index + 1;
             Padding(
                 EdgeInsets::symmetric(16.0, 6.0),
-                FlexView::new(
-                    Axis::Horizontal,
-                    vec![
-                        flexible(1, text(format!("Frust row {row}")).size(15.0).color(ink)),
-                        inflexible(
-                            button("Tap", move |_: &mut ()| {
-                                bump(frust_sheet_taps_sig());
-                                frust_sheet_last_sig().set(format!("row {row}"));
-                            })
-                            .style(ButtonStyle::Secondary)
-                            .small(),
-                        ),
-                    ],
-                )
-                .cross_axis(CrossAxisAlignment::Center),
+                row()
+                    .flex(1, text(format!("Frust row {number}")).size(15.0).color(ink))
+                    .child(
+                        button("Tap", move |_: &mut ()| {
+                            bump(frust_sheet_taps_sig());
+                            frust_sheet_last_sig().set(format!("row {number}"));
+                        })
+                        .style(ButtonStyle::Secondary)
+                        .small(),
+                    )
+                    .cross_axis(CrossAxisAlignment::Center),
             )
         });
-        FlexView::new(
-            Axis::Vertical,
-            vec![
-                inflexible(Padding(EdgeInsets::symmetric(16.0, 4.0), head)),
-                flexible(1, rows),
-            ],
-        )
-        .cross_axis(CrossAxisAlignment::Stretch)
+        column()
+            .child(Padding(EdgeInsets::symmetric(16.0, 4.0), head))
+            .flex(1, rows)
+            .cross_axis(CrossAxisAlignment::Stretch)
     }
 }
 
