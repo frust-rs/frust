@@ -10,7 +10,7 @@
 //! | macOS | `<executable dir>/../Resources/frust_assets` |
 //! | Linux, Windows | `<executable dir>/data/frust_assets` |
 //! | Android | APK assets under `frust_assets/` (backend not available yet: `Unsupported`) |
-//! | Web | `frust_assets/` beside the page (backend not available yet: `Unsupported`) |
+//! | Web | `frust_assets/` beside the page, fetched by `load_async`; `list` and `exists` answer after the first load |
 //!
 //! `manifest.txt` is UTF-8 with `\n` line endings. Line 1 is `frust-assets 1 <stamp>` (format
 //! version 1, then an opaque build stamp); every further line is `<size in bytes><TAB><key>`, one
@@ -36,7 +36,8 @@ use android as backend;
 #[cfg(target_os = "android")]
 pub use android::install_android_asset_manager;
 
-#[cfg(target_arch = "wasm32")]
+// Also compiled in a host test build, for the URL-building unit tests it carries.
+#[cfg(any(target_arch = "wasm32", test))]
 mod web;
 #[cfg(target_arch = "wasm32")]
 use web as backend;

@@ -32,9 +32,3 @@ web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope", "Reques
 # Opt-in, never default: compiles in the read of `FRUST_ASSET_DIR`. The `frust` tool is its sole
 # enabler (through the facade), for development runs only; a built app lacks it.
 dev-asset-dir = []
-
-# The web backend's URL building is host-testable: this target compiles `web.rs` as its own root
-# (its fetching half is left out of a test build).
-[[test]]
-name = "web_url"
-path = "src/web.rs"

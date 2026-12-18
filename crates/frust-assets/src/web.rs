@@ -7,20 +7,20 @@
 //! A page cannot read files synchronously, so [`load`], [`path`] and [`dir`] are `Unsupported`.
 //!
 //! The URL building is plain string logic with host unit tests; only the fetch itself is
-//! wasm-only. The test build of this file (a `[[test]]` target rooted here) leaves the fetch out.
+//! wasm-only. A host test build compiles this module for those tests alone.
 
 /// The directory beside the page that holds the bundle.
 const ROOT: &str = "frust_assets";
 
 /// The URL of the manifest, relative to the document's base URL.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn manifest_url() -> String {
     format!("{ROOT}/manifest.txt")
 }
 
 /// The URL of the asset `key` (already a valid key), relative to the document's base URL: every
 /// `/`-separated component percent-encoded, so spaces, `?`, `#`, `%` and non-ASCII text survive.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn file_url(key: &str) -> String {
     let encoded: Vec<String> = key.split('/').map(encode_component).collect();
     format!("{ROOT}/files/{}", encoded.join("/"))
@@ -43,10 +43,10 @@ fn encode_component(component: &str) -> String {
     out
 }
 
-#[cfg(all(target_arch = "wasm32", not(test)))]
+#[cfg(target_arch = "wasm32")]
 pub(crate) use fetching::{dir, exists, list, load, load_async, path, stamp};
 
-#[cfg(all(target_arch = "wasm32", not(test)))]
+#[cfg(target_arch = "wasm32")]
 mod fetching {
     use std::path::PathBuf;
     use std::sync::OnceLock;
