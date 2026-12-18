@@ -13,6 +13,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Added
+
+- Native libraries: an app (`[[native-library]]` in `frust.toml`) or a plugin
+  (`[[package.metadata.frust.plugin.native-library]]`) can ship a separate dynamic library, built
+  from a cargo package with a `cdylib` target or taken as a prebuilt file per platform. `frust`
+  builds it before Gradle or Xcode, places it in the app on Android, iOS, macOS, Linux and Windows,
+  signs it on macOS, and carries it into every desktop installer format. Apps find it with
+  `frust::paths::native_library(name)`. An app scaffolded before this gets the Xcode `Embed Frust
+  bundle` phase added on its first iOS build that needs it. Web is not supported. See
+  [docs/cli/native-libraries.md](docs/cli/native-libraries.md).
+
 ### Changed
 
 - `frust_beui` timeline: a `horizontal` row now shows a step's `leading` view, centred between the
