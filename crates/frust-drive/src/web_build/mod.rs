@@ -148,6 +148,10 @@ pub struct WebBuildReport {
     /// Every file in the artifact directory, `pkg/` contents first and the two
     /// staged host-page files last (write order).
     pub artifacts: Vec<PathBuf>,
+    /// `<root>/frust_assets` when the project declares `[assets]`, else `None`: the directory
+    /// holding `manifest.txt` and `files/<key>`, which the app loads with
+    /// `frust::assets::load_async`. Not listed in `artifacts`.
+    pub assets_dir: Option<PathBuf>,
     /// Everything worth telling a human that is not a failure.
     pub notes: Vec<WebBuildNote>,
 }
@@ -186,6 +190,9 @@ pub enum WebBuildNote {
     WasmOptFailed { tail: String },
     /// `wasm-opt` shrank the module from `before` to `after` bytes.
     WasmOptApplied { before: u64, after: u64 },
+    /// `[assets]` staged; `count` hidden files or directories inside included directories were
+    /// left out.
+    AssetsHiddenSkipped { count: usize },
 }
 
 impl fmt::Display for WebBuildNote {
@@ -226,6 +233,11 @@ impl fmt::Display for WebBuildNote {
             WebBuildNote::WasmOptApplied { before, after } => write!(
                 f,
                 "`wasm-opt` shrank the module from {before} to {after} bytes"
+            ),
+            WebBuildNote::AssetsHiddenSkipped { count } => write!(
+                f,
+                "{count} hidden file(s) or directories inside `[assets]` directories were not \
+                 staged: names starting with `.` are skipped"
             ),
         }
     }
@@ -317,6 +329,8 @@ pub enum WebBuildError {
         path.display()
     )]
     BindgenOutputMissing { path: PathBuf },
+    #[error("staging `[assets]`: {reason}")]
+    Assets { reason: String },
     #[error("{action} '{path}': {source}")]
     Io {
         action: &'static str,
@@ -439,6 +453,14 @@ fn build_with(
 
     let mut artifacts = bundle::pkg_artifacts(&pkg_dir)?;
     artifacts.extend(bundle::stage_embedder(&embedder, &root)?);
+    let staged_assets = bundle::stage_assets(project_dir, manifest.as_ref(), &root)?;
+    if let Some(staged) = &staged_assets
+        && staged.skipped_hidden > 0
+    {
+        notes.push(WebBuildNote::AssetsHiddenSkipped {
+            count: staged.skipped_hidden,
+        });
+    }
 
     Ok(WebBuildReport {
         index_html: root.join("index.html"),
@@ -446,6 +468,7 @@ fn build_with(
         module_js,
         wasm,
         artifacts,
+        assets_dir: staged_assets.map(|staged| staged.dir),
         notes,
     })
 }
@@ -1091,6 +1114,71 @@ mod tests {
         );
         // Compile output reaches the caller's sink, prefixed by stage.
         assert_eq!(lines, vec!["[cargo] Compiling web-app v0.1.0".to_string()]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Declared `[assets]` are staged beside the page in the layout the web backend fetches.
+    #[test]
+    fn declared_assets_are_staged_beside_the_page() {
+        let (root, project, target) = checkout("assets");
+        fs::write(
+            project.join("frust.toml"),
+            "[app]\nname = \"web-app\"\norg = \"dev.f0x\"\n[assets]\ninclude = [\"data/\", \"note.txt\"]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(project.join("data/sub")).unwrap();
+        fs::write(project.join("data/sub/a.txt"), "hello").unwrap();
+        fs::write(project.join("data/.hidden"), "x").unwrap();
+        fs::write(project.join("note.txt"), "n").unwrap();
+        let runner = PipelineRunner::new(&target, "release", "web_app");
+        let report = build_with_env(
+            &runner,
+            &env_for(&target),
+            &project,
+            &info(BuildMode::Release),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        let dir = report.root.join("frust_assets");
+        assert_eq!(report.assets_dir.as_deref(), Some(dir.as_path()));
+        let manifest = fs::read_to_string(dir.join("manifest.txt")).unwrap();
+        assert!(manifest.starts_with("frust-assets 1 "), "{manifest}");
+        assert!(manifest.contains("5\tdata/sub/a.txt\n"), "{manifest}");
+        assert!(manifest.contains("1\tnote.txt\n"), "{manifest}");
+        assert_eq!(
+            fs::read_to_string(dir.join("files/data/sub/a.txt")).unwrap(),
+            "hello"
+        );
+        assert!(!dir.join("files/data/.hidden").exists());
+        assert!(
+            report
+                .notes
+                .contains(&WebBuildNote::AssetsHiddenSkipped { count: 1 })
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// No `[assets]`, no directory: an app that declares nothing gets the plain artifact.
+    #[test]
+    fn no_declared_assets_leaves_no_assets_directory() {
+        let (root, project, target) = checkout("no-assets");
+        fs::write(
+            project.join("frust.toml"),
+            "[app]\nname = \"web-app\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+        let runner = PipelineRunner::new(&target, "release", "web_app");
+        let report = build_with_env(
+            &runner,
+            &env_for(&target),
+            &project,
+            &info(BuildMode::Release),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.assets_dir, None);
+        assert!(!report.root.join("frust_assets").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1900,6 +1988,7 @@ mod tests {
                 before: 100,
                 after: 90,
             },
+            WebBuildNote::AssetsHiddenSkipped { count: 2 },
         ] {
             assert!(!note.to_string().is_empty(), "{note:?}");
         }
