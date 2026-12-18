@@ -370,10 +370,11 @@ pub(crate) fn prepare_native_build(
 /// one line when it edits the project file. An app that declares nothing,
 /// read from a dependency graph `locator` could read, is left alone.
 ///
-/// A graph that cannot be read leaves the plugins' libraries unknown, so it
-/// is never taken for "nothing declared": the phase is added, as a new app
-/// carries it anyway. The lane that follows reports the unreadable graph
-/// itself — a build refuses it, a run warns — so this step adds no line.
+/// A graph that cannot be read leaves the plugins' libraries unknown. The
+/// phase is then added only when `frust.toml` itself declares a library; an
+/// app that declares none is left alone. The lane that follows reports the
+/// unreadable graph itself — a build refuses it, a run warns — so this step
+/// adds no line about it.
 fn ensure_native_library_wiring(
     locator: &dyn GraphLocator,
     project_dir: &Path,
