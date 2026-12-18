@@ -9,7 +9,7 @@
 //! | iOS | `<executable dir>/frust_assets` |
 //! | macOS | `<executable dir>/../Resources/frust_assets` |
 //! | Linux, Windows | `<executable dir>/data/frust_assets` |
-//! | Android | APK assets under `frust_assets/`, read through the asset manager the shell installs; `path` and `dir` extract into `<data dir>/frust_assets/<stamp>/files` |
+//! | Android | APK assets under `frust_assets/`, read through the asset manager the shell installs; `path` and `dir` extract into `<data dir>/frust_assets/<stamp>/files`, streaming and blocking: call them off the UI thread |
 //! | Web | `frust_assets/` beside the page, fetched by `load_async`; `list` and `exists` answer after the first load |
 //!
 //! `manifest.txt` is UTF-8 with `\n` line endings. Line 1 is `frust-assets 1 <stamp>` (format
@@ -183,6 +183,11 @@ pub fn exists(key: &str) -> bool {
 }
 
 /// A real file holding the asset `key`, for code that needs a path rather than bytes.
+///
+/// On Android this does blocking file I/O the first time a file is requested (it is copied out of
+/// the APK in chunks), so it must not be called on the UI thread: call it from a background task
+/// (the facade's `spawn_blocking`, as `load_async` does). Later calls for an extracted file are
+/// cheap.
 pub fn path(key: &str) -> Result<PathBuf, AssetError> {
     check_key(key)?;
     backend::path(key)
@@ -192,6 +197,11 @@ pub fn path(key: &str) -> Result<PathBuf, AssetError> {
 ///
 /// The prefix may end with `/` or not; `""` is the root of all assets. `NotFound` when no
 /// bundled key lies under the prefix.
+///
+/// On Android this extracts every asset under the prefix the first time it is requested, which is
+/// blocking file I/O: it must not be called on the UI thread; call it from a background task (the
+/// facade's `spawn_blocking`, as `load_async` does) and prefer the narrowest prefix. Later calls
+/// for an extracted prefix are cheap.
 pub fn dir(key_prefix: &str) -> Result<PathBuf, AssetError> {
     let prefix = dir_prefix(key_prefix)?;
     backend::dir(prefix)
