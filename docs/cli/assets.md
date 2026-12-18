@@ -38,7 +38,10 @@ and hold no tab or line break. The same key reached twice is an error. Unknown k
 `[assets]` are errors; a misspelt section name is ignored, as any unknown section is.
 
 Files and directories whose name starts with a dot are skipped inside an included directory, with
-one build note giving the count. A declared file path is taken as written, dot or not. A
+one build note giving the count. A declared path with a dot-named component (`config/.env`,
+`.hidden/`) is an error, and so is one that resolves to the project root (`./`, `.`). A leading `./`
+is dropped from the key, so `./assets/` has the key prefix `assets`. A file name inside an included
+directory must not hold a backslash or control character; the error names the file. A
 missing `[assets]` section or an empty `include` ships nothing, and a lane then removes any
 bundle it staged earlier.
 
@@ -103,7 +106,10 @@ files live inside the APK, so the first request for a file (`path`) or prefix (`
 it into `<data dir>/frust_assets/<stamp>/files`, where `<data dir>` is `frust::paths::data_dir()`.
 The extraction is kept across restarts, and an update that changes the stamp extracts again and
 removes the older stamp directories. It doubles the storage of what was extracted, and each asset
-is read fully into memory while it is written. `load` never extracts.
+is streamed to disk in 64 KiB chunks, its byte count checked against the manifest (a mismatch is an
+`Io` error and leaves no file). `path` and `dir` block on the first request for a prefix, so call
+them from a background task, never the UI thread; later calls for an extracted prefix are cheap.
+`load` never extracts.
 
 ### Web
 
