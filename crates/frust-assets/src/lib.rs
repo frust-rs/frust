@@ -9,7 +9,7 @@
 //! | iOS | `<executable dir>/frust_assets` |
 //! | macOS | `<executable dir>/../Resources/frust_assets` |
 //! | Linux, Windows | `<executable dir>/data/frust_assets` |
-//! | Android | APK assets under `frust_assets/` (backend not available yet: `Unsupported`) |
+//! | Android | APK assets under `frust_assets/`, read through the asset manager the shell installs; `path` and `dir` extract into `<data dir>/frust_assets/<stamp>/files` |
 //! | Web | `frust_assets/` beside the page, fetched by `load_async`; `list` and `exists` answer after the first load |
 //!
 //! `manifest.txt` is UTF-8 with `\n` line endings. Line 1 is `frust-assets 1 <stamp>` (format
@@ -29,7 +29,8 @@ use std::path::PathBuf;
 #[cfg_attr(any(target_os = "android", target_arch = "wasm32"), allow(dead_code))]
 mod manifest;
 
-#[cfg(target_os = "android")]
+// Also compiled in a host test build, for the extraction unit tests it carries.
+#[cfg(any(target_os = "android", test))]
 mod android;
 #[cfg(target_os = "android")]
 use android as backend;
