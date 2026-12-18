@@ -85,6 +85,9 @@ pub mod packages;
 pub mod platform_wiring;
 pub mod plugin;
 pub mod process;
+/// In-place edits that bring an already-scaffolded app's platform project up
+/// to what a build now depends on (the iOS `Embed Frust bundle` phase).
+pub mod project_wiring;
 pub mod scaffold;
 /// Browser build assembly (`cargo build --target wasm32-unknown-unknown` +
 /// `wasm-bindgen` + an optional `wasm-opt` pass into a servable artifact

@@ -24,6 +24,10 @@ use crate::build_info::{BuildInfo, BuildMode};
 use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::FacadeKey;
 use crate::identity::{self, AppIdentity, IdentityPlatform};
+use crate::native_libs::{
+    self,
+    ios::{IosSdk, IosStageRequest},
+};
 use crate::process::{Output, ProcessRunner, tail_lines};
 
 use self::xcodebuild::{Invocation, Signing};
@@ -112,6 +116,10 @@ fn build_with_env(
     let manifest = crate::manifest::load_optional(project_dir)?;
     let identity = resolve_identity(manifest.as_ref(), info)?;
     let flavor_declared = identity.as_ref().is_some_and(|i| i.flavor_declared);
+    let stage_bundle_id = identity
+        .as_ref()
+        .map(|identity| identity.identifier.clone())
+        .unwrap_or_default();
     // A native flavor that frust.toml does not declare keeps the identity
     // its own `<Mode>-<Flavor>` configuration sets: nothing is passed and
     // nothing is checked.
@@ -122,6 +130,26 @@ fn build_with_env(
     let defines_b64 = encode_defines(&info.defines);
     let features_b64 =
         resolve_features_b64_preflighted(runner, project_dir, info.mode, extra_features, on_line)?;
+
+    // Declared native libraries are staged as frameworks for the Runner
+    // target's `Embed Frust bundle` phase; an archive is a device build.
+    let sdk = if simulator {
+        IosSdk::Simulator
+    } else {
+        IosSdk::Device
+    };
+    native_libs::ios::stage(
+        runner,
+        &IosStageRequest {
+            project_dir,
+            sdk,
+            mode: info.mode,
+            bundle_id: &stage_bundle_id,
+            version_name: resolved.name.as_deref(),
+            version_number: resolved.number,
+        },
+        on_line,
+    )?;
 
     match target {
         IosArtifact::App {
@@ -1576,5 +1604,127 @@ mod tests {
             }
         }
         String::from_utf8(out).unwrap()
+    }
+
+    /// The recorded invocations up to the first `xcodebuild` build or
+    /// archive, which must be the staging's cargo build and
+    /// `install_name_tool`, in that order.
+    fn assert_staged_before_xcodebuild(calls: &[String], sdk: IosSdk, profile: &str) {
+        use crate::native_libs::ios::test_support::cargo_key;
+        let xcodebuild = calls
+            .iter()
+            .position(|c| c.starts_with("xcrun xcodebuild -project"))
+            .unwrap_or_else(|| panic!("no xcodebuild: {calls:?}"));
+        let cargo = calls
+            .iter()
+            .position(|c| *c == cargo_key("probe", sdk, profile))
+            .unwrap_or_else(|| panic!("no staging cargo build: {calls:?}"));
+        let rename = calls
+            .iter()
+            .position(|c| c.starts_with("install_name_tool -id @rpath/Probe.framework/Probe "))
+            .unwrap_or_else(|| panic!("no install_name_tool: {calls:?}"));
+        assert!(cargo < rename && rename < xcodebuild, "{calls:?}");
+    }
+
+    #[test]
+    fn declared_library_is_staged_before_each_xcodebuild_flow() {
+        use crate::native_libs::ios::test_support::{RecordingRunner, declare_probe};
+        let sim = format!(
+            "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphonesimulator -destination generic/platform=iOS Simulator -derivedDataPath build/ios ARCHS={} FRUST_FEATURES=bGVhbg== build",
+            xcodebuild::host_sim_arch()
+        );
+        let device = "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== DEVELOPMENT_TEAM=TEAMID1234 CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES -allowProvisioningUpdates -allowProvisioningDeviceRegistration build";
+        let archive = "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== DEVELOPMENT_TEAM=TEAMID1234 CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES -allowProvisioningUpdates -allowProvisioningDeviceRegistration -archivePath build/ios/archive/Runner.xcarchive archive";
+        let cases = [
+            (
+                IosArtifact::App {
+                    simulator: true,
+                    codesign: false,
+                },
+                IosSdk::Simulator,
+                sim.as_str(),
+            ),
+            (
+                IosArtifact::App {
+                    simulator: false,
+                    codesign: true,
+                },
+                IosSdk::Device,
+                device,
+            ),
+            (
+                IosArtifact::Ipa {
+                    export_method: "debugging".to_string(),
+                },
+                IosSdk::Device,
+                archive,
+            ),
+        ];
+        for (artifact, sdk, xcodebuild_key) in cases {
+            let dir = temp_project("staged");
+            let simulator = sdk == IosSdk::Simulator;
+            plant_products(&dir, "Release", simulator, "Runner.app");
+            fs::create_dir_all(dir.join("build/ios/ipa")).unwrap();
+            fs::write(dir.join("build/ios/ipa/Runner.ipa"), b"fake").unwrap();
+            let fake = base_runner()
+                .with(
+                    "security find-identity -v -p codesigning",
+                    ok(r#"  1) H "Apple Development: Ada (TEAMID1234)""#),
+                )
+                .with(xcodebuild_key, ok("Build succeeded"))
+                .with("xcrun xcodebuild -exportArchive", ok("Export succeeded"));
+            let runner = RecordingRunner::new(declare_probe(&dir, sdk, "--release", fake));
+            build_with_env(
+                &runner,
+                &FakeEnv::new(),
+                &dir,
+                &info(BuildMode::Release),
+                &artifact,
+                NO_EXTRA,
+                &mut |_| {},
+            )
+            .unwrap_or_else(|err| panic!("{artifact:?}: {err:#}"));
+            assert_staged_before_xcodebuild(&runner.calls(), sdk, "--release");
+            let framework = dir
+                .join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+                    sdk.platform_name(),
+                ))
+                .join("Frameworks/Probe.framework");
+            assert!(framework.join("Info.plist").is_file(), "{artifact:?}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn nothing_declared_adds_no_command() {
+        use crate::native_libs::ios::test_support::RecordingRunner;
+        let dir = temp_project("nothing-declared");
+        plant_products(&dir, "Release", false, "Runner.app");
+        let runner = RecordingRunner::new(base_runner().with(
+            "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build",
+            ok("Build succeeded"),
+        ));
+        build_with_env(
+            &runner,
+            &FakeEnv::new(),
+            &dir,
+            &info(BuildMode::Release),
+            &IosArtifact::App {
+                simulator: false,
+                codesign: false,
+            },
+            NO_EXTRA,
+            &mut |_| {},
+        )
+        .unwrap();
+        let calls = runner.calls();
+        assert!(
+            calls
+                .iter()
+                .all(|c| !c.starts_with("cargo build") && !c.starts_with("install_name_tool")),
+            "{calls:?}"
+        );
+        assert!(!dir.join("build/ios/bundle").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
