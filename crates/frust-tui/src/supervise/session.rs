@@ -185,6 +185,14 @@ impl SessionSpec {
         on_line: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<HotLaunch, StartError> {
+        // The one-time project hooks a plain workbench device run adds
+        // (`launch_device_stream`), once, before any device build; a failure
+        // is a transcript warning, never a refusal. It comes before the
+        // refusals below because the caller answers a refusal by running
+        // the cold device pipeline, which adds no hooks itself.
+        if let DeviceTarget::Device(device) = &self.target {
+            add_project_hooks(&self.project_root, device.platform, &*runner, on_line);
+        }
         if let DeviceTarget::Device(device) = &self.target
             && !has_hot_device_path(device)
         {
@@ -202,7 +210,6 @@ impl SessionSpec {
                 ),
             })
         })?;
-        let host_runner = Arc::clone(&runner);
         let host = SessionHost::current(runner)?;
         let device = match &self.target {
             DeviceTarget::Desktop => {
@@ -224,10 +231,6 @@ impl SessionSpec {
             }
             DeviceTarget::Device(device) => device,
         };
-        // The one-time project hooks a plain workbench device run adds
-        // (`launch_device_stream`), once, before the fat device build; a
-        // failure is a transcript warning, never a refusal.
-        add_project_hooks(&self.project_root, device.platform, &*host_runner, on_line);
         if device.platform == Platform::Ios {
             return self.start_ios_sim(&host, &package, device, on_line, cancel);
         }
