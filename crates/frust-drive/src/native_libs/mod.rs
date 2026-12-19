@@ -258,6 +258,17 @@ pub enum NativeLibraryError {
         /// The key that is empty.
         key: &'static str,
     },
+    /// A `profile` that cannot name a cargo output directory.
+    #[error(
+        "native library `{name}` has an invalid profile `{profile}`: use ASCII letters, digits, `-` and `_` \
+         (`test` and `bench` are not build profiles of a library)"
+    )]
+    InvalidProfile {
+        /// The library.
+        name: String,
+        /// The offending profile.
+        profile: String,
+    },
     /// A `prebuilt` table with no entries.
     #[error("native library `{name}` has an empty `prebuilt` table: add at least one target")]
     EmptyPrebuilt {
@@ -569,6 +580,17 @@ fn resolve_source(
                 .is_some_and(|p| p.trim().is_empty())
             {
                 return Err(empty("profile"));
+            }
+            if let Some(profile) = section.profile.as_deref() {
+                let chars_ok = profile
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                if !chars_ok || matches!(profile, "test" | "bench") {
+                    return Err(NativeLibraryError::InvalidProfile {
+                        name: name.clone(),
+                        profile: profile.to_string(),
+                    });
+                }
             }
             let artifact = cdylib_artifact(package);
             if artifact != *name {
@@ -1082,6 +1104,60 @@ mod tests {
         ];
         for (target, name) in expect {
             assert_eq!(file_name("kilo_raw", target), name);
+        }
+    }
+
+    #[test]
+    fn profiles_are_validated_at_declaration() {
+        let decl = |profile: &str| {
+            libs(&format!(
+                "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\nprofile = \"{profile}\"\n"
+            ))
+        };
+        for bad in ["a/b", "..", "../x", "a b", "test", "bench", "a.b"] {
+            let err = decl(bad).unwrap_err().to_string();
+            assert!(
+                err.contains("`probe`") && err.contains(&format!("`{bad}`")),
+                "{bad}: {err}"
+            );
+        }
+        for good in ["dev", "release", "probe", "my-prof_1"] {
+            assert!(decl(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn build_and_run_time_agree_on_names() {
+        let long64 = "a".repeat(64);
+        let long65 = "a".repeat(65);
+        let names = [
+            "probe",
+            "kilo_raw",
+            "a1_b2",
+            "a",
+            "_x",
+            "9lib",
+            "",
+            "Probe",
+            "pro-be",
+            "a b",
+            "kilo__raw",
+            "x_",
+            "pröbe",
+            &long64,
+            &long65,
+        ];
+        for name in names {
+            assert_eq!(
+                check_name(name).is_ok(),
+                frust_paths::native_valid_name(name),
+                "{name:?}"
+            );
+            assert_eq!(
+                framework_name(name),
+                frust_paths::native_framework_name(name),
+                "{name:?}"
+            );
         }
     }
 

@@ -2365,6 +2365,7 @@ dependencies = [
  "ctrlc",
  "frust-devtools-protocol",
  "frust-drive",
+ "frust-paths",
  "gimli",
  "icns",
  "image",

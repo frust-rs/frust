@@ -45,12 +45,20 @@ impl Target {
     }
 }
 
-/// True for a declared library name: non-empty lowercase letters, digits and underscores.
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+/// Longest declared library name, as in `frust-drive`'s `native_libs` module.
+const MAX_NAME_LEN: usize = 64;
+
+/// True for a declared library name: lowercase ASCII letters, digits and underscores, starting
+/// with a lowercase letter, at most 64 characters.
+///
+/// This is the declaration rule of `frust-drive` (`check_name`), written twice because this crate
+/// has no `frust-*` dependencies. A test in `frust-drive` keeps the two equal.
+#[doc(hidden)]
+pub fn valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAX_NAME_LEN
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// The iOS framework name of a library: UpperCamelCase of the name with underscores removed
@@ -58,7 +66,8 @@ fn valid_name(name: &str) -> bool {
 ///
 /// This is the same rule as `framework_name` in `frust-drive`'s `native_libs` module. It is written
 /// twice because this crate has no `frust-*` dependencies.
-fn framework_name(name: &str) -> String {
+#[doc(hidden)]
+pub fn framework_name(name: &str) -> String {
     name.split('_')
         .filter_map(|part| {
             let mut chars = part.chars();
@@ -432,14 +441,28 @@ mod tests {
 
     #[test]
     fn an_invalid_name_is_none() {
+        let long = "a".repeat(MAX_NAME_LEN + 1);
         for name in [
-            "", "Probe", "pro-be", "pro.be", "a/b", "../x", "pröbe", "a b",
+            "", "Probe", "pro-be", "pro.be", "a/b", "../x", "pröbe", "a b", "_x", "9lib", &long,
         ] {
-            for target in [Target::Android, Target::Ios, Target::Unix] {
+            for target in [
+                Target::Android,
+                Target::Ios,
+                Target::Macos,
+                Target::Unix,
+                Target::Windows,
+            ] {
                 let got = resolve(name, target, Path::new("/a/b"), None, &|_| true);
                 assert_eq!(got, None, "{name:?} {target:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_longest_name_and_inner_digits_are_valid() {
+        assert!(valid_name(&"a".repeat(MAX_NAME_LEN)));
+        assert!(valid_name("a9_b"));
+        assert!(!valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
     }
 
     #[test]
