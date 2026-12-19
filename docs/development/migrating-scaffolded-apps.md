@@ -93,6 +93,24 @@ The second packages every asset whose name does not start with `.`: AAPT's defau
 drops directories whose name starts with `_`. Run `frust build apk` once; it prints nothing about
 the script when it finds both lines.
 
+## Updating the Android signing block by hand
+
+An app scaffolded before the current block reads only `android/key.properties`. The current block
+also reads `android/.frust-signing.properties` (written by `frust build`/`frust run`) and the
+`ANDROID_STORE_FILE`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`
+variables. An old block has no `frustSigning` function in `android/app/build.gradle.kts`. With it,
+a release configured through the environment or `frust.toml` `[signing]` is debug-signed, and the
+CLI refuses it. In `android/app/build.gradle.kts`, take these from a fresh `frust create` project:
+
+1. The `frustSigningProperties` val, the `keystoreProperties` val and the `frustSigning` and
+   `signingValue` functions, above `android { }`.
+2. The `signingConfigs` block, which resolves each value with `frustSigning(...)` first.
+3. The release build type's signing selection, with its `[FRUST-SIGNING-FALLBACK]` warning. The
+   CLI looks for that marker; keep it.
+
+Leave the rest alone, including your `applicationId` and any signing lookups you added. Add
+`android/.frust-signing.properties` to `.gitignore` if it is not there.
+
 ## Migrating an app scaffolded by the yanked 0.5.0
 
 A project scaffolded by the yanked 0.5.0 `frust-cli`/`frust-tui` depends on `frust` by a path into
