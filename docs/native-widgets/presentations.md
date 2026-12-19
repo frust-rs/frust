@@ -75,9 +75,24 @@ slot or an outcome.
 
 ## Sheets with Frust Content
 
-The native sheet takes a title, a message, an image and action rows, nothing else. A prototype that
-hosts frust content in the Android sheet exists on an unmerged branch and is not shipped: its
-keyboard and accessibility did not work, and iOS is unproven. What to use today:
+A native sheet's own content is a title, a message, an image and action rows. A sheet whose body is
+a frust view is a second form (Android only for now):
+
+- **View sheet.** `show_native_sheet_view` / `show_native_sheet_view_into` take a `SheetSpec` with a
+  title, detents and the grabber (a message, image or action row beside the body is `InvalidSpec`)
+  and a builder for a `View<()>`. The body mounts under `native_sheet_host(child)`, which the app
+  places once above its navigator (none placed: `PresentError::NoViewHost`), and is drawn on a
+  hosted surface placed in the Material `BottomSheetDialog` below the grabber and title (see
+  [native-view-hosting.md](../shells/native-view-hosting.md)). Other platforms answer
+  `Unsupported`; a shell without hosted surfaces answers `Platform`, and a surface not ready
+  within two seconds closes the sheet with the same error. Dropping the `Presentation` dismisses
+  the sheet.
+- **Scrolling.** An upward drag expands the sheet before the body scrolls; a drag the body cannot
+  take moves the sheet. A scroll view at its edge hands it over under the default clamping
+  physics; bouncing physics keeps the pull as overscroll, and `yield_drag_at_edge()` also skips
+  the edge stretch.
+
+Alternatives:
 
 - **The native sheet for confirmations.** The message may carry composed text.
 - **beUI `bottom_sheet` inside the scaffold body.** It is frust-drawn, so it cannot cover the
@@ -97,6 +112,7 @@ keyboard and accessibility did not work, and iOS is unproven. What to use today:
 |------|---------|
 | `show_native_alert` / `show_native_alert_into` | App-facing alert entry points: the awaitable form, and the events-as-signals form writing the outcome into an app `RwSignal` once |
 | `show_native_sheet` / `show_native_sheet_into` / `show_native_toast` / `show_native_toast_into` | The same two forms for a sheet and a toast |
+| `show_native_sheet_view` / `show_native_sheet_view_into` / `native_sheet_host` | The two forms for a sheet with a frust view body, and the host view that mounts the body |
 | `AlertSpec` (+ `AlertAction` / `ActionRole` / `AlertStyle` / `AnchorRect`) | A native alert's request: title, message, up to three actions, cancelable, centered-alert-vs-action-sheet style, and the popover anchor an iPad action sheet points from |
 | `SheetSpec` (+ `SheetContent` / `SheetAction` / `Detent`) | A native sheet's request: constrained native content (title, message, image, up to three action rows), its detents (`Medium`/`Large`/`Custom(fraction)`), selected detent, grabber, dismissibility, detent listener and `on_row_tap` event rows |
 | `ToastSpec` (+ `ToastDuration`) / `ToastOutcome` | A toast's request (message, at most one action, `Short`/`Long`/`Custom` duration, the iOS glass flag) and its outcome: `TimedOut`/`Action`/`Dismissed` |

@@ -285,3 +285,65 @@ has.
 
 **Evidence**: `plugins/native-widgets/src/android/chrome.rs`'s *Large title*; the OnePlus 9 (Android 15) chrome-additions row of `examples/native-widgets-demo/README.md` ("the bar
 collapses on scroll").
+
+### `native-sheet-view-ios-unsupported` — a native sheet with a frust view body exists on Android only
+
+**Observed**: `show_native_sheet_view` and `show_native_sheet_view_into` resolve
+`PresentError::Unsupported` on iOS, macOS, desktop and web once a `native_sheet_host` is placed;
+nothing is mounted.
+
+**Applies to**: every platform but Android.
+
+**Why accepted**: only the Android shell implements hosted surfaces; the Apple shells ignore the
+hosted-surface commands.
+
+**Workaround**: a native sheet with constrained content, or a frust-drawn sheet in the page body.
+
+**Evidence**: `plugins/native-widgets/src/api/present.rs` (`show_native_sheet_view`);
+`docs/shells/native-view-hosting.md` § Hosted surfaces.
+
+### `native-sheet-view-skip-collapsed-hides` — a downward drag released at a list's top hides a dismissible view sheet
+
+**Observed**: the sheet is built with `skipCollapsed`, so Material's behaviour applies to a drag
+that frust's scroll hands over at its leading edge: released there, the sheet is hidden, which
+dismisses it when `dismissible` is true. The body does not get to keep a downward drag at its top.
+
+**Applies to**: Android sheets from `show_native_sheet_view` with `dismissible` true.
+
+**Why accepted**: it is `BottomSheetBehavior`'s own rule for a nested-scrolling child.
+
+**Workaround**: `.with_dismissible(false)`, or a bouncing physics, which keeps the pull in the body.
+
+**Evidence**: `plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativePresenter.kt`
+(`skipCollapsed`, `SheetBodyFrame`); `FrustHostedSurfaceView.kt`'s *Nested scrolling*.
+
+### `native-sheet-view-drag-control-taken` — a vertical drag control in a view sheet's body that is not a scroll is taken by the sheet
+
+**Observed**: the hosted view offers a vertical drag to the sheet whenever frust consumed nothing
+for it past the touch slop. A slider, a reorder handle or any vertical drag widget that does not
+report scroll consumed therefore loses the drag to the sheet after the slop, and frust gets a
+`Cancel`.
+
+**Applies to**: vertical drags inside the body of an Android view sheet.
+
+**Why accepted**: the shell only learns of consumption through the event pass's `scroll_consumed`,
+which scroll surfaces report and other drag widgets do not.
+
+**Workaround**: keep such a control out of a view sheet's body, or use a horizontal control.
+
+**Evidence**: `FrustHostedSurfaceView.kt`'s *Nested scrolling*; `EventCtx::report_scroll_consumed`
+(`crates/frust-core/src/event/ctx.rs`).
+
+### `native-sheet-view-device-unchecked` — three view-sheet paths are not checked on a device
+
+**Observed**: not checked on a device: Japanese composition in a text field in the sheet, a real
+TalkBack gesture and speech against the sheet body after the latest changes, and a sheet body with
+no scroll view. They are covered by host tests of the shell and plugin contracts only.
+
+**Applies to**: Android view sheets.
+
+**Why accepted**: the device checks are owed; this entry is deleted when they pass.
+
+**Evidence**: `crates/frust-shell-android/tests/hosted_surface.rs`,
+`crates/frust-shell-android/tests/ime_editor_contract.rs`,
+`crates/frust-widgets/tests/hosted_semantics_actions.rs`.

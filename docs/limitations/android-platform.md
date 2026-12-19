@@ -354,3 +354,31 @@ shader modules re-measure (2026-10-20)" under the OnePlus 9 and Pixel 5 S7 secti
 `crates/frust-gpu/src/shader.rs` (`ShaderLibrary::module`, created on first use),
 `crates/frust-gpu/src/pipeline.rs` (`PipelineCache::warm_up_shaders`),
 `crates/frust-engine/src/renderer.rs` (`first_frame_shaders`).
+
+### `android-hosted-surface-memory` — each open view sheet costs its own surface and renderer memory
+
+**Observed**: each hosted surface owns one swapchain and one overlay renderer, dropped at dispose
+and rebuilt at the next create, with no shared renderer between surfaces. About 90 MiB was
+measured on a phone for an open view sheet.
+
+**Applies to**: Android hosted surfaces, such as the body of `show_native_sheet_view`.
+
+**Why accepted**: sharing one renderer across surfaces is not built.
+
+**Evidence**: `docs/shells/native-view-hosting.md` § Hosted surfaces (Lifecycle);
+`crates/frust-shell-common/src/hosted_surface.rs` (`HostedSurfaceTable`); a phone measurement
+taken while checking the sheet.
+
+### `android-hosted-no-a11y-scroll-actions` — frust scroll views expose no accessibility scroll actions
+
+**Observed**: no frust scroll view publishes a scroll action on its accessibility node, so a
+TalkBack scroll gesture has nothing to act on, in a hosted sheet body or on the main surface.
+`Focus` and `Click` work; the latter falls back to a tap.
+
+**Applies to**: Android accessibility, every frust scroll view.
+
+**Why accepted**: not built.
+
+**Evidence**: `crates/frust-core/src/app/semantics.rs` (`perform_accessibility_action_with_data`
+routes only what a node advertises); no scroll widget under `crates/frust-widgets/src` publishes
+`ScrollDown` or `ScrollUp`.

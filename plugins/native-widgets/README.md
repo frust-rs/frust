@@ -647,25 +647,16 @@ parity across idioms.
 
 **A sheet whose body is a frust view (Android only, for now).**
 `show_native_sheet_view(spec, builder)` and `show_native_sheet_view_into(spec,
-builder, signal)` take the same `SheetSpec` (a title, detents and the grabber;
-a message, image or action row beside the body is `InvalidSpec`) and a
-`Fn() -> impl View<()>` that builds the body. The body mounts under
-`native_sheet_host(child)`, which the app places once near its root, above its
-navigator; with none placed the request is `PresentError::NoViewHost`. It is
-drawn on its own surface inside the Material `BottomSheetDialog`, filling the
-sheet below the grabber and title. It holds the sheet slot like any sheet, and
-dropping its `Presentation` dismisses the sheet. Other platforms answer
-`Unsupported` once a host is placed. If the app's Android shell serves no hosted
-surfaces the request resolves `PresentError::Platform` and nothing shows; the
-same error arrives, with the sheet closed, if the body's surface is not ready
-within two seconds.
+builder, signal)` take a `SheetSpec` (title, detents, grabber) and a builder for
+a `View<()>`; the app places `native_sheet_host(child)` once above its
+navigator, else the request is `PresentError::NoViewHost`. Other platforms
+answer `Unsupported`; without hosted-surface support in the Android shell, or if
+the body's surface is not ready in two seconds, `PresentError::Platform`.
 
-*Scrolling.* An upward drag expands the sheet before the body scrolls, and a drag
-the body cannot take moves the sheet. A scroll view at its edge hands the drag
-over under the default (clamping) physics with no opt-in; `yield_drag_at_edge()`
-also skips its edge stretch, and a bouncing physics holds the pull as
-overscroll, so the sheet stays still. A text field in the body takes the
-keyboard like any field, and the sheet shrinks to what the keyboard leaves.
+*Scrolling.* A scroll view at its edge hands the drag to the sheet under the
+default (clamping) physics with no opt-in; `yield_drag_at_edge()` also skips its
+edge stretch, and a bouncing physics keeps the pull as overscroll, so the sheet
+stays still. The full contract is in `docs/native-widgets/presentations.md`.
 
 ### Native toasts (Android / iOS / iPadOS)
 

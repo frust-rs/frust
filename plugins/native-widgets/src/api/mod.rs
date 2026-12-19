@@ -67,8 +67,7 @@
 //! [`show_native_sheet_view`] / [`show_native_sheet_view_into`] present a
 //! sheet whose body is a frust view instead, mounted as a hosted surface
 //! under [`native_sheet_host`], the one host view the app places above its
-//! navigator. No platform hosts the body yet: every target answers
-//! `Unsupported`.
+//! navigator. Android hosts the body; other targets answer `Unsupported`.
 //!
 //! # Theme ladder L2
 //!
