@@ -742,8 +742,14 @@ impl Supervisor {
                 // preflight thread, even a Release one. A project with neither
                 // keeps the exact launch it always had.
                 let features = spec.preflight_features(&plan);
-                let staging = stages_run_files(&plan)
-                    .then(|| (spec.project_root.clone(), spec.build.clone()));
+                // A `frust.toml` that cannot be read also takes the staging
+                // path: the plan's environment then declares nothing, and
+                // staging is what reports the parse error as the launch
+                // failure instead of running the app as if nothing were
+                // declared.
+                let staging = (stages_run_files(&plan)
+                    || frust_drive::manifest::load_optional(&spec.project_root).is_err())
+                .then(|| (spec.project_root.clone(), spec.build.clone()));
                 if features.is_none() && staging.is_none() {
                     self.start_with_plan(plan)
                 } else {
@@ -3619,6 +3625,52 @@ mod tests {
                 .all(|call| !call.starts_with("spawn ")),
             "{:?}",
             runner.calls()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `frust.toml` that cannot be parsed fails the launch with the
+    /// parser's text as session lines, never spawns the app, and leaves the
+    /// supervisor usable.
+    #[tokio::test]
+    async fn a_malformed_frust_toml_fails_the_launch_and_the_workbench_stays_up() {
+        let root = project_declaring("broken", false);
+        std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(false)))
+        );
+        let text = lines_of(&events).join("\n");
+        assert!(text.contains("frust.toml"), "{text}");
+        assert!(text.contains("invalid frust.toml"), "{text}");
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("spawn ")),
+            "{:?}",
+            runner.calls()
+        );
+        // The supervisor is still usable: a fixed manifest launches.
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        assert!(
+            lines_of(&events).iter().any(|line| line == "hello"),
+            "{events:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
