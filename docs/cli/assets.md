@@ -124,9 +124,9 @@ A page cannot read files synchronously, so `load`, `path` and `dir` are `Unsuppo
 ## Build Behaviour
 
 `frust-drive` stages the declared files before the platform tool runs, copying only files whose
-size or modification time changed and deleting staged files no longer declared, so Gradle and
-Xcode only package what is staged. A build started from Android Studio or Xcode packages whatever
-the last `frust` run staged.
+size or modification time changed and deleting staged files no longer declared (a staged file gives
+way to a directory of the same name), so Gradle and Xcode only package what is staged. A
+build started from Android Studio or Xcode packages whatever the last `frust` run staged.
 
 - **Android.** `frust build apk|appbundle` and `frust run -d <android>` stage into
   `build/android/assets/frust_assets`, which the app module's Gradle script adds to its assets
@@ -144,14 +144,17 @@ the last `frust` run staged.
   value is ignored. `frust build` and installers never add the feature, so a built or installed
   app ignores the variable, and a bare `cargo run` finds no bundle and gets `NotBundled`.
   Staging happens once per run: an edit to an asset during `--watch` shows on the next run, not on
-  a relaunch or a hot patch. The shared pattern, including the rebuild when the feature flips, is
-  in [native-libraries.md](native-libraries.md) § Build Behaviour.
+  a relaunch or a hot patch. A `frust.toml` that cannot be parsed stops the run with the parse
+  error. A hot session that cannot start falls back to a cold run that
+  stages once first. The shared pattern, including the rebuild when the feature
+  flips, is in [native-libraries.md](native-libraries.md) § Build Behaviour.
 
 ### The One-Time Project Hooks
 
 Both hooks are in new apps. An app scaffolded earlier gets them from the first lane that needs
-them, once the app declares assets, with one printed line; assets are declared in `frust.toml`
-alone, so no dependency graph is read.
+them (the CLI lanes and the terminal workbench's Android and iOS device runs, plain or hot), once
+the app declares assets, with one printed line; assets are declared in `frust.toml` alone, so no
+dependency graph is read.
 
 - **iOS** needs the `Embed Frust bundle` script phase, which `frust build ios|ipa` and `frust run`
   on a simulator or device add to `ios/Runner.xcodeproj/project.pbxproj`. The phase is shared with
@@ -165,7 +168,8 @@ alone, so no dependency graph is read.
 
 Both have manual recipes in
 [migrating-scaffolded-apps.md](../development/migrating-scaffolded-apps.md) for a project file the
-edit cannot parse.
+edit cannot parse. The CLI stops on that error; the workbench prints it as a `warning:` line and
+runs on without the hook.
 
 ## Limits
 
