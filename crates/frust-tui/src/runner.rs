@@ -24,6 +24,7 @@ use crossterm::event::{
 use frust_drive::android_build::{self, AndroidArtifact};
 use frust_drive::android_run;
 use frust_drive::desktop_build;
+use frust_drive::desktop_run;
 use frust_drive::devices::{Device, Kind, Platform, default_discoverers, discover_all};
 use frust_drive::devtools_client::adb_forward_remove;
 use frust_drive::doctor::{self, DoctorCtx, RealEnv};
@@ -2652,7 +2653,7 @@ fn real_hot_start(spec: SessionSpec, runner: Arc<dyn ProcessRunner + Send + Sync
                     on_line(&format!(
                         "hot patching unavailable ({reason}); running `cargo run` instead"
                     ));
-                    match spawn_cold(&*runner, &spec) {
+                    match spawn_cold(&*runner, &spec, on_line) {
                         Ok(child) => HotStart::Running {
                             notice: Some(hot_unavailable_notice(&reason.to_string())),
                             patcher: Box::new(RestartOnly(reason)),
@@ -2732,9 +2733,23 @@ fn real_hot_start(spec: SessionSpec, runner: Arc<dyn ProcessRunner + Send + Sync
     )
 }
 
-/// Spawn `spec`'s cold desktop plan (`cargo run`) through `runner`.
-fn spawn_cold(runner: &dyn ProcessRunner, spec: &SessionSpec) -> Result<StreamHandle> {
+/// Spawn `spec`'s cold desktop plan (`cargo run`) through `runner`, staging
+/// its declared native libraries and assets first, exactly as the
+/// workbench's cold desktop launch does (`Supervisor::start`): the refused
+/// hot start returned before its own staging, and the plan's environment
+/// and features already point the app at the staged files. A staging error
+/// (a library that does not build, assets that do not stage, a `frust.toml`
+/// that cannot be parsed) is returned and nothing is spawned; library build
+/// output reaches `on_line`.
+fn spawn_cold(
+    runner: &dyn ProcessRunner,
+    spec: &SessionSpec,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<StreamHandle> {
     let plan = spec.launch_plan()?;
+    if cold_run_stages(&plan.env, &spec.project_root) {
+        desktop_run::stage_desktop_run(runner, &spec.project_root, &spec.build, on_line)?;
+    }
     let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
     let env: Vec<(&str, &str)> = plan
         .env
@@ -2744,6 +2759,19 @@ fn spawn_cold(runner: &dyn ProcessRunner, spec: &SessionSpec) -> Result<StreamHa
     runner
         .spawn_streaming(&plan.program, &args, Some(plan.cwd.as_path()), &env)
         .with_context(|| format!("failed to start `{}`", plan.program))
+}
+
+/// Whether a cold desktop run from `root` stages before it spawns — the
+/// same decision the workbench's cold desktop launch makes: when the plan's
+/// environment (`env`) points the app at a staging directory
+/// ([`desktop_run::NATIVE_LIBRARY_DIR_ENV`] or [`desktop_run::ASSET_DIR_ENV`]),
+/// or when `root`'s `frust.toml` cannot be read, so the staging reports that
+/// error instead of the app running as if nothing were declared. A project
+/// declaring nothing runs exactly the commands it always did.
+fn cold_run_stages(env: &[(String, String)], root: &Path) -> bool {
+    env.iter().any(|(key, _)| {
+        key == desktop_run::NATIVE_LIBRARY_DIR_ENV || key == desktop_run::ASSET_DIR_ENV
+    }) || frust_drive::manifest::load_optional(root).is_err()
 }
 
 /// `mutex`'s guard, through poisoning: a panicked holder leaves nothing a
@@ -5490,6 +5518,344 @@ mod tests {
             "{outcome:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── Cold fallback staging (a refused desktop hot start) ─────────────────
+
+    /// The facade features a plan setting the native library and asset
+    /// directories compiles in.
+    const DEV_LIBRARY_FEATURE: &str = "frust/dev-native-library-dir";
+    const DEV_ASSET_FEATURE: &str = "frust/dev-asset-dir";
+
+    /// A project directory removed, with everything below it, when dropped
+    /// (a panicking test included), plus any artifact it placed in a
+    /// redirected `CARGO_TARGET_DIR`.
+    struct ColdProject {
+        dir: PathBuf,
+        lib: String,
+        redirected: Vec<PathBuf>,
+    }
+
+    impl Drop for ColdProject {
+        fn drop(&mut self) {
+            for path in &self.redirected {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A temp project with a `frust.toml` (`extra` appended to its `[app]`
+    /// table) and no `Cargo.toml`, so its hot start is refused before
+    /// anything runs (it names no `[package]`). `with_library` declares one
+    /// package library with a unique name and places its built debug
+    /// artifact (every host's spelling) where staging looks for it.
+    fn cold_project(tag: &str, extra: &str, with_library: bool) -> ColdProject {
+        use std::sync::atomic::AtomicU32;
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lib = format!("coldprobe{}x{n}", std::process::id());
+        let dir = watch_scratch_dir(&format!("cold-{tag}"));
+        let mut project = ColdProject {
+            dir,
+            lib,
+            redirected: Vec::new(),
+        };
+        let libs = if with_library {
+            format!(
+                "[[native-library]]\nname = \"{0}\"\npackage = \"{0}\"\n",
+                project.lib
+            )
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            project.dir.join("frust.toml"),
+            format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{extra}{libs}"),
+        )
+        .unwrap();
+        if with_library {
+            // Staging looks in `CARGO_TARGET_DIR` when it is set, else in the
+            // project's own `target`. Only the debug directory is written to,
+            // and only files are created in a redirected one, so nothing is
+            // left behind there once the fixture drops.
+            let env = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty());
+            let built = env
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| project.dir.join("target"))
+                .join("debug");
+            std::fs::create_dir_all(&built).unwrap();
+            for name in [
+                format!("lib{}.so", project.lib),
+                format!("lib{}.dylib", project.lib),
+                format!("{}.dll", project.lib),
+            ] {
+                let artifact = built.join(name);
+                std::fs::write(&artifact, b"cdylib").unwrap();
+                if env.is_some() {
+                    project.redirected.push(artifact);
+                }
+            }
+        }
+        project
+    }
+
+    /// Records every invocation, each tagged by how it ran (`run`, `stream`,
+    /// `spawn`), and the environment of every spawn; answered by the inner
+    /// fake.
+    struct ColdRecorder {
+        inner: frust_drive::process::FakeProcessRunner,
+        calls: Mutex<Vec<String>>,
+        spawn_env: Mutex<Vec<Vec<(String, String)>>>,
+    }
+
+    impl ColdRecorder {
+        fn new(inner: frust_drive::process::FakeProcessRunner) -> Arc<Self> {
+            Arc::new(Self {
+                inner,
+                calls: Mutex::new(Vec::new()),
+                spawn_env: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            lock_unpoisoned(&self.calls).clone()
+        }
+
+        fn record(&self, how: &str, cmd: &str, args: &[&str]) {
+            let key = std::iter::once(cmd)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            lock_unpoisoned(&self.calls).push(format!("{how} {key}"));
+        }
+    }
+
+    impl ProcessRunner for ColdRecorder {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<frust_drive::process::Output> {
+            self.record("run", cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<frust_drive::process::Output> {
+            self.record("stream", cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.record("spawn", cmd, args);
+            lock_unpoisoned(&self.spawn_env).push(
+                env.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// `spec`'s cold `cargo run`, spelled as a runner sees it.
+    fn cold_run_of(spec: &SessionSpec) -> String {
+        let plan = spec.launch_plan().unwrap();
+        std::iter::once(plan.program)
+            .chain(plan.args)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Run `spec`'s production hot starter to its end through `runner`,
+    /// returning how it ended and every line it logged.
+    fn run_hot_starter(
+        spec: SessionSpec,
+        runner: Arc<ColdRecorder>,
+    ) -> (Result<Vec<String>, String>, Vec<String>) {
+        let mut lines = Vec::new();
+        let started = real_hot_start(spec, runner)(
+            &mut |line: &str| lines.push(line.to_string()),
+            &AtomicBool::new(false),
+        );
+        let outcome = match started {
+            HotStart::Failed(detail) => Err(detail),
+            HotStart::Running { child, .. } => {
+                let mut child = child.expect("a cold fallback carries its child");
+                let output: Vec<String> = child.lines.iter().collect();
+                child.wait();
+                Ok(output)
+            }
+        };
+        (outcome, lines)
+    }
+
+    /// A refused desktop hot start whose `frust.toml` cannot be parsed fails
+    /// with the parser's error, naming the file, and never spawns `cargo
+    /// run` — the app never runs as if nothing were declared.
+    #[test]
+    fn a_refused_desktop_hot_start_with_a_malformed_frust_toml_fails_without_a_spawn() {
+        let project = cold_project("malformed", "", false);
+        std::fs::write(project.dir.join("frust.toml"), "[app\nname = ").unwrap();
+        let spec = watch_desktop_spec(&project.dir);
+        let runner = ColdRecorder::new(frust_drive::process::FakeProcessRunner::new().with_stream(
+            cold_run_of(&spec),
+            ["hello"],
+            true,
+        ));
+
+        let (outcome, lines) = run_hot_starter(spec, Arc::clone(&runner));
+
+        let detail = outcome.expect_err("a manifest that does not parse ends the start");
+        assert!(detail.contains("frust.toml"), "{detail}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("running `cargo run` instead")),
+            "{lines:?}"
+        );
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("spawn ")),
+            "{:?}",
+            runner.calls()
+        );
+    }
+
+    /// A refused desktop hot start of a project declaring a native library
+    /// and assets builds the library and stages both before spawning `cargo
+    /// run`, and that spawn carries both staging directories and the dev
+    /// features that read them.
+    #[test]
+    fn a_refused_desktop_hot_start_stages_libraries_and_assets_before_the_cold_spawn() {
+        let project = cold_project("staged", "\n[assets]\ninclude = [\"notes.txt\"]\n", true);
+        std::fs::write(project.dir.join("notes.txt"), b"hello").unwrap();
+        let spec = watch_desktop_spec(&project.dir);
+        let run = cold_run_of(&spec);
+        assert!(
+            run.contains(&format!("--features {DEV_LIBRARY_FEATURE}")),
+            "{run}"
+        );
+        assert!(
+            run.contains(&format!("--features {DEV_ASSET_FEATURE}")),
+            "{run}"
+        );
+        let lib_build = format!("cargo build -p {} --lib", project.lib);
+        let runner = ColdRecorder::new(
+            frust_drive::process::FakeProcessRunner::new()
+                .with(
+                    lib_build.as_str(),
+                    frust_drive::process::Output {
+                        success: true,
+                        stdout: "Finished".to_string(),
+                        stderr: String::new(),
+                    },
+                )
+                .with_stream(run.as_str(), ["hello from the app"], true),
+        );
+
+        let (outcome, lines) = run_hot_starter(spec, Arc::clone(&runner));
+
+        assert_eq!(
+            outcome.as_deref(),
+            Ok(&["hello from the app".to_string()][..]),
+            "{lines:?}"
+        );
+        let calls = runner.calls();
+        let build = calls
+            .iter()
+            .position(|call| call.contains(&lib_build))
+            .unwrap_or_else(|| panic!("no library build in {calls:?}"));
+        let spawn = calls
+            .iter()
+            .position(|call| call.starts_with("spawn "))
+            .unwrap_or_else(|| panic!("no spawn in {calls:?}"));
+        assert!(build < spawn, "{calls:?}");
+        assert_eq!(calls[spawn], format!("spawn {run}"));
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("spawn ")).count(),
+            1,
+            "{calls:?}"
+        );
+        // Staging finished before the spawn: its lines precede the app's.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("native libraries: staged 1")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("assets: staged 1 file(s)")),
+            "{lines:?}"
+        );
+        let staged = project.dir.join("build/desktop/run");
+        assert!(staged.join("frust_assets/manifest.txt").is_file());
+        assert_eq!(
+            std::fs::read(staged.join("frust_assets/files/notes.txt")).unwrap(),
+            b"hello"
+        );
+        let env = lock_unpoisoned(&runner.spawn_env)[0].clone();
+        let value_of = |name: &str| {
+            env.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| PathBuf::from(value))
+                .unwrap_or_else(|| panic!("{name} missing from {env:?}"))
+        };
+        assert!(
+            value_of(desktop_run::NATIVE_LIBRARY_DIR_ENV).ends_with("build/desktop/run"),
+            "{env:?}"
+        );
+        assert!(
+            value_of(desktop_run::ASSET_DIR_ENV).ends_with("build/desktop/run/frust_assets"),
+            "{env:?}"
+        );
+    }
+
+    /// A refused desktop hot start of a project declaring nothing issues
+    /// exactly the one `cargo run` spawn it always did: no staging command,
+    /// no staging directory, no staging variable.
+    #[test]
+    fn a_refused_desktop_hot_start_declaring_nothing_spawns_exactly_as_before() {
+        let project = cold_project("nothing", "", false);
+        let spec = watch_desktop_spec(&project.dir);
+        let run = cold_run_of(&spec);
+        assert_eq!(
+            run,
+            "cargo run --features frust/perf-trace --features frust/devtools"
+        );
+        let runner = ColdRecorder::new(frust_drive::process::FakeProcessRunner::new().with_stream(
+            run.as_str(),
+            ["hello from the app"],
+            true,
+        ));
+
+        let (outcome, lines) = run_hot_starter(spec, Arc::clone(&runner));
+
+        assert!(outcome.is_ok(), "{outcome:?} {lines:?}");
+        assert_eq!(runner.calls(), vec![format!("spawn {run}")]);
+        assert!(
+            lock_unpoisoned(&runner.spawn_env)[0]
+                .iter()
+                .all(|(key, _)| {
+                    key != desktop_run::NATIVE_LIBRARY_DIR_ENV && key != desktop_run::ASSET_DIR_ENV
+                }),
+            "{:?}",
+            runner.spawn_env
+        );
+        assert!(!project.dir.join("build").exists());
     }
 
     /// A debug Android device spec whose serial is a fake.
