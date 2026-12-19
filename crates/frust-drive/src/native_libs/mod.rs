@@ -615,7 +615,7 @@ fn resolve_source(
 /// Resolves `path` against `project_dir`, refusing anything that could name
 /// a file outside it: empty, control characters, a `\` separator, `..`, and
 /// absolute paths. Applies the same rules as the desktop icon path.
-fn project_relative(project_dir: &Path, path: &str) -> Result<PathBuf, &'static str> {
+pub(crate) fn project_relative(project_dir: &Path, path: &str) -> Result<PathBuf, &'static str> {
     if path.trim().is_empty() {
         return Err("is empty");
     }

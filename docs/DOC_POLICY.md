@@ -74,7 +74,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 |-----------|------:|-----------|------:|
 | `ai` | 5 | `plugins` | 40 |
 | `architecture` | 2 | `releasing` | 1 |
-| `cli` | 16 | `render` | 19 |
+| `cli` | 17 | `render` | 19 |
 | `core` | 18 | `shells` | 24 |
 | `development` | 10 | `standards` | 13 |
 | `devtools` | 4 | `testing` | 11 |
@@ -88,7 +88,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 
 | Unit | Packages | Spokes | Directory |
 |------|----------|--------|-----------|
-| `CORE` | crates/frust-core, frust-scene, frust-reactive, frust, frust-paths, frust-hotpatch (native-only hot-patch runtime: a jump-table detour ported from subsecond 0.7.10, wire-compatible with dx) | A D | `docs/core/` |
+| `CORE` | crates/frust-core, frust-scene, frust-reactive, frust, frust-paths, frust-assets, frust-hotpatch (native-only hot-patch runtime: a jump-table detour ported from subsecond 0.7.10, wire-compatible with dx) | A D | `docs/core/` |
 | `RENDER` | crates/frust-render, frust-text | A D | `docs/render/` |
 | `WIDGETS` | crates/frust-widgets, frust-theme | A C | `docs/widgets/` |
 | `SHELLS` | crates/frust-shell-{common,desktop,macos,windows,linux,android,ios,web} | A D | `docs/shells/` |

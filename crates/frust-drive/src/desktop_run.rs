@@ -22,14 +22,21 @@
 //! [`DEV_NATIVE_LIBRARY_DIR_FEATURE`], the only thing that makes the app read
 //! the variable. An app declaring none gets neither. This module is the only
 //! place that feature is selected: `frust build` never passes it.
+//!
+//! Declared `[assets]` follow the same rule: [`stage_desktop_run`] stages them
+//! into `build/desktop/run/frust_assets` beside the libraries, and a plan
+//! points `FRUST_ASSET_DIR` there and compiles in [`DEV_ASSET_DIR_FEATURE`].
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::build_dirs::BuildLayout;
-use crate::build_info::{BuildInfo, BuildMode, DEV_NATIVE_LIBRARY_DIR_FEATURE};
-use crate::desktop_build::{DesktopBundleTarget, prepare_dir};
+use crate::assets;
+use crate::build_dirs::{ASSETS_DIR_NAME, BuildLayout};
+use crate::build_info::{
+    BuildInfo, BuildMode, DEV_ASSET_DIR_FEATURE, DEV_NATIVE_LIBRARY_DIR_FEATURE,
+};
+use crate::desktop_build::{DesktopBundleTarget, prepare_dir_keeping};
 use crate::doctor::{EnvLookup, RealEnv};
 use crate::facade_key::{FacadeKey, FacadeKeyError};
 use crate::lock_refresh;
@@ -48,6 +55,11 @@ const TRACE_ENV_VAR: &str = "FRUST_TRACE";
 /// [`stage_native_libraries`] copies the declared libraries into.
 pub const NATIVE_LIBRARY_DIR_ENV: &str = "FRUST_NATIVE_LIBRARY_DIR";
 
+/// The env var `frust::assets` reads first on desktop when the app is compiled
+/// with [`DEV_ASSET_DIR_FEATURE`]: the `frust_assets` directory
+/// [`stage_desktop_run`] stages the declared assets into.
+pub const ASSET_DIR_ENV: &str = "FRUST_ASSET_DIR";
+
 /// The resolved `cargo run` desktop-preview invocation for a [`BuildInfo`] in
 /// `root`: which program to spawn, its arguments in order, the working
 /// directory to spawn it in, and the extra environment the child needs.
@@ -63,8 +75,9 @@ pub struct DesktopPlan {
     /// the parent's environment): every `--define KEY=VALUE` from `info`, plus
     /// the auto-injected [`TRACE_ENV_VAR`] for a profile build that doesn't
     /// already define it, plus [`NATIVE_LIBRARY_DIR_ENV`] when the app declares
-    /// a native library. Sorted by key, so a plan (and any test scripting it)
-    /// is deterministic despite the defines living in a `HashMap`.
+    /// a native library and [`ASSET_DIR_ENV`] when it declares assets. Sorted
+    /// by key, so a plan (and any test scripting it) is deterministic despite
+    /// the defines living in a `HashMap`.
     pub env: Vec<(String, String)>,
 }
 
@@ -147,15 +160,21 @@ fn keyed_desktop_plan(
 }
 
 /// `features` followed by [`DEV_NATIVE_LIBRARY_DIR_FEATURE`] when `env` (a
-/// development run's child environment) sets [`NATIVE_LIBRARY_DIR_ENV`], and
-/// `features` unchanged otherwise. Every development launch that sets the
-/// variable compiles the read of it in through this, and none compiles it in
-/// without the variable.
+/// development run's child environment) sets [`NATIVE_LIBRARY_DIR_ENV`], then
+/// by [`DEV_ASSET_DIR_FEATURE`] when it sets [`ASSET_DIR_ENV`], and `features`
+/// unchanged otherwise. Every development launch that sets a variable compiles
+/// the read of it in through this, and none compiles it in without the
+/// variable.
 pub(crate) fn dev_run_features<'a>(features: &[&'a str], env: &[(String, String)]) -> Vec<&'a str> {
     let mut all = features.to_vec();
-    let sets_dir = env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV);
-    if sets_dir && !all.contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE) {
-        all.push(DEV_NATIVE_LIBRARY_DIR_FEATURE);
+    let sets = |name: &str| env.iter().any(|(key, _)| key == name);
+    for (variable, feature) in [
+        (NATIVE_LIBRARY_DIR_ENV, DEV_NATIVE_LIBRARY_DIR_FEATURE),
+        (ASSET_DIR_ENV, DEV_ASSET_DIR_FEATURE),
+    ] {
+        if sets(variable) && !all.contains(&feature) {
+            all.push(feature);
+        }
     }
     all
 }
@@ -200,8 +219,9 @@ pub(crate) fn desktop_env(info: &BuildInfo) -> Vec<(String, String)> {
 
 /// [`desktop_env`] for a child launched from `root`: adds
 /// [`NATIVE_LIBRARY_DIR_ENV`] (the absolute `build/desktop/run`) when `root`'s
-/// `frust.toml` declares a native library, and nothing otherwise. An explicit
-/// `--define` of the same name wins.
+/// `frust.toml` declares a native library, [`ASSET_DIR_ENV`] (the absolute
+/// `build/desktop/run/frust_assets`) when it declares assets, and nothing
+/// otherwise. An explicit `--define` of the same name wins.
 ///
 /// The plan builders behind this have no runner, so the dependency graph is
 /// read with the real one and an unreadable graph counts the app's own
@@ -220,12 +240,36 @@ pub(crate) fn desktop_child_env_with(
     let mut env = desktop_env(info);
     let declared =
         declared_libraries(runner, root).is_ok_and(|resolution| !resolution.libraries.is_empty());
-    if declared && !env.iter().any(|(key, _)| key == NATIVE_LIBRARY_DIR_ENV) {
-        let dir = run_staging_dir(root).to_string_lossy().into_owned();
-        env.push((NATIVE_LIBRARY_DIR_ENV.to_string(), dir));
-        env.sort();
+    let mut add = |name: &str, dir: PathBuf| {
+        if !env.iter().any(|(key, _)| key == name) {
+            env.push((name.to_string(), dir.to_string_lossy().into_owned()));
+        }
+    };
+    if declared {
+        add(NATIVE_LIBRARY_DIR_ENV, run_staging_dir(root));
     }
+    if declares_assets(root) {
+        add(ASSET_DIR_ENV, run_staging_dir(root).join(ASSETS_DIR_NAME));
+    }
+    env.sort();
     env
+}
+
+/// Whether `root`'s `frust.toml` declares assets for a development run: a
+/// non-empty collected set, or, when collecting fails, a non-empty `include`
+/// list (staging then reports the failure before anything spawns). A `root`
+/// whose `frust.toml` is absent or unreadable declares none.
+fn declares_assets(root: &Path) -> bool {
+    let Ok(Some(manifest)) = manifest::load_optional(root) else {
+        return false;
+    };
+    match assets::collect(root, &manifest) {
+        Ok(set) => !set.is_empty(),
+        Err(_) => manifest
+            .assets
+            .as_ref()
+            .is_some_and(|section| !section.include.is_empty()),
+    }
 }
 
 /// The app's resolved `[[native-library]]` entries and its plugins', the
@@ -246,10 +290,11 @@ fn run_staging_dir(root: &Path) -> PathBuf {
 }
 
 /// Builds every native library `root` declares for `info`'s mode, copies them
-/// into a freshly cleared `build/desktop/run`, and returns that directory
-/// (absolute). Declaring none stages nothing, touches nothing and returns
-/// `None`. Call it before spawning a plan from [`desktop_plan`], whose env
-/// already points there. Compile output reaches `on_line` prefixed `[cargo]`.
+/// into a freshly cleared `build/desktop/run` (its `frust_assets` directory
+/// kept), and returns that directory (absolute). Declaring none stages
+/// nothing, touches nothing and returns `None`. Call it before spawning a plan
+/// from [`desktop_plan`], whose env already points there. Compile output
+/// reaches `on_line` prefixed `[cargo]`.
 ///
 /// The dependency graph is read through `runner`. When it cannot be read this
 /// is a development run, so `on_line` gets one warning line naming cargo's
@@ -320,7 +365,7 @@ fn stage_native_libraries_for(
     let sources = library_sources(&cx, &libraries, on_line)?;
     let dir = root.join(BuildLayout::desktop_run_staging());
     if complete {
-        prepare_dir(&dir, root)?;
+        prepare_dir_keeping(&dir, root, &[&dir.join(ASSETS_DIR_NAME)])?;
     } else {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating `{}`", dir.display()))?;
     }
@@ -331,6 +376,103 @@ fn stage_native_libraries_for(
         dir.display()
     ));
     Ok(Some(run_staging_dir(root)))
+}
+
+/// What [`stage_desktop_run`] staged, each directory absolute.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunStaging {
+    /// `build/desktop/run`, when a native library is declared.
+    pub libraries: Option<PathBuf>,
+    /// `build/desktop/run/frust_assets`, when assets are declared.
+    pub assets: Option<PathBuf>,
+}
+
+/// Everything a desktop development run stages before its first spawn: the
+/// native libraries ([`stage_native_libraries`]) and then the declared assets
+/// ([`stage_run_assets`]). Each half leaves the other's files in place, so a
+/// relaunch that stages again loses neither. Declaring nothing stages nothing.
+pub fn stage_desktop_run(
+    runner: &dyn ProcessRunner,
+    root: &Path,
+    info: &BuildInfo,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<RunStaging> {
+    stage_desktop_run_for(
+        runner,
+        &RealEnv,
+        root,
+        info,
+        DesktopBundleTarget::host(),
+        on_line,
+    )
+}
+
+/// [`stage_desktop_run`] reading `env` instead of the process environment,
+/// for a caller that already holds the one its build uses (a hot-patch
+/// session's `SessionHost`).
+pub fn stage_desktop_run_with_env(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    root: &Path,
+    info: &BuildInfo,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<RunStaging> {
+    stage_desktop_run_for(
+        runner,
+        env,
+        root,
+        info,
+        DesktopBundleTarget::host(),
+        on_line,
+    )
+}
+
+/// [`stage_desktop_run`] with the environment and the host injected.
+fn stage_desktop_run_for(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    root: &Path,
+    info: &BuildInfo,
+    host: Option<DesktopBundleTarget>,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<RunStaging> {
+    let libraries = stage_native_libraries_for(runner, env, root, info, host, on_line)?;
+    let assets = stage_run_assets(root, on_line)?;
+    Ok(RunStaging { libraries, assets })
+}
+
+/// Stages the assets `root` declares into `build/desktop/run/frust_assets`
+/// and returns that directory (absolute), copying only what changed since the
+/// last run. Declaring none removes a stale staged directory, creates nothing
+/// and returns `None`; a `root` whose `frust.toml` is absent or unreadable
+/// declares none. The rest of `build/desktop/run` is never touched.
+pub fn stage_run_assets(root: &Path, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>> {
+    let dest = root
+        .join(BuildLayout::desktop_run_staging())
+        .join(ASSETS_DIR_NAME);
+    let set = match manifest::load_optional(root) {
+        Ok(Some(manifest)) => assets::collect(root, &manifest)
+            .with_context(|| format!("reading the assets `{}` declares", root.display()))?,
+        Ok(None) | Err(_) => assets::AssetSet::default(),
+    };
+    if set.is_empty() {
+        assets::unstage(&dest)?;
+        return Ok(None);
+    }
+    let staged = assets::stage(&set, &dest)?;
+    if set.skipped_hidden > 0 {
+        let count = set.skipped_hidden;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        on_line(&format!(
+            "assets: skipped {count} hidden {noun} (names starting with `.`)"
+        ));
+    }
+    on_line(&format!(
+        "assets: staged {} file(s) in {}",
+        staged.file_count,
+        dest.display()
+    ));
+    Ok(Some(std::path::absolute(&dest).unwrap_or(dest)))
 }
 
 /// Resolves [`desktop_plan`] for `info` in `root` and spawns it through
@@ -350,8 +492,9 @@ fn stage_native_libraries_for(
 /// `cargo run`. `on_line` receives the single line announcing a refresh. The
 /// resolve blocks the calling thread for one `cargo metadata` (two, plus a
 /// `cargo add --dry-run`, on a refresh). Release adds no crate, so it resolves
-/// nothing. Declared native libraries are then staged
-/// ([`stage_native_libraries`]), their compile output reaching `on_line` too.
+/// nothing. Declared native libraries and assets are then staged
+/// ([`stage_desktop_run`]), the libraries' compile output reaching `on_line`
+/// too.
 pub fn spawn_desktop_session(
     runner: &dyn ProcessRunner,
     root: &Path,
@@ -363,7 +506,7 @@ pub fn spawn_desktop_session(
     if info.mode != BuildMode::Release {
         lock_refresh::ensure_resolves(runner, root, &plan_features(&plan), on_line)?;
     }
-    stage_native_libraries(runner, root, info, on_line)?;
+    stage_desktop_run(runner, root, info, on_line)?;
     spawn_desktop_plan(runner, &plan)
 }
 
@@ -1284,6 +1427,365 @@ mod tests {
             b"cdylib"
         );
         assert_eq!(std::fs::read(&earlier).unwrap(), b"plugin");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── Declared assets ─────────────────────────────────────────────────
+
+    const ASSETS: &str = "[assets]\ninclude = [\"notes.txt\", \"img/\"]\n";
+
+    /// A project declaring `extra` in `frust.toml` with the two assets
+    /// [`ASSETS`] names, the directory holding one hidden file.
+    fn project_with_assets(tag: &str, extra: &str) -> PathBuf {
+        let root = project_with_manifest(tag, extra);
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        std::fs::create_dir_all(root.join("img/sub")).unwrap();
+        std::fs::write(root.join("img/a.png"), b"png").unwrap();
+        std::fs::write(root.join("img/sub/b.bin"), b"bin").unwrap();
+        std::fs::write(root.join("img/.hidden"), b"secret").unwrap();
+        root
+    }
+
+    fn asset_dir(env: &[(String, String)]) -> Option<&str> {
+        env.iter()
+            .find(|(key, _)| key == ASSET_DIR_ENV)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn feature_pairs(args: &[String]) -> Vec<&str> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "--features")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_asset_dir_is_in_the_env_only_when_assets_are_declared() {
+        let info = build_info(BuildMode::Debug);
+        let none = project_with_manifest("assets-env-none", "");
+        assert_eq!(asset_dir(&desktop_child_env(&none, &info)), None);
+        assert_eq!(desktop_child_env(&none, &info), desktop_env(&info));
+
+        // A section whose set is empty declares nothing.
+        let empty = project_with_manifest("assets-env-empty", "[assets]\ninclude = []\n");
+        assert_eq!(asset_dir(&desktop_child_env(&empty, &info)), None);
+
+        let declared = project_with_assets("assets-env-declared", ASSETS);
+        let env = desktop_child_env(&declared, &info);
+        let expected = declared.join("build/desktop/run/frust_assets");
+        assert_eq!(asset_dir(&env), Some(expected.to_string_lossy().as_ref()));
+        assert!(Path::new(asset_dir(&env).unwrap()).is_absolute());
+        assert_eq!(lib_dir(&env), None);
+        assert_eq!(
+            asset_dir(&desktop_exe_plan(&declared, Path::new("/x/app"), &info).env),
+            asset_dir(&env)
+        );
+
+        // A declaration that fails to collect still sets it, so staging runs
+        // and reports the failure before anything spawns.
+        let broken = project_with_manifest(
+            "assets-env-broken",
+            "[assets]\ninclude = [\"missing.txt\"]\n",
+        );
+        assert!(asset_dir(&desktop_child_env(&broken, &info)).is_some());
+
+        let mut defined = info.clone();
+        defined.defines.insert(ASSET_DIR_ENV.into(), "/mine".into());
+        assert_eq!(
+            asset_dir(&desktop_child_env(&declared, &defined)),
+            Some("/mine")
+        );
+        for root in [none, empty, declared, broken] {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// For each mode: a project declaring assets carries the asset pair, one
+    /// declaring a library only the library pair, one declaring both both
+    /// (the library feature first), and one declaring nothing neither, with
+    /// its argv unchanged.
+    #[test]
+    fn each_directory_and_its_feature_travel_together_in_every_mode() {
+        let assets = project_with_assets("pairs-assets", ASSETS);
+        let library = project_with_manifest("pairs-library", PROBE);
+        let both = project_with_assets("pairs-both", &format!("{PROBE}{ASSETS}"));
+        let none = project_with_manifest("pairs-none", "");
+        for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
+            let info = build_info(mode);
+            let baseline = desktop_plan(Path::new("/tmp/project"), &info).unwrap();
+            let base = feature_pairs(&baseline.args);
+            let with = |extra: &[&'static str]| {
+                let mut all = base.clone();
+                all.extend_from_slice(extra);
+                all
+            };
+
+            let plan = desktop_plan(&assets, &info).unwrap();
+            assert!(asset_dir(&plan.env).is_some(), "{mode:?}");
+            assert_eq!(lib_dir(&plan.env), None, "{mode:?}");
+            assert_eq!(
+                feature_pairs(&plan.args),
+                with(&[DEV_ASSET_DIR_FEATURE]),
+                "{mode:?}"
+            );
+            let filtered = desktop_plan_with_features(&assets, &info, &[]).unwrap();
+            assert_eq!(feature_pairs(&filtered.args), [DEV_ASSET_DIR_FEATURE]);
+
+            let plan = desktop_plan(&library, &info).unwrap();
+            assert!(lib_dir(&plan.env).is_some(), "{mode:?}");
+            assert_eq!(asset_dir(&plan.env), None, "{mode:?}");
+            assert_eq!(
+                feature_pairs(&plan.args),
+                with(&[DEV_NATIVE_LIBRARY_DIR_FEATURE]),
+                "{mode:?}"
+            );
+
+            let plan = desktop_plan(&both, &info).unwrap();
+            assert!(lib_dir(&plan.env).is_some() && asset_dir(&plan.env).is_some());
+            assert_eq!(
+                feature_pairs(&plan.args),
+                with(&[DEV_NATIVE_LIBRARY_DIR_FEATURE, DEV_ASSET_DIR_FEATURE]),
+                "{mode:?}"
+            );
+
+            let plain = desktop_plan(&none, &info).unwrap();
+            assert_eq!(asset_dir(&plain.env), None, "{mode:?}");
+            assert_eq!(lib_dir(&plain.env), None, "{mode:?}");
+            assert_eq!(plain.args, baseline.args, "{mode:?}");
+        }
+        for root in [assets, library, both, none] {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn dev_run_features_follow_the_asset_variable() {
+        let base = ["frust/perf-trace"];
+        let set = vec![(ASSET_DIR_ENV.to_string(), "/staged".to_string())];
+        assert_eq!(
+            dev_run_features(&base, &set),
+            vec!["frust/perf-trace", DEV_ASSET_DIR_FEATURE]
+        );
+        assert_eq!(
+            dev_run_features(&[DEV_ASSET_DIR_FEATURE], &set),
+            vec![DEV_ASSET_DIR_FEATURE]
+        );
+        let both = vec![
+            (ASSET_DIR_ENV.to_string(), "/a".to_string()),
+            (NATIVE_LIBRARY_DIR_ENV.to_string(), "/l".to_string()),
+        ];
+        assert_eq!(
+            dev_run_features(&[], &both),
+            vec![DEV_NATIVE_LIBRARY_DIR_FEATURE, DEV_ASSET_DIR_FEATURE]
+        );
+    }
+
+    /// The asset feature, like the library one, is named in the run-plan code
+    /// only, so no `frust build` lane can pass it.
+    #[test]
+    fn only_the_run_plan_code_names_the_asset_feature() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut literal = Vec::new();
+        let mut constant = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let rel = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if text.contains(&format!("\"{DEV_ASSET_DIR_FEATURE}\"")) {
+                    literal.push(rel.clone());
+                }
+                if text.contains("DEV_ASSET_DIR_FEATURE") {
+                    constant.push(rel);
+                }
+            }
+        }
+        literal.sort();
+        constant.sort();
+        assert_eq!(literal, ["build_info.rs"]);
+        assert_eq!(
+            constant,
+            ["build_info.rs", "desktop_run.rs", "hotpatch/session.rs"]
+        );
+    }
+
+    /// Every file under `dir`, relative and `/`-joined, sorted.
+    fn files_under(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(next) = stack.pop() {
+            for entry in std::fs::read_dir(&next).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let rel = path.strip_prefix(dir).unwrap();
+                    let parts: Vec<String> = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    out.push(parts.join("/"));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn declared_assets_are_staged_into_the_run_directory() {
+        let root = project_with_assets("stage-assets", ASSETS);
+        let mut lines = Vec::new();
+        let staged = stage_run_assets(&root, &mut |line| lines.push(line.to_string()))
+            .unwrap()
+            .unwrap();
+        let expected = root.join("build/desktop/run/frust_assets");
+        assert_eq!(staged, expected);
+        assert_eq!(
+            files_under(&staged),
+            [
+                "files/img/a.png",
+                "files/img/sub/b.bin",
+                "files/notes.txt",
+                "manifest.txt"
+            ]
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("skipped 1 hidden")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("assets: staged 3 file(s)")),
+            "{lines:?}"
+        );
+        // A changed asset is copied again on the next stage; a removed one
+        // disappears.
+        std::fs::write(root.join("notes.txt"), b"changed!").unwrap();
+        std::fs::remove_file(root.join("img/sub/b.bin")).unwrap();
+        stage_run_assets(&root, &mut |_| {}).unwrap();
+        assert_eq!(
+            std::fs::read(staged.join("files/notes.txt")).unwrap(),
+            b"changed!"
+        );
+        assert!(!staged.join("files/img/sub/b.bin").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn declaring_no_assets_stages_nothing_and_removes_a_stale_directory() {
+        let root = project_with_manifest("stage-assets-none", "");
+        assert_eq!(stage_run_assets(&root, &mut |_| {}).unwrap(), None);
+        assert!(!root.join("build").exists());
+
+        let run = root.join("build/desktop/run");
+        std::fs::create_dir_all(run.join("frust_assets/files")).unwrap();
+        std::fs::write(run.join("frust_assets/manifest.txt"), b"stale").unwrap();
+        std::fs::write(run.join("libprobe.so"), b"cdylib").unwrap();
+        let mut lines = Vec::new();
+        let staged = stage_run_assets(&root, &mut |line| lines.push(line.to_string())).unwrap();
+        assert_eq!(staged, None);
+        assert!(!run.join("frust_assets").exists());
+        assert!(run.join("libprobe.so").is_file(), "libraries untouched");
+        assert!(lines.is_empty(), "{lines:?}");
+
+        // No `frust.toml` at all declares nothing either.
+        let bare = project_with_deps("stage-assets-bare", "");
+        assert_eq!(stage_run_assets(&bare, &mut |_| {}).unwrap(), None);
+        assert!(!bare.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn an_invalid_asset_declaration_fails_the_staging() {
+        let root = project_with_manifest(
+            "stage-assets-invalid",
+            "[assets]\ninclude = [\"missing.txt\"]\n",
+        );
+        let err = stage_run_assets(&root, &mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("missing.txt"), "{err:#}");
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Staging both, twice (a relaunch that stages again): the library
+    /// staging's directory reset keeps the assets, and the asset staging
+    /// leaves the libraries, so neither is lost.
+    #[test]
+    fn staging_again_keeps_both_the_libraries_and_the_assets() {
+        let root = project_with_assets("stage-both", &format!("{PROBE}{ASSETS}"));
+        let built = root.join("target").join("debug").join("libprobe.so");
+        std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+        std::fs::write(&built, b"cdylib").unwrap();
+        let runner = FakeProcessRunner::new()
+            .with(graph_read_key(&root), app_only_graph(&root))
+            .with("cargo build -p probe --lib", resolved());
+        for round in 0..2 {
+            let staged = stage_desktop_run_for(
+                &runner,
+                &crate::doctor::FakeEnv::new(),
+                &root,
+                &build_info(BuildMode::Debug),
+                Some(DesktopBundleTarget::Linux),
+                &mut |_| {},
+            )
+            .unwrap();
+            let run = root.join("build/desktop/run");
+            assert_eq!(staged.libraries.as_deref(), Some(run.as_path()), "{round}");
+            assert_eq!(
+                staged.assets.as_deref(),
+                Some(run.join("frust_assets").as_path()),
+                "{round}"
+            );
+            assert_eq!(
+                files_under(&run),
+                [
+                    "frust_assets/files/img/a.png",
+                    "frust_assets/files/img/sub/b.bin",
+                    "frust_assets/files/notes.txt",
+                    "frust_assets/manifest.txt",
+                    "libprobe.so"
+                ],
+                "{round}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The MCP session path stages a project's assets (and no library) before
+    /// it spawns the app, whose plan carries the asset pair.
+    #[test]
+    fn a_session_stages_declared_assets_before_it_spawns() {
+        let root = project_with_assets("session-assets", ASSETS);
+        let run = format!("cargo run --release --features lean --features {DEV_ASSET_DIR_FEATURE}");
+        let staged = root.join("build/desktop/run/frust_assets/manifest.txt");
+        let runner = CallLog::over(
+            FakeProcessRunner::new()
+                .with(graph_read_key(&root), app_only_graph(&root))
+                .with_stream(&run, ["Running"], true),
+        );
+        let mut handle =
+            spawn_desktop_session(&runner, &root, &build_info(BuildMode::Release), &mut |_| {})
+                .unwrap();
+        assert!(handle.wait());
+        assert!(staged.is_file());
+        let calls = runner.calls();
+        assert_eq!(calls.last(), Some(&format!("spawn {run}")), "{calls:?}");
+        assert!(
+            calls.iter().all(|c| !c.contains("cargo build")),
+            "{calls:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

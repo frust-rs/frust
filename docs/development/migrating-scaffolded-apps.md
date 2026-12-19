@@ -76,6 +76,23 @@ Or in Xcode: Runner target, Build Phases, `+`, New Run Script Phase named `Embed
 moved last, shell `/bin/bash`, "Based on dependency analysis" unchecked, script copied from a fresh
 project.
 
+## Adding the Android assets source directory by hand
+
+An app scaffolded before `[assets]` does not package the assets `frust build`/`frust run` stage
+under `build/android/assets/frust_assets`. The Android lanes add the lines to
+`android/app/build.gradle.kts` once the app declares assets; when they report that they could not
+(no `sourceSets.getByName("main").jniLibs` line to add them after), add them inside `android { }`:
+
+```
+    sourceSets.getByName("main").assets.srcDir("../../build/android/assets")
+    androidResources.ignoreAssetsPatterns += "!.*"
+```
+
+The first adds the staged directory beside the default `src/main/assets`, which still packages.
+The second packages every asset whose name does not start with `.`: AAPT's default pattern also
+drops directories whose name starts with `_`. Run `frust build apk` once; it prints nothing about
+the script when it finds both lines.
+
 ## Migrating an app scaffolded by the yanked 0.5.0
 
 A project scaffolded by the yanked 0.5.0 `frust-cli`/`frust-tui` depends on `frust` by a path into

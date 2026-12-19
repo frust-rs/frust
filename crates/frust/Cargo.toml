@@ -52,6 +52,8 @@ frust-shell-ios = { workspace = true }
 # Re-exported as `frust::paths` so a facade-only app can place caches, sidecars and atomic writes;
 # the CORE leaf, never a plugin.
 frust-paths = { workspace = true }
+# Re-exported as `frust::assets` (bundled assets by key); a leaf whose only `frust-*` edge is frust-paths.
+frust-assets = { workspace = true }
 anyhow = { workspace = true }
 
 # Off Android/iOS/wasm32 (driven by `android_app!`/`ios_app!`/`web_app!`; the winit graph fails to
@@ -128,6 +130,9 @@ hotpatch = [
 # Opt-in, never default (the CLI is the sole enabler, for development runs only): `frust::paths::native_library`
 # reads `FRUST_NATIVE_LIBRARY_DIR` only with it, so a `frust build` bundle or installer never does.
 dev-native-library-dir = ["frust-paths/dev-native-library-dir"]
+# Opt-in, never default (the CLI is the sole enabler, for development runs only): `frust::assets` reads
+# `FRUST_ASSET_DIR` only with it, so a `frust build` bundle or installer never does.
+dev-asset-dir = ["frust-assets/dev-asset-dir"]
 # Opt-in `frust::gpu` seam. `frust-shell-common/gpu` is the device slot `with_context` reads; every shell
 # (desktop, Android, iOS) publishes its live device into it after each surface install.
 gpu = [

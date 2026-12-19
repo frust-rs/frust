@@ -1082,11 +1082,25 @@ mod deep_link_tests {
     #[test]
     fn native_library_deep_link_resolves_to_its_section() {
         let label = parse_section_deep_link("frustplay://section/NativeLib").unwrap();
+        assert_eq!(pages::section_index_for(label), Some(31));
+        let action = plan_deep_link(&link("frustplay://section/NativeLib", 1), None);
+        assert_eq!(
+            action,
+            Some(DeepLinkAction::GoToSection {
+                index: 31,
+                auto_run_db_smoke: false,
+            })
+        );
+    }
+
+    #[test]
+    fn assets_deep_link_resolves_to_its_section() {
+        let label = parse_section_deep_link("frustplay://section/Assets").unwrap();
         assert_eq!(
             pages::section_index_for(label),
             Some(pages::SECTION_LABELS.len() - 1)
         );
-        let action = plan_deep_link(&link("frustplay://section/NativeLib", 1), None);
+        let action = plan_deep_link(&link("frustplay://section/Assets", 1), None);
         assert_eq!(
             action,
             Some(DeepLinkAction::GoToSection {
