@@ -748,14 +748,18 @@ fn more_overlay() -> impl View<PlaygroundState> {
         .style(ButtonStyle::Primary)
         .small(),
     ));
-    Align(
+    // The list scrolls inside the space the safe area leaves (below the top
+    // inset, above the bottom one) and is only as tall as its rows when they
+    // fit: `shrink_wrap` makes the viewport `min(content, bound)` tall, the
+    // bound being what `Align` hands down. The panel stays bottom-aligned.
+    safe_area(Align(
         Alignment::new(0.0, 1.0),
         container(Padding(
             EdgeInsets::all(16.0),
-            FlexView::new(Axis::Vertical, rows),
+            scroll_view(FlexView::new(Axis::Vertical, rows)).shrink_wrap(true),
         ))
         .fill(background),
-    )
+    ))
 }
 
 /// The navigator's home page: the root app bar over the pattern-switched
