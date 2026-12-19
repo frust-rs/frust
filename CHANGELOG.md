@@ -78,6 +78,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   marker and the label; it used to leave it out. Every cell of a row keeps the tallest leading
   view's height free, so the labels stay on one line, and such a row is taller than before. A row
   with no leading view is unchanged.
+- The playground, huddle, shadertoy and glyph-catalog examples use the current Android
+  signing block, and the playground's More menu scrolls.
 
 ### Fixed
 
