@@ -19,6 +19,11 @@
 //! 4. **Input and accessibility.** [`hosted_pointer_event`] and [`hosted_scroll_event`] take
 //!    surface-local positions, untranslated; [`hosted_nodes`] feeds the surface's own host and
 //!    [`hosted_subtree_nodes`] is what a main adapter leaves out.
+//! 5. **Text input.** The render root has one focus session. [`focused_hosted_surface`] names
+//!    the surface whose subtree holds it, so the shell makes that surface's own view the
+//!    platform editor (it sits in another window, which holds the platform's input focus); with
+//!    none, the main surface's view stays the editor. The IME state itself is the root's, as for
+//!    any field, with its caret in the surface's local space.
 //!
 //! **Never on the main surface.** A record without a scene (before a report, not ready,
 //! resizing) and an id with no live surface draw nothing anywhere; only ordinary overlays fall
@@ -102,6 +107,20 @@ pub fn hosted_surface_id(
         .iter()
         .map(|frame| frame.id)
         .find(|id| id.value() == surface_id)
+}
+
+/// The surface whose subtree holds the render root's focus session, read live after a
+/// dispatch: `focus_epoch` is the root's (`AppTree::focus_epoch`). `None` while the session is on
+/// the main surface or there is none. With hosted surfaces nested, the innermost holder comes
+/// first in paint order and is the one returned.
+pub fn focused_hosted_surface(
+    frames: &[HostedSurfaceFrame],
+    focus_epoch: u64,
+) -> Option<HostedSurfaceId> {
+    frames
+        .iter()
+        .find(|frame| frame.holds_focus(focus_epoch))
+        .map(|frame| frame.id)
 }
 
 /// The handshake, on the render root's thread: surface `surface_id`'s logical size and whether
@@ -306,7 +325,8 @@ mod tests {
 
     type Log = Rc<RefCell<Vec<(PointerPhase, Point)>>>;
 
-    /// The hosted subtree: fills its box, logs pointer input, publishes one button.
+    /// The hosted subtree: fills its box, logs pointer input, publishes one button, and takes
+    /// the focus session (an active IME surface) on a `Down`, as a field does.
     struct Body(Log);
 
     impl Widget for Body {
@@ -317,11 +337,18 @@ mod tests {
             let color = frust_theme::Theme::neutral().light.primary;
             scene.fill_rect(ctx.origin(), ctx.size(), color);
         }
-        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
             let InputEvent::Pointer(pointer) = event else {
                 return EventResult::Ignored;
             };
             self.0.borrow_mut().push((pointer.phase, pointer.position));
+            if pointer.phase == PointerPhase::Down {
+                ctx.request_focus();
+                ctx.publish_ime_state(frust_core::event::ImeState {
+                    active: true,
+                    ..Default::default()
+                });
+            }
             EventResult::Handled
         }
         fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -952,5 +979,58 @@ mod tests {
         tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
         let frame = &tree.hosted_surface_frames()[0];
         assert_eq!((frame.size, frame.is_drawable()), (Some(SURFACE), false));
+    }
+
+    #[test]
+    fn the_surface_holding_the_focus_session_is_named_live_through_a_boxed_app_tree() {
+        let harness = Harness::new();
+        let id = harness.value();
+        let app = harness.app.clone();
+        let mut tree: Box<dyn AppTree> =
+            crate::app_tree::new_boxed_app((), move |_: &mut ()| app.clone());
+        tree.rebuild();
+        let mut scene = Scene::new();
+        let mut frame = |tree: &mut Box<dyn AppTree>| {
+            tree.layout(WINDOW, &mut ());
+            tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
+        };
+        frame(&mut tree);
+        assert!(report_hosted_surface(&mut *tree, id, Some(SURFACE), true));
+        frame(&mut tree);
+        let focused = |tree: &dyn AppTree| {
+            focused_hosted_surface(tree.hosted_surface_frames(), tree.focus_epoch())
+        };
+        assert_eq!(focused(&*tree), None, "no session yet");
+
+        let hosted_id = hosted_surface_id(tree.hosted_surface_frames(), id).expect("live");
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            tree.event(&hosted_pointer_event(
+                hosted_id,
+                phase,
+                Point::new(5.0, 5.0),
+            ));
+        }
+        assert_eq!(
+            focused(&*tree),
+            Some(hosted_id),
+            "named right after the dispatch, before a paint"
+        );
+        frame(&mut tree);
+        assert_eq!(focused(&*tree), Some(hosted_id));
+
+        // A tap on the main surface's empty area ends the session.
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            tree.event(&InputEvent::Pointer(PointerEvent {
+                phase,
+                position: Point::new(390.0, 290.0),
+                button: PointerButton::Primary,
+            }));
+        }
+        assert!(tree.ime_state().is_none_or(|ime| !ime.active));
+        assert_eq!(
+            focused(&*tree),
+            None,
+            "an ended session is held by no surface"
+        );
     }
 }

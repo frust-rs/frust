@@ -170,6 +170,14 @@ class FrustViewHost(
     }
 
     /**
+     * Hosted surface [surfaceId]'s view wherever it is placed, without
+     * detaching it, or `null` for an id with no view: how the main surface
+     * finds the view to make the IME editor while the focused field is inside
+     * that surface ([FrustSurfaceView.pollImeAfterDispatch]). Main thread only.
+     */
+    internal fun hostedSurfaceView(surfaceId: Long): FrustHostedSurfaceView? = hostedSurfaces[surfaceId]
+
+    /**
      * Take hosted surface [surfaceId]'s view back from whoever attached it:
      * it is detached from its parent (its surface is destroyed, so the
      * subtree stops drawing and any gesture on it is cancelled) and kept for

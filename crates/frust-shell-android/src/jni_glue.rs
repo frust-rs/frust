@@ -95,7 +95,7 @@ use crate::ffi_support::{
 };
 use crate::ffi_support::{
     HOSTED_REPORT_WITHDRAWN, hosted_report_from_physical, hosted_surface_command_json,
-    hosted_surface_id_from_jlong,
+    hosted_surface_id_from_jlong, ime_json_with_hosted_surface,
 };
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
 use frust_shell_common::hosted_surface::{HostedSurfaceReports, HostedSurfaceTable};
@@ -3043,11 +3043,31 @@ pub fn native_ime_apply(
     });
 }
 
+/// The IME JSON `nativeImeState` serves and `nativeFrameSync` compares: the
+/// focused widget's published surface ([`build_ime_state_json`]), plus the
+/// `"hostedSurface"` key while the focused field is inside a hosted surface
+/// ([`ime_json_with_hosted_surface`]), which tells the Kotlin view to make that
+/// surface's own view the editor. One builder for both, so a move of the
+/// focused field between surfaces reports the frame sync's IME bit.
+fn ime_state_json(app: &AndroidAppHandle) -> String {
+    let state = app.ime_state();
+    let active = state.as_ref().is_some_and(|ime| ime.active);
+    let json = build_ime_state_json(&ime_state_to_json(state));
+    let hosted = if active {
+        app.ime_hosted_surface()
+    } else {
+        None
+    };
+    ime_json_with_hosted_surface(json, hosted)
+}
+
 /// `nativeImeState`: return the focused widget's published IME surface as JSON
 /// for the Kotlin side to reconcile against its mirror and drive the `IMM`.
 ///
-/// The JSON (built host-testably by [`build_ime_state_json`]) carries `active`,
-/// the editing state (UTF-16 indices), and the logical-px caret rect. Returns a
+/// The JSON (built host-testably by [`build_ime_state_json`], through
+/// [`ime_state_json`]) carries `active`, the editing state (UTF-16 indices),
+/// the logical-px caret rect and, for a field inside a hosted surface, that
+/// surface's number (`"hostedSurface"`). Returns a
 /// null `jstring` only when there is no live native handle; a live handle with no
 /// focused editable yields an inactive-state JSON (so Kotlin can hide the
 /// keyboard) rather than null.
@@ -3058,7 +3078,7 @@ pub fn native_ime_state(mut env: EnvUnowned, handle: jlong) -> jstring {
         let Some(app) = (unsafe { handle_mut(handle) }) else {
             return std::ptr::null_mut();
         };
-        let json = build_ime_state_json(&ime_state_to_json(app.ime_state()));
+        let json = ime_state_json(app);
         frame_sync_latch().note_ime_consumed(&json);
         env.with_env(|env| Ok::<JObject, jni::errors::Error>(JString::new(env, &json)?.into()))
             .resolve::<LogErrorAndDefault>()
@@ -3862,7 +3882,7 @@ pub fn native_frame_sync(handle: jlong) -> jlong {
         let Some(app) = (unsafe { handle_mut(handle) }) else {
             return 0;
         };
-        let ime_json = build_ime_state_json(&ime_state_to_json(app.ime_state()));
+        let ime_json = ime_state_json(app);
         let mut latch = frame_sync_latch();
         let clipboard_write = if latch.clipboard_write_held() {
             None

@@ -1673,3 +1673,43 @@ fn the_presenter_calls_the_shells_hosted_surface_members() {
         "{KOTLIN_PRESENTER_PATH}'s closeStaleSheet must release the hosted surface"
     );
 }
+
+#[test]
+fn a_frust_body_sheet_gives_way_to_the_keyboard() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // Installed for a frust body only, on the dialog's root container (the
+    // coordinator's parent), read from the body's own frame.
+    let show = kotlin_member_body(&kotlin, "private fun showSheetNow(");
+    let body_branch = show
+        .find("if (body != null) {\n                // The behavior offsets the sheet")
+        .unwrap_or_else(|| panic!("{KOTLIN_PRESENTER_PATH}: the frust-body layout branch moved"));
+    assert!(
+        show[body_branch..]
+            .contains("(sheet.parent?.parent as? View)?.let { giveWayToKeyboard(body.frame, it) }"),
+        "{KOTLIN_PRESENTER_PATH}'s showSheetNow must make a frust-body sheet give way to the keyboard"
+    );
+    assert_eq!(
+        kotlin.matches("giveWayToKeyboard(").count(),
+        2,
+        "{KOTLIN_PRESENTER_PATH}: one declaration, one call (frust bodies only)"
+    );
+    let give = kotlin_member_body(&kotlin, "private fun giveWayToKeyboard(");
+    for needle in [
+        "ViewCompat.setOnApplyWindowInsetsListener(frame) { _, insets ->",
+        "val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom",
+        "container.setPadding(container.paddingLeft, container.paddingTop, container.paddingRight, keyboard)",
+    ] {
+        assert!(
+            give.contains(needle),
+            "{KOTLIN_PRESENTER_PATH}'s giveWayToKeyboard lost `{needle}`"
+        );
+    }
+    assert!(
+        give.trim_end().ends_with("insets\n        }"),
+        "{KOTLIN_PRESENTER_PATH}'s giveWayToKeyboard must pass the insets on unchanged"
+    );
+    assert!(
+        !give.contains("setOnApplyWindowInsetsListener(container)"),
+        "{KOTLIN_PRESENTER_PATH}: the container's own insets handling is left alone"
+    );
+}

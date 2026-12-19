@@ -11,7 +11,9 @@ use frust_shell_common::hardware_key::{
     KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
     resolve_key,
 };
-use frust_shell_common::hosted_surface::{hosted_pointer_event, hosted_surface_id};
+use frust_shell_common::hosted_surface::{
+    focused_hosted_surface, hosted_pointer_event, hosted_surface_id,
+};
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
 use frust_shell_common::sanitize_scale;
@@ -317,6 +319,20 @@ impl AndroidAppHandle {
     /// `AppTree::ime_state`; `None` when nothing is focused.
     pub(crate) fn ime_state(&self) -> Option<ImeState> {
         self.app.ime_state()
+    }
+
+    /// The hosted surface whose subtree holds the focus session, as the
+    /// number its `hostedSurface` op carried (`HostedSurfaceId::value`), or
+    /// `None` while the session is on the main surface or there is none.
+    /// Read live after a dispatch (`focused_hosted_surface`), so the IME poll
+    /// that follows the tap focusing a sheet's field already names its
+    /// surface; it rides the IME JSON as `"hostedSurface"`, and the Kotlin
+    /// view makes that surface's own view the platform editor, because the
+    /// view sits in another window (the sheet's dialog), which holds the
+    /// platform's input focus.
+    pub(crate) fn ime_hosted_surface(&self) -> Option<u64> {
+        focused_hosted_surface(self.app.hosted_surface_frames(), self.app.focus_epoch())
+            .map(|id| id.value())
     }
 
     /// The focus/IME session generation — `nativeFocusGeneration`'s whole

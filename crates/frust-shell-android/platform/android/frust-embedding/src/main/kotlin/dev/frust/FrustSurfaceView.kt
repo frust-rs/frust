@@ -10,6 +10,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
@@ -204,6 +205,13 @@ class FrustSurfaceView(
         private const val KEYBOARD_TYPE_PHONE = "phone"
         private const val KEYBOARD_TYPE_EMAIL = "email"
         private const val KEYBOARD_TYPE_URL = "url"
+
+        /**
+         * [ImeWireState.hostedSurface] for a field on this surface: the IME
+         * JSON carries no `"hostedSurface"` key then (hosted ids are never
+         * negative; the `hostedSurface` op's own parse uses the same `-1`).
+         */
+        private const val NO_HOSTED_SURFACE = -1L
 
         /**
          * `nativeEditCommand`'s fixed command ABI, decoded on the Rust side by
@@ -932,11 +940,23 @@ class FrustSurfaceView(
 
     /**
      * One touch contact on hosted surface [surfaceId]'s view (see
-     * [nativeHostedTouch]); dropped while there is no native side.
+     * [nativeHostedTouch]); dropped while there is no native side. Then the
+     * IME poll, as after a main-surface contact: the contact may have focused
+     * or blurred a field in the hosted subtree, which makes that surface's view
+     * the editor ([pollImeAfterDispatch]). [tap] marks the final up of a tap,
+     * which re-shows a keyboard Back dismissed, as [onTouchEvent]'s does.
      */
-    internal fun hostedTouch(surfaceId: Long, action: Int, pointerId: Int, x: Float, y: Float) {
+    internal fun hostedTouch(
+        surfaceId: Long,
+        action: Int,
+        pointerId: Int,
+        x: Float,
+        y: Float,
+        tap: Boolean = false,
+    ) {
         if (handle == 0L) return
         nativeHostedTouch(handle, surfaceId, action, pointerId, x, y)
+        pollImeAfterDispatch(touchUp = tap)
     }
 
     /** Whether the Choreographer frame loop should keep re-posting itself. */
@@ -971,6 +991,18 @@ class FrustSurfaceView(
      * Also answers [onCheckIsTextEditor]: the view is an editor only while this is set.
      */
     private var imeActive = false
+
+    /**
+     * The one view the IME edits through: this view, or, while the focused
+     * field is inside a hosted surface, that surface's [FrustHostedSurfaceView],
+     * which sits in another window (a sheet's dialog) and so is the only view
+     * the platform serves there. `null` while that hosted view is placed in no
+     * window. Every editor call ([onCheckIsTextEditor], [createInputConnection],
+     * the `InputMethodManager` calls in [pollImeAfterDispatch]) goes to this
+     * view, so exactly one view answers as an editor at a time. Back to this
+     * view whenever no field is active.
+     */
+    private var imeEditor: View? = this
 
     /**
      * The last [nativeFocusHolderEpoch] seen by [pollImeAfterDispatch]; null
@@ -2317,19 +2349,118 @@ class FrustSurfaceView(
      * surface that reported as an editor made Android auto-show the keyboard on every
      * window-focus gain, because the surface holds view focus for hardware keys.
      */
-    override fun onCheckIsTextEditor(): Boolean = imeActive
+    override fun onCheckIsTextEditor(): Boolean = imeActive && imeEditor === this
 
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+        createInputConnection(this, outAttrs)
+
+    /**
+     * Whether [view] (this view or a hosted surface's view) is the editor
+     * right now: a frust field is active and [view] is [imeEditor]. Answers
+     * each one's `onCheckIsTextEditor`.
+     */
+    internal fun isImeEditor(view: View): Boolean = imeActive && imeEditor === view
+
+    /**
+     * The input connection for [target], this view or a hosted surface's
+     * view: a fresh [FrustInputConnection] against the same IME state when
+     * [target] is [imeEditor], `null` otherwise, so a view that is not the
+     * editor never takes the IME's text. While nothing is active this view is
+     * the editor, as it always was.
+     */
+    internal fun createInputConnection(target: View, outAttrs: EditorInfo): InputConnection? {
+        if (target !== imeEditor) return null
         val state = lastKnownState
         val hints = state?.hints ?: ImeWireHints.DEFAULT
         applyImeHints(outAttrs, hints)
         applyImeKeyboardType(outAttrs, hints, state?.keyboardType ?: KEYBOARD_TYPE_TEXT)
         outAttrs.initialSelStart = state?.selBase ?: -1
         outAttrs.initialSelEnd = state?.selExt ?: -1
-        return FrustInputConnection().also {
+        return FrustInputConnection(target).also {
             it.seed(state)
             activeConnection = it
         }
+    }
+
+    /**
+     * The view the IME should edit through for a state naming [hostedSurface]
+     * ([NO_HOSTED_SURFACE] for a field on this surface): this view, or that
+     * surface's view while it is placed in a window, else `null`.
+     */
+    private fun editorFor(hostedSurface: Long): View? {
+        if (hostedSurface == NO_HOSTED_SURFACE) return this
+        val hosted = platformViewHost?.hostedSurfaceView(hostedSurface) ?: return null
+        return if (hosted.isAttachedToWindow) hosted else null
+    }
+
+    /** The window token of [imeEditor]'s window (this view's when there is none). */
+    private fun editorWindowToken(): IBinder? = (imeEditor ?: this).windowToken
+
+    /** Restart input on [imeEditor], if there is one. */
+    private fun restartEditor() {
+        imeEditor?.let { imm.restartInput(it) }
+    }
+
+    /**
+     * The focused field moved to another surface while the session stayed
+     * active (a field on this surface, then one in a sheet, or the reverse),
+     * or the hosted view it lives in was placed or removed: make [editor] the
+     * editor. The previous editor stops answering as one and its input is
+     * restarted, so the platform drops its connection, and the live
+     * connection is dropped with its composition: one editor at a time, and
+     * no text from the previous field reaches the new one. Then [editor]
+     * takes focus in its own window and starts a fresh session, showing the
+     * keyboard unless the field suppresses it. A `null` [editor] (its view is
+     * in no window) leaves no editor until it is placed again.
+     */
+    private fun handOffEditor(editor: View?, state: ImeWireState) {
+        val previous = imeEditor
+        imeEditor = editor
+        activeConnection?.dropComposition()
+        activeConnection = null
+        if (previous != null && previous.isAttachedToWindow) {
+            imm.restartInput(previous)
+        }
+        if (editor == null) return
+        editor.requestFocus()
+        imm.restartInput(editor)
+        if (state.suppressSoftKeyboard) {
+            imm.hideSoftInputFromWindow(editor.windowToken, 0)
+        } else {
+            imm.showSoftInput(editor, 0)
+        }
+    }
+
+    /**
+     * A hosted surface's view was attached to or detached from a window (a
+     * sheet placing or releasing it): re-run the IME poll on the next loop
+     * turn, so the editor follows the view ([handOffEditor]).
+     */
+    internal fun hostedViewWindowChanged() {
+        if (handle == 0L) return
+        post { pollImeAfterDispatch() }
+    }
+
+    /**
+     * A hosted surface's [view] gained or lost its window's focus. A loss
+     * releases every held key, as this view's own window does
+     * ([onActivityWindowFocusChanged]). A gain while [view] is the editor shows
+     * the keyboard again, unless the field suppresses it: a field focused
+     * before its sheet's window took focus asked while the view was not served.
+     */
+    internal fun hostedWindowFocusChanged(view: View, hasFocus: Boolean) {
+        if (!hasFocus) {
+            cancelHeldKeys()
+            return
+        }
+        if (isImeEditor(view) && lastKnownState?.suppressSoftKeyboard == false) {
+            view.post { if (isImeEditor(view)) imm.showSoftInput(view, 0) }
+        }
+    }
+
+    /** A hosted surface's view lost key focus: release every held key, as [onFocusChanged] does. */
+    internal fun hostedKeyFocusLost() {
+        cancelHeldKeys()
     }
 
     /**
@@ -2487,24 +2618,37 @@ class FrustSurfaceView(
         val focusMoved =
             lastImeFocusHolderEpoch != null && lastImeFocusHolderEpoch != focusHolderEpoch
         lastImeFocusHolderEpoch = focusHolderEpoch
+        // The view the IME edits through: this one, or the view of the hosted
+        // surface the focused field is in (`"hostedSurface"`), which sits in
+        // another window that holds the input focus (a sheet's dialog).
+        val editor = if (state.active) editorFor(state.hostedSurface) else this
         if (state.active && !imeActive) {
-            // Order is load-bearing: onCheckIsTextEditor() reads this flag.
+            // Order is load-bearing: onCheckIsTextEditor() reads both.
             imeActive = true
-            requestFocus()
-            // Rebuild the InputConnection so its mirror starts from `state` —
-            // needed unconditionally: the connection is what carries copy
-            // (performContextMenuAction, hardware Ctrl+C), and a read-only
-            // field is still focusable and copyable even with no keyboard.
-            imm.restartInput(this)
-            if (!state.suppressSoftKeyboard) {
-                imm.showSoftInput(this, 0)
+            imeEditor = editor
+            if (editor != null) {
+                editor.requestFocus()
+                // Rebuild the InputConnection so its mirror starts from `state` —
+                // needed unconditionally: the connection is what carries copy
+                // (performContextMenuAction, hardware Ctrl+C), and a read-only
+                // field is still focusable and copyable even with no keyboard.
+                imm.restartInput(editor)
+                if (!state.suppressSoftKeyboard) {
+                    imm.showSoftInput(editor, 0)
+                }
+                // else: the field asked for the input surface without a keyboard
+                // — there is nothing to type into a read-only field, so leave the
+                // soft keyboard down while the connection above stays live.
             }
-            // else: the field asked for the input surface without a keyboard
-            // — there is nothing to type into a read-only field, so leave the
-            // soft keyboard down while the connection above stays live.
         } else if (!state.active && imeActive) {
             imeActive = false
-            imm.hideSoftInputFromWindow(windowToken, 0)
+            val token = editorWindowToken()
+            imeEditor = this
+            imm.hideSoftInputFromWindow(token, 0)
+        } else if (state.active && imeActive && editor !== imeEditor) {
+            // The field moved to or from a hosted surface's view (see
+            // handOffEditor); a move inside one surface keeps its editor.
+            handOffEditor(editor, state)
         } else if (state.active && imeActive && focusMoved) {
             // Focus moved between two active fields (no show/hide edge). The
             // text, selection and types may all match, so `reconcileTo` can
@@ -2518,9 +2662,9 @@ class FrustSurfaceView(
             // that suppresses the soft keyboard still hides it, as the suppress
             // branch below does for the same field.
             activeConnection?.dropComposition()
-            imm.restartInput(this)
+            restartEditor()
             if (state.suppressSoftKeyboard) {
-                imm.hideSoftInputFromWindow(windowToken, 0)
+                imm.hideSoftInputFromWindow(editorWindowToken(), 0)
             }
         } else if (state.active && (hintsChanged || keyboardTypeChanged)) {
             // Same field, no show/hide edge, but the hint flags
@@ -2529,14 +2673,14 @@ class FrustSurfaceView(
             // `onCreateInputConnection`, which reseeds the mirror from the
             // already-updated `lastKnownState`, so no separate `reconcileTo`
             // call is needed on this path.
-            imm.restartInput(this)
+            restartEditor()
         } else if (state.active && suppressSoftKeyboardChanged && state.suppressSoftKeyboard) {
             // The focused field itself didn't change (no show/hide edge, no
             // hint change) but it just became suppressed while the
             // keyboard was already showing — e.g. an editable field went
             // read-only under the same focus. The connection carries copy and
             // stays exactly as it is; only the keyboard needs to go away.
-            imm.hideSoftInputFromWindow(windowToken, 0)
+            imm.hideSoftInputFromWindow(editorWindowToken(), 0)
         } else if (state.active) {
             // Steady active (no show/hide edge, same hints, same
             // suppression): reconcile the live mirror to the focused field's
@@ -2547,7 +2691,7 @@ class FrustSurfaceView(
             // change.
             activeConnection?.reconcileTo(state)
             if (touchUp && !state.suppressSoftKeyboard) {
-                imm.showSoftInput(this, 0)
+                imeEditor?.let { imm.showSoftInput(it, 0) }
             }
         }
     }
@@ -2985,6 +3129,7 @@ class FrustSurfaceView(
                 ),
                 suppressSoftKeyboard = obj.optBoolean("suppressSoftKeyboard", false),
                 keyboardType = obj.optString("keyboardType", KEYBOARD_TYPE_TEXT),
+                hostedSurface = obj.optLong("hostedSurface", NO_HOSTED_SURFACE),
             )
         } catch (e: JSONException) {
             null
@@ -3062,6 +3207,12 @@ class FrustSurfaceView(
          * changes under a focused field.
          */
         val keyboardType: String,
+        /**
+         * The wire `"hostedSurface"` number: the hosted surface the focused
+         * field is inside, [NO_HOSTED_SURFACE] for a field on this surface (the
+         * key is absent then). Picks [imeEditor] in [pollImeAfterDispatch].
+         */
+        val hostedSurface: Long = NO_HOSTED_SURFACE,
     )
 
     /** Armed on the first native frame from [nativePerfTrace]; gates the poll timers. */
@@ -3331,8 +3482,10 @@ class FrustSurfaceView(
      * `fullEditor = true` so `BaseInputConnection` edits our own [getEditable]
      * rather than dispatching key events to the (non-existent) view text machinery.
      */
-    private inner class FrustInputConnection :
-        BaseInputConnection(this@FrustSurfaceView, true) {
+    private inner class FrustInputConnection(
+        /** The view this connection edits through: this view or a hosted surface's ([imeEditor]). */
+        private val target: View,
+    ) : BaseInputConnection(target, true) {
 
         private val editable = SpannableStringBuilder()
 
@@ -3390,14 +3543,14 @@ class FrustSurfaceView(
             val curEnd = Selection.getSelectionEnd(editable)
             if (curText != state.text) {
                 seed(state)
-                imm.updateSelection(this@FrustSurfaceView, state.selBase, state.selExt, state.compBase, state.compExt)
-                imm.restartInput(this@FrustSurfaceView)
+                imm.updateSelection(target, state.selBase, state.selExt, state.compBase, state.compExt)
+                imm.restartInput(target)
             } else if (curStart != state.selBase || curEnd != state.selExt) {
                 val len = editable.length
                 if (state.selBase in 0..len && state.selExt in 0..len) {
                     Selection.setSelection(editable, state.selBase, state.selExt)
                 }
-                imm.updateSelection(this@FrustSurfaceView, state.selBase, state.selExt, state.compBase, state.compExt)
+                imm.updateSelection(target, state.selBase, state.selExt, state.compBase, state.compExt)
                 // A later identical `sync()` must not short-circuit on a stale snapshot.
                 lastPushed = null
             }
@@ -3824,14 +3977,14 @@ class FrustSurfaceView(
             // last two args are the *candidates* (composing) range, not named
             // composing params (a common miscoding).
             imm.updateSelection(
-                this@FrustSurfaceView,
+                target,
                 state.selBase,
                 state.selExt,
                 state.compBase,
                 state.compExt,
             )
             if (wholesale) {
-                imm.restartInput(this@FrustSurfaceView)
+                imm.restartInput(target)
             }
         }
     }

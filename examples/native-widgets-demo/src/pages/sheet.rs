@@ -24,8 +24,12 @@
 //! sheet whose native grabber and title sit above a frust body — a line of
 //! shared app state (the taps and the last tapped row, also read out on this
 //! page), a frust text field, a frust `Done` button that closes the sheet
-//! through its `SheetHandle`, and a scrolling list of 30 rows, each with a
-//! `Tap` button. The body is the [`FrustSheetBody`] component, mounted under
+//! through its `SheetHandle`, and 30 rows, each with a `Tap` button, with a
+//! second text field after the third row: near the bottom of the body at the
+//! medium detent, so the keyboard covers it unless the body gives way. The
+//! whole body scrolls, so it keeps the focused field above the keyboard (its
+//! caret reveal) once the sheet shrinks the body to the area the keyboard
+//! leaves. The body is the [`FrustSheetBody`] component, mounted under
 //! the `native_sheet_host` the app places at its root; the readout under the
 //! button shows the last outcome. Android only for now (the
 //! `BottomSheetDialog` parents the shell's hosted surface); every other
@@ -48,9 +52,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use frust::{
-    AnyView, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, Get, GetUntracked,
-    Padding, Set, SizedBox, Theme, View, button, column, component, inflexible, list_view, row,
-    text, text_input,
+    AnyView, ButtonStyle, Color, Component, CrossAxisAlignment, EdgeInsets, FlexChild, Get,
+    GetUntracked, Padding, Set, SizedBox, Theme, View, button, column, component, inflexible, row,
+    scroll_view, text, text_input,
 };
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
@@ -108,17 +112,44 @@ local_sig!(
     "Last outcome: (none yet)".to_string()
 );
 
+local_sig!(frust_sheet_lower_field_sig, String, String::new());
+
 /// Rows in the frust-content sheet's list.
 const FRUST_SHEET_ROWS: usize = 30;
 /// The height of one list row.
 const FRUST_SHEET_ROW_HEIGHT: f64 = 52.0;
+/// Rows above the sheet's second text field: enough to put it near the bottom
+/// of the body at the medium detent.
+const FRUST_SHEET_ROWS_ABOVE_LOWER_FIELD: usize = 3;
+
+/// One of the frust-content sheet's rows: its label and a `Tap` button that
+/// writes the page's shared state.
+fn frust_sheet_row(number: usize, ink: Color) -> impl View<()> {
+    SizedBox(None, Some(FRUST_SHEET_ROW_HEIGHT)).child(Padding(
+        EdgeInsets::symmetric(16.0, 6.0),
+        row()
+            .flex(1, text(format!("Frust row {number}")).size(15.0).color(ink))
+            .child(
+                button("Tap", move |_: &mut ()| {
+                    bump(frust_sheet_taps_sig());
+                    frust_sheet_last_sig().set(format!("row {number}"));
+                })
+                .style(ButtonStyle::Secondary)
+                .small(),
+            )
+            .cross_axis(CrossAxisAlignment::Center),
+    ))
+}
 
 /// The frust-content sheet's body: the shared state line, a text field, a
-/// `Done` button and a scrolling list of [`FRUST_SHEET_ROWS`] rows. Its state
-/// is `()`, as a sheet body's is; everything it shows or changes lives in
-/// this page's signals, read here and written only from its handlers. Built
-/// on the UI thread by `native_sheet_host`, again on every rebuild while the
-/// sheet is up.
+/// `Done` button and [`FRUST_SHEET_ROWS`] rows with a second text field after
+/// the first [`FRUST_SHEET_ROWS_ABOVE_LOWER_FIELD`], all in one vertical
+/// scroll, whose caret reveal keeps a focused field above the keyboard once
+/// the sheet gives the body only the area the keyboard leaves. Its state is
+/// `()`, as a sheet body's is; everything it shows or changes lives in this
+/// page's signals, read here and written only from its handlers. Built on the
+/// UI thread by `native_sheet_host`, again on every rebuild while the sheet is
+/// up.
 struct FrustSheetBody;
 
 impl Component for FrustSheetBody {
@@ -153,27 +184,28 @@ impl Component for FrustSheetBody {
                 .style(ButtonStyle::Primary),
             )
             .cross_axis(CrossAxisAlignment::Stretch);
-        let rows = list_view(FRUST_SHEET_ROWS, FRUST_SHEET_ROW_HEIGHT, move |index| {
-            let number = index + 1;
-            Padding(
-                EdgeInsets::symmetric(16.0, 6.0),
-                row()
-                    .flex(1, text(format!("Frust row {number}")).size(15.0).color(ink))
-                    .child(
-                        button("Tap", move |_: &mut ()| {
-                            bump(frust_sheet_taps_sig());
-                            frust_sheet_last_sig().set(format!("row {number}"));
-                        })
-                        .style(ButtonStyle::Secondary)
-                        .small(),
-                    )
-                    .cross_axis(CrossAxisAlignment::Center),
+        let lower_field = Padding(
+            EdgeInsets::symmetric(16.0, 8.0),
+            text_input(
+                frust_sheet_lower_field_sig().get(),
+                |_: &mut (), value: String| frust_sheet_lower_field_sig().set(value),
             )
-        });
-        column()
-            .child(Padding(EdgeInsets::symmetric(16.0, 4.0), head))
-            .flex(1, rows)
-            .cross_axis(CrossAxisAlignment::Stretch)
+            .placeholder("A second frust text field"),
+        );
+        let rows_above: Vec<_> = (1..=FRUST_SHEET_ROWS_ABOVE_LOWER_FIELD)
+            .map(|number| frust_sheet_row(number, ink))
+            .collect();
+        let rows_below: Vec<_> = (FRUST_SHEET_ROWS_ABOVE_LOWER_FIELD + 1..=FRUST_SHEET_ROWS)
+            .map(|number| frust_sheet_row(number, ink))
+            .collect();
+        scroll_view(
+            column()
+                .child(Padding(EdgeInsets::symmetric(16.0, 4.0), head))
+                .children(rows_above)
+                .child(lower_field)
+                .children(rows_below)
+                .cross_axis(CrossAxisAlignment::Stretch),
+        )
     }
 }
 
@@ -504,9 +536,9 @@ pub fn section(state: &S) -> Vec<FlexChild<S>> {
         gap(4.0),
         inflexible(caption(
             "show_native_sheet_view: the native grabber and title above a frust body \u{2014} \
-             shared state, a text field, a Done button and 30 rows to scroll and tap. Drag the \
-             grabber between medium and large; the body follows the sheet's height. Android \
-             only for now.",
+             shared state, a text field, a Done button and 30 rows to scroll and tap, with a \
+             second text field after row 3. Drag the grabber between medium and large; the body \
+             follows the sheet's height and gives way to the keyboard. Android only for now.",
         )),
         gap(6.0),
         inflexible(button("Show frust-content sheet", move |state: &mut S| {
