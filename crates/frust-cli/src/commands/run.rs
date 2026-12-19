@@ -30,12 +30,11 @@ use frust_drive::hotpatch::session::{
 use frust_drive::hotpatch::watch::{WATCH_DEBOUNCE, WatchSet, is_relevant, watch_set_in};
 use frust_drive::ios_run::{self, IosLaunch, simctl};
 use frust_drive::manifest;
-use frust_drive::native_libs;
 use frust_drive::packages::{CachedLocator, CargoLocator, GraphLocator};
 use frust_drive::platform_wiring;
 use frust_drive::plugin::{PluginCatalog, pending_stop, project_catalog_or_built_in};
 use frust_drive::process::{ProcessRunner, RealProcessRunner, StreamHandle, TryRecvError};
-use frust_drive::project_wiring::{self, WiringOutcome};
+use frust_drive::project_wiring;
 use frust_drive::web_build::{self, RequestLog};
 
 /// The testable core of `run`, taking an injected [`ProcessRunner`].
@@ -363,7 +362,7 @@ pub(crate) fn prepare_native_build(
         bail!("{stop}");
     }
     match lane {
-        NativeLane::Android => ensure_android_assets_wiring(project_dir, on_line),
+        NativeLane::Android => ensure_android_assets_wiring(&locator, project_dir, on_line),
         NativeLane::Ios => ensure_native_library_wiring(&locator, project_dir, on_line),
     }
 }
@@ -373,24 +372,15 @@ pub(crate) fn prepare_native_build(
 /// ([`project_wiring::ensure_android_assets_dir`]), printing one line when it
 /// edits the Gradle script. Assets are declared in `frust.toml` alone, so no
 /// dependency graph is read; an app that declares none is left alone.
-fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
-    let Some(manifest) = manifest::load_optional(project_dir)? else {
-        return Ok(());
-    };
-    let no_assets = manifest
-        .assets
-        .as_ref()
-        .is_none_or(|assets| assets.include.is_empty());
-    if no_assets {
-        return Ok(());
-    }
-    if project_wiring::ensure_android_assets_dir(project_dir)? == WiringOutcome::Applied {
-        on_line(&format!(
-            "Added the assets source directory to {}",
-            project_wiring::APP_BUILD_GRADLE_REL
-        ));
-    }
-    Ok(())
+///
+/// A thin caller of [`project_wiring::ensure_project_hooks`] on the Android
+/// lane, which owns the decision; that lane never asks `locator`.
+fn ensure_android_assets_wiring(
+    locator: &dyn GraphLocator,
+    project_dir: &Path,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    project_wiring::ensure_project_hooks(project_dir, Platform::Android, locator, on_line)
 }
 
 /// When the app may declare a native library or declares assets, gives an iOS
@@ -405,35 +395,15 @@ fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str
 /// app that declares none is left alone. The lane that follows reports the
 /// unreadable graph itself — a build refuses it, a run warns — so this step
 /// adds no line about it.
+///
+/// A thin caller of [`project_wiring::ensure_project_hooks`] on the iOS lane,
+/// which owns the decision.
 fn ensure_native_library_wiring(
     locator: &dyn GraphLocator,
     project_dir: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let Some(manifest) = manifest::load_optional(project_dir)? else {
-        return Ok(());
-    };
-    let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
-    let no_library = if resolution.is_complete() {
-        resolution.libraries.is_empty()
-    } else {
-        manifest.native_library.is_empty()
-    };
-    // Assets are declared in frust.toml alone, so the graph never matters.
-    let no_assets = manifest
-        .assets
-        .as_ref()
-        .is_none_or(|assets| assets.include.is_empty());
-    if no_library && no_assets {
-        return Ok(());
-    }
-    if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
-        on_line(&format!(
-            "Added the `{}` build phase to ios/Runner.xcodeproj/project.pbxproj",
-            project_wiring::EMBED_PHASE_NAME
-        ));
-    }
-    Ok(())
+    project_wiring::ensure_project_hooks(project_dir, Platform::Ios, locator, on_line)
 }
 
 /// [`refresh_platform_wiring_through`] over a fresh [`CachedLocator`] on

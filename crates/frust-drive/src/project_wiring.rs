@@ -12,15 +12,88 @@
 //! (`build/android/assets`) to the main source set of
 //! `android/app/build.gradle.kts`, with the lines copied from the embedded
 //! template, inserted after the `jniLibs` source-set line.
+//!
+//! [`ensure_project_hooks`] decides which of the two a device lane needs,
+//! from what the app declares, and applies it. Every front-end that runs or
+//! builds an app on Android or iOS (the CLI's run and build lanes, the
+//! workbench's device sessions) goes through it, so they cannot drift apart.
 
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
 
+use crate::devices::Platform;
+use crate::manifest;
+use crate::native_libs;
+use crate::packages::GraphLocator;
 use crate::plugin::apply::{
     PBXPROJ_REL, line_start_of, pbx_code_bytes, pbx_lookup, pbx_mint_id, pbx_next_id_counter,
     pbx_objects, pbx_section_range, pbx_statements, pbx_strip_comments,
 };
+
+/// Adds the one-time project hook `platform`'s lane needs to the app at
+/// `project_dir`, sending one line to `on_line` when it edits a file:
+///
+/// - [`Platform::Android`]: when the app declares assets, the Gradle assets
+///   lines ([`ensure_android_assets_dir`]). Assets are declared in
+///   `frust.toml` alone, so no dependency graph is read. The Xcode project
+///   is never read or edited.
+/// - [`Platform::Ios`]: when the app declares assets or any native library,
+///   the `Embed Frust bundle` phase ([`ensure_ios_embed_phase`]). The
+///   libraries are resolved through `locator`; a graph that cannot be read
+///   leaves the plugins' libraries unknown, and the phase is then added only
+///   when `frust.toml` itself declares a library (or assets). The lane that
+///   follows reports the unreadable graph itself, so this adds no line about
+///   it. The Gradle script is never read or edited.
+///
+/// An app without a `frust.toml`, or declaring nothing the lane needs, is
+/// left alone. A project file the edit cannot parse is an error
+/// ([`WiringError`], naming [`MIGRATION_DOC`]) and stays unchanged; so is a
+/// `frust.toml` that cannot be read, or libraries that fail to resolve.
+pub fn ensure_project_hooks(
+    project_dir: &Path,
+    platform: Platform,
+    locator: &dyn GraphLocator,
+    on_line: &mut dyn FnMut(&str),
+) -> anyhow::Result<()> {
+    let Some(manifest) = manifest::load_optional(project_dir)? else {
+        return Ok(());
+    };
+    // Assets are declared in frust.toml alone, so the graph never matters.
+    let no_assets = manifest
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.include.is_empty());
+    match platform {
+        Platform::Android => {
+            if no_assets {
+                return Ok(());
+            }
+            if ensure_android_assets_dir(project_dir)? == WiringOutcome::Applied {
+                on_line(&format!(
+                    "Added the assets source directory to {APP_BUILD_GRADLE_REL}"
+                ));
+            }
+        }
+        Platform::Ios => {
+            let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
+            let no_library = if resolution.is_complete() {
+                resolution.libraries.is_empty()
+            } else {
+                manifest.native_library.is_empty()
+            };
+            if no_library && no_assets {
+                return Ok(());
+            }
+            if ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
+                on_line(&format!(
+                    "Added the `{EMBED_PHASE_NAME}` build phase to {PBXPROJ_REL}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// The script phase's `name`, which is how an existing one is recognised.
 pub const EMBED_PHASE_NAME: &str = "Embed Frust bundle";
@@ -1126,5 +1199,185 @@ mod android_tests {
         );
         assert!(!dir.join("android").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod hooks_tests {
+    use super::*;
+    use crate::process::FakeProcessRunner;
+    use crate::scaffold::{self, TemplateContext};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const ASSETS: &str = "\n[assets]\ninclude = [\"notes.txt\"]\n";
+    const LIBRARY: &str = "\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n";
+    const GRADLE_LINE: &str = "Added the assets source directory to android/app/build.gradle.kts";
+    const PHASE_LINE: &str =
+        "Added the `Embed Frust bundle` build phase to ios/Runner.xcodeproj/project.pbxproj";
+
+    /// An app scaffolded before the assets lines and the embed phase existed,
+    /// with `extra` appended to its `frust.toml`. It has no `Cargo.toml`, so
+    /// its libraries are its own and no dependency graph is read.
+    fn old_app(tag: &str, extra: &str) -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "frust-drive-project-hooks-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("app");
+        let ctx = TemplateContext {
+            project_name: "my_app".into(),
+            title_case_name: "My App".into(),
+            org: "dev.f0x".into(),
+            description: "A new Frust application.".into(),
+            frust_version: "0.1.0".into(),
+            frust: scaffold::FrustDependency::Path("/nonexistent/frust".into()),
+            deeplink_scheme: None,
+            deeplink_host: None,
+        };
+        scaffold::generate(&dir, &ctx, None, false, None).unwrap();
+        fs::remove_file(dir.join("Cargo.toml")).unwrap();
+
+        let gradle = dir.join(APP_BUILD_GRADLE_REL);
+        let mut script = fs::read_to_string(&gradle).unwrap();
+        for statement in ANDROID_ASSETS_STATEMENTS {
+            script = script.replacen(&android_gradle_lines(statement), "", 1);
+            assert!(!has_statement(&script, statement), "{statement}");
+        }
+        fs::write(&gradle, script).unwrap();
+
+        let pbxproj = dir.join(PBXPROJ_REL);
+        let id = EMBED_PHASE_ID;
+        let old = fs::read_to_string(&pbxproj)
+            .unwrap()
+            .replace(&embed_phase_block(id), "")
+            .replace(&embed_phase_entry("\t\t\t", id), "");
+        assert!(!old.contains(id));
+        fs::write(&pbxproj, old).unwrap();
+
+        let toml = dir.join("frust.toml");
+        let text = fs::read_to_string(&toml).unwrap() + extra;
+        fs::write(&toml, text).unwrap();
+        dir
+    }
+
+    fn hooks(dir: &Path, platform: Platform) -> anyhow::Result<Vec<String>> {
+        let runner = FakeProcessRunner::new();
+        let cargo = crate::packages::CargoLocator::new(&runner);
+        let mut lines = Vec::new();
+        ensure_project_hooks(dir, platform, &cargo, &mut |l| lines.push(l.to_string()))?;
+        Ok(lines)
+    }
+
+    fn read(dir: &Path, rel: &str) -> Vec<u8> {
+        fs::read(dir.join(rel)).unwrap()
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Android, assets declared, lines absent: the lines are added with one
+    /// line reported, and the Xcode project is not touched.
+    #[test]
+    fn android_with_assets_adds_the_gradle_lines_once() {
+        let dir = old_app("android-assets", ASSETS);
+        let pbxproj = read(&dir, PBXPROJ_REL);
+        let lines = hooks(&dir, Platform::Android).unwrap();
+        assert_eq!(lines, vec![GRADLE_LINE.to_string()]);
+        let script = String::from_utf8(read(&dir, APP_BUILD_GRADLE_REL)).unwrap();
+        for statement in ANDROID_ASSETS_STATEMENTS {
+            assert!(has_statement(&script, statement), "{statement}");
+        }
+        assert_eq!(read(&dir, PBXPROJ_REL), pbxproj);
+        cleanup(&dir);
+    }
+
+    /// Android, the lines already present: nothing is written or reported.
+    #[test]
+    fn android_with_the_lines_present_writes_nothing() {
+        let dir = old_app("android-present", ASSETS);
+        hooks(&dir, Platform::Android).unwrap();
+        let wired = read(&dir, APP_BUILD_GRADLE_REL);
+        let lines = hooks(&dir, Platform::Android).unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(read(&dir, APP_BUILD_GRADLE_REL), wired);
+        cleanup(&dir);
+    }
+
+    /// No assets declared (none, or an empty `include`): nothing is written
+    /// on Android, even with a library declared.
+    #[test]
+    fn android_without_assets_writes_nothing() {
+        for extra in ["", "\n[assets]\ninclude = []\n", LIBRARY] {
+            let dir = old_app("android-none", extra);
+            let gradle = read(&dir, APP_BUILD_GRADLE_REL);
+            let pbxproj = read(&dir, PBXPROJ_REL);
+            let lines = hooks(&dir, Platform::Android).unwrap();
+            assert!(lines.is_empty(), "{extra:?}: {lines:?}");
+            assert_eq!(read(&dir, APP_BUILD_GRADLE_REL), gradle, "{extra:?}");
+            assert_eq!(read(&dir, PBXPROJ_REL), pbxproj, "{extra:?}");
+            cleanup(&dir);
+        }
+    }
+
+    /// iOS, a library declared and the phase absent: the phase is added with
+    /// one line reported, and the Gradle script is not touched.
+    #[test]
+    fn ios_with_a_library_adds_the_embed_phase() {
+        let dir = old_app("ios-library", LIBRARY);
+        let gradle = read(&dir, APP_BUILD_GRADLE_REL);
+        let lines = hooks(&dir, Platform::Ios).unwrap();
+        assert_eq!(lines, vec![PHASE_LINE.to_string()]);
+        let wired = String::from_utf8(read(&dir, PBXPROJ_REL)).unwrap();
+        assert!(wired.contains(&embed_phase_block(EMBED_PHASE_ID)));
+        assert_eq!(read(&dir, APP_BUILD_GRADLE_REL), gradle);
+        let lines = hooks(&dir, Platform::Ios).unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
+        cleanup(&dir);
+    }
+
+    /// iOS, assets alone: the phase is added; declaring nothing leaves the
+    /// project alone.
+    #[test]
+    fn ios_with_assets_adds_the_phase_and_nothing_declared_adds_nothing() {
+        let dir = old_app("ios-assets", ASSETS);
+        assert_eq!(
+            hooks(&dir, Platform::Ios).unwrap(),
+            vec![PHASE_LINE.to_string()]
+        );
+        cleanup(&dir);
+
+        let dir = old_app("ios-none", "");
+        let pbxproj = read(&dir, PBXPROJ_REL);
+        assert!(hooks(&dir, Platform::Ios).unwrap().is_empty());
+        assert_eq!(read(&dir, PBXPROJ_REL), pbxproj);
+        cleanup(&dir);
+    }
+
+    /// A project file the edit cannot parse is an error naming the
+    /// migration document, and the file stays unchanged.
+    #[test]
+    fn an_unparsable_project_file_is_an_error_naming_the_recipe() {
+        let dir = old_app("unparsable", ASSETS);
+        fs::write(dir.join(APP_BUILD_GRADLE_REL), "not a gradle script").unwrap();
+        let err = hooks(&dir, Platform::Android).unwrap_err();
+        assert!(format!("{err:#}").contains(MIGRATION_DOC), "{err:#}");
+        assert_eq!(read(&dir, APP_BUILD_GRADLE_REL), b"not a gradle script");
+        cleanup(&dir);
+    }
+
+    /// An app without a `frust.toml` is left alone on both lanes.
+    #[test]
+    fn no_manifest_is_left_alone() {
+        let dir = old_app("no-manifest", ASSETS);
+        fs::remove_file(dir.join("frust.toml")).unwrap();
+        for platform in [Platform::Android, Platform::Ios] {
+            assert!(hooks(&dir, platform).unwrap().is_empty(), "{platform:?}");
+        }
+        cleanup(&dir);
     }
 }

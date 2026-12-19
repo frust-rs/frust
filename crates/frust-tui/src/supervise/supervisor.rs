@@ -101,7 +101,8 @@
 //! the next boundary (a blocking Gradle/xcodebuild phase can't be interrupted
 //! mid-flight), not instantly. The device path is driven by
 //! [`Supervisor::start_device`] over `frust-drive`'s `android_run`/`ios_run`
-//! cancellable `spawn_session` seams; the desktop path is fully killable.
+//! cancellable `spawn_session` seams, after the one-time project hooks
+//! ([`add_project_hooks`]); the desktop path is fully killable.
 //! A Debug/Profile desktop session first resolves the app's dependency graph
 //! on its supervision thread ([`PendingStream`]); that `cargo metadata` cannot
 //! be interrupted either, so a stop during it is observed once it returns,
@@ -196,8 +197,9 @@ use anyhow::{Context, Result};
 use frust_drive::build_info::BuildInfo;
 use frust_drive::devices::{Kind, Platform};
 use frust_drive::lock_refresh;
+use frust_drive::packages::CargoLocator;
 use frust_drive::process::{LineReceiver, ProcessRunner, StreamHandle};
-use frust_drive::{android_run, desktop_run, ios_run};
+use frust_drive::{android_run, desktop_run, ios_run, project_wiring};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
@@ -1524,6 +1526,32 @@ struct LaunchedDevice {
     target: Option<TerminationTarget>,
 }
 
+/// The one-time project hooks a device run needs before its build
+/// ([`project_wiring::ensure_project_hooks`]): the Gradle assets lines on
+/// Android, the Xcode `Embed Frust bundle` phase on iOS, each only when the
+/// app declares what it packages. The same step the CLI's device lanes take
+/// before theirs; it runs here, once per workbench device session, rather
+/// than inside the drive's `spawn_session` seams, which the CLI's device
+/// relaunch loop also calls after its own hook step.
+///
+/// A failure never stops the session: the error (which, for a project file
+/// the edit cannot parse, names [`project_wiring::MIGRATION_DOC`]) becomes a
+/// `warning:` line in the transcript and the pipeline goes on, so a project
+/// wired by hand, or one the build itself will report on, still runs.
+fn add_project_hooks(plan: &DevicePlan, runner: &dyn ProcessRunner, on_line: &mut dyn FnMut(&str)) {
+    let cargo = CargoLocator::new(runner);
+    if let Err(err) = project_wiring::ensure_project_hooks(
+        &plan.project_root,
+        plan.device.platform,
+        &cargo,
+        on_line,
+    ) {
+        on_line(&format!(
+            "warning: the one-time project hooks were not added: {err:#}"
+        ));
+    }
+}
+
 /// Dispatch the drive's cancellable device pipeline by the plan's device
 /// platform/kind, returning the streaming session (`Ok(Some)`), a
 /// cancellation before streaming (`Ok(None)`), or a pipeline error (`Err`).
@@ -1538,6 +1566,7 @@ fn launch_device_stream(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<LaunchedDevice>> {
+    add_project_hooks(plan, runner, on_line);
     let serial = plan.device.id.clone();
     match (plan.device.platform, plan.device.kind) {
         (Platform::Android, _) => android_run::spawn_session(
@@ -3837,5 +3866,200 @@ mod tests {
         );
         assert!(!root.join("build").join("desktop").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── One-time project hooks on the device path ───────────────────────────
+
+    const GRADLE: &str = project_wiring::APP_BUILD_GRADLE_REL;
+    const PBXPROJ: &str = "ios/Runner.xcodeproj/project.pbxproj";
+
+    /// An app scaffolded before the Gradle assets lines existed, declaring
+    /// one asset in its `frust.toml`.
+    fn pre_assets_app(tag: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("frust-tui-hooks-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("app");
+        let ctx = frust_drive::scaffold::TemplateContext {
+            project_name: "my_app".into(),
+            title_case_name: "My App".into(),
+            org: "dev.f0x".into(),
+            description: "A new Frust application.".into(),
+            frust_version: "0.1.0".into(),
+            frust: frust_drive::scaffold::FrustDependency::Path("/nonexistent/frust".into()),
+            deeplink_scheme: None,
+            deeplink_host: None,
+        };
+        frust_drive::scaffold::generate(&dir, &ctx, None, false, None).unwrap();
+        let gradle = dir.join(GRADLE);
+        let mut script = std::fs::read_to_string(&gradle).unwrap();
+        for statement in [
+            project_wiring::ANDROID_ASSETS_STATEMENT,
+            project_wiring::ANDROID_ASSETS_PATTERN_STATEMENT,
+        ] {
+            let lines = project_wiring::android_gradle_lines(statement);
+            assert!(script.contains(&lines), "{statement}");
+            script = script.replacen(&lines, "", 1);
+        }
+        std::fs::write(&gradle, script).unwrap();
+        let toml = dir.join("frust.toml");
+        let text =
+            std::fs::read_to_string(&toml).unwrap() + "\n[assets]\ninclude = [\"notes.txt\"]\n";
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        dir
+    }
+
+    fn has_assets_lines(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join(GRADLE))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.trim() == project_wiring::ANDROID_ASSETS_STATEMENT)
+    }
+
+    /// A [`FakeProcessRunner`] that records, for every process the device
+    /// pipeline asks for, whether the app's Gradle script already carried the
+    /// assets lines at that moment.
+    struct GradleWatchingRunner {
+        inner: FakeProcessRunner,
+        project: PathBuf,
+        calls: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl GradleWatchingRunner {
+        fn new(project: &Path) -> Self {
+            Self {
+                inner: FakeProcessRunner::new(),
+                project: project.to_path_buf(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn record(&self, cmd: &str, args: &[&str]) {
+            let wired = has_assets_lines(&self.project);
+            self.calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((invocation(cmd, args), wired));
+        }
+
+        fn calls(&self) -> Vec<(String, bool)> {
+            self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        }
+    }
+
+    impl ProcessRunner for GradleWatchingRunner {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<frust_drive::process::Output> {
+            self.record(cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&std::path::Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<frust_drive::process::Output> {
+            self.record(cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&std::path::Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.record(cmd, args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    fn android_spec(root: &Path) -> SessionSpec {
+        let mut spec = staging_spec(root, BuildMode::Debug);
+        spec.target = DeviceTarget::Device(Device {
+            id: "emulator-5554".into(),
+            name: "Pixel 7".into(),
+            platform: Platform::Android,
+            kind: Kind::Emulator,
+            os_version: None,
+            connection_state: None,
+        });
+        spec
+    }
+
+    /// A workbench Android device session for an app that declares assets
+    /// adds the Gradle assets lines before the device build: the hook's line
+    /// is the session's first, every process the pipeline runs sees the
+    /// edited script, and the Xcode project is left byte-identical.
+    #[tokio::test]
+    async fn an_android_device_session_adds_the_assets_hook_before_the_build() {
+        let dir = pre_assets_app("android");
+        assert!(!has_assets_lines(&dir));
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&android_spec(&dir)).unwrap();
+        let lines = lines_of(&events_to_terminal(&mut rx, id).await);
+
+        let added = format!("Added the assets source directory to {GRADLE}");
+        assert_eq!(lines.first(), Some(&added), "{lines:?}");
+        assert_eq!(
+            lines.iter().filter(|l| **l == added).count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(has_assets_lines(&dir));
+        let calls = runner.calls();
+        // The pipeline's preflight is its first process; the fake answers it
+        // with an error, which ends the run before Gradle.
+        assert!(
+            calls
+                .first()
+                .is_some_and(|(call, _)| call.starts_with("rustup ")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.iter().all(|(_, wired)| *wired),
+            "a process ran before the hook: {calls:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A Gradle script the edit cannot parse does not end the session: the
+    /// error becomes a `warning:` line naming the migration recipe, the
+    /// script is unchanged, and the device pipeline still runs after it.
+    #[tokio::test]
+    async fn an_unparsable_project_file_is_a_warning_and_the_run_goes_on() {
+        let dir = pre_assets_app("unparsable");
+        let mut script = std::fs::read_to_string(dir.join(GRADLE)).unwrap();
+        script = script.replace("sourceSets.getByName(\"main\").jniLibs", "// moved");
+        std::fs::write(dir.join(GRADLE), &script).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&android_spec(&dir)).unwrap();
+        let lines = lines_of(&events_to_terminal(&mut rx, id).await);
+
+        let warning = lines
+            .iter()
+            .position(|l| l.starts_with("warning:") && l.contains(project_wiring::MIGRATION_DOC))
+            .unwrap_or_else(|| panic!("no warning naming the recipe in {lines:?}"));
+        assert_eq!(warning, 0, "{lines:?}");
+        // The session went on past the hook step: the pipeline's own lines
+        // follow, and none of them is the hook's error ending the run.
+        assert!(lines.len() > warning + 1, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("error:"))
+                .all(|l| !l.contains(project_wiring::MIGRATION_DOC)),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
