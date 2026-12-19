@@ -670,6 +670,8 @@ pub struct PaintCtx<'a> {
     platform_views: Vec<PlatformViewFrame>,
     /// Z-shield rects reported this (sub)paint; extended like `platform_views`.
     input_shields: Vec<Rect>,
+    /// Hosted-surface records published this (sub)paint; extended like `platform_views`.
+    hosted_surfaces: Vec<crate::hosted_surface::HostedSurfaceFrame>,
     translucent: bool,
     /// The root's paint epoch: a pod painted under another one is not clean.
     /// Covers translucency and every layout-epoch bump.
@@ -714,6 +716,7 @@ impl<'a> PaintCtx<'a> {
             visible_rect: None,
             platform_views: Vec::new(),
             input_shields: Vec::new(),
+            hosted_surfaces: Vec::new(),
             translucent: false,
             paint_epoch: 0,
             retained_layers: true,
@@ -1071,6 +1074,59 @@ impl<'a> PaintCtx<'a> {
         std::mem::take(&mut self.input_shields)
     }
 
+    /// Publish a hosted subtree's record; the [`crate::hosted_surface`] marker alone does.
+    pub(crate) fn publish_hosted_surface(
+        &mut self,
+        frame: crate::hosted_surface::HostedSurfaceFrame,
+    ) {
+        self.note_publication();
+        self.hosted_surfaces.push(frame);
+    }
+
+    /// Take (and clear) every hosted-surface record published this (sub)paint.
+    pub fn take_hosted_surfaces(&mut self) -> Vec<crate::hosted_surface::HostedSurfaceFrame> {
+        std::mem::take(&mut self.hosted_surfaces)
+    }
+
+    /// The root context a hosted subtree of `size` paints under: origin zero, no culling, and no hero
+    /// or retained layers (its scene reaches another renderer); clocks, theme, insets, focus and
+    /// hover are copied from `self`.
+    pub(crate) fn hosted_child(&self, size: Size) -> PaintCtx<'a> {
+        let mut child = PaintCtx::new(Point::ZERO, size);
+        child.frame_time = self.frame_time;
+        child.input_time = self.input_time;
+        child.theme = self.theme;
+        child.inherit_window_insets(self);
+        child.presented_frames = self.presented_frames;
+        child.translucent = self.translucent;
+        child.focused_caret = self.focused_caret;
+        child.has_focus = self.has_focus;
+        child.focus_ring = self.focus_ring;
+        child.focus_epoch = self.focus_epoch;
+        child.hovered = self.hovered;
+        child.hover_epoch = self.hover_epoch;
+        child.shortcut_hints = self.shortcut_hints.clone();
+        child.set_paint_state(self.paint_epoch, false, None, self.paint_serial);
+        child
+    }
+
+    /// Fold a [`PaintCtx::hosted_child`] pass back into `self`: requests, the IME publish, nested
+    /// hosted records and the publication count. Its platform views and shields are dropped.
+    pub(crate) fn absorb_hosted(&mut self, child: PaintCtx<'_>) {
+        self.paint_publications = self
+            .paint_publications
+            .saturating_add(child.paint_publications);
+        self.needs_frame |= child.needs_frame;
+        self.needs_layout |= child.needs_layout;
+        self.layout_path_dirty |= child.layout_path_dirty;
+        self.frame_unpaced |= child.frame_unpaced;
+        self.absorb_paced_interval(child.paced_interval);
+        if let Some(ime) = child.ime_state {
+            self.ime_state = Some(ime);
+        }
+        self.hosted_surfaces.extend(child.hosted_surfaces);
+    }
+
     /// Float `entry`'s pod above the app this frame and register it for input
     /// routing. The root paints it after the main tree, so the owner must not;
     /// the registry clears each pass, so the owner re-registers every paint.
@@ -1213,6 +1269,7 @@ impl<'a> PaintCtx<'a> {
             visible_rect: self.visible_rect,
             platform_views: Vec::new(),
             input_shields: Vec::new(),
+            hosted_surfaces: Vec::new(),
             translucent: self.translucent,
             paint_epoch: self.paint_epoch,
             retained_layers: self.retained_layers,
@@ -1244,6 +1301,7 @@ impl<'a> PaintCtx<'a> {
         }
         self.platform_views.extend(child.platform_views);
         self.input_shields.extend(child.input_shields);
+        self.hosted_surfaces.extend(child.hosted_surfaces);
     }
 
     /// Seed the hero reporter lent by an ancestor.
@@ -2275,6 +2333,7 @@ impl ChildPod {
         // Extend, never overwrite: sibling slots and shields must all survive.
         ctx.platform_views.extend(child_ctx.take_platform_views());
         ctx.input_shields.extend(child_ctx.take_input_shields());
+        ctx.hosted_surfaces.extend(child_ctx.take_hosted_surfaces());
     }
 
     /// Collect the child's semantics at its absolute origin (a transformed pod

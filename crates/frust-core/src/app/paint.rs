@@ -304,6 +304,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // never outlives the paint that stopped publishing it.
         self.platform_view_frames = ctx.take_platform_views();
         self.input_shields = ctx.take_input_shields();
+        self.hosted_surface_frames = ctx.take_hosted_surfaces();
         let outcome = fold_main_tree_outcome(
             &ctx,
             &mut self.pending,
@@ -391,6 +392,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             // Extend, not replace: `paint_main_tree` already filled these this pass.
             self.platform_view_frames.extend(ctx.take_platform_views());
             self.input_shields.extend(ctx.take_input_shields());
+            self.hosted_surface_frames
+                .extend(ctx.take_hosted_surfaces());
         }
 
         match holder {

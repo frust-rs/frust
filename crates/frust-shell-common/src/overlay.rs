@@ -16,6 +16,9 @@
 //! `Retained<CAMetalLayer>`), and on Android the window dies when
 //! `surfaceDestroyed` returns whatever the table does. See
 //! `docs/SHELLS_ARCHITECTURE.md` (Native-view hosting).
+//!
+//! Hosted surfaces ([`crate::hosted_surface`]) use a separate table and never
+//! take a cut: [`assemble_overlay_cuts`]' main-surface fallback is overlays'.
 
 use std::collections::BTreeMap;
 use std::ops::Range;

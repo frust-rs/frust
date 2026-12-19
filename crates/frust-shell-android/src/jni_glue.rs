@@ -3548,59 +3548,67 @@ fn platform_view_commands_to_json(
 ) -> Vec<PlatformViewCommandJson> {
     commands
         .iter()
-        .map(|cmd| match cmd {
-            ViewCommand::Create {
-                slot_id,
-                view_type,
-                params_json,
-                interactive,
-            } => PlatformViewCommandJson::Create {
-                slot_id: *slot_id,
-                view_type: view_type.clone(),
-                params_json: params_json.clone(),
-                interactive: *interactive,
-            },
-            ViewCommand::Update {
-                slot_id,
-                rect,
-                clip,
-                visible,
-                shields,
-                ..
-            } => PlatformViewCommandJson::Update {
-                slot_id: *slot_id,
-                rect: scale_rect(*rect, scale),
-                clip: clip.map(|c| scale_rect(c, scale)),
-                visible: *visible,
-                shields: shields.iter().map(|s| scale_rect(*s, scale)).collect(),
-            },
-            ViewCommand::UpdateParams {
-                slot_id,
-                params_json,
-            } => PlatformViewCommandJson::UpdateParams {
-                slot_id: *slot_id,
-                params_json: params_json.clone(),
-            },
-            ViewCommand::Dispose { slot_id } => {
-                PlatformViewCommandJson::Dispose { slot_id: *slot_id }
-            }
-            // Produced only with overlays on (the frame feeds the differ its
-            // commands then); the range is informational for Kotlin.
-            ViewCommand::Overlay {
-                overlay_id,
-                above_slot_id,
-                rect,
-                command_range,
-            } => PlatformViewCommandJson::Overlay {
-                overlay_id: *overlay_id,
-                above_slot_id: *above_slot_id,
-                rect: scale_rect(*rect, scale),
-                range_start: command_range.start as u64,
-                range_end: command_range.end as u64,
-            },
-            ViewCommand::DisposeOverlay { overlay_id } => PlatformViewCommandJson::DisposeOverlay {
-                overlay_id: *overlay_id,
-            },
+        .filter_map(|cmd| {
+            Some(match cmd {
+                ViewCommand::Create {
+                    slot_id,
+                    view_type,
+                    params_json,
+                    interactive,
+                } => PlatformViewCommandJson::Create {
+                    slot_id: *slot_id,
+                    view_type: view_type.clone(),
+                    params_json: params_json.clone(),
+                    interactive: *interactive,
+                },
+                ViewCommand::Update {
+                    slot_id,
+                    rect,
+                    clip,
+                    visible,
+                    shields,
+                    ..
+                } => PlatformViewCommandJson::Update {
+                    slot_id: *slot_id,
+                    rect: scale_rect(*rect, scale),
+                    clip: clip.map(|c| scale_rect(c, scale)),
+                    visible: *visible,
+                    shields: shields.iter().map(|s| scale_rect(*s, scale)).collect(),
+                },
+                ViewCommand::UpdateParams {
+                    slot_id,
+                    params_json,
+                } => PlatformViewCommandJson::UpdateParams {
+                    slot_id: *slot_id,
+                    params_json: params_json.clone(),
+                },
+                ViewCommand::Dispose { slot_id } => {
+                    PlatformViewCommandJson::Dispose { slot_id: *slot_id }
+                }
+                // Produced only with overlays on (the frame feeds the differ its
+                // commands then); the range is informational for Kotlin.
+                ViewCommand::Overlay {
+                    overlay_id,
+                    above_slot_id,
+                    rect,
+                    command_range,
+                } => PlatformViewCommandJson::Overlay {
+                    overlay_id: *overlay_id,
+                    above_slot_id: *above_slot_id,
+                    rect: scale_rect(*rect, scale),
+                    range_start: command_range.start as u64,
+                    range_end: command_range.end as u64,
+                },
+                ViewCommand::DisposeOverlay { overlay_id } => {
+                    PlatformViewCommandJson::DisposeOverlay {
+                        overlay_id: *overlay_id,
+                    }
+                }
+                // Not sent to Kotlin yet: the Android hosted-surface ops are still to come.
+                ViewCommand::HostedSurface { .. } | ViewCommand::DisposeHostedSurface { .. } => {
+                    return None;
+                }
+            })
         })
         .collect()
 }

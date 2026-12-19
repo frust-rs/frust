@@ -60,6 +60,10 @@ mobile pacing anchor re-anchors to `now` when the interval changes, so a flip ca
 and a tick carrying the focus/IME edge tightens pacing back to the bare theme cap (see
 [LIMITATIONS.md](../LIMITATIONS.md)).
 
+**iOS render loop.** Every iteration of the iOS `render_loop` runs inside an autorelease pool, with
+the wait for the next message outside it, because that thread has no run loop and nothing it
+autoreleases would otherwise be drained.
+
 ### Wake requests
 
 **Texture wake.** A texture-sink push owes a frame (`frust::texture::request_frame`; see

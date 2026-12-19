@@ -154,6 +154,10 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     platform_view_frames: Vec<PlatformViewFrame>,
     /// The z-shield rects the last paint reported; replaced wholesale every pass.
     input_shields: Vec<Rect>,
+    /// The hosted records of the last paint: replaced each paint, extended by overlay paint.
+    hosted_surface_frames: Vec<crate::hosted_surface::HostedSurfaceFrame>,
+    /// Hosted ids seen live, kept until a gesture end arrives after their marker is gone.
+    hosted_keys: Vec<OverlayKey>,
     /// Dirtiness accumulated since the last [`RenderRoot::take_change_flags`].
     pending: ChangeFlags,
     /// The active theme, type-erased so this crate needs no `frust-theme` dependency.
@@ -262,6 +266,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             focus_ime_gen: 0,
             platform_view_frames: Vec::new(),
             input_shields: Vec::new(),
+            hosted_surface_frames: Vec::new(),
+            hosted_keys: Vec::new(),
             pending: ChangeFlags::NONE,
             theme: None,
             insets: WindowInsets::default(),

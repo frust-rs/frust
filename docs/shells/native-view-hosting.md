@@ -6,8 +6,8 @@ overlay hosts that paint frust content above a native view.
 Owning crates: `frust-shell-common`, `frust-shell-android`, `frust-shell-ios`, `frust-shell-macos`,
 `frust-shell-desktop`
 
-Read when: changing the platform-view differ, `OverlayTable`, `FRUST_OVERLAYS`, an overlay host or
-Mode A/B behaviour.
+Read when: changing the platform-view differ, `OverlayTable`, `FRUST_OVERLAYS`, an overlay host, a
+hosted surface or Mode A/B behaviour.
 
 ## Module Structure
 
@@ -98,6 +98,46 @@ directly above its own slot's view, so interleaved content stays under a later n
   it.
 
 
+### Hosted surfaces
+
+A hosted surface (`frust_core::hosted_surface`, see [overlay-portal.md](../core/overlay-portal.md))
+is a subtree a shell presents on a surface it places itself, such as a native sheet; its content is
+never drawn on the main surface. `frust-shell-common::hosted_surface` is the shell side. **No shell
+implements it yet:** the Android, iOS and macOS shells ignore both commands below.
+
+- **Commands.** After each painted frame, `PlatformViewState::ingest_hosted_surfaces` diffs the
+  records by id into the same backlog: `ViewCommand::HostedSurface` on a new id or a changed size or
+  drawability, `ViewCommand::DisposeHostedSurface` once an id is missing. Ids are unique among the
+  hosted surfaces and overlays of one render root's thread. A host treats a dispose for an id it
+  never saw as a no-op, because compaction can emit one for an id created and disposed inside a
+  single window. The path does not read `FRUST_OVERLAYS` and does not depend on `ingest_scene`.
+- **Handshake.** For a new id the host places its surface and reports its logical size and
+  readiness. `AppTree::hosted_surface_frames` reads the records and `AppTree::report_hosted_surface`
+  sets the report. On the render root's thread a report applies at once; any other thread parks it
+  in `HostedSurfaceReports::record` for the owning thread to `forward` ahead of its next frame. The
+  ordering rule: a newer direct report goes through `HostedSurfaceReports::report_now`, which drops
+  an older parked one for the id, so a later `forward` never reapplies stale data. A host MUST
+  report again when it receives `ViewCommand::HostedSurface` with size `None` and drawable false for
+  an id it already holds: a report lives on the marker, and that command is sent again whenever the
+  marker instance (`HostedSurfaceFrame::marker_instance`) for an id changes, so a marker replaced
+  under the same id always asks the host again. Core tracks one hosted gesture (a single contact)
+  for any capture the subtree takes on a forwarded event (a `Down`, a `Move`, a scroll or a scale
+  event). A report that changes size or readiness interrupts it: the gesture's own `Up` or `Cancel`
+  is still delivered while the surface is not drawable, and otherwise the subtree receives exactly
+  one synthesized `Cancel` before the next positional event, delivered lazily with that event. A
+  shell must still deliver `Cancel` for a gesture it abandons without such a report.
+- **Draw.** `hosted_draws` copies a frame's drawable scenes for the render thread, where
+  `assemble_hosted_draws` pairs them with the live surfaces, ascending by id. A draw with no live
+  surface is dropped and a record without a scene draws nothing: neither falls back to the main
+  surface. Each scene is drawn whole at origin zero by `OverlaySurface::record_scene` at the device
+  pixel ratio.
+- **Lifecycle.** A hosted surface is dropped at dispose and rebuilt at the next create; nothing is
+  kept across presentations. Each owns one swapchain and one overlay renderer (the
+  `HostedSurfaceTable` is an `OverlayTable` of its own, keyed by surface id).
+- **Input and accessibility.** `hosted_pointer_event` and `hosted_scroll_event` take surface-local
+  positions. `hosted_nodes` feeds the surface's own accessibility host and `hosted_subtree_nodes` is
+  what a main adapter leaves out.
+
 Apple limits (full-window overlay per cut, creation-order stacking, a transparent overlay above a
 hidden slot) are in [LIMITATIONS.md](../LIMITATIONS.md) § `apple-overlay-limits`.
 
@@ -105,4 +145,4 @@ hidden slot) are in [LIMITATIONS.md](../LIMITATIONS.md) § `apple-overlay-limits
 
 | Type | Purpose |
 |------|---------|
-| `PlatformViewState` / `ViewCommand` | Generation-stamped native-sibling create/update/dispose backlog — polled by a mobile shell's embedding module, pushed by the desktop shell to its per-OS host |
+| `PlatformViewState` / `ViewCommand` | Generation-stamped native-sibling create/update/dispose backlog (`ViewCommand::HostedSurface` / `DisposeHostedSurface` carry hosted surfaces) — polled by a mobile shell's embedding module, pushed by the desktop shell to its per-OS host |

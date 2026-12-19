@@ -32,7 +32,9 @@ Each module is a row in the Module Structure section of the topic file for its s
 ## GPU Substrate (`frust-gpu`, `frust-engine`)
 
 `frust-gpu` is the `wgpu` substrate (devices, surfaces, pipelines, pools); `frust-engine` is the
-stateless-per-frame strip renderer built on it. Both document here, in these topic files:
+stateless-per-frame strip renderer built on it. Both document here, in these topic files. On Apple targets every surface configure commits its Core
+Animation transaction (`configure_committed`): wgpu's Metal configure enrols the layer in the calling
+thread's implicit transaction, and a thread with no run loop never commits it.
 
 - [gpu-device-and-surface.md](render/gpu-device-and-surface.md) — `frust-gpu` caps, import, context, lifecycle, surface, texture; the Design Rule. Read when changing the device or surface foundation.
 - [gpu-pipelines-and-pools.md](render/gpu-pipelines-and-pools.md) — `frust-gpu` shaders, pipelines, pools, staging, encoder, effects, diagnostics, lints. Read when changing GPU resource handling.

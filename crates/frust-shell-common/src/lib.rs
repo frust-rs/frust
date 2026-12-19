@@ -46,7 +46,9 @@
 //! names no GPU type — see the module's own docs. The [`overlay`] module is
 //! the shells' shared overlay-surface core: the layer/surface table whose
 //! withdraw never blocks, the `FRUST_OVERLAYS` switch, the frame-request
-//! latch, cut assembly and the present-skew window. [`build_tree_update`]
+//! latch, cut assembly and the present-skew window; [`hosted_surface`]
+//! presents a hosted subtree on a surface the shell places itself, never on
+//! the main one. [`build_tree_update`]
 //! (with its owned-pieces form [`tree_update_from_parts`]) is the one
 //! semantics → accesskit tree assembly every shell pushes, stamping the
 //! logical→physical scale on the root node.
@@ -81,6 +83,9 @@ pub mod frame_gate;
 pub mod gpu;
 /// Maps mobile hardware-key data to key events and routes each press.
 pub mod hardware_key;
+/// Presents a core hosted subtree on a surface the shell places: commands, the size and
+/// readiness handshake, per-frame draws, input and accessibility helpers.
+pub mod hosted_surface;
 mod locale_default;
 /// Maps a mobile mouse or trackpad to mouse-identity pointer, scroll and leave input.
 pub mod mouse_pointer;

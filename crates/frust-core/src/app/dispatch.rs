@@ -622,6 +622,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         contact_pass: &ContactPass,
     ) -> bool {
         let mut focus_claim_honoured = false;
+        let hosted = match event {
+            InputEvent::Overlay(overlay) => self.is_hosted_overlay(overlay.key),
+            _ => false,
+        };
         match event {
             // A non-claimant contact (rule (c)): no capture, no blur.
             InputEvent::Pointer(_) if frame.secondary => {
@@ -658,12 +662,17 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             InputEvent::Housekeeping => {}
             InputEvent::Overlay(overlay) => {
                 focus_claim_honoured =
-                    self.commit_overlay(overlay, frame.pointer_id, root, contact_pass);
+                    self.commit_overlay(overlay, frame.pointer_id, root, contact_pass, hosted);
             }
         }
         // Takeover: a container released the opted-in captor, so the opt-in goes
-        // too; the claimant latch stays until the claimant's own `Up`/`Cancel`.
-        if !frame.secondary && self.capture_claimant.is_some() && contact_pass.capture_released() {
+        // too; the claimant latch stays until the claimant's own `Up`/`Cancel`. A hosted
+        // subtree's releases are its own: they never touch the main tree's latch.
+        if !frame.secondary
+            && !hosted
+            && self.capture_claimant.is_some()
+            && contact_pass.capture_released()
+        {
             self.capture_contacts = contact_pass.contacts_requested();
         }
         focus_claim_honoured
@@ -853,6 +862,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         pointer_id: PointerId,
         root: &RootDispatch,
         contact_pass: &ContactPass,
+        hosted: bool,
     ) -> bool {
         // No container blur sweep runs for a floated press, so a session
         // another surface owns is retired whole (`paint_overlays` does the rest).
@@ -871,16 +881,59 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             self.latch_capture(pointer_id, contact_pass, root.root_opted_in);
         }
         // Released on an overlay `Up`/`Cancel` too, or the standing latch
-        // would short-circuit the overlay route for every surface.
+        // would short-circuit the overlay route for every surface. Rule: a hosted surface's
+        // event never releases it. Its input quotes a hosted id, not a floated key, and carries
+        // the current pointer id, so it could not tell a main-tree capture from its own; a
+        // capture taken inside a hosted subtree is never latched here (`HostedSurface::forward`).
         if let OverlayEventKind::Pointer(pointer) = &overlay.kind
             && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
+            && !hosted
             && self
                 .capture_claimant
                 .is_none_or(|claimant| claimant == pointer_id)
         {
             self.clear_capture();
         }
+        // A gone marker's gesture has ended: nothing more is expected under its id.
+        if hosted
+            && let OverlayEventKind::Pointer(pointer) = &overlay.kind
+            && matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel)
+            && !self
+                .hosted_surface_frames
+                .iter()
+                .any(|frame| frame.id.overlay_key() == overlay.key)
+        {
+            self.hosted_keys.retain(|known| *known != overlay.key);
+        }
         root.focus_req
+    }
+
+    /// Whether `key` is a hosted surface's: one the last paint published, or one this root saw
+    /// input for until the first gesture end that arrives after its marker is gone, so a late
+    /// `Up` or `Cancel` is still recognised. Remembers every live id it is asked about.
+    fn is_hosted_overlay(&mut self, key: OverlayKey) -> bool {
+        let live = self
+            .hosted_surface_frames
+            .iter()
+            .any(|frame| frame.id.overlay_key() == key);
+        if live {
+            self.remember_hosted_key(key);
+            return true;
+        }
+        self.hosted_keys.contains(&key)
+    }
+
+    /// Record `key` as hosted; a long list sheds the ids whose markers are gone.
+    pub(super) fn remember_hosted_key(&mut self, key: OverlayKey) {
+        if self.hosted_keys.contains(&key) {
+            return;
+        }
+        if self.hosted_keys.len() >= 32 {
+            let frames = &self.hosted_surface_frames;
+            self.hosted_keys
+                .retain(|known| frames.iter().any(|f| f.id.overlay_key() == *known));
+        }
+        self.hosted_keys.push(key);
     }
 
     /// Latch `pointer_id` as the capture claimant. The opt-in is read from the pass, so a captor

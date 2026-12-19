@@ -35,6 +35,13 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   no synthesized press, with the same ids and tree. `ChildPod::is_floated` is set by the root for
   the surfaces its most recent paint registered, and `OverlaySlot::is_shown` reads it.
 
+- **Hosted surface semantics.** A drawable `HostedSurface` publishes its subtree as a float inside a
+  container whose `author_id` starts `frust.hosted-surface:` (`HostedSurfaceId::author_id`), with
+  bounds that are surface-local and no synthesized tap. `hosted_surface_nodes(update, id)` returns
+  the container first, then its subtree in pre-order, and is empty while the surface is not
+  drawable. A shell serves them from the surface's own accessibility host (see
+  [native-view-hosting.md](../shells/native-view-hosting.md)).
+
 - **Introspection is read-only and zero cost when unused.** `WidgetTree::roots()`/`children()`
   return the arena's own insertion order (the arena stays authoritative); `WidgetTree::inspect()`
   (and `RenderRoot::inspect()`, the same walk over the live tree) produce a plain, owned

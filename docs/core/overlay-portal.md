@@ -4,8 +4,8 @@ How a floated popover, menu, tooltip or selection toolbar escapes its owner thro
 
 Owning crates: `frust-core`
 
-Read when: changing `frust-core::overlay`, `OverlayEntry`, overlay routing, or the selection-toolbar
-policy.
+Read when: changing `frust-core::overlay`, `frust-core::hosted_surface`, `OverlayEntry`, overlay
+routing, or the selection-toolbar policy.
 
 ## Overlay Portal
 
@@ -72,10 +72,53 @@ menu (see [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)). Both slots are p
 last-writer-wins; the builder additionally has a set-if-unset install, so two catalogs linked into
 one binary cannot fight over it and an app's explicit choice survives a catalog initialising later.
 
+## Hosted Surface
+
+`frust-core::hosted_surface` is a subtree that lives in one render root but paints on a surface a
+shell places itself (a native sheet), never on the main surface. The `HostedSurface` marker wraps
+the subtree and takes no space in its parent; the main tree builds, lays out, focuses and publishes
+it to semantics like any child. A `HostedSurfaceId` is drawn from the `OverlayKey` counter, so it
+never equals an overlay owner's key, and its input travels as that key. One render root, one tree.
+
+**Paint.** The marker never paints into the scene it is handed. Each paint it publishes one
+`HostedSurfaceFrame` (`RenderRoot::hosted_surface_frames`) from the first frame it exists to the
+last. The subtree is laid out tight to the size the shell reported and paints into its own scene
+with its top-left at origin zero. The frame's `scene` is `Some` only while the surface is drawable,
+so a subtree that is not ready paints nowhere and is never drawn on the main surface.
+
+**Readiness.** A shell reports size and readiness per id through
+`RenderRoot::report_hosted_surface`. The subtree is drawable only once a layout has run at the
+reported size while the last report said ready. A report that changes the size or the readiness
+withdraws the stored record at once, in that call, and the next paint restores it; a report for an
+id with no live record reaches nothing. A report lives on the marker, so a host MUST report again
+when it receives `ViewCommand::HostedSurface` with size `None` and drawable false for an id it
+already holds; that command is sent again whenever the marker instance
+(`HostedSurfaceFrame::marker_instance`) for an id changes, so a marker replaced under the same id
+always asks the host again.
+
+**Input.** A shell delivers the surface's input as `HostedSurfaceId::event`, an overlay event
+quoting the id with surface-local positions. The marker forwards only that, broadcasts, and keyboard
+events while the subtree holds focus. Pointer, scroll and scale input is ignored while the surface
+is not drawable, and a plain window-space event is never forwarded. A capture taken inside stays
+inside, and a hosted `Up` or `Cancel` never frees a capture the main tree holds.
+
+Core tracks one hosted gesture (a single contact) for any capture the subtree takes on a forwarded
+event (a `Down`, a `Move`, a scroll or a scale event). A report that changes size or readiness
+interrupts it: the gesture's own `Up` or `Cancel` is still delivered while the surface is not
+drawable, and otherwise the subtree receives exactly one synthesized `Cancel` before the next
+positional event, delivered lazily with that event. A shell must still deliver `Cancel` for a
+gesture it abandons without such a report.
+
+**Not in v1.** Overlays registered inside the subtree are dropped, and its platform views and input
+shields are not published. Its IME caret and selection-toolbar anchor are surface-local. Semantics
+are in [accessibility-and-introspection.md](accessibility-and-introspection.md); the shell side
+(commands, handshake, draw) is in [native-view-hosting.md](../shells/native-view-hosting.md).
+
 ## Key Types
 
 | Type | Purpose |
 |------|---------|
 | `OverlayEntry` / `OverlayKey` / `OverlayBand` / `OverlayInput` / `OutsideTap` / `OverlayKeys` | One floated surface's registration and the five rules the root reads back from it — owner identity, z-band, whether it hit-tests at all, what a press outside every surface delivers (see Overlay Portal), and whether it is modal for keys |
 | `OverlayEvent` / `OverlayEventKind` | What a routed overlay broadcast carries, always in absolute window space: `Pointer`, `Scroll`, `Scale`, the positionless `OutsideDown` light-dismiss notification, the key-side `Shortcut`/`ShortcutReleased`/`Key` deliveries (see Keyboard Shortcuts and Traversal) and `Semantics`, an accessibility action aimed into the topmost modal surface (see Data Flow) |
+| `HostedSurface` / `HostedSurfaceId` / `HostedSurfaceFrame` | The marker, its identity and its per-paint record (see Hosted Surface) |
 | `SelectionToolbarRequest` / `SelectionToolbarActions` / `SelectionToolbarPolicy` | What a field with a selection publishes each paint (window-space anchor plus the enabled verb set) and who draws the bar for it — a `Framework` pod or the platform's `Native` menu |

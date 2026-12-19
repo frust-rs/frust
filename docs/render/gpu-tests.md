@@ -29,6 +29,14 @@ WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=T400 cargo test -p frust-gpu -- --ignored
 `--nocapture` to see it (`cargo test -p frust-gpu --test
 warm_up -- --ignored --test-threads=1 --nocapture`).
 
+`tests/metal_surface_teardown.rs` (macOS) guards the Apple surface-configure rule: every configure
+commits its Core Animation transaction, because wgpu's Metal configure enrols the layer in the
+calling thread's implicit transaction and a thread with no run loop never commits it. Its
+regression test, `configured_surface_layer_is_freed_on_run_loop_less_thread`, checks that a
+configured surface's layer is freed on such a thread (it skips with a message when no Metal adapter
+exists); `metal_surface_teardown_probe` is the ignored footprint probe (`cargo test -p frust-gpu
+--test metal_surface_teardown -- --ignored --nocapture`).
+
 `tests/device_identity.rs` (generation, loss latch, feature request) is another ignored arm: `cargo
 test -p frust-gpu --test device_identity -- --ignored --test-threads=1`.
 

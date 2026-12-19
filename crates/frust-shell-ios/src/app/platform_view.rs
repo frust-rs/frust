@@ -85,6 +85,10 @@ fn to_pv_command(cmd: &ViewCommand, scale: f64) -> Option<crate::ffi_support::Pl
                 overlay_id: *overlay_id,
             }
         }
+        // The iOS wire form for hosted surfaces comes with the iOS hosted-surface work.
+        ViewCommand::HostedSurface { .. } | ViewCommand::DisposeHostedSurface { .. } => {
+            return None;
+        }
     })
 }
 

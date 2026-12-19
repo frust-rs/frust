@@ -14,6 +14,7 @@ use frust_core::anim::FrameTime;
 use frust_core::event::{
     EditingState, EventOutcome, ImeEvent, ImeState, InputEvent, PlatformTextInput,
 };
+use frust_core::hosted_surface::{HostedSurfaceFrame, HostedSurfaceId};
 use frust_core::insets::WindowInsets;
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_core::view::{ChangeFlags, View};
@@ -444,6 +445,28 @@ pub trait AppTree {
         &[]
     }
 
+    /// The hosted-surface records of the most recent paint (delegates to
+    /// `RenderRoot::hosted_surface_frames`). Shells reach them through
+    /// `crate::hosted_surface::HostedSurfaceHost`, implemented for `dyn AppTree`.
+    ///
+    /// Defaulted to an empty slice so existing [`AppTree`] impls compile unchanged.
+    fn hosted_surface_frames(&self) -> &[HostedSurfaceFrame] {
+        &[]
+    }
+
+    /// The hosted-surface handshake (delegates to `RenderRoot::report_hosted_surface`):
+    /// `false` without a live record for `id`. Render-root thread only.
+    ///
+    /// Defaulted to a no-op returning `false`, like the frames getter above.
+    fn report_hosted_surface(
+        &mut self,
+        _id: HostedSurfaceId,
+        _size: Option<Size>,
+        _ready: bool,
+    ) -> bool {
+        false
+    }
+
     /// The z-shield rects the tree reported during the most recent paint pass
     /// (delegates to [`RenderRoot::input_shields`]) — the
     /// second argument of the same
@@ -675,6 +698,19 @@ where
 
     fn platform_view_frames(&self) -> &[PlatformViewFrame] {
         self.root.platform_view_frames()
+    }
+
+    fn hosted_surface_frames(&self) -> &[HostedSurfaceFrame] {
+        self.root.hosted_surface_frames()
+    }
+
+    fn report_hosted_surface(
+        &mut self,
+        id: HostedSurfaceId,
+        size: Option<Size>,
+        ready: bool,
+    ) -> bool {
+        self.root.report_hosted_surface(id, size, ready)
     }
 
     fn input_shields(&self) -> &[kurbo::Rect] {
