@@ -13,6 +13,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- `frust-shell-common`: `ViewCommand` has two new variants, `HostedSurface` and
+  `DisposeHostedSurface`. A shell outside this repository that matches the enum exhaustively must
+  add arms for them; ignoring both is correct for a shell that hosts no surface.
+
 ### Added
 
 - Native libraries: an app (`[[native-library]]` in `frust.toml`) or a plugin
@@ -37,10 +43,23 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
+  (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
+  Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.
+  On Android a name with a `..` component is now refused; it used to be attempted.
 - `frust_beui` timeline: a `horizontal` row now shows a step's `leading` view, centred between the
   marker and the label; it used to leave it out. Every cell of a row keeps the tallest leading
   view's height free, so the labels stay on one line, and such a row is taller than before. A row
   with no leading view is unchanged.
+
+### Fixed
+
+- Apple: a window or overlay surface's `CAMetalLayer` is now released when its surface is dropped
+  on a thread with no run loop. Surface configure runs inside an explicit Core Animation
+  transaction; before, the layer stayed enrolled in an implicit one that was never committed.
+- iOS: the render loop drains an autorelease pool on every iteration. Before, each native overlay
+  that was opened and closed left its layer and drawable memory behind, about 44 MB a time on an
+  iPhone 13 mini.
 
 ## 0.6.9 — 2026-12-17
 

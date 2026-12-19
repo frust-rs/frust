@@ -221,10 +221,20 @@ VideoSource::Url("https://example.com/clip.mp4".to_owned())
 VideoSource::Url("https://example.com/stream.m3u8".to_owned())  // HLS
 ```
 
-`Asset` is **not** a filesystem path: on Android it is a path under the
-module's `assets/` directory, on Apple a main-bundle resource path. An
-unbundled macOS `cargo run` binary has no main bundle to resolve one against —
-use a `File` path there.
+`Asset` takes the asset key of a file the app declares under `[assets]` in
+`frust.toml` (`include` paths, relative to the project root), so the app does
+not copy the file into its platform project by hand. Resolution order, on every
+platform:
+
+1. the declared key, as the build stages it at `frust_assets/files/<key>`;
+2. a hand-placed file at `<name>` directly under the platform's asset root, for
+   apps that placed files before declared assets existed.
+
+The declared location is beneath the APK's `assets/` on Android, beneath the
+app root on iOS, and beneath `Contents/Resources` on macOS. A name with a `..`
+component, or an absolute name on Apple, is refused before the filesystem is
+touched. An unbundled macOS `cargo run` binary has no main bundle to resolve
+one against — use a `File` path there.
 
 `Url` accepts `http` and `https` only, on every backend.
 
