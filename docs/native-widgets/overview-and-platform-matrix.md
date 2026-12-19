@@ -27,12 +27,13 @@ in three arms:
 - **Android** — the Kotlin pair `FrustNativeControlFactory` (create/update/dispose) and
   `FrustNativeListener` (every listener interface a control needs), shipped as their own Gradle
   library module and driven by four frozen JNI exports (the presenter and chrome add their own,
-  below). **Mode B**: the differ punches a transparent hole in the frust surface and the native view
-  is composited into it.
+  below). **Mode A** by default (opaque surface, views above it); **Mode B** when the host sets
+  `translucentSurface`, where the differ punches a transparent hole in the frust surface and the
+  native view is composited into it.
 - **iOS/iPadOS** — a Rust-registered ObjC factory class (`apple/factory.rs`, resolved by the
   embedding through `NSClassFromString`) plus one Rust target class, `FrustNativeControlTarget`
   (`apple/events.rs`), which carries every control's target-action selector and also conforms to
-  `UITabBarDelegate` for the tab bar — zero Swift. Also **Mode B**.
+  `UITabBarDelegate` for the tab bar — zero Swift. The same default and opt-in as Android.
 - **macOS** — one Rust `frust_plugin::desktop::DesktopViewFactory` (`appkit/factory.rs`, registered
   lazily under a `view_type` string) plus one `define_class!` target class carrying a single action
   selector (`appkit/events.rs`), hosted by `crates/frust-shell-macos`' desktop platform-view
@@ -62,6 +63,7 @@ builder's refusal banner.
 | `NativeComponent` (incl. the `demo-components` `DemoCard`) | native | native | native |
 | Alert (`show_native_alert`) | `android.app.AlertDialog` | `UIAlertController` | `NSAlert` window sheet |
 | Sheet (`show_native_sheet`) | Material `BottomSheetDialog` | page sheet | `PresentError::Unsupported` |
+| Sheet with a frust view body (`show_native_sheet_view`) | Material `BottomSheetDialog` hosting a hosted surface below the grabber and title | `PresentError::Unsupported` | `PresentError::Unsupported` |
 | Toast (`show_native_toast`) | Material `Snackbar` | plugin-owned capsule view (`UIGlassEffect` on iOS 26 when asked, else a blur) | `PresentError::Unsupported` |
 
 Desktop Linux/Windows and web have no arm at all: no native view is created, the Apple-only and
