@@ -37,6 +37,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
+  (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
+  Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.
+  On Android a name with a `..` component is now refused; it used to be attempted.
 - `frust_beui` timeline: a `horizontal` row now shows a step's `leading` view, centred between the
   marker and the label; it used to leave it out. Every cell of a row keeps the tallest leading
   view's height free, so the labels stay on one line, and such a row is taller than before. A row

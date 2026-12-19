@@ -187,12 +187,18 @@ object FrustVideoPlayerHost {
     private const val SOURCE_FILE = 0
 
     /**
-     * [openPlayer] `sourceKind`: `source` is a path relative to the app's
-     * `assets/` directory, resolved as an `asset:///…` URI (Media3's
+     * [openPlayer] `sourceKind`: `source` is an asset name, resolved against
+     * the app's `assets/` directory as an `asset:///…` URI (Media3's
      * `DefaultDataSource` routes that scheme through `AssetDataSource`, so no
      * extra Media3 artifact is needed).
      */
     private const val SOURCE_ASSET = 1
+
+    /**
+     * Where the build stages the app's declared `[assets]` inside `assets/`:
+     * `frust_assets/files/<key>`. [assetCandidates] tries this prefix first.
+     */
+    private const val DECLARED_ASSETS_PREFIX = "frust_assets/files/"
 
     /**
      * [openPlayer] `sourceKind`: `source` is an `http(s)` URL — a progressive
@@ -843,11 +849,12 @@ object FrustVideoPlayerHost {
      * Turn `source` into the URI Media3 should play, or null for anything the
      * contract calls unreadable/unsupported ([ERROR_BAD_SOURCE]).
      *
-     * [SOURCE_ASSET] deliberately strips a leading `/`: the contract's asset
-     * spelling is a path *relative to* `assets/`, and `asset:///a/b.mp4` is the
-     * URI `AssetDataSource` resolves to `assets/a/b.mp4`. The asset is opened
-     * and closed here purely to answer the contract's synchronous
-     * [ERROR_BAD_SOURCE] for a name that is not packaged — symmetric with the
+     * [SOURCE_ASSET] tries each [assetCandidates] path in order (declared key,
+     * then hand-placed name) and takes the first one that is packaged; a leading
+     * `/` is stripped, and `asset:///a/b.mp4` is the URI `AssetDataSource`
+     * resolves to `assets/a/b.mp4`. Each candidate is opened and closed here
+     * purely to answer the contract's synchronous [ERROR_BAD_SOURCE] for a name
+     * that is not packaged — symmetric with the
      * [SOURCE_FILE] stat, and the only point at which a missing asset can be
      * reported as a *refused open* rather than as a later I/O failure.
      *
@@ -864,10 +871,9 @@ object FrustVideoPlayerHost {
                 val file = File(source)
                 if (!file.isFile || !file.canRead()) null else Uri.fromFile(file)
             }
-            SOURCE_ASSET -> {
-                val path = source.trimStart('/')
-                if (!assetExists(path)) null else Uri.parse("asset:///" + path)
-            }
+            SOURCE_ASSET -> assetCandidates(source)
+                .firstOrNull { assetExists(it) }
+                ?.let { Uri.parse("asset:///" + it) }
             SOURCE_URL -> {
                 val uri = try {
                     Uri.parse(source)
@@ -888,6 +894,20 @@ object FrustVideoPlayerHost {
             }
             else -> null
         }
+    }
+
+    /**
+     * The packaged asset paths an asset source [name] may resolve to, in the
+     * order they are tried: first the declared asset key under
+     * [DECLARED_ASSETS_PREFIX] (the `frust_assets/files/<key>` layout the build
+     * stages into `assets/`), then the name itself as a hand-placed file under
+     * `assets/`. A leading `/` is stripped from either. A name with a `..`
+     * component yields no candidates, so it cannot climb out of either root.
+     */
+    internal fun assetCandidates(name: String): List<String> {
+        val relative = name.trimStart('/')
+        if (relative.isEmpty() || relative.split('/').any { it == ".." }) return emptyList()
+        return listOf(DECLARED_ASSETS_PREFIX + relative, relative)
     }
 
     /**

@@ -55,8 +55,10 @@
 //! `nativeOnTextureFrame`).
 //!
 //! `sourceKind` is [`SOURCE_KIND_FILE`] `0` (an **absolute** filesystem
-//! path), [`SOURCE_KIND_ASSET`] `1` (a path relative to the app's `assets/`
-//! directory, not a filesystem path), or [`SOURCE_KIND_URL`] `2`.
+//! path), [`SOURCE_KIND_ASSET`] `1` (an asset name the host resolves under the
+//! app's `assets/`: the declared key `frust_assets/files/<name>` first, then
+//! `<name>` itself; the Rust side passes the name through unchanged, so it is
+//! not a filesystem path), or [`SOURCE_KIND_URL`] `2`.
 //!
 //! `openPlayer`'s negative returns are the crate-wide host-error codes
 //! [`VideoError::from_host_code`] decodes: `-1` unknown session, `-2`
@@ -216,8 +218,9 @@ const HOST_CLASS_BINARY: &str = "dev.frust.videoplayer.FrustVideoPlayerHost";
 /// `openPlayer`'s `sourceKind` for [`VideoSource::File`] — an **absolute**
 /// filesystem path (contract table).
 const SOURCE_KIND_FILE: i32 = 0;
-/// `openPlayer`'s `sourceKind` for [`VideoSource::Asset`] — a path relative
-/// to the app's `assets/` directory, resolved by the host's `AssetManager`.
+/// `openPlayer`'s `sourceKind` for [`VideoSource::Asset`] — an asset name
+/// resolved by the host's `AssetManager` under the app's `assets/` directory,
+/// declared key first (see the module doc).
 const SOURCE_KIND_ASSET: i32 = 1;
 /// `openPlayer`'s `sourceKind` for [`VideoSource::Url`].
 const SOURCE_KIND_URL: i32 = 2;
