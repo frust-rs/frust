@@ -3422,6 +3422,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A malformed `frust.toml` stops a desktop run, plain and `--watch`,
+    /// with the parser's text before any `cargo run` is spawned.
+    #[test]
+    fn a_malformed_frust_toml_stops_a_desktop_run_before_cargo_run() {
+        for watch in [false, true] {
+            let root = project_declaring_assets(if watch { "broken-watch" } else { "broken" });
+            std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+            let runner = RecordingRunner::new(
+                FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with("cargo run", ok("")),
+            );
+            let err = run_desktop_fallback_in(
+                &*runner,
+                &debug_info(),
+                NO_EXTRA,
+                watch,
+                true,
+                WatchHooks::fake(),
+                &root,
+            )
+            .unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.contains("frust.toml"), "{text}");
+            assert!(text.contains("invalid frust.toml"), "{text}");
+            let all = runner.all.lock().unwrap().clone();
+            assert!(
+                all.iter().all(|call| !call.starts_with("stream cargo run")),
+                "{all:?}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// A project under the temp dir declaring one asset file and no library.
     fn project_declaring_assets(tag: &str) -> PathBuf {
         let root =
