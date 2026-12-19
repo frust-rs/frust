@@ -1048,6 +1048,200 @@ fn bounds_of<S: 'static, V: View<S>>(root: &RenderRoot<S, V>, name: &str) -> Rec
         .unwrap_or_else(|| panic!("no laid-out {name}"))
 }
 
+/// The shell at an explicit window size with the narrow More menu open: a
+/// [`ShellHarness`]-style probe rooted at the real [`PlaygroundApp`], with a
+/// [`WindowMetrics`] published for `size`.
+struct MoreMenuHarness {
+    root: RenderRoot<(), frust::ComponentView<ShellProbe>>,
+    handle: std::rc::Rc<std::cell::RefCell<Option<PlaygroundState>>>,
+    tcx: TextContext,
+    size: Size,
+    t_ms: u64,
+}
+
+impl MoreMenuHarness {
+    fn open(size: Size) -> Self {
+        clear_can_pop_provider();
+        frust::set_handles_back(false);
+        provide_context(WindowMetrics::new(size, 1.0, WindowInsets::default()));
+        let mut h = MoreMenuHarness {
+            root: RenderRoot::new(),
+            handle: Default::default(),
+            tcx: TextContext::new(),
+            size,
+            t_ms: 0,
+        };
+        h.frames(3);
+        h.state().more_open.set(true);
+        h.frames(3);
+        h
+    }
+
+    fn state(&self) -> PlaygroundState {
+        self.handle.borrow().clone().expect("the shell initialised")
+    }
+
+    fn frames(&mut self, count: usize) {
+        let handle = self.handle.clone();
+        let mut logic = move |_s: &mut ()| component(ShellProbe(handle.clone()));
+        let mut unit = ();
+        for _ in 0..count {
+            self.t_ms += 50;
+            frame_at_size(
+                &mut self.root,
+                &mut logic,
+                &mut unit,
+                &mut self.tcx,
+                self.size,
+                self.t_ms,
+            );
+        }
+    }
+
+    /// The menu's scroll viewport: the last `ScrollWidget` in tree order (the
+    /// overlay is the top layer, after the page body's own scroll view).
+    fn viewport(&self) -> Rect {
+        self.root
+            .inspect()
+            .iter()
+            .rfind(|node| node.type_name.contains("ScrollWidget"))
+            .map(|node| node.bounds)
+            .expect("the More menu has a scroll view")
+    }
+
+    /// The menu's buttons in order: every section row, then Close.
+    fn rows(&self) -> Vec<Rect> {
+        let buttons: Vec<Rect> = self
+            .root
+            .inspect()
+            .iter()
+            .filter(|node| node.type_name.contains("ButtonWidget"))
+            .map(|node| node.bounds)
+            .collect();
+        let n = SECTION_LABELS.len() + 1;
+        assert!(buttons.len() >= n, "the menu's {n} buttons are laid out");
+        buttons[buttons.len() - n..].to_vec()
+    }
+
+    fn wheel(&mut self, dy: f64) {
+        use frust_core::{InputEvent, ScrollDelta};
+        let at = self.viewport().center();
+        self.root.event(
+            &mut (),
+            &InputEvent::Scroll {
+                delta: ScrollDelta::Pixels(0.0, dy),
+                position: at,
+            },
+        );
+        self.frames(3);
+    }
+
+    fn tap(&mut self, at: Point) {
+        use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase};
+        for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
+            self.root.event(
+                &mut (),
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        self.frames(30);
+    }
+}
+
+/// At a small phone size the More menu's list scrolls inside the window: its
+/// viewport stays on screen, the first and last rows can each be scrolled
+/// fully into view, and a tap on the last row selects that section and
+/// closes the menu.
+#[test]
+fn more_menu_scrolls_on_a_small_phone_and_reaches_every_row() {
+    let _guard = TABS_BACK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _owner = setup();
+    let size = Size::new(393.0, 851.0);
+    let window = Rect::from_origin_size(Point::ZERO, size);
+    let mut h = MoreMenuHarness::open(size);
+
+    let viewport = h.viewport();
+    assert!(
+        window.contains(Point::new(viewport.x0, viewport.y0))
+            && window.contains(Point::new(viewport.x1, viewport.y1 - 0.01)),
+        "the menu's viewport {viewport:?} lies inside the window {window:?}"
+    );
+    let content_h = {
+        let rows = h.rows();
+        rows[rows.len() - 1].y1 - rows[0].y0
+    };
+    assert!(
+        content_h > viewport.height(),
+        "the rows ({content_h}px) do not fit a {}px viewport, so the list must scroll",
+        viewport.height()
+    );
+
+    let inside = |r: Rect, v: Rect| r.y0 >= v.y0 - 0.5 && r.y1 <= v.y1 + 0.5;
+    // Scroll to the end: the last section row (and Close) come fully into view.
+    for _ in 0..40 {
+        h.wheel(200.0);
+    }
+    let viewport = h.viewport();
+    let rows = h.rows();
+    let last = SECTION_LABELS.len() - 1;
+    assert!(
+        inside(rows[last], viewport) && inside(rows[last + 1], viewport),
+        "the last row {:?} and Close {:?} fit the viewport {viewport:?} after scrolling down",
+        rows[last],
+        rows[last + 1]
+    );
+    // And back to the top: the first row is fully in view.
+    for _ in 0..40 {
+        h.wheel(-200.0);
+    }
+    let rows = h.rows();
+    assert!(
+        inside(rows[0], h.viewport()),
+        "the first row {:?} fits the viewport {:?} after scrolling up",
+        rows[0],
+        h.viewport()
+    );
+
+    // Tap the last section row after scrolling to the end.
+    for _ in 0..40 {
+        h.wheel(200.0);
+    }
+    let target = h.rows()[last].center();
+    h.tap(target);
+    let state = h.state();
+    assert_eq!(
+        state.section.get_untracked(),
+        last,
+        "the last section is selected"
+    );
+    assert!(!state.more_open.get_untracked(), "the tap closed the menu");
+}
+
+/// Where every row fits the menu is no taller than its content and has
+/// nothing to scroll.
+#[test]
+fn more_menu_is_content_tall_and_static_when_every_row_fits() {
+    let _guard = TABS_BACK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _owner = setup();
+    let mut h = MoreMenuHarness::open(Size::new(393.0, 4000.0));
+
+    let rows = h.rows();
+    let content_h = rows[rows.len() - 1].y1 - rows[0].y0;
+    let viewport = h.viewport();
+    assert!(
+        viewport.height() <= content_h + 0.5 && viewport.height() >= content_h - 0.5,
+        "the viewport ({}px) is as tall as its rows ({content_h}px)",
+        viewport.height()
+    );
+    assert!(viewport.y0 > 100.0, "the menu stays bottom-aligned");
+    h.wheel(300.0);
+    assert_eq!(h.rows()[0], rows[0], "a menu that fits does not scroll");
+}
+
 /// Serializes the Desktop window-button test: the window-command queue is
 /// process-global, so another test draining it at the same time would race.
 static WINDOW_COMMANDS_LOCK: Mutex<()> = Mutex::new(());
