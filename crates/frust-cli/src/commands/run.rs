@@ -986,6 +986,12 @@ trait Relauncher {
         current: &AppSlot,
         on_line: &mut dyn FnMut(&str),
     ) -> Result<ControlFlow<()>>;
+    /// Stages what the first cold launch needs when a hot session could not
+    /// start, once per run. A device relauncher's pipeline stages on every
+    /// launch itself, so the default does nothing. An error ends the run.
+    fn stage_for_cold_fallback(&mut self, _on_line: &mut dyn FnMut(&str)) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The desktop preview: kill and respawn `cargo run` from `plan`.
@@ -993,6 +999,10 @@ struct DesktopRelauncher<'a> {
     runner: &'a dyn ProcessRunner,
     plan: &'a DesktopPlan,
     env: &'a [(String, String)],
+    /// What a cold fallback stages first: the build and the project root.
+    /// `None` when the run already staged before the loop began.
+    staging: Option<(&'a BuildInfo, &'a Path)>,
+    staged: bool,
 }
 
 impl Relauncher for DesktopRelauncher<'_> {
@@ -1014,6 +1024,21 @@ impl Relauncher for DesktopRelauncher<'_> {
         }
         slot.replace(spawn_preview(self.runner, self.plan, self.env)?.into());
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// The same once-per-run staging a plain desktop run does, before the
+    /// first cold launch: the hot session returns before its own staging
+    /// when it cannot start, and `spawn_preview` only spawns `cargo run`.
+    fn stage_for_cold_fallback(&mut self, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+        let Some((info, root)) = self.staging else {
+            return Ok(());
+        };
+        if self.staged {
+            return Ok(());
+        }
+        desktop_run::stage_desktop_run(self.runner, root, info, on_line)?;
+        self.staged = true;
+        Ok(())
     }
 }
 
@@ -1211,7 +1236,13 @@ fn run_desktop_watch(
     root: &Path,
     hooks: WatchHooks,
 ) -> Result<u8> {
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     run_relaunch_watch(
         &mut relauncher,
         root,
@@ -1326,7 +1357,13 @@ fn watch_loop(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<u8> {
     let current = AppSlot::default();
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     relaunch_loop_with(&mut relauncher, raw_changes, debounce, &current, on_line)
 }
 
@@ -1866,7 +1903,13 @@ fn run_desktop_hot(
     } = hooks;
     let hot = hot.expect("run_desktop_hot is reached only with hot hooks");
     let backend = (hot.backend)(root, info);
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: Some((info, root)),
+        staged: false,
+    };
     run_hot_watch(
         &mut relauncher,
         backend,
@@ -1969,6 +2012,7 @@ fn run_hot_watch(
         Ok(ok) => ok,
         Err(err) => {
             println!("hot reload unavailable: {err:#}; relaunching on change instead");
+            relauncher.stage_for_cold_fallback(&mut |line| println!("{line}"))?;
             return run_relaunch_watch(relauncher, root, install_ctrlc, spawn_watcher);
         }
     };
@@ -2088,7 +2132,13 @@ fn hot_loop(
     current: &AppSlot,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<u8> {
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     hot_loop_with(
         &mut relauncher,
         backend,
@@ -2121,7 +2171,7 @@ fn hot_loop_with(
         Launched::Live(session) => Some(session),
         Launched::Failed => None,
         Launched::Cold => {
-            return relaunch_loop(relauncher, changes, debounce, current, on_line);
+            return cold_relaunch_loop(relauncher, changes, debounce, current, on_line);
         }
         Launched::Cancelled => return Ok(0),
     };
@@ -2160,7 +2210,7 @@ fn hot_loop_with(
                             Launched::Live(next) => Some(next),
                             Launched::Failed => None,
                             Launched::Cold => {
-                                return relaunch_loop(
+                                return cold_relaunch_loop(
                                     relauncher, changes, debounce, current, on_line,
                                 );
                             }
@@ -2191,7 +2241,7 @@ fn hot_loop_with(
                             Launched::Live(next) => Some(next),
                             Launched::Failed => None,
                             Launched::Cold => {
-                                return relaunch_loop(
+                                return cold_relaunch_loop(
                                     relauncher, changes, debounce, current, on_line,
                                 );
                             }
@@ -2210,6 +2260,23 @@ fn hot_loop_with(
             }
         }
     }
+}
+
+/// [`relaunch_loop`] after a hot session turned out unavailable: stages what
+/// the relauncher's first cold launch needs, once, unless the slot already
+/// holds the app a restart-only session launched (its start staged). A
+/// staging failure ends the run, as it does for a plain run.
+fn cold_relaunch_loop(
+    relauncher: &mut dyn Relauncher,
+    changes: mpsc::Receiver<PathBuf>,
+    debounce: Duration,
+    current: &AppSlot,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<u8> {
+    if lock_slot(current).is_none() {
+        relauncher.stage_for_cold_fallback(on_line)?;
+    }
+    relaunch_loop(relauncher, changes, debounce, current, on_line)
 }
 
 /// Hands the hot loop's change stream to the plain relaunch loop: a thread
@@ -3591,6 +3658,204 @@ mod tests {
         });
         let _ = run_desktop_fallback_in(&runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
         assert_staged_before_every_run(&runner, &root, "spawn");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The hooks of a hot `--watch` whose session cannot start: the backend
+    /// answers `Unavailable`, and the path watcher reports one change, so
+    /// the cold loop launches twice (the first launch, then the relaunch).
+    fn unavailable_hot_hooks() -> WatchHooks {
+        let backend = FakeBackend::new(vec![Err(HotStartError::Unavailable(
+            RestartReason::BuilderUnsupported {
+                detail: "hot patching needs a debug build".to_string(),
+            },
+        ))]);
+        let mut hooks = WatchHooks::fake();
+        hooks.hot = Some(HotHooks {
+            backend: Box::new(move |_, _| Ok(Box::new(backend) as Box<dyn HotBackend>)),
+            android: Box::new(|_, _, _| unreachable!("a desktop run builds no device backend")),
+            ios_sim: Box::new(|_, _, _| unreachable!("a desktop run builds no device backend")),
+            spawn_watcher: Box::new(|_set, tx| {
+                tx.send(PathBuf::from("/p/src/lib.rs")).unwrap();
+                Ok(Box::new(()) as Box<dyn std::any::Any>)
+            }),
+        });
+        hooks
+    }
+
+    /// Records the environment of every `cargo run` spawn.
+    struct SpawnEnvs {
+        inner: Arc<RecordingRunner>,
+        envs: Mutex<Vec<Vec<(String, String)>>>,
+    }
+
+    impl ProcessRunner for SpawnEnvs {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            if args.first() == Some(&"run") {
+                self.envs.lock().unwrap().push(
+                    env.iter()
+                        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                        .collect(),
+                );
+            }
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// A hot session that cannot start leaves the declared library built and
+    /// the assets staged before the first cold `cargo run`, which carries
+    /// both dev features and both variables; a relaunch stages nothing more.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hot_session_that_cannot_start_stages_before_the_cold_relaunch_loop() {
+        let root = project_declaring_a_library("hot-cold", true);
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n\
+             [[native-library]]\nname = \"frustclinlprobe\"\npackage = \"frustclinlprobe\"\n\n\
+             [assets]\ninclude = [\"notes.txt\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        let runner = SpawnEnvs {
+            inner: RecordingRunner::new(
+                FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with(graph_read_key(&root), app_only_graph(&root))
+                    .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
+                    .with_hanging_stream(
+                        "cargo run --features frust/perf-trace --features frust/devtools \
+                         --features frust/dev-native-library-dir --features frust/dev-asset-dir",
+                        ["cold"],
+                    ),
+            ),
+            envs: Mutex::new(Vec::new()),
+        };
+        let result = run_desktop_fallback_in(
+            &runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        );
+        result.unwrap();
+        let all = runner.inner.all.lock().unwrap().clone();
+        let builds = all
+            .iter()
+            .filter(|call| call.starts_with("stream cargo build -p frustclinlprobe --lib"))
+            .count();
+        assert_eq!(builds, 1, "{all:?}");
+        let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
+        let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
+        assert!(build < first_spawn, "{all:?}");
+        let spawns: Vec<&String> = all
+            .iter()
+            .filter(|call| call.starts_with("spawn cargo run "))
+            .collect();
+        assert_eq!(spawns.len(), 2, "{all:?}");
+        for spawn in spawns {
+            assert!(
+                spawn.contains("--features frust/dev-native-library-dir"),
+                "{spawn}"
+            );
+            assert!(spawn.contains("--features frust/dev-asset-dir"), "{spawn}");
+        }
+        assert!(
+            root.join("build/desktop/run/libfrustclinlprobe.so")
+                .is_file()
+        );
+        assert!(
+            root.join("build/desktop/run/frust_assets/manifest.txt")
+                .is_file()
+        );
+        let envs = runner.envs.lock().unwrap().clone();
+        assert_eq!(envs.len(), 2, "{envs:?}");
+        for env in envs {
+            for name in ["FRUST_NATIVE_LIBRARY_DIR", "FRUST_ASSET_DIR"] {
+                assert!(env.iter().any(|(key, _)| key == name), "{name}: {env:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project declaring nothing issues the commands it always did when
+    /// its hot session cannot start: no library build, no staging.
+    #[test]
+    fn a_hot_session_that_cannot_start_stages_nothing_for_a_project_declaring_nothing() {
+        let root = project_declaring_a_library("hot-cold-none", false);
+        let runner = library_runner(&root);
+        let _ = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        );
+        let all = runner.all.lock().unwrap().clone();
+        assert!(
+            all.iter().all(|call| !call.contains("cargo build")),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|call| call.starts_with("spawn cargo run ")),
+            "{all:?}"
+        );
+        assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A staging failure on the cold fallback ends the run with the error,
+    /// before any `cargo run` is spawned.
+    #[test]
+    fn a_malformed_frust_toml_stops_the_cold_fallback_before_cargo_run() {
+        let root = project_declaring_assets("hot-cold-broken");
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with("cargo metadata --format-version 1", ok("{}"))
+                .with("cargo run", ok("")),
+        );
+        std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+        let err = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let all = runner.all.lock().unwrap().clone();
+        assert!(
+            all.iter().all(|call| !call.starts_with("spawn cargo run")),
+            "{all:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
