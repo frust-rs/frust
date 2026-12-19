@@ -431,3 +431,17 @@ requirement.
 **Trigger for removal**: none planned.
 
 **Evidence**: `crates/frust-drive/templates/app/android.tmpl/app/build.gradle.kts.tmpl`; `crates/frust-drive/src/project_wiring.rs` (`ANDROID_ASSETS_PATTERN_STATEMENT`).
+
+### `installer-nsis-uninstall-leaves-directories` — the NSIS uninstaller leaves empty asset directories and the install directory
+
+**Observed**: after uninstalling an NSIS-installed app that declares assets, every installed file is gone, but the `data` directory, empty directories under `data\frust_assets` and the install directory itself remain. The uninstaller `cargo-packager` generates removes only the immediate parent directory of each installed resource file, not recursively and a parent before its child, and offers no uninstall hook.
+
+**Applies to**: Windows NSIS installers (`.exe`) of apps that declare assets. A WiX `.msi` uninstall, checked on Windows 11, left nothing behind.
+
+**Workaround**: delete the leftover install directory by hand, or ship the `.msi`.
+
+**Why accepted**: the only fix is replacing the packager's NSIS template with one frust maintains, which would have to follow every packager release.
+
+**Trigger for removal**: a `cargo-packager` release whose uninstaller removes resource directories recursively, or a decision to ship a frust-owned NSIS template.
+
+**Evidence**: `crates/frust-drive/src/desktop_build/installer.rs` (`carry_assets`); `cargo-packager` 0.11.8, `src/package/nsis/installer.nsi` (Uninstall section) and `src/package/nsis/mod.rs` (`generate_resource_data`).
