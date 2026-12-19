@@ -449,6 +449,28 @@ pub(super) fn is_apple_issued_identity(identity: &str) -> bool {
         .any(|prefix| identity.starts_with(prefix))
 }
 
+/// `codesign`'s spelling of the ad-hoc identity: a signature with no
+/// certificate behind it, which macOS accepts for code started on the Mac that
+/// made it and never timestamps (so it needs no network).
+pub(super) const AD_HOC_IDENTITY: &str = "-";
+
+/// The `codesign` arguments that ad-hoc sign `target` in place, replacing any
+/// signature it already carries.
+///
+/// Deliberately without `--options runtime`, unlike [`sign_one`]: under the
+/// Hardened Runtime an ad-hoc process enforces library validation, and dyld
+/// then refuses every library it did not sign itself ("mapping process and
+/// mapped file (non-platform) have different Team IDs") — a bundled native
+/// library signed with the project's identity, or ad-hoc, among them. Without
+/// it, library validation is off and such a library loads.
+///
+/// Used by [`super::installer`] for the executable a `.dmg` built with a
+/// non-Apple identity ships, whose identity signature cannot survive the
+/// packager's reassembly of the bundle.
+pub(super) fn ad_hoc_sign_args(target: &str) -> [&str; 4] {
+    ["--force", "--sign", AD_HOC_IDENTITY, target]
+}
+
 /// A path as a command-line argument. Lossy by necessity — the
 /// [`ProcessRunner`] seam speaks `&str` — which is safe here because every
 /// path involved is derived from the project directory the caller passed in.
@@ -607,6 +629,18 @@ mod tests {
         assert!(
             plist.contains("<string>Ben &amp; Jerry&apos;s &lt;App&gt;</string>"),
             "{plist}"
+        );
+    }
+
+    /// The ad-hoc signing call, pinned: `--force` replaces the identity's
+    /// signature, `-` is the ad-hoc identity, and no `--options runtime` (whose
+    /// library validation would refuse the bundled libraries) or
+    /// `--timestamp` (a network round trip) is ever added.
+    #[test]
+    fn ad_hoc_sign_args_force_an_ad_hoc_signature_without_the_hardened_runtime() {
+        assert_eq!(
+            ad_hoc_sign_args("/out/ad-hoc/my_app"),
+            ["--force", "--sign", "-", "/out/ad-hoc/my_app"]
         );
     }
 

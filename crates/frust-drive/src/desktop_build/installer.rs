@@ -67,9 +67,25 @@
 //! identity that isn't Apple-issued
 //! ([`super::macos::is_apple_issued_identity`], the same predicate the
 //! bundle's own `codesign` step uses), `signingIdentity` is left out and an
-//! [`InstallerNote::PackagerSigningSkipped`] says so: the `.app` inside the
-//! `.dmg` ships unsigned, the assembled bundle's own signature is untouched,
-//! and signing stays offline.
+//! [`InstallerNote::PackagerSigningSkipped`] says so. The `.app` inside the
+//! `.dmg` is ad-hoc signed instead, through its main executable: the packager
+//! is handed a copy re-signed with `codesign --force --sign -`
+//! ([`super::macos::ad_hoc_sign_args`]), which it copies into the bundle it
+//! synthesizes byte for byte. An unsigned executable does not start on Apple
+//! silicon at all (`open` fails with LaunchServices error, POSIX 163), and
+//! the identity's own signature cannot be carried over, because it seals the
+//! assembled bundle's resources and the packager reassembles them. The ad-hoc
+//! signature covers the executable alone — `codesign --verify --strict` on the
+//! `.app` reports "code has no resources but signature indicates they must be
+//! present", exactly as it does for the linker's ad-hoc signature on an
+//! unconfigured build — and carries no Hardened Runtime, so library validation
+//! stays off and the bundled libraries load with the identity's signature they
+//! were built with. Setting the packager's own `signingIdentity` to `-` would
+//! seal the bundle, but its codesign pass always adds `--options runtime`, and
+//! an ad-hoc process under the Hardened Runtime refuses every library it did
+//! not sign itself ("mapping process and mapped file (non-platform) have
+//! different Team IDs"). The assembled bundle's own signature is untouched,
+//! and signing stays offline (an ad-hoc signature is never timestamped).
 //!
 //! **Notarization is opt-in, and the packaging child's Apple credentials are
 //! scrubbed until it is.** `cargo-packager`'s app-packaging path does not stop
@@ -346,10 +362,10 @@ pub enum InstallerError {
     #[error("`cargo packager --config {config}` failed:\n{tail}")]
     PackagerFailed { config: PathBuf, tail: String },
 
-    #[error(
-        "`codesign` could not strip the suppressed identity's signature from the installer's binary copy '{path}':\n{tail}"
-    )]
-    StripSignature { path: PathBuf, tail: String },
+    /// `codesign --force --sign -` failed on the executable copy a
+    /// non-Apple-identity `.dmg` hands the packager.
+    #[error("`codesign` could not ad-hoc sign the installer's binary copy '{path}':\n{tail}")]
+    AdHocSign { path: PathBuf, tail: String },
 
     /// A `[[native-library]]` declaration in `frust.toml` or a plugin is
     /// invalid, or the dependency graph naming the plugins' could not be read.
@@ -404,7 +420,9 @@ pub enum InstallerError {
 pub enum InstallerNote {
     /// `[macos] signing-identity` names an identity Apple did not issue, so it
     /// was **not** passed to `cargo-packager` — see this module's doc for the
-    /// `--timestamp`/offline reason.
+    /// `--timestamp`/offline reason — and the `.app` inside the `.dmg` is
+    /// ad-hoc signed instead: it starts on the Mac that built it, and
+    /// Gatekeeper blocks it on any other until it is signed with a Developer ID.
     PackagerSigningSkipped { identity: String },
     /// The default: this build could have notarized (it hands
     /// `cargo-packager` an Apple-issued identity), so the Apple credential
@@ -424,10 +442,11 @@ impl fmt::Display for InstallerNote {
                 "`[macos] signing-identity` '{identity}' is not Apple-issued, so \
                  cargo-packager's own signing was skipped (it always signs with \
                  `--timestamp`, which needs Apple's timestamp service over the network) \
-                 — the .app inside the .dmg ships unsigned: the packager reassembles \
-                 the bundle, which would break the identity's signature, so it is \
-                 handed a signature-stripped copy of the binary instead. The assembled \
-                 bundle's own codesign is unaffected, and signing stays offline"
+                 — the .app inside the .dmg is ad-hoc signed instead: it runs on this \
+                 Mac, and Gatekeeper will block it on other Macs until it is signed with \
+                 a Developer ID (`[macos] signing-identity = \"Developer ID Application: \
+                 …\"`). The assembled bundle's own codesign is unaffected, and signing \
+                 stays offline"
             ),
             InstallerNote::NotarizationSuppressed => write!(
                 f,
@@ -545,16 +564,16 @@ pub fn build_installer(
     // assembled bundle's executable — a binary that suppressed identity
     // already signed. `cargo-packager` reassembles its own bundle around the
     // binary (fresh `Info.plist`), so handing it the signed one ships an
-    // inner app whose signature is *invalid* rather than absent — Gatekeeper
-    // reports it "damaged", a strictly worse state than unsigned
-    // (macbook-gate-r2 finding F-6). Stage a signature-stripped copy so the
-    // installer's app is exactly what [`InstallerNote::PackagerSigningSkipped`]
-    // promises: cleanly unsigned.
+    // inner app whose signature is *invalid* — Gatekeeper reports it
+    // "damaged" (macbook-gate-r2 finding F-6) — and stripping it ships one
+    // Apple silicon refuses to start at all. Stage an ad-hoc signed copy so
+    // the installer's app is what [`InstallerNote::PackagerSigningSkipped`]
+    // promises: ad-hoc signed, and runnable on this Mac.
     if format == InstallerFormat::Dmg
         && config.macos_signing_identity.is_some()
         && !packager_config.signs_with_an_apple_identity()
     {
-        let staged = stage_unsigned_binary(runner, &bundle.executable, &out_dir, on_line)?;
+        let staged = stage_ad_hoc_binary(runner, &bundle.executable, &out_dir, on_line)?;
         packager_config.binaries[0].path = staged.to_string_lossy().into_owned();
     }
     let config_path = out_dir.join("packager.json");
@@ -579,7 +598,7 @@ pub fn build_installer(
     }
 
     // Streamed *before* the packaging run, so the reason a `.dmg`'s inner app
-    // will come out unsigned — or the fact that this run may upload it to
+    // will come out ad-hoc signed — or the fact that this run may upload it to
     // Apple — is on screen ahead of the tool's own output rather than after it
     // (the same `warning: ` shape the run pipelines use).
     for note in &notes {
@@ -683,20 +702,22 @@ fn bundled_assets(
     }
 }
 
-/// Copies `executable` to `<out_dir>/unsigned/<name>` and runs
-/// `codesign --remove-signature` on the copy — the binary a
-/// suppressed-identity `.dmg` build hands `cargo-packager` (see the call
-/// site in [`build_installer`] for why the signed original must not go in).
-/// The copy lives inside the packaging `out_dir` so it is torn down with
-/// every fresh run, and [`discover_artifacts`]'s extension filter never
-/// lists it.
-fn stage_unsigned_binary(
+/// Copies `executable` to `<out_dir>/ad-hoc/<name>` and ad-hoc signs the copy
+/// ([`super::macos::ad_hoc_sign_args`]: `codesign --force --sign -`, which
+/// replaces the identity's signature and drops its Hardened Runtime flag) —
+/// the binary a suppressed-identity `.dmg` build hands `cargo-packager` (see
+/// the call site in [`build_installer`] for why the signed original must not
+/// go in, and this module's doc for why the ad-hoc signature goes on the
+/// executable rather than on the packager's `.app`). The copy lives inside the
+/// packaging `out_dir` so it is torn down with every fresh run, and
+/// [`discover_artifacts`]'s extension filter never lists it.
+fn stage_ad_hoc_binary(
     runner: &dyn ProcessRunner,
     executable: &Path,
     out_dir: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, InstallerError> {
-    let staged_dir = out_dir.join("unsigned");
+    let staged_dir = out_dir.join("ad-hoc");
     fs::create_dir_all(&staged_dir).map_err(|source| InstallerError::Io {
         action: "creating",
         path: staged_dir.clone(),
@@ -713,16 +734,16 @@ fn stage_unsigned_binary(
     })?;
 
     let staged_arg = staged.to_string_lossy().into_owned();
-    let args = ["--remove-signature", staged_arg.as_str()];
+    let args = super::macos::ad_hoc_sign_args(&staged_arg);
     let mut prefixed = |line: &str| on_line(&format!("[codesign] {line}"));
     let out = runner
         .run_streaming("codesign", &args, None, &[], &mut prefixed)
-        .map_err(|err| InstallerError::StripSignature {
+        .map_err(|err| InstallerError::AdHocSign {
             path: staged.clone(),
             tail: format!("{err:#}"),
         })?;
     if !out.success {
-        return Err(InstallerError::StripSignature {
+        return Err(InstallerError::AdHocSign {
             path: staged,
             tail: tail_lines(&out.stderr, FAILURE_TAIL_LINES),
         });
@@ -895,8 +916,11 @@ struct PackagerMacosConfig {
     /// `[macos] signing-identity`, resolved the same way
     /// [`super::macos::codesign`] reads it — but **only** when it names an
     /// Apple-issued identity (see this module's doc for the `--timestamp`
-    /// reason a local one is suppressed). `None` leaves the synthesized bundle
-    /// unsigned, exactly like an unconfigured `frust build macos`.
+    /// reason a local one is suppressed). `None` leaves the packager's own
+    /// codesign pass off: the synthesized bundle keeps whatever signature its
+    /// executable already carries — the linker's ad-hoc one for an
+    /// unconfigured build, the ad-hoc one [`stage_ad_hoc_binary`] applied for a
+    /// local identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     signing_identity: Option<String>,
     /// The entitlements the packager's own codesign pass signs the `.app` it
@@ -1127,7 +1151,8 @@ impl PackagerConfig {
 mod tests {
     use super::*;
     use crate::build_info::{BuildArgs, BuildMode};
-    use crate::process::{FakeProcessRunner, Output};
+    use crate::process::{FakeProcessRunner, Output, StreamHandle};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1257,6 +1282,89 @@ mod tests {
 
     fn info() -> BuildInfo {
         BuildInfo::from_args(BuildArgs::default(), BuildMode::Release).unwrap()
+    }
+
+    /// Wraps a [`FakeProcessRunner`] and records every invocation, in order,
+    /// as `"<cmd> <args...>"`: the fake answers, this remembers the sequence,
+    /// which is what pins the codesign calls' arguments *and* their order
+    /// against the packaging run.
+    struct Recording {
+        inner: FakeProcessRunner,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Recording {
+        fn new(inner: FakeProcessRunner) -> Recording {
+            Recording {
+                inner,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn record(&self, cmd: &str, args: &[&str]) {
+            self.calls.lock().unwrap().push(
+                std::iter::once(cmd)
+                    .chain(args.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+    }
+
+    impl ProcessRunner for Recording {
+        fn run(&self, cmd: &str, args: &[&str]) -> anyhow::Result<Output> {
+            self.record(cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<Output> {
+            self.record(cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn run_streaming_scrubbed(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            remove_env: &[&str],
+            on_line: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<Output> {
+            self.record(cmd, args);
+            self.inner
+                .run_streaming_scrubbed(cmd, args, cwd, env, remove_env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> anyhow::Result<StreamHandle> {
+            self.record(cmd, args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    fn ok_output() -> Output {
+        Output {
+            success: true,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
     }
 
     fn version_ok() -> FakeProcessRunner {
@@ -2106,7 +2214,9 @@ mod tests {
     /// is never handed to `cargo-packager` (whose own codesign pass always
     /// passes `--timestamp`), so `signingIdentity` is absent and a typed note
     /// plus a `warning:` line say what that costs. The rest of the block —
-    /// plist path, entitlements — is unaffected.
+    /// plist path, entitlements — is unaffected. The packager is handed an
+    /// ad-hoc signed copy of the executable instead, signed by exactly one
+    /// `codesign --force --sign -` call made *before* the packaging run.
     #[test]
     fn dmg_config_suppresses_a_non_apple_issued_signing_identity_with_a_note() {
         let fixture = Fixture::new("dmg-adhoc-identity").manifest(
@@ -2126,24 +2236,15 @@ mod tests {
             .join("installer")
             .join("dmg");
         let config_arg = out_dir.join("packager.json").to_string_lossy().into_owned();
-        let staged = out_dir.join("unsigned").join("my_app");
-        let runner = version_ok()
-            .with(
-                format!("codesign --remove-signature {}", staged.display()),
-                Output {
-                    success: true,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                },
-            )
-            .with(
-                format!("cargo packager --config {config_arg}"),
-                Output {
-                    success: true,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                },
-            );
+        let staged = out_dir.join("ad-hoc").join("my_app");
+        let runner = Recording::new(
+            version_ok()
+                .with(
+                    format!("codesign --force --sign - {}", staged.display()),
+                    ok_output(),
+                )
+                .with(format!("cargo packager --config {config_arg}"), ok_output()),
+        );
 
         let mut lines = Vec::new();
         let report = build_installer(
@@ -2167,8 +2268,26 @@ mod tests {
             .find(|l| l.starts_with("warning:"))
             .unwrap_or_else(|| panic!("expected a warning line: {lines:?}"));
         assert!(warning.contains("My Self Signed"), "{warning}");
-        assert!(warning.contains("ships unsigned"), "{warning}");
+        assert!(warning.contains("is ad-hoc signed"), "{warning}");
+        assert!(warning.contains("runs on this Mac"), "{warning}");
+        assert!(
+            warning.contains("Gatekeeper will block it on other Macs"),
+            "{warning}"
+        );
+        assert!(warning.contains("Developer ID"), "{warning}");
+        assert!(!warning.contains("unsigned"), "{warning}");
         assert!(warning.contains("offline"), "{warning}");
+
+        // The new codesign call, pinned with its arguments and its place: after
+        // the version probe, before the packaging run that copies the binary.
+        assert_eq!(
+            runner.calls(),
+            vec![
+                "cargo packager --version".to_string(),
+                format!("codesign --force --sign - {}", staged.display()),
+                format!("cargo packager --config {config_arg}"),
+            ]
+        );
 
         let written = fs::read_to_string(out_dir.join("packager.json")).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
@@ -2179,14 +2298,127 @@ mod tests {
         assert!(parsed["macos"].get("infoPlistPath").is_some(), "{written}");
         assert!(parsed["macos"].get("entitlements").is_some(), "{written}");
 
-        // The packager must be pointed at the signature-stripped copy, never
-        // the assembled bundle's signed executable (macbook-gate-r2 F-6).
+        // The packager must be pointed at the ad-hoc signed copy, never the
+        // assembled bundle's identity-signed executable (macbook-gate-r2 F-6).
         assert_eq!(
             parsed["binaries"][0]["path"],
             staged.to_string_lossy().as_ref(),
             "{written}"
         );
-        assert!(staged.is_file(), "the staged unsigned copy must exist");
+        assert_eq!(
+            fs::read(&staged).unwrap(),
+            fs::read(&bundle.executable).unwrap(),
+            "the staged copy is the bundle's executable"
+        );
+        assert!(
+            !out_dir.join("unsigned").exists(),
+            "no signature-stripped copy is staged any more"
+        );
+    }
+
+    /// A failing ad-hoc signature is a typed error naming the staged copy, and
+    /// the packager never runs over a binary that would not start.
+    #[test]
+    fn a_failed_ad_hoc_signature_fails_the_dmg_before_packaging() {
+        let fixture = Fixture::new("dmg-adhoc-sign-fails").manifest(
+            "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+             [macos]\nsigning-identity = \"My Self Signed\"\n",
+        );
+        let bundle = fixture.macos_app("my_app", true);
+        let out_dir = DesktopBundleTarget::Macos
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join("dmg");
+        let staged = out_dir.join("ad-hoc").join("my_app");
+        let runner = Recording::new(version_ok().with(
+            format!("codesign --force --sign - {}", staged.display()),
+            Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "codesign: internal error".to_string(),
+            },
+        ));
+
+        let err = build_installer(
+            &runner,
+            &fixture.dir,
+            &info(),
+            &bundle,
+            InstallerFormat::Dmg,
+            &mut |_| {},
+        )
+        .unwrap_err();
+
+        match &err {
+            InstallerError::AdHocSign { path, tail } => {
+                assert_eq!(path, &staged);
+                assert!(tail.contains("internal error"), "{tail}");
+            }
+            other => panic!("expected AdHocSign, got {other:?}"),
+        }
+        assert!(
+            !runner
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("cargo packager --config")),
+            "{:?}",
+            runner.calls()
+        );
+    }
+
+    /// The two paths this change must leave alone run exactly the commands
+    /// they ran before it: an Apple-issued identity (the packager signs) and no
+    /// identity at all (the linker's ad-hoc signature travels as is) both run
+    /// the version probe and the packaging run, and no `codesign` of their own.
+    #[test]
+    fn apple_issued_and_unconfigured_dmg_builds_run_no_codesign_of_their_own() {
+        for (tag, macos_table) in [
+            (
+                "apple",
+                "[macos]\nsigning-identity = \"Developer ID Application: Example\"\n",
+            ),
+            ("unconfigured", ""),
+        ] {
+            let fixture = Fixture::new(&format!("dmg-commands-{tag}")).manifest(&format!(
+                "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n{macos_table}"
+            ));
+            let bundle = fixture.macos_app("my_app", true);
+            let out_dir = DesktopBundleTarget::Macos
+                .output_dir(&fixture.dir)
+                .join("installer")
+                .join("dmg");
+            let config_arg = out_dir.join("packager.json").to_string_lossy().into_owned();
+            let runner = Recording::new(
+                version_ok().with(format!("cargo packager --config {config_arg}"), ok_output()),
+            );
+
+            build_installer(
+                &runner,
+                &fixture.dir,
+                &info(),
+                &bundle,
+                InstallerFormat::Dmg,
+                &mut |_| {},
+            )
+            .unwrap_or_else(|err| panic!("{tag}: {err}"));
+
+            assert_eq!(
+                runner.calls(),
+                vec![
+                    "cargo packager --version".to_string(),
+                    format!("cargo packager --config {config_arg}"),
+                ],
+                "{tag}"
+            );
+            assert!(!out_dir.join("ad-hoc").exists(), "{tag}");
+            let written = fs::read_to_string(out_dir.join("packager.json")).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(
+                parsed["binaries"][0]["path"],
+                bundle.executable.to_string_lossy().as_ref(),
+                "{tag}: {written}"
+            );
+        }
     }
 
     /// The default contract: a `.dmg` build that hands `cargo-packager` an
@@ -2305,8 +2537,8 @@ mod tests {
             "{written}"
         );
         assert!(
-            !out_dir.join("unsigned").exists(),
-            "no stripped copy may be staged for an Apple-issued identity"
+            !out_dir.join("ad-hoc").exists(),
+            "no ad-hoc copy may be staged for an Apple-issued identity"
         );
     }
 
@@ -2409,12 +2641,12 @@ mod tests {
                 },
             );
             if format == InstallerFormat::Dmg {
-                // The suppressed macOS identity also stages a
-                // signature-stripped binary copy (macbook-gate-r2 F-6).
+                // The suppressed macOS identity also stages an ad-hoc signed
+                // binary copy (macbook-gate-r2 F-6).
                 runner = runner.with(
                     format!(
-                        "codesign --remove-signature {}",
-                        out_dir.join("unsigned").join(binary).display()
+                        "codesign --force --sign - {}",
+                        out_dir.join("ad-hoc").join(binary).display()
                     ),
                     Output {
                         success: true,
