@@ -9,8 +9,10 @@
 //!    readiness: [`report_hosted_surface`] on the render root's thread, [`HostedSurfaceReports`]
 //!    from any other. Any change withdraws the scene until the next paint; a size change relays
 //!    out the whole tree. A report lives on the marker, so a host must report again whenever a
-//!    known id's command returns to `size: None` and not drawable (a rebuild replaced the
-//!    marker and kept the id): it holds the id and would otherwise never be asked again.
+//!    known id's command returns to `size: None` and not drawable. A rebuild that replaces the
+//!    marker and keeps the id always produces that command (the record's marker instance
+//!    changed), even when the last command for the id already read so; nothing reported to the
+//!    old marker carries over.
 //! 3. **Draw.** [`hosted_draws`] copies a frame's scenes for the render thread, where
 //!    [`assemble_hosted_draws`] pairs them with the live surfaces, each drawn by
 //!    `frust_render::overlay::OverlaySurface::record_scene` at the device pixel ratio.
@@ -110,7 +112,8 @@ pub fn hosted_surface_id(
 /// lost) interrupts the gesture in flight, and core ends it itself: the gesture's own `Up` or
 /// `Cancel` is still delivered afterwards, and without one the subtree gets a single `Cancel` at
 /// the next hosted positional event. A shell therefore need not deliver a `Cancel` before such a
-/// report, and need not deliver an end for a gesture it abandons; it may still send one.
+/// report, nor an end for a gesture such a report interrupted (it may still send one). A shell
+/// must still deliver `Cancel` for a gesture it abandons without such a report.
 ///
 /// **Ordering.** This is for the render root's own thread and applies at once. A thread that
 /// does not own the root parks its reports in [`HostedSurfaceReports`] instead. A caller that
@@ -551,6 +554,41 @@ mod tests {
         assert_eq!(
             ingest(&mut state, &harness),
             [hosted(id, Some(SURFACE), true)]
+        );
+    }
+
+    #[test]
+    fn a_marker_replaced_before_the_first_report_painted_is_asked_again() {
+        let mut harness = Harness::new();
+        let mut state = PlatformViewState::new();
+        let id = harness.value();
+        harness.frame();
+        assert_eq!(ingest(&mut state, &harness), [hosted(id, None, false)]);
+        assert!(
+            harness.report(Some(SURFACE), true),
+            "lands on the first marker"
+        );
+
+        // Replaced before the next paint: the new marker publishes what the host was last sent.
+        harness.app.epoch += 1;
+        harness.rebuild();
+        harness.frame();
+        assert_eq!(
+            ingest(&mut state, &harness),
+            [hosted(id, None, false)],
+            "a new marker under a held id is always sent, so the host reports again"
+        );
+        assert!(harness.report(Some(SURFACE), true));
+        harness.frame();
+        assert_eq!(
+            ingest(&mut state, &harness),
+            [hosted(id, Some(SURFACE), true)]
+        );
+        assert!(harness.root.hosted_surface_frames()[0].is_drawable());
+        harness.frame();
+        assert!(
+            ingest(&mut state, &harness).is_empty(),
+            "same marker: quiet"
         );
     }
 
