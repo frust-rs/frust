@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | Home | [`home`] | work rows pushing [`detail`] pages |
 //! | Controls | [`controls_tab`] | [`controls`], [`new_controls`], [`composite`] |
-//! | Dialogs | [`dialogs`] | [`alerts`], [`sheet`] and the chrome's menus |
+//! | Dialogs | [`dialogs`] | [`alerts`], [`sheet`] ([`view_sheet`]) and the chrome's menus |
 //! | Lab | [`lab`] | [`macos`], [`tab_bar`], [`stress`], [`sandwich`]; pushes [`frust_parts`] |
 //!
 //! # Page-fn contract
@@ -38,6 +38,7 @@ pub mod sandwich;
 pub mod sheet;
 pub mod stress;
 pub mod tab_bar;
+pub mod view_sheet;
 
 use frust::AnyView;
 

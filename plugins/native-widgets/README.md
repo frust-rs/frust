@@ -439,7 +439,9 @@ exists.
   landscape no body.
 - **A frust-drawn bottom sheet** (beUI `bottom_sheet` in a `Stack`, with a `back_fallback`)
   cannot cover the native bars, and native controls show through its scrim unless
-  `FRUST_OVERLAYS` is on. The native sheet stays title, message, image and rows.
+  `FRUST_OVERLAYS` is on. It is the choice where a native sheet's body is not available (iOS)
+  or the sheet must live inside a page. On Android a native sheet with a frust body
+  (`show_native_sheet_view`) covers the bars.
 
 ---
 
@@ -709,8 +711,8 @@ frust-drawn (`frust-widgets` or a design-system plugin) on every platform:
 - **Pull-to-refresh.** beUI's, with the scaffold: see *Frust parts inside the scaffold*.
 - **Sheet content beyond the schema.** A native sheet shows a title, a
   message, an image and up to three rows; anything else is a frust-drawn
-  sheet. Hosting frust-drawn content inside a native sheet has been explored,
-  not shipped.
+  sheet, except on Android, where `show_native_sheet_view` hosts a frust view
+  as the body (§ Native sheets).
 
 An app cannot add another native control from its own crate (§5, the
 `NativeComponent` limit); request a missing control or option upstream.
