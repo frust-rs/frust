@@ -30,12 +30,11 @@ use frust_drive::hotpatch::session::{
 use frust_drive::hotpatch::watch::{WATCH_DEBOUNCE, WatchSet, is_relevant, watch_set_in};
 use frust_drive::ios_run::{self, IosLaunch, simctl};
 use frust_drive::manifest;
-use frust_drive::native_libs;
 use frust_drive::packages::{CachedLocator, CargoLocator, GraphLocator};
 use frust_drive::platform_wiring;
 use frust_drive::plugin::{PluginCatalog, pending_stop, project_catalog_or_built_in};
 use frust_drive::process::{ProcessRunner, RealProcessRunner, StreamHandle, TryRecvError};
-use frust_drive::project_wiring::{self, WiringOutcome};
+use frust_drive::project_wiring;
 use frust_drive::web_build::{self, RequestLog};
 
 /// The testable core of `run`, taking an injected [`ProcessRunner`].
@@ -363,7 +362,7 @@ pub(crate) fn prepare_native_build(
         bail!("{stop}");
     }
     match lane {
-        NativeLane::Android => ensure_android_assets_wiring(project_dir, on_line),
+        NativeLane::Android => ensure_android_assets_wiring(&locator, project_dir, on_line),
         NativeLane::Ios => ensure_native_library_wiring(&locator, project_dir, on_line),
     }
 }
@@ -373,24 +372,15 @@ pub(crate) fn prepare_native_build(
 /// ([`project_wiring::ensure_android_assets_dir`]), printing one line when it
 /// edits the Gradle script. Assets are declared in `frust.toml` alone, so no
 /// dependency graph is read; an app that declares none is left alone.
-fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
-    let Some(manifest) = manifest::load_optional(project_dir)? else {
-        return Ok(());
-    };
-    let no_assets = manifest
-        .assets
-        .as_ref()
-        .is_none_or(|assets| assets.include.is_empty());
-    if no_assets {
-        return Ok(());
-    }
-    if project_wiring::ensure_android_assets_dir(project_dir)? == WiringOutcome::Applied {
-        on_line(&format!(
-            "Added the assets source directory to {}",
-            project_wiring::APP_BUILD_GRADLE_REL
-        ));
-    }
-    Ok(())
+///
+/// A thin caller of [`project_wiring::ensure_project_hooks`] on the Android
+/// lane, which owns the decision; that lane never asks `locator`.
+fn ensure_android_assets_wiring(
+    locator: &dyn GraphLocator,
+    project_dir: &Path,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    project_wiring::ensure_project_hooks(project_dir, Platform::Android, locator, on_line)
 }
 
 /// When the app may declare a native library or declares assets, gives an iOS
@@ -405,35 +395,15 @@ fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str
 /// app that declares none is left alone. The lane that follows reports the
 /// unreadable graph itself — a build refuses it, a run warns — so this step
 /// adds no line about it.
+///
+/// A thin caller of [`project_wiring::ensure_project_hooks`] on the iOS lane,
+/// which owns the decision.
 fn ensure_native_library_wiring(
     locator: &dyn GraphLocator,
     project_dir: &Path,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let Some(manifest) = manifest::load_optional(project_dir)? else {
-        return Ok(());
-    };
-    let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
-    let no_library = if resolution.is_complete() {
-        resolution.libraries.is_empty()
-    } else {
-        manifest.native_library.is_empty()
-    };
-    // Assets are declared in frust.toml alone, so the graph never matters.
-    let no_assets = manifest
-        .assets
-        .as_ref()
-        .is_none_or(|assets| assets.include.is_empty());
-    if no_library && no_assets {
-        return Ok(());
-    }
-    if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
-        on_line(&format!(
-            "Added the `{}` build phase to ios/Runner.xcodeproj/project.pbxproj",
-            project_wiring::EMBED_PHASE_NAME
-        ));
-    }
-    Ok(())
+    project_wiring::ensure_project_hooks(project_dir, Platform::Ios, locator, on_line)
 }
 
 /// [`refresh_platform_wiring_through`] over a fresh [`CachedLocator`] on
@@ -1016,6 +986,12 @@ trait Relauncher {
         current: &AppSlot,
         on_line: &mut dyn FnMut(&str),
     ) -> Result<ControlFlow<()>>;
+    /// Stages what the first cold launch needs when a hot session could not
+    /// start, once per run. A device relauncher's pipeline stages on every
+    /// launch itself, so the default does nothing. An error ends the run.
+    fn stage_for_cold_fallback(&mut self, _on_line: &mut dyn FnMut(&str)) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The desktop preview: kill and respawn `cargo run` from `plan`.
@@ -1023,6 +999,10 @@ struct DesktopRelauncher<'a> {
     runner: &'a dyn ProcessRunner,
     plan: &'a DesktopPlan,
     env: &'a [(String, String)],
+    /// What a cold fallback stages first: the build and the project root.
+    /// `None` when the run already staged before the loop began.
+    staging: Option<(&'a BuildInfo, &'a Path)>,
+    staged: bool,
 }
 
 impl Relauncher for DesktopRelauncher<'_> {
@@ -1044,6 +1024,21 @@ impl Relauncher for DesktopRelauncher<'_> {
         }
         slot.replace(spawn_preview(self.runner, self.plan, self.env)?.into());
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// The same once-per-run staging a plain desktop run does, before the
+    /// first cold launch: the hot session returns before its own staging
+    /// when it cannot start, and `spawn_preview` only spawns `cargo run`.
+    fn stage_for_cold_fallback(&mut self, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+        let Some((info, root)) = self.staging else {
+            return Ok(());
+        };
+        if self.staged {
+            return Ok(());
+        }
+        desktop_run::stage_desktop_run(self.runner, root, info, on_line)?;
+        self.staged = true;
+        Ok(())
     }
 }
 
@@ -1241,7 +1236,13 @@ fn run_desktop_watch(
     root: &Path,
     hooks: WatchHooks,
 ) -> Result<u8> {
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     run_relaunch_watch(
         &mut relauncher,
         root,
@@ -1356,7 +1357,13 @@ fn watch_loop(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<u8> {
     let current = AppSlot::default();
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     relaunch_loop_with(&mut relauncher, raw_changes, debounce, &current, on_line)
 }
 
@@ -1896,7 +1903,13 @@ fn run_desktop_hot(
     } = hooks;
     let hot = hot.expect("run_desktop_hot is reached only with hot hooks");
     let backend = (hot.backend)(root, info);
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: Some((info, root)),
+        staged: false,
+    };
     run_hot_watch(
         &mut relauncher,
         backend,
@@ -1999,6 +2012,7 @@ fn run_hot_watch(
         Ok(ok) => ok,
         Err(err) => {
             println!("hot reload unavailable: {err:#}; relaunching on change instead");
+            relauncher.stage_for_cold_fallback(&mut |line| println!("{line}"))?;
             return run_relaunch_watch(relauncher, root, install_ctrlc, spawn_watcher);
         }
     };
@@ -2118,7 +2132,13 @@ fn hot_loop(
     current: &AppSlot,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<u8> {
-    let mut relauncher = DesktopRelauncher { runner, plan, env };
+    let mut relauncher = DesktopRelauncher {
+        runner,
+        plan,
+        env,
+        staging: None,
+        staged: false,
+    };
     hot_loop_with(
         &mut relauncher,
         backend,
@@ -2151,7 +2171,7 @@ fn hot_loop_with(
         Launched::Live(session) => Some(session),
         Launched::Failed => None,
         Launched::Cold => {
-            return relaunch_loop(relauncher, changes, debounce, current, on_line);
+            return cold_relaunch_loop(relauncher, changes, debounce, current, on_line);
         }
         Launched::Cancelled => return Ok(0),
     };
@@ -2190,7 +2210,7 @@ fn hot_loop_with(
                             Launched::Live(next) => Some(next),
                             Launched::Failed => None,
                             Launched::Cold => {
-                                return relaunch_loop(
+                                return cold_relaunch_loop(
                                     relauncher, changes, debounce, current, on_line,
                                 );
                             }
@@ -2221,7 +2241,7 @@ fn hot_loop_with(
                             Launched::Live(next) => Some(next),
                             Launched::Failed => None,
                             Launched::Cold => {
-                                return relaunch_loop(
+                                return cold_relaunch_loop(
                                     relauncher, changes, debounce, current, on_line,
                                 );
                             }
@@ -2240,6 +2260,23 @@ fn hot_loop_with(
             }
         }
     }
+}
+
+/// [`relaunch_loop`] after a hot session turned out unavailable: stages what
+/// the relauncher's first cold launch needs, once, unless the slot already
+/// holds the app a restart-only session launched (its start staged). A
+/// staging failure ends the run, as it does for a plain run.
+fn cold_relaunch_loop(
+    relauncher: &mut dyn Relauncher,
+    changes: mpsc::Receiver<PathBuf>,
+    debounce: Duration,
+    current: &AppSlot,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<u8> {
+    if lock_slot(current).is_none() {
+        relauncher.stage_for_cold_fallback(on_line)?;
+    }
+    relaunch_loop(relauncher, changes, debounce, current, on_line)
 }
 
 /// Hands the hot loop's change stream to the plain relaunch loop: a thread
@@ -3262,14 +3299,60 @@ mod tests {
         assert!(all[1].starts_with("stream cargo run "), "{all:?}");
     }
 
+    /// A scratch directory removed, with everything below it, when dropped, a
+    /// panicking test included.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A project under the temp dir whose manifest declares one package
-    /// library, `frustclinlprobe`, with its built cdylib already in `target/debug`.
-    fn project_declaring_a_library(tag: &str, declare: bool) -> PathBuf {
+    /// library (named by `lib`, unique to the fixture), with its built cdylib
+    /// already in the cargo target directory. Dropping it removes the root and,
+    /// when `CARGO_TARGET_DIR` redirects the target directory, the dummy
+    /// library written there.
+    struct LibraryProject {
+        root: Scratch,
+        lib: String,
+        redirected_artifact: Option<PathBuf>,
+    }
+
+    impl std::ops::Deref for LibraryProject {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.root
+        }
+    }
+
+    impl Drop for LibraryProject {
+        fn drop(&mut self) {
+            if let Some(artifact) = &self.redirected_artifact {
+                let _ = std::fs::remove_file(artifact);
+            }
+        }
+    }
+
+    fn project_declaring_a_library(tag: &str, declare: bool) -> LibraryProject {
+        use std::sync::atomic::AtomicU32;
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lib = format!("frustclinlprobe{}x{n}", std::process::id());
         let root = std::env::temp_dir().join(format!(
             "frust-cli-run-native-libs-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
+        let root = Scratch(root);
         std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
@@ -3277,33 +3360,41 @@ mod tests {
         )
         .unwrap();
         let library = if declare {
-            "[[native-library]]\nname = \"frustclinlprobe\"\npackage = \"frustclinlprobe\"\n"
+            format!("[[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n")
         } else {
-            ""
+            String::new()
         };
         std::fs::write(
             root.join("frust.toml"),
             format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{library}"),
         )
         .unwrap();
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("target"));
+        let redirected = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let target = redirected.clone().unwrap_or_else(|| root.join("target"));
         std::fs::create_dir_all(target.join("debug")).unwrap();
-        std::fs::write(target.join("debug/libfrustclinlprobe.so"), b"cdylib").unwrap();
-        root
+        let artifact = target.join(format!("debug/lib{lib}.so"));
+        std::fs::write(&artifact, b"cdylib").unwrap();
+        LibraryProject {
+            root,
+            lib,
+            redirected_artifact: redirected.map(|_| artifact),
+        }
     }
 
     /// The runner a desktop run of `root` meets: the lock refresh's resolve
     /// (`stream cargo metadata ...`), the native library graph read (`cargo
     /// metadata ... --manifest-path <root>/Cargo.toml`, answered with the app
     /// alone), the library build and `cargo run`.
-    fn library_runner(root: &Path) -> Arc<RecordingRunner> {
+    fn library_runner(project: &LibraryProject) -> Arc<RecordingRunner> {
+        let root: &Path = project;
+        let lib = &project.lib;
         RecordingRunner::new(
             FakeProcessRunner::new()
                 .with("cargo metadata --format-version 1", ok("{}"))
                 .with(graph_read_key(root), app_only_graph(root))
-                .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
+                .with(format!("cargo build -p {lib} --lib"), ok("Finished"))
                 .with(
                     "cargo run --features frust/perf-trace --features frust/devtools",
                     ok(""),
@@ -3340,7 +3431,7 @@ mod tests {
         .unwrap();
         assert_eq!(out, 0);
         let all = runner.all.lock().unwrap().clone();
-        let build = position(&all, "stream cargo build -p frustclinlprobe --lib")
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib))
             .unwrap_or_else(|| panic!("{all:?}"));
         let run = position(&all, "stream cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < run, "{all:?}");
@@ -3356,10 +3447,9 @@ mod tests {
             "{all:?}"
         );
         assert_eq!(
-            std::fs::read(root.join("build/desktop/run/libfrustclinlprobe.so")).unwrap(),
+            std::fs::read(root.join(format!("build/desktop/run/lib{}.so", root.lib))).unwrap(),
             b"cdylib"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]
@@ -3378,10 +3468,10 @@ mod tests {
         let all = runner.all.lock().unwrap().clone();
         let builds = all
             .iter()
-            .filter(|call| call.starts_with("stream cargo build -p frustclinlprobe --lib"))
+            .filter(|call| call.starts_with(&format!("stream cargo build -p {} --lib", root.lib)))
             .count();
         assert_eq!(builds, 1, "{all:?}");
-        let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib)).unwrap();
         let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < first_spawn, "{all:?}");
         // Every relaunch of the loop is the same declaring plan.
@@ -3391,7 +3481,6 @@ mod tests {
                 .all(|call| *call == format!("spawn {DECLARING_DEBUG_RUN}")),
             "{all:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3417,7 +3506,6 @@ mod tests {
         assert_eq!(all[1], graph_read_key(&root), "{all:?}");
         assert!(all[2].starts_with("stream cargo run "), "{all:?}");
         assert!(!root.join("build").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]
@@ -3428,7 +3516,7 @@ mod tests {
             FakeProcessRunner::new()
                 .with("cargo metadata --format-version 1", ok("{}"))
                 .with(
-                    "cargo build -p frustclinlprobe --lib",
+                    format!("cargo build -p {} --lib", root.lib),
                     Output {
                         success: false,
                         stdout: String::new(),
@@ -3446,18 +3534,50 @@ mod tests {
             &root,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("frustclinlprobe"), "{err:#}");
+        assert!(format!("{err:#}").contains(root.lib.as_str()), "{err:#}");
         let all = runner.all.lock().unwrap().clone();
         assert!(position(&all, "stream cargo run ").is_none(), "{all:?}");
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A malformed `frust.toml` stops a desktop run, plain and `--watch`,
+    /// with the parser's text before any `cargo run` is spawned.
+    #[test]
+    fn a_malformed_frust_toml_stops_a_desktop_run_before_cargo_run() {
+        for watch in [false, true] {
+            let root = project_declaring_assets(if watch { "broken-watch" } else { "broken" });
+            std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+            let runner = RecordingRunner::new(
+                FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with("cargo run", ok("")),
+            );
+            let err = run_desktop_fallback_in(
+                &*runner,
+                &debug_info(),
+                NO_EXTRA,
+                watch,
+                true,
+                WatchHooks::fake(),
+                &root,
+            )
+            .unwrap_err();
+            let text = format!("{err:#}");
+            assert!(text.contains("frust.toml"), "{text}");
+            assert!(text.contains("invalid frust.toml"), "{text}");
+            let all = runner.all.lock().unwrap().clone();
+            assert!(
+                all.iter().all(|call| !call.starts_with("stream cargo run")),
+                "{all:?}"
+            );
+        }
     }
 
     /// A project under the temp dir declaring one asset file and no library.
-    fn project_declaring_assets(tag: &str) -> PathBuf {
+    fn project_declaring_assets(tag: &str) -> Scratch {
         let root =
             std::env::temp_dir().join(format!("frust-cli-run-assets-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Scratch(root);
+        std::fs::create_dir_all(&*root).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfrust = \"0.6.0\"\n",
@@ -3573,7 +3693,6 @@ mod tests {
         .unwrap();
         assert_eq!(out, 0);
         assert_staged_before_every_run(&runner, &root, "stream");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3587,7 +3706,206 @@ mod tests {
         });
         let _ = run_desktop_fallback_in(&runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
         assert_staged_before_every_run(&runner, &root, "spawn");
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The hooks of a hot `--watch` whose session cannot start: the backend
+    /// answers `Unavailable`, and the path watcher reports one change, so
+    /// the cold loop launches twice (the first launch, then the relaunch).
+    fn unavailable_hot_hooks() -> WatchHooks {
+        let backend = FakeBackend::new(vec![Err(HotStartError::Unavailable(
+            RestartReason::BuilderUnsupported {
+                detail: "hot patching needs a debug build".to_string(),
+            },
+        ))]);
+        let mut hooks = WatchHooks::fake();
+        hooks.hot = Some(HotHooks {
+            backend: Box::new(move |_, _| Ok(Box::new(backend) as Box<dyn HotBackend>)),
+            android: Box::new(|_, _, _| unreachable!("a desktop run builds no device backend")),
+            ios_sim: Box::new(|_, _, _| unreachable!("a desktop run builds no device backend")),
+            spawn_watcher: Box::new(|_set, tx| {
+                tx.send(PathBuf::from("/p/src/lib.rs")).unwrap();
+                Ok(Box::new(()) as Box<dyn std::any::Any>)
+            }),
+        });
+        hooks
+    }
+
+    /// Records the environment of every `cargo run` spawn.
+    #[cfg(target_os = "linux")]
+    struct SpawnEnvs {
+        inner: Arc<RecordingRunner>,
+        envs: Mutex<Vec<Vec<(String, String)>>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ProcessRunner for SpawnEnvs {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            if args.first() == Some(&"run") {
+                self.envs.lock().unwrap().push(
+                    env.iter()
+                        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                        .collect(),
+                );
+            }
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// A hot session that cannot start leaves the declared library built and
+    /// the assets staged before the first cold `cargo run`, which carries
+    /// both dev features and both variables; a relaunch stages nothing more.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hot_session_that_cannot_start_stages_before_the_cold_relaunch_loop() {
+        let root = project_declaring_a_library("hot-cold", true);
+        std::fs::write(
+            root.join("frust.toml"),
+            format!(
+                "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n\
+                 [[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n\n\
+                 [assets]\ninclude = [\"notes.txt\"]\n",
+                lib = root.lib
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        let runner = SpawnEnvs {
+            inner: RecordingRunner::new(
+                FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with(graph_read_key(&root), app_only_graph(&root))
+                    .with(format!("cargo build -p {} --lib", root.lib), ok("Finished"))
+                    .with_hanging_stream(
+                        "cargo run --features frust/perf-trace --features frust/devtools \
+                         --features frust/dev-native-library-dir --features frust/dev-asset-dir",
+                        ["cold"],
+                    ),
+            ),
+            envs: Mutex::new(Vec::new()),
+        };
+        let result = run_desktop_fallback_in(
+            &runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        );
+        result.unwrap();
+        let all = runner.inner.all.lock().unwrap().clone();
+        let builds = all
+            .iter()
+            .filter(|call| call.starts_with(&format!("stream cargo build -p {} --lib", root.lib)))
+            .count();
+        assert_eq!(builds, 1, "{all:?}");
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib)).unwrap();
+        let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
+        assert!(build < first_spawn, "{all:?}");
+        let spawns: Vec<&String> = all
+            .iter()
+            .filter(|call| call.starts_with("spawn cargo run "))
+            .collect();
+        assert_eq!(spawns.len(), 2, "{all:?}");
+        for spawn in spawns {
+            assert!(
+                spawn.contains("--features frust/dev-native-library-dir"),
+                "{spawn}"
+            );
+            assert!(spawn.contains("--features frust/dev-asset-dir"), "{spawn}");
+        }
+        assert!(
+            root.join(format!("build/desktop/run/lib{}.so", root.lib))
+                .is_file()
+        );
+        assert!(
+            root.join("build/desktop/run/frust_assets/manifest.txt")
+                .is_file()
+        );
+        let envs = runner.envs.lock().unwrap().clone();
+        assert_eq!(envs.len(), 2, "{envs:?}");
+        for env in envs {
+            for name in ["FRUST_NATIVE_LIBRARY_DIR", "FRUST_ASSET_DIR"] {
+                assert!(env.iter().any(|(key, _)| key == name), "{name}: {env:?}");
+            }
+        }
+    }
+
+    /// A project declaring nothing issues the commands it always did when
+    /// its hot session cannot start: no library build, no staging.
+    #[test]
+    fn a_hot_session_that_cannot_start_stages_nothing_for_a_project_declaring_nothing() {
+        let root = project_declaring_a_library("hot-cold-none", false);
+        let runner = library_runner(&root);
+        let _ = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        );
+        let all = runner.all.lock().unwrap().clone();
+        assert!(
+            all.iter().all(|call| !call.contains("cargo build")),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|call| call.starts_with("spawn cargo run ")),
+            "{all:?}"
+        );
+        assert!(!root.join("build").exists());
+    }
+
+    /// A staging failure on the cold fallback ends the run with the error,
+    /// before any `cargo run` is spawned.
+    #[test]
+    fn a_malformed_frust_toml_stops_the_cold_fallback_before_cargo_run() {
+        let root = project_declaring_assets("hot-cold-broken");
+        let runner = RecordingRunner::new(
+            FakeProcessRunner::new()
+                .with("cargo metadata --format-version 1", ok("{}"))
+                .with("cargo run", ok("")),
+        );
+        std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+        let err = run_desktop_fallback_in(
+            &*runner,
+            &debug_info(),
+            NO_EXTRA,
+            true,
+            false,
+            unavailable_hot_hooks(),
+            &root,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let all = runner.all.lock().unwrap().clone();
+        assert!(
+            all.iter().all(|call| !call.starts_with("spawn cargo run")),
+            "{all:?}"
+        );
     }
 
     #[test]

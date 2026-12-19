@@ -2853,11 +2853,11 @@ mod tests {
         let fixture = Fixture::new("lib-windows")
             .manifest(&format!(
                 "{SIGNED_MANIFEST}\n[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n\
-                 profile = \"bench\"\n"
+                 profile = \"fast\"\n"
             ))
             .binary("my_app.exe")
-            .file("target/bench/probe.dll", "cdylib");
-        let runner = cargo_ok().with("cargo build -p probe --lib --profile bench", ok());
+            .file("target/fast/probe.dll", "cdylib");
+        let runner = cargo_ok().with("cargo build -p probe --lib --profile fast", ok());
         let report = run(&runner, &fixture, DesktopBundleTarget::Windows).unwrap();
         let placed = fixture.path("build/desktop/windows/probe.dll");
         assert!(placed.is_file());

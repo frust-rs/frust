@@ -96,6 +96,16 @@ a frust view is a second form (Android only for now):
   body once the arm accepted it. Either half of the presentation's channel ending releases the slot
   and unmounts the body; dropping the `Presentation` before it resolves dismisses the native sheet
   and unmounts the body, so a sheet never stays up empty.
+- **What stays native.** The title, the grabber, the detents and every way to close the sheet
+  (Back, a drag down, `dismiss`) belong to the Material sheet; the body draws only below the title.
+  A close ends the sheet as `Dismissed(User)` or, through the handle, `Dismissed(Programmatic)`.
+- **Keyboard and screen reader.** The body's text fields take the keyboard, and the sheet moves up
+  to keep a focused field above it. While the sheet is open the accessibility tree is the body's
+  (text, fields, buttons) and the page's own controls are not listed; a platform `Focus` or
+  `Click` on a body node reaches it as pointer events. Checked on a Pixel 5 (Android 14,
+  2026-12-19, rows 2, 4 and 9 of the View sheet page table in
+  `examples/native-widgets-demo/README.md`); row 9 used a UiAutomation probe, not TalkBack
+  speech, and a composed (Japanese) entry was not run.
 - **Scrolling.** An upward drag expands the sheet before the body scrolls; a drag the body cannot
   take moves the sheet. A scroll view at its edge hands it over under the default clamping
   physics; bouncing physics keeps the pull as overscroll, and `yield_drag_at_edge()` also skips
@@ -104,7 +114,8 @@ a frust view is a second form (Android only for now):
 Alternatives:
 
 - **The native sheet for confirmations.** The message may carry composed text.
-- **beUI `bottom_sheet` inside the scaffold body.** It is frust-drawn, so it cannot cover the
+- **beUI `bottom_sheet` inside the scaffold body** (`plugins/beui`), for iOS, where a view sheet
+  is `Unsupported`, or a sheet that must live in the page. It is frust-drawn, so it cannot cover the
   native bars, and over native controls it shows them through its scrim unless `FRUST_OVERLAYS` is
   on (`native-controls-frust-modal-under-native-views`). Mounted in a `Stack` it gets no back press
   of its own. On a page pushed onto a navigator a `back_fallback` alone is not enough, because the
@@ -113,7 +124,8 @@ Alternatives:
   Frust parts page is the
   worked example (OnePlus 9, Android 15, 2026-12-14, row 5 of the Frust parts
   table in `examples/native-widgets-demo/README.md`).
-- **A pushed page** when the content needs the whole screen, a keyboard or accessibility.
+- **A pushed page** when the content needs the whole screen, or the app runs where a view sheet
+  is `Unsupported` (everything but Android).
 
 ## Key Types
 

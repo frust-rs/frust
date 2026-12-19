@@ -141,6 +141,13 @@ impl<S: Source> Bundle<S> {
     /// A real file holding `key`, extracted under `extractor` when it is not already there.
     pub(crate) fn path(&self, extractor: &Extractor, key: &str) -> Result<PathBuf, AssetError> {
         let size = self.size_of(key)?;
+        // Fast path, without the lock: extraction writes a temporary file and renames it into
+        // place, so a regular file of the listed length at the final name is complete; a file
+        // another thread is still writing only exists under the temporary name.
+        let target = key_path(&extractor.stamp_dir(self.stamp()).join(FILES), key);
+        if std::fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.len() == size) {
+            return Ok(target);
+        }
         let mut state = extractor.lock();
         let stamp_dir = extractor.prepare(&mut state, self.stamp())?;
         self.extract(&stamp_dir, key, size)
@@ -150,9 +157,15 @@ impl<S: Source> Bundle<S> {
     /// `extractor` unless a marker shows an earlier call completed it.
     pub(crate) fn dir(&self, extractor: &Extractor, prefix: &str) -> Result<PathBuf, AssetError> {
         self.check_prefix(prefix)?;
+        // Fast path, without the lock: the marker is written only after every file under the
+        // prefix was renamed into place.
+        let fast_dir = extractor.stamp_dir(self.stamp());
+        let target = key_path(&fast_dir.join(FILES), prefix);
+        if fast_dir.join(marker_name(prefix)).is_file() && target.is_dir() {
+            return Ok(target);
+        }
         let mut state = extractor.lock();
         let stamp_dir = extractor.prepare(&mut state, self.stamp())?;
-        let target = key_path(&stamp_dir.join(FILES), prefix);
         let marker = stamp_dir.join(marker_name(prefix));
         if marker.is_file() && target.is_dir() {
             return Ok(target);
@@ -275,6 +288,11 @@ impl Extractor {
             root: data_dir.join(EXTRACT_ROOT),
             cleaned: Mutex::new(false),
         }
+    }
+
+    /// `<root>/<stamp>`, not created.
+    fn stamp_dir(&self, stamp: &str) -> PathBuf {
+        self.root.join(stamp)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, bool> {
@@ -820,6 +838,77 @@ mod tests {
             assert!(matches!(err, AssetError::Io { .. }));
             assert_eq!(files_under(&files), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn an_extracted_path_is_returned_while_the_lock_is_held() {
+        let (_scratch, fake, bundle, extractor) = sample("fast-path");
+        let first = bundle.path(&extractor, "a.txt").unwrap();
+        let guard = extractor.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| tx.send(bundle.path(&extractor, "a.txt").unwrap()).unwrap());
+            let second = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("path waited on the extraction lock");
+            assert_eq!(second, first);
+        });
+        drop(guard);
+        assert_eq!(fake.asset_copies(), 1);
+    }
+
+    #[test]
+    fn a_wrong_length_file_is_not_returned_by_the_fast_path() {
+        let (scratch, fake, bundle, extractor) = sample("fast-wrong");
+        let target = scratch.stamp_dir("s1").join(FILES).join("a.txt");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"he").unwrap();
+        assert_eq!(bundle.path(&extractor, "a.txt").unwrap(), target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        assert_eq!(fake.asset_copies(), 1);
+    }
+
+    #[test]
+    fn dir_with_a_marker_skips_the_lock_and_without_one_waits() {
+        let (_scratch, fake, bundle, extractor) = sample("fast-dir");
+        let guard = extractor.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| tx.send(bundle.dir(&extractor, "img").unwrap()).unwrap());
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(300))
+                    .is_err(),
+                "without a marker dir waits for the lock"
+            );
+            drop(guard);
+            let dir = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("dir extracts once the lock is free");
+            assert!(dir.is_dir());
+        });
+        let copies = fake.asset_copies();
+        let guard = extractor.lock();
+        let again = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| bundle.dir(&extractor, "img").unwrap());
+            let start = std::time::Instant::now();
+            while !handle.is_finished() {
+                assert!(start.elapsed().as_secs() < 10, "dir waited on the lock");
+                std::thread::yield_now();
+            }
+            handle.join().unwrap()
+        });
+        drop(guard);
+        assert!(again.is_dir());
+        assert_eq!(fake.asset_copies(), copies);
+    }
+
+    #[test]
+    fn the_first_locked_call_still_cleans_after_a_fast_path_hit() {
+        let (scratch, _fake, bundle, extractor) = sample("fast-clean");
+        let old = scratch.stamp_dir("s0");
+        std::fs::create_dir_all(&old).unwrap();
+        bundle.path(&extractor, "a.txt").unwrap();
+        assert!(!old.exists());
     }
 
     #[test]

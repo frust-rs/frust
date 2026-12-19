@@ -65,6 +65,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- `frust run`, `--watch` and the workbench stop a desktop run with the parse error when
+  `frust.toml` cannot be parsed, instead of treating it as declaring nothing. A `[[native-library]]`
+  `profile` is limited to letters, digits, `-` and `_`, may not start with `-` and may not be `test`
+  or `bench`, and `frust::paths::native_library` returns `None` for a name that breaks the
+  declaration rule. Input accepted before is now refused.
 - `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
   (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
   Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.
@@ -78,6 +83,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- The terminal workbench's Android and iOS device runs add the one-time project hooks (the Gradle
+  lines, the `Embed Frust bundle` phase) as the CLI lanes do; a project file it cannot parse is a
+  warning and the run continues.
+- A hot session that cannot start falls back to a cold desktop run that still stages libraries and
+  assets once. Asset staging also replaces a staged file with a directory of the same name.
 - Apple: a window or overlay surface's `CAMetalLayer` is now released when its surface is dropped
   on a thread with no run loop. Surface configure runs inside an explicit Core Animation
   transaction; before, the layer stayed enrolled in an implicit one that was never committed.

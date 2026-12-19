@@ -101,7 +101,8 @@
 //! the next boundary (a blocking Gradle/xcodebuild phase can't be interrupted
 //! mid-flight), not instantly. The device path is driven by
 //! [`Supervisor::start_device`] over `frust-drive`'s `android_run`/`ios_run`
-//! cancellable `spawn_session` seams; the desktop path is fully killable.
+//! cancellable `spawn_session` seams, after the one-time project hooks
+//! ([`add_project_hooks`]); the desktop path is fully killable.
 //! A Debug/Profile desktop session first resolves the app's dependency graph
 //! on its supervision thread ([`PendingStream`]); that `cargo metadata` cannot
 //! be interrupted either, so a stop during it is observed once it returns,
@@ -186,7 +187,7 @@
 //! is claimed about it until it can be measured on real hardware.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -196,8 +197,9 @@ use anyhow::{Context, Result};
 use frust_drive::build_info::BuildInfo;
 use frust_drive::devices::{Kind, Platform};
 use frust_drive::lock_refresh;
+use frust_drive::packages::CargoLocator;
 use frust_drive::process::{LineReceiver, ProcessRunner, StreamHandle};
-use frust_drive::{android_run, desktop_run, ios_run};
+use frust_drive::{android_run, desktop_run, ios_run, project_wiring};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
@@ -740,8 +742,14 @@ impl Supervisor {
                 // preflight thread, even a Release one. A project with neither
                 // keeps the exact launch it always had.
                 let features = spec.preflight_features(&plan);
-                let staging = stages_run_files(&plan)
-                    .then(|| (spec.project_root.clone(), spec.build.clone()));
+                // A `frust.toml` that cannot be read also takes the staging
+                // path: the plan's environment then declares nothing, and
+                // staging is what reports the parse error as the launch
+                // failure instead of running the app as if nothing were
+                // declared.
+                let staging = (stages_run_files(&plan)
+                    || frust_drive::manifest::load_optional(&spec.project_root).is_err())
+                .then(|| (spec.project_root.clone(), spec.build.clone()));
                 if features.is_none() && staging.is_none() {
                     self.start_with_plan(plan)
                 } else {
@@ -1524,6 +1532,36 @@ struct LaunchedDevice {
     target: Option<TerminationTarget>,
 }
 
+/// The one-time project hooks a device run needs before its build
+/// ([`project_wiring::ensure_project_hooks`]): the Gradle assets lines on
+/// Android, the Xcode `Embed Frust bundle` phase on iOS, each only when the
+/// app declares what it packages. The same step the CLI's device lanes take
+/// before theirs; it runs here, once per workbench device session, rather
+/// than inside the drive's `spawn_session` seams, which the CLI's device
+/// relaunch loop also calls after its own hook step.
+///
+/// A failure never stops the session: the error (which, for a project file
+/// the edit cannot parse, names [`project_wiring::MIGRATION_DOC`]) becomes a
+/// `warning:` line in the transcript and the pipeline goes on, so a project
+/// wired by hand, or one the build itself will report on, still runs.
+///
+/// A hot device session ([`super::SessionSpec::start_hot`]) takes the same step
+/// once, at its start, before its fat device build.
+pub(super) fn add_project_hooks(
+    project_root: &Path,
+    platform: Platform,
+    runner: &dyn ProcessRunner,
+    on_line: &mut dyn FnMut(&str),
+) {
+    let cargo = CargoLocator::new(runner);
+    if let Err(err) = project_wiring::ensure_project_hooks(project_root, platform, &cargo, on_line)
+    {
+        on_line(&format!(
+            "warning: the one-time project hooks were not added: {err:#}"
+        ));
+    }
+}
+
 /// Dispatch the drive's cancellable device pipeline by the plan's device
 /// platform/kind, returning the streaming session (`Ok(Some)`), a
 /// cancellation before streaming (`Ok(None)`), or a pipeline error (`Err`).
@@ -1538,6 +1576,7 @@ fn launch_device_stream(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<LaunchedDevice>> {
+    add_project_hooks(&plan.project_root, plan.device.platform, runner, on_line);
     let serial = plan.device.id.clone();
     match (plan.device.platform, plan.device.kind) {
         (Platform::Android, _) => android_run::spawn_session(
@@ -3389,11 +3428,11 @@ mod tests {
     /// before any thread or resolve.
     #[tokio::test]
     async fn an_unresolvable_desktop_plan_still_fails_start() {
-        let root = std::env::temp_dir().join(format!(
+        let root = Scratch::new(std::env::temp_dir().join(format!(
             "frust-tui-supervisor-ambiguous-{}",
             std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        )));
+        std::fs::create_dir_all(&*root).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
@@ -3409,43 +3448,124 @@ mod tests {
         assert!(sup.start(&spec).is_err());
         assert!(runner.calls().is_empty(), "{:?}", runner.calls());
         assert_eq!(sup.session_ids().count(), 0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // ── Native library staging ──────────────────────────────────────────────
 
-    const LIB_BUILD: &str = "cargo build -p probe --lib";
-
     /// The facade feature a plan setting the library directory compiles in.
     const DEV_FEATURE: &str = "frust/dev-native-library-dir";
 
+    /// A directory removed, with everything below it, when dropped, a
+    /// panicking test included. It derefs to the path a test works in, which
+    /// can sit below the directory that is removed.
+    struct Scratch {
+        path: PathBuf,
+        remove: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(path: PathBuf) -> Self {
+            Self {
+                remove: path.clone(),
+                path,
+            }
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.remove);
+        }
+    }
+
     /// A temp project declaring one package library (and a built artifact for
-    /// staging to copy), or none when `declared` is false.
-    fn project_declaring(tag: &str, declared: bool) -> PathBuf {
+    /// staging to copy), or none when `declared` is false. The library's name
+    /// is unique to the fixture, so the artifact it places in a redirected
+    /// `CARGO_TARGET_DIR` collides with nothing and is removed when the
+    /// fixture is dropped.
+    struct LibraryProject {
+        dir: Scratch,
+        lib: String,
+        redirected: Vec<PathBuf>,
+    }
+
+    impl std::ops::Deref for LibraryProject {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.dir
+        }
+    }
+
+    impl Drop for LibraryProject {
+        fn drop(&mut self) {
+            for path in &self.redirected {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// `cargo build` of the fixture's library, as the runner sees it.
+    fn lib_build(project: &LibraryProject) -> String {
+        format!("cargo build -p {} --lib", project.lib)
+    }
+
+    fn project_declaring(tag: &str, declared: bool) -> LibraryProject {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lib = format!("probe{}x{n}", std::process::id());
         let dir =
             std::env::temp_dir().join(format!("frust-tui-staging-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new(dir);
+        std::fs::create_dir_all(&*dir).unwrap();
         let libs = if declared {
-            "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n"
+            format!("[[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n")
         } else {
-            ""
+            String::new()
         };
         std::fs::write(
             dir.join("frust.toml"),
             format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{libs}"),
         )
         .unwrap();
+        let mut redirected = Vec::new();
         if declared {
+            // Staging looks in `CARGO_TARGET_DIR` when it is set, else in the
+            // project's own `target`; the artifact goes where it will look.
+            let env = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty());
+            let base = env
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir.join("target"));
             for profile in ["debug", "release"] {
-                let built = dir.join("target").join(profile);
+                let built = base.join(profile);
                 std::fs::create_dir_all(&built).unwrap();
-                for name in ["libprobe.so", "libprobe.dylib", "probe.dll"] {
-                    std::fs::write(built.join(name), b"cdylib").unwrap();
+                for name in [
+                    format!("lib{lib}.so"),
+                    format!("lib{lib}.dylib"),
+                    format!("{lib}.dll"),
+                ] {
+                    let artifact = built.join(name);
+                    std::fs::write(&artifact, b"cdylib").unwrap();
+                    if env.is_some() {
+                        redirected.push(artifact);
+                    }
                 }
             }
         }
-        dir
+        LibraryProject {
+            dir,
+            lib,
+            redirected,
+        }
     }
 
     fn staging_spec(root: &Path, mode: BuildMode) -> SessionSpec {
@@ -3462,15 +3582,6 @@ mod tests {
         }
     }
 
-    /// Whether this process's cargo output location is the project's own
-    /// `target`, where the fixture's fake library artifact sits. A caller that
-    /// redirects `CARGO_TARGET_DIR` makes staging look elsewhere, so the
-    /// tests below then assert the command order only (never writing into the
-    /// redirected directory).
-    fn artifact_is_found() -> bool {
-        std::env::var_os("CARGO_TARGET_DIR").is_none_or(|dir| dir.is_empty())
-    }
-
     /// A declared library is built after the resolve and before the spawn.
     #[tokio::test]
     async fn a_declared_library_is_built_between_the_resolve_and_the_spawn() {
@@ -3479,7 +3590,7 @@ mod tests {
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with(RESOLVE_KEY, resolved())
-                .with(LIB_BUILD, built_ok())
+                .with(lib_build(&root), built_ok())
                 .with_stream(&run, ["hello"], true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3489,7 +3600,7 @@ mod tests {
         let calls = runner.calls();
         let position = |needle: &str| calls.iter().position(|call| call.contains(needle));
         let resolve = position(RESOLVE_KEY).expect("resolve issued");
-        let build = position(LIB_BUILD).expect("library build issued");
+        let build = position(&lib_build(&root)).expect("library build issued");
         assert!(resolve < build, "{calls:?}");
         // The plan sets the library directory, so it compiles the read of it
         // in, and the resolve runs under that same list.
@@ -3499,20 +3610,13 @@ mod tests {
             )),
             "{calls:?}"
         );
-        if artifact_is_found() {
-            let spawn = position("spawn cargo run").expect("app spawned");
-            assert!(build < spawn, "{calls:?}");
-            assert_eq!(calls[spawn], format!("spawn {run}"));
-            assert_eq!(
-                events.last(),
-                Some(&SessionEventKind::State(SessionState::Exited(true)))
-            );
-        } else {
-            assert!(
-                position("spawn cargo run").is_none() || position("spawn cargo run") > Some(build)
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
+        let spawn = position("spawn cargo run").expect("app spawned");
+        assert!(build < spawn, "{calls:?}");
+        assert_eq!(calls[spawn], format!("spawn {run}"));
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true)))
+        );
     }
 
     /// A Release launch that declares a library stages it too, with no
@@ -3523,7 +3627,7 @@ mod tests {
         let run = format!("cargo run --release --features lean --features {DEV_FEATURE}");
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
-                .with("cargo build -p probe --lib --release", built_ok())
+                .with(format!("{} --release", lib_build(&root)), built_ok())
                 .with_stream(&run, Vec::<&str>::new(), true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3532,27 +3636,24 @@ mod tests {
         let calls = runner.calls();
         let build = calls
             .iter()
-            .position(|call| call.contains("cargo build -p probe --lib --release"))
+            .position(|call| call.contains(&format!("{} --release", lib_build(&root))))
             .unwrap_or_else(|| panic!("no library build in {calls:?}"));
         assert!(
             calls.iter().all(|call| !call.contains(RESOLVE_KEY)),
             "{calls:?}"
         );
-        if artifact_is_found() {
-            assert_eq!(
-                events.last(),
-                Some(&SessionEventKind::State(SessionState::Exited(true))),
-                "{events:?}"
-            );
-            // Locating the built artifact may ask cargo for its target directory first.
-            assert!(
-                calls[build + 1..]
-                    .iter()
-                    .any(|call| *call == format!("spawn {run}")),
-                "{calls:?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true))),
+            "{events:?}"
+        );
+        // Locating the built artifact may ask cargo for its target directory first.
+        assert!(
+            calls[build + 1..]
+                .iter()
+                .any(|call| *call == format!("spawn {run}")),
+            "{calls:?}"
+        );
     }
 
     /// A failed library build ends the session `Exited(false)`, names the
@@ -3568,7 +3669,7 @@ mod tests {
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with(RESOLVE_KEY, resolved())
-                .with(LIB_BUILD, failed)
+                .with(lib_build(&root), failed)
                 .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3580,7 +3681,9 @@ mod tests {
             Some(&SessionEventKind::State(SessionState::Exited(false)))
         );
         assert!(
-            lines_of(&events).iter().any(|line| line.contains("probe")),
+            lines_of(&events)
+                .iter()
+                .any(|line| line.contains(root.lib.as_str())),
             "{events:?}"
         );
         assert!(
@@ -3591,7 +3694,51 @@ mod tests {
             "{:?}",
             runner.calls()
         );
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A `frust.toml` that cannot be parsed fails the launch with the
+    /// parser's text as session lines, never spawns the app, and leaves the
+    /// supervisor usable.
+    #[tokio::test]
+    async fn a_malformed_frust_toml_fails_the_launch_and_the_workbench_stays_up() {
+        let root = project_declaring("broken", false);
+        std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+        let runner = GatedRunner::open(
+            FakeProcessRunner::new()
+                .with(RESOLVE_KEY, resolved())
+                .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
+        );
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(false)))
+        );
+        let text = lines_of(&events).join("\n");
+        assert!(text.contains("frust.toml"), "{text}");
+        assert!(text.contains("invalid frust.toml"), "{text}");
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("spawn ")),
+            "{:?}",
+            runner.calls()
+        );
+        // The supervisor is still usable: a fixed manifest launches.
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n",
+        )
+        .unwrap();
+        let id = sup.start(&staging_spec(&root, BuildMode::Debug)).unwrap();
+        let events = events_to_terminal(&mut rx, id).await;
+        assert!(
+            lines_of(&events).iter().any(|line| line == "hello"),
+            "{events:?}"
+        );
     }
 
     /// Declaring nothing issues exactly the commands a launch always did.
@@ -3611,7 +3758,6 @@ mod tests {
         assert!(calls[0].contains(RESOLVE_KEY), "{calls:?}");
         assert_eq!(calls[1], format!("spawn {DEBUG_DESKTOP_RUN}"));
         assert!(!root.join("build").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The facade feature a plan setting the asset directory compiles in.
@@ -3619,11 +3765,12 @@ mod tests {
 
     /// A temp project declaring `include` as its only asset (and no library),
     /// with `notes.txt` on disk.
-    fn project_declaring_assets(tag: &str, include: &str) -> PathBuf {
+    fn project_declaring_assets(tag: &str, include: &str) -> Scratch {
         let dir =
             std::env::temp_dir().join(format!("frust-tui-assets-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new(dir);
+        std::fs::create_dir_all(&*dir).unwrap();
         std::fs::write(
             dir.join("frust.toml"),
             format!(
@@ -3674,7 +3821,6 @@ mod tests {
                 .any(|line| line.starts_with("assets: staged 1 file(s)")),
             "{events:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Staging gates the spawn: assets that fail to stage end the session
@@ -3709,7 +3855,6 @@ mod tests {
             "{:?}",
             runner.calls()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A Release launch declaring assets stages them too, with no resolve.
@@ -3732,7 +3877,6 @@ mod tests {
             root.join("build/desktop/run/frust_assets/manifest.txt")
                 .is_file()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The asset variable alone also decides staging, and for real projects
@@ -3766,7 +3910,6 @@ mod tests {
                 "{mode:?} {features:?}"
             );
             assert!(!features.contains(&DEV_FEATURE), "{mode:?} {features:?}");
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
@@ -3803,7 +3946,6 @@ mod tests {
                     .windows(2)
                     .any(|pair| pair[0] == "--features" && pair[1] == DEV_FEATURE);
                 assert_eq!(has_feature, has_var, "{mode:?} {:?}", plan.args);
-                let _ = std::fs::remove_dir_all(&root);
             }
         }
     }
@@ -3831,11 +3973,289 @@ mod tests {
             runner
                 .calls()
                 .iter()
-                .all(|call| !call.contains("cargo build -p probe")),
+                .all(|call| !call.contains(&format!("cargo build -p {}", root.lib))),
             "{:?}",
             runner.calls()
         );
         assert!(!root.join("build").join("desktop").exists());
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── One-time project hooks on the device path ───────────────────────────
+
+    const GRADLE: &str = project_wiring::APP_BUILD_GRADLE_REL;
+    const PBXPROJ: &str = "ios/Runner.xcodeproj/project.pbxproj";
+
+    /// An app scaffolded before the Gradle assets lines existed, declaring
+    /// one asset in its `frust.toml`.
+    fn pre_assets_app(tag: &str) -> Scratch {
+        let root =
+            std::env::temp_dir().join(format!("frust-tui-hooks-{tag}-{}", std::process::id()));
+        let dir = root.join("app");
+        let scratch = Scratch {
+            path: dir.clone(),
+            remove: root,
+        };
+        let ctx = frust_drive::scaffold::TemplateContext {
+            project_name: "my_app".into(),
+            title_case_name: "My App".into(),
+            org: "dev.f0x".into(),
+            description: "A new Frust application.".into(),
+            frust_version: "0.1.0".into(),
+            frust: frust_drive::scaffold::FrustDependency::Path("/nonexistent/frust".into()),
+            deeplink_scheme: None,
+            deeplink_host: None,
+        };
+        frust_drive::scaffold::generate(&dir, &ctx, None, false, None).unwrap();
+        let gradle = dir.join(GRADLE);
+        let mut script = std::fs::read_to_string(&gradle).unwrap();
+        for statement in [
+            project_wiring::ANDROID_ASSETS_STATEMENT,
+            project_wiring::ANDROID_ASSETS_PATTERN_STATEMENT,
+        ] {
+            let lines = project_wiring::android_gradle_lines(statement);
+            assert!(script.contains(&lines), "{statement}");
+            script = script.replacen(&lines, "", 1);
+        }
+        std::fs::write(&gradle, script).unwrap();
+        let toml = dir.join("frust.toml");
+        let text =
+            std::fs::read_to_string(&toml).unwrap() + "\n[assets]\ninclude = [\"notes.txt\"]\n";
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        scratch
+    }
+
+    fn has_assets_lines(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join(GRADLE))
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.trim() == project_wiring::ANDROID_ASSETS_STATEMENT)
+    }
+
+    /// A [`FakeProcessRunner`] that records, for every process the device
+    /// pipeline asks for, whether the app's Gradle script already carried the
+    /// assets lines at that moment.
+    struct GradleWatchingRunner {
+        inner: FakeProcessRunner,
+        project: PathBuf,
+        calls: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl GradleWatchingRunner {
+        fn new(project: &Path) -> Self {
+            Self {
+                inner: FakeProcessRunner::new(),
+                project: project.to_path_buf(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn record(&self, cmd: &str, args: &[&str]) {
+            let wired = has_assets_lines(&self.project);
+            self.calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((invocation(cmd, args), wired));
+        }
+
+        fn calls(&self) -> Vec<(String, bool)> {
+            self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        }
+    }
+
+    impl ProcessRunner for GradleWatchingRunner {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<frust_drive::process::Output> {
+            self.record(cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&std::path::Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<frust_drive::process::Output> {
+            self.record(cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&std::path::Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.record(cmd, args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    fn android_spec(root: &Path) -> SessionSpec {
+        let mut spec = staging_spec(root, BuildMode::Debug);
+        spec.target = DeviceTarget::Device(Device {
+            id: "emulator-5554".into(),
+            name: "Pixel 7".into(),
+            platform: Platform::Android,
+            kind: Kind::Emulator,
+            os_version: None,
+            connection_state: None,
+        });
+        spec
+    }
+
+    /// A workbench Android device session for an app that declares assets
+    /// adds the Gradle assets lines before the device build: the hook's line
+    /// is the session's first, every process the pipeline runs sees the
+    /// edited script, and the Xcode project is left byte-identical.
+    #[tokio::test]
+    async fn an_android_device_session_adds_the_assets_hook_before_the_build() {
+        let dir = pre_assets_app("android");
+        assert!(!has_assets_lines(&dir));
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&android_spec(&dir)).unwrap();
+        let lines = lines_of(&events_to_terminal(&mut rx, id).await);
+
+        let added = format!("Added the assets source directory to {GRADLE}");
+        assert_eq!(lines.first(), Some(&added), "{lines:?}");
+        assert_eq!(
+            lines.iter().filter(|l| **l == added).count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(has_assets_lines(&dir));
+        let calls = runner.calls();
+        // The pipeline's preflight is its first process; the fake answers it
+        // with an error, which ends the run before Gradle.
+        assert!(
+            calls
+                .first()
+                .is_some_and(|(call, _)| call.starts_with("rustup ")),
+            "{calls:?}"
+        );
+        assert!(
+            calls.iter().all(|(_, wired)| *wired),
+            "a process ran before the hook: {calls:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+    }
+
+    /// A Gradle script the edit cannot parse does not end the session: the
+    /// error becomes a `warning:` line naming the migration recipe, the
+    /// script is unchanged, and the device pipeline still runs after it.
+    #[tokio::test]
+    async fn an_unparsable_project_file_is_a_warning_and_the_run_goes_on() {
+        let dir = pre_assets_app("unparsable");
+        let mut script = std::fs::read_to_string(dir.join(GRADLE)).unwrap();
+        script = script.replace("sourceSets.getByName(\"main\").jniLibs", "// moved");
+        std::fs::write(dir.join(GRADLE), &script).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
+        let id = sup.start(&android_spec(&dir)).unwrap();
+        let lines = lines_of(&events_to_terminal(&mut rx, id).await);
+
+        let warning = lines
+            .iter()
+            .position(|l| l.starts_with("warning:") && l.contains(project_wiring::MIGRATION_DOC))
+            .unwrap_or_else(|| panic!("no warning naming the recipe in {lines:?}"));
+        assert_eq!(warning, 0, "{lines:?}");
+        // The session went on past the hook step: the pipeline's own lines
+        // follow, and none of them is the hook's error ending the run.
+        assert!(lines.len() > warning + 1, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("error:"))
+                .all(|l| !l.contains(project_wiring::MIGRATION_DOC)),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
+    }
+
+    /// A workbench HOT Android device session adds the Gradle assets lines
+    /// before its first build process, and once: the hook's line comes
+    /// first and no process ran against the unedited script.
+    #[test]
+    fn a_hot_android_session_adds_the_assets_hook_before_the_build() {
+        let dir = pre_assets_app("hot-android");
+        assert!(!has_assets_lines(&dir));
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        // The fake runner answers the build with an error; only the order
+        // of the steps matters here.
+        let _ = android_spec(&dir).start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        let added = format!("Added the assets source directory to {GRADLE}");
+        assert_eq!(lines.first(), Some(&added), "{lines:?}");
+        assert_eq!(
+            lines.iter().filter(|l| **l == added).count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(has_assets_lines(&dir));
+        let calls = runner.calls();
+        assert!(!calls.is_empty(), "the hot start ran nothing");
+        assert!(
+            calls.iter().all(|(_, wired)| *wired),
+            "a process ran before the hook: {calls:?}"
+        );
+    }
+
+    /// A Gradle script the edit cannot parse is a warning line in a hot
+    /// session too, and the start goes on to its build.
+    #[test]
+    fn a_hot_session_with_an_unparsable_project_file_warns_and_goes_on() {
+        let dir = pre_assets_app("hot-unparsable");
+        let mut script = std::fs::read_to_string(dir.join(GRADLE)).unwrap();
+        script = script.replace("sourceSets.getByName(\"main\").jniLibs", "// moved");
+        std::fs::write(dir.join(GRADLE), &script).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        let _ = android_spec(&dir).start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        assert!(
+            lines[0].starts_with("warning:") && lines[0].contains(project_wiring::MIGRATION_DOC),
+            "{lines:?}"
+        );
+        assert!(!runner.calls().is_empty(), "the start stopped at the hook");
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
+    }
+
+    /// A desktop hot session takes no hook step and edits no project file.
+    #[test]
+    fn a_desktop_hot_session_adds_no_hooks() {
+        let dir = pre_assets_app("hot-desktop");
+        let gradle = std::fs::read(dir.join(GRADLE)).unwrap();
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        let mut spec = android_spec(&dir);
+        spec.target = DeviceTarget::Desktop;
+        let _ = spec.start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.starts_with("Added ") && !l.contains("hooks")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), gradle);
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
     }
 }

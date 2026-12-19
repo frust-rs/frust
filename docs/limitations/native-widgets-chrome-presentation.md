@@ -349,16 +349,20 @@ events are replayed to frust as one pointer.
 **Evidence**: `FrustHostedSurfaceView.kt`'s *Nested scrolling*; the rustdoc of
 `show_native_sheet_view`.
 
-### `native-sheet-view-device-unchecked` — three view-sheet paths are not checked on a device
+### `native-sheet-view-device-unchecked` — four view-sheet paths are not checked on a device
 
-**Observed**: not checked on a device: Japanese composition in a text field in the sheet, a real
-TalkBack gesture and speech against the sheet body after the latest changes, and a sheet body with
-no scroll view. They are covered by host tests of the shell and plugin contracts only.
+**Observed**: the view sheet page was checked on one Pixel 5 (Android 14, 2026-12-19; see the
+"View sheet page" table in `examples/native-widgets-demo/README.md`), including a body with no
+scroll view. Not checked there: Japanese composition in a text field in the sheet, a real TalkBack
+gesture with speech (the accessibility row ran through a UiAutomation probe), a window marked
+`FLAG_SECURE`, and any second phone. These are covered by host tests of the shell and plugin
+contracts only.
 
 **Applies to**: Android view sheets.
 
 **Why accepted**: the device checks are owed; this entry is deleted when they pass.
 
-**Evidence**: `crates/frust-shell-android/tests/hosted_surface.rs`,
+**Evidence**: the dated table above; `crates/frust-shell-android/tests/hosted_surface.rs`,
 `crates/frust-shell-android/tests/ime_editor_contract.rs`,
 `crates/frust-widgets/tests/hosted_semantics_actions.rs`.
+
