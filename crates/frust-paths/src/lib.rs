@@ -107,6 +107,8 @@
 mod native;
 
 pub use native::native_library;
+#[doc(hidden)]
+pub use native::{framework_name as native_framework_name, valid_name as native_valid_name};
 
 #[cfg(any(target_os = "macos", test))]
 use std::ffi::OsStr;
