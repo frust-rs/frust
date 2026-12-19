@@ -41,6 +41,8 @@ use frust_drive::hotpatch::session::{
 use frust_drive::hotpatch::watch::{WatchSet, watch_set_in};
 use frust_drive::process::{ProcessRunner, StreamHandle};
 
+use super::supervisor::add_project_hooks;
+
 /// A unique per-session identifier, handed out monotonically by a single
 /// [`super::Supervisor`]. Wrapped rather than a bare `u64` so it can't be
 /// confused with any other counter the engine carries.
@@ -200,6 +202,7 @@ impl SessionSpec {
                 ),
             })
         })?;
+        let host_runner = Arc::clone(&runner);
         let host = SessionHost::current(runner)?;
         let device = match &self.target {
             DeviceTarget::Desktop => {
@@ -221,6 +224,10 @@ impl SessionSpec {
             }
             DeviceTarget::Device(device) => device,
         };
+        // The one-time project hooks a plain workbench device run adds
+        // (`launch_device_stream`), once, before the fat device build; a
+        // failure is a transcript warning, never a refusal.
+        add_project_hooks(&self.project_root, device.platform, &*host_runner, on_line);
         if device.platform == Platform::Ios {
             return self.start_ios_sim(&host, &package, device, on_line, cancel);
         }

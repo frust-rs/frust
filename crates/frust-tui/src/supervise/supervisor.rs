@@ -187,7 +187,7 @@
 //! is claimed about it until it can be measured on real hardware.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -1544,14 +1544,18 @@ struct LaunchedDevice {
 /// the edit cannot parse, names [`project_wiring::MIGRATION_DOC`]) becomes a
 /// `warning:` line in the transcript and the pipeline goes on, so a project
 /// wired by hand, or one the build itself will report on, still runs.
-fn add_project_hooks(plan: &DevicePlan, runner: &dyn ProcessRunner, on_line: &mut dyn FnMut(&str)) {
+///
+/// A hot device session ([`super::SessionSpec::start_hot`]) takes the same step
+/// once, at its start, before its fat device build.
+pub(super) fn add_project_hooks(
+    project_root: &Path,
+    platform: Platform,
+    runner: &dyn ProcessRunner,
+    on_line: &mut dyn FnMut(&str),
+) {
     let cargo = CargoLocator::new(runner);
-    if let Err(err) = project_wiring::ensure_project_hooks(
-        &plan.project_root,
-        plan.device.platform,
-        &cargo,
-        on_line,
-    ) {
+    if let Err(err) = project_wiring::ensure_project_hooks(project_root, platform, &cargo, on_line)
+    {
         on_line(&format!(
             "warning: the one-time project hooks were not added: {err:#}"
         ));
@@ -1572,7 +1576,7 @@ fn launch_device_stream(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<LaunchedDevice>> {
-    add_project_hooks(plan, runner, on_line);
+    add_project_hooks(&plan.project_root, plan.device.platform, runner, on_line);
     let serial = plan.device.id.clone();
     match (plan.device.platform, plan.device.kind) {
         (Platform::Android, _) => android_run::spawn_session(
@@ -4112,6 +4116,92 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A workbench HOT Android device session adds the Gradle assets lines
+    /// before its first build process, and once: the hook's line comes
+    /// first and no process ran against the unedited script.
+    #[test]
+    fn a_hot_android_session_adds_the_assets_hook_before_the_build() {
+        let dir = pre_assets_app("hot-android");
+        assert!(!has_assets_lines(&dir));
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        // The fake runner answers the build with an error; only the order
+        // of the steps matters here.
+        let _ = android_spec(&dir).start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        let added = format!("Added the assets source directory to {GRADLE}");
+        assert_eq!(lines.first(), Some(&added), "{lines:?}");
+        assert_eq!(
+            lines.iter().filter(|l| **l == added).count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(has_assets_lines(&dir));
+        let calls = runner.calls();
+        assert!(!calls.is_empty(), "the hot start ran nothing");
+        assert!(
+            calls.iter().all(|(_, wired)| *wired),
+            "a process ran before the hook: {calls:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A Gradle script the edit cannot parse is a warning line in a hot
+    /// session too, and the start goes on to its build.
+    #[test]
+    fn a_hot_session_with_an_unparsable_project_file_warns_and_goes_on() {
+        let dir = pre_assets_app("hot-unparsable");
+        let mut script = std::fs::read_to_string(dir.join(GRADLE)).unwrap();
+        script = script.replace("sourceSets.getByName(\"main\").jniLibs", "// moved");
+        std::fs::write(dir.join(GRADLE), &script).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        let _ = android_spec(&dir).start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        assert!(
+            lines[0].starts_with("warning:") && lines[0].contains(project_wiring::MIGRATION_DOC),
+            "{lines:?}"
+        );
+        assert!(!runner.calls().is_empty(), "the start stopped at the hook");
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A desktop hot session takes no hook step and edits no project file.
+    #[test]
+    fn a_desktop_hot_session_adds_no_hooks() {
+        let dir = pre_assets_app("hot-desktop");
+        let gradle = std::fs::read(dir.join(GRADLE)).unwrap();
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let runner = Arc::new(GradleWatchingRunner::new(&dir));
+        let mut lines = Vec::new();
+        let mut spec = android_spec(&dir);
+        spec.target = DeviceTarget::Desktop;
+        let _ = spec.start_hot(
+            Arc::clone(&runner) as _,
+            &mut |l| lines.push(l.to_string()),
+            &AtomicBool::new(false),
+        );
+
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.starts_with("Added ") && !l.contains("hooks")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), gradle);
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
