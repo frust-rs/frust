@@ -192,9 +192,10 @@
 //! # Hosted surfaces
 //!
 //! [`PlatformViewState::ingest_hosted_surfaces`] diffs a paint's hosted-surface records by id
-//! into the same backlog: [`ViewCommand::HostedSurface`] on a new id or a changed size or
-//! drawability, [`ViewCommand::DisposeHostedSurface`] once an id is missing (core publishes one
-//! every paint while mounted). It is independent of `FRUST_OVERLAYS` and of `ingest_scene`.
+//! into the same backlog: [`ViewCommand::HostedSurface`] on a new id, a changed size or
+//! drawability, or a new marker instance under a known id (a rebuild replaced the marker), and
+//! [`ViewCommand::DisposeHostedSurface`] once an id is missing (core publishes one every paint
+//! while mounted). It is independent of `FRUST_OVERLAYS` and of `ingest_scene`.
 //!
 //! # Skip-safety
 //!
@@ -349,8 +350,10 @@ pub enum ViewCommand {
     ///
     /// A host MUST report again whenever a surface it already holds comes back
     /// as `size: None` with `drawable: false`: a rebuild replaced the marker
-    /// and kept the id, the reported size and readiness lived on the old
-    /// marker, and the host will not otherwise be asked again.
+    /// and kept the id, and the reported size and readiness lived on the old
+    /// marker. The command is sent for every replaced marker, even when the
+    /// last one sent for the id already read `None`/`false` (a report that
+    /// landed on the old marker after it), so the host is always asked again.
     HostedSurface {
         /// `HostedSurfaceId::value()`: unique among the hosted surfaces and overlays of one
         /// render root's thread. A host treats a `DisposeHostedSurface` for an id it never saw
@@ -376,6 +379,8 @@ pub enum ViewCommand {
 struct HostedEntry {
     size: Option<Size>,
     drawable: bool,
+    /// `HostedSurfaceFrame::marker_instance`: a change re-sends the command.
+    marker: u64,
 }
 
 /// Per-slot last-emitted state the differ compares each `ingest` call
@@ -757,6 +762,7 @@ impl PlatformViewState {
             let state = HostedEntry {
                 size: frame.size,
                 drawable: frame.is_drawable(),
+                marker: frame.marker_instance(),
             };
             if self.hosted.insert(surface_id, state) != Some(state) {
                 batch.push(ViewCommand::HostedSurface {
