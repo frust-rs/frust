@@ -170,9 +170,15 @@ const SESSION_KEY: &str = contract::APPLE_SESSION_KEY;
 pub enum VideoSource {
     /// A file on the device's filesystem.
     File(PathBuf),
-    /// An asset shipped inside the app bundle, by name: a path under
-    /// Android's `assets/` directory, or a main-bundle resource path on
-    /// Apple. Not a filesystem path — the platform resolves it.
+    /// An asset shipped inside the app bundle, by its asset key: the name
+    /// the app declared under `[assets]` in `frust.toml`, relative to the
+    /// project root (`clips/intro.mp4`). Each platform resolves the key to
+    /// the copy the build staged under `frust_assets/files/<key>`: beneath
+    /// the APK's `assets/` on Android, beneath the main bundle's resource
+    /// directory on Apple. If no declared key matches, the name is looked up
+    /// as a hand-placed file at that same location without the
+    /// `frust_assets/files/` prefix (the pre-declared-assets route, kept for
+    /// existing apps). Not a filesystem path — the platform resolves it.
     Asset(String),
     /// A remote URL: `http(s)` progressive download, or an HLS playlist
     /// (`.m3u8`) — see the crate doc on why HLS support is per-platform.

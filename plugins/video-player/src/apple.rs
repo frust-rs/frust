@@ -2159,9 +2159,14 @@ fn resolve_source(source: &VideoSource) -> Result<ResolvedSource, VideoError> {
     }
 }
 
-/// `[[NSBundle mainBundle] resourcePath]` joined with `name`, if the result
-/// stays inside the bundle's resource directory and the file is actually
-/// there.
+/// The directory, under the bundle's resource directory, where the app's
+/// declared `[assets]` are staged: `frust_assets/files/<key>` (the layout
+/// `frust-drive` writes at build time).
+const DECLARED_ASSETS_DIR: &str = "frust_assets/files";
+
+/// `[[NSBundle mainBundle] resourcePath]` joined with `name`, resolved by
+/// [`resolve_asset_in`]: a declared asset key first, then a hand-placed file
+/// directly under the resource directory.
 ///
 /// `NSBundle` is reached through a runtime class lookup rather than the
 /// `objc2-foundation` binding on purpose: the binding sits behind that crate's
@@ -2187,11 +2192,24 @@ fn bundle_resource_path(name: &str) -> Option<String> {
     let resources: Option<Retained<NSString>> = unsafe { msg_send![&*bundle, resourcePath] };
     let resources = resources?.to_string();
 
-    let path = contained_resource_path(Path::new(&resources), name)?;
-    if !path.is_file() {
-        return None;
-    }
-    path.to_str().map(str::to_owned)
+    resolve_asset_in(Path::new(&resources), name)?
+        .to_str()
+        .map(str::to_owned)
+}
+
+/// Resolves an asset `name` against a bundle's resource directory `resources`,
+/// as an existing file: first as a declared asset key under
+/// [`DECLARED_ASSETS_DIR`], then as a hand-placed file directly under
+/// `resources` (apps that copied files into the bundle before declared assets
+/// existed keep working). Each candidate goes through
+/// [`contained_resource_path`], so the key route and the fallback both refuse a
+/// name that escapes its base. The key wins when both exist.
+///
+/// Pure and filesystem-only, so it is unit-testable with a stub bundle.
+fn resolve_asset_in(resources: &Path, name: &str) -> Option<PathBuf> {
+    contained_resource_path(&resources.join(DECLARED_ASSETS_DIR), name)
+        .filter(|path| path.is_file())
+        .or_else(|| contained_resource_path(resources, name).filter(|path| path.is_file()))
 }
 
 /// Whether `name`, joined onto `base`, stays inside `base` — an asset name is
@@ -2384,7 +2402,7 @@ mod tests {
     use objc2_av_foundation::{AVPlayerActionAtItemEnd, AVPlayerTimeControlStatus};
     use objc2_core_media::{CMTime, CMTimeFlags};
 
-    use super::{contained_resource_path, resolve_source, url_scheme};
+    use super::{contained_resource_path, resolve_asset_in, resolve_source, url_scheme};
     use crate::{PlaybackState, PlayerEvent, VideoError, VideoSource};
 
     /// A seek position becomes a millisecond-scaled `CMTime`.
@@ -2552,6 +2570,89 @@ mod tests {
         std::fs::create_dir_all(root.join("clips")).expect("create stub bundle root");
         std::fs::write(root.join("clips").join("intro.mp4"), b"stub").expect("write stub asset");
         root
+    }
+
+    /// A throwaway bundle resource directory for [`resolve_asset_in`]'s tests:
+    /// a declared key `clips/intro.mp4` under `frust_assets/files`, a
+    /// hand-placed `clips/intro.mp4` directly under the root (the same name,
+    /// so precedence is observable), and a hand-placed `legacy/only.mp4` that
+    /// has no declared counterpart.
+    fn stub_resource_root(unique: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "frust-video-player-apple-resolve-{unique}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let declared = root.join("frust_assets").join("files").join("clips");
+        std::fs::create_dir_all(&declared).expect("create declared assets dir");
+        std::fs::write(declared.join("intro.mp4"), b"declared").expect("write declared asset");
+        std::fs::create_dir_all(root.join("clips")).expect("create hand-placed dir");
+        std::fs::write(root.join("clips").join("intro.mp4"), b"legacy")
+            .expect("write hand-placed asset");
+        std::fs::create_dir_all(root.join("legacy")).expect("create legacy dir");
+        std::fs::write(root.join("legacy").join("only.mp4"), b"legacy-only")
+            .expect("write legacy-only asset");
+        root
+    }
+
+    /// A declared asset key resolves under `frust_assets/files`, and wins over
+    /// a hand-placed file of the same name.
+    #[test]
+    fn resolve_asset_in_prefers_a_declared_key() {
+        let base = stub_resource_root("key-found");
+        let resolved = resolve_asset_in(&base, "clips/intro.mp4").expect("key resolves");
+        assert_eq!(
+            resolved,
+            base.canonicalize()
+                .expect("stub root exists")
+                .join("frust_assets")
+                .join("files")
+                .join("clips")
+                .join("intro.mp4")
+        );
+    }
+
+    /// A name with no declared key falls back to the hand-placed file.
+    #[test]
+    fn resolve_asset_in_falls_back_to_a_hand_placed_file() {
+        let base = stub_resource_root("fallback-found");
+        let resolved = resolve_asset_in(&base, "legacy/only.mp4").expect("fallback resolves");
+        assert_eq!(
+            resolved,
+            base.canonicalize()
+                .expect("stub root exists")
+                .join("legacy")
+                .join("only.mp4")
+        );
+    }
+
+    /// A name present neither as a key nor as a hand-placed file resolves to
+    /// nothing.
+    #[test]
+    fn resolve_asset_in_finds_neither() {
+        let base = stub_resource_root("neither");
+        assert_eq!(resolve_asset_in(&base, "missing/clip.mp4"), None);
+    }
+
+    /// Escapes are refused on both routes: an absolute name, a parent
+    /// component, and a nested escape that climbs out of the declared
+    /// directory and into the hand-placed one.
+    #[test]
+    fn resolve_asset_in_refuses_an_escape() {
+        let base = stub_resource_root("escape");
+        for name in [
+            "/etc/passwd",
+            "../escape.mp4",
+            "a/../../b.mp4",
+            "../frust_assets/files/clips/intro.mp4",
+            "frust_assets/files/../../legacy/only.mp4",
+        ] {
+            assert_eq!(
+                resolve_asset_in(&base, name),
+                None,
+                "{name} must not resolve"
+            );
+        }
     }
 
     /// An absolute name is refused before the filesystem is ever touched.

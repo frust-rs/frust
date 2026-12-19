@@ -99,6 +99,10 @@ let image = frust::ImageSource::decode(&frust::assets::load("images/logo.png")?)
 frust::register_app_fonts(frust::assets::load("fonts/Body.ttf")?);
 ```
 
+The video player plugin takes a key directly: `VideoSource::Asset("clips/intro.mp4")` resolves the
+declared key first and falls back to a file placed by hand in the platform project (Android and
+Apple).
+
 ### Getting a Real Path
 
 On iOS, macOS, Linux and Windows `path` and `dir` point straight into the bundle. On Android the
