@@ -193,6 +193,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         Some(EventOutcome {
             handled,
             needs_redraw: outcome.needs_redraw || handled,
+            scroll_consumed: outcome.scroll_consumed,
         })
     }
 
@@ -237,7 +238,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let Some(bounds) = node.bounds() else {
             return EventOutcome::default();
         };
-        let mut carried_redraw = false;
+        let mut carried = EventOutcome::default();
         if action == accesskit::Action::Click
             && routable
             && let Some(answer) = self.route_semantics_action(state, routed)
@@ -245,13 +246,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             if answer.handled {
                 return answer;
             }
-            carried_redraw = answer.needs_redraw;
+            carried = answer;
         }
         if no_tap_fallback.contains(&node_id) {
-            return EventOutcome {
-                handled: false,
-                needs_redraw: carried_redraw,
-            };
+            return carried;
         }
         let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         let synth = |phase| {
@@ -266,7 +264,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             let up = self.event(state, &synth(PointerPhase::Up));
             return EventOutcome {
                 handled: down.handled || up.handled,
-                needs_redraw: carried_redraw || down.needs_redraw || up.needs_redraw,
+                needs_redraw: carried.needs_redraw || down.needs_redraw || up.needs_redraw,
+                scroll_consumed: carried.scroll_consumed
+                    + down.scroll_consumed
+                    + up.scroll_consumed,
             };
         }
         // `Cancel` clears `active` and `capture_claimant` but never
@@ -276,6 +277,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         EventOutcome {
             handled: down.handled || cancel.handled,
             needs_redraw: down.needs_redraw || cancel.needs_redraw,
+            scroll_consumed: down.scroll_consumed + cancel.scroll_consumed,
         }
     }
 }
