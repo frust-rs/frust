@@ -334,6 +334,21 @@ which scroll surfaces report and other drag widgets do not.
 **Evidence**: `FrustHostedSurfaceView.kt`'s *Nested scrolling*; `EventCtx::report_scroll_consumed`
 (`crates/frust-core/src/event/ctx.rs`).
 
+### `native-sheet-view-single-pointer` — a view sheet's body receives one pointer, so pinch and other multi-touch widgets do not work there
+
+**Observed**: the hosted view forwards a single finger to the body. A second finger is not delivered,
+so a pinch, a two-finger rotate or any other multi-touch widget in the body sees one contact only.
+
+**Applies to**: the body of an Android view sheet.
+
+**Why accepted**: the sheet's bottom-sheet behavior arbitrates one touch stream, and the body's
+events are replayed to frust as one pointer.
+
+**Workaround**: keep multi-touch widgets out of a view sheet's body, or offer single-finger controls.
+
+**Evidence**: `FrustHostedSurfaceView.kt`'s *Nested scrolling*; the rustdoc of
+`show_native_sheet_view`.
+
 ### `native-sheet-view-device-unchecked` — three view-sheet paths are not checked on a device
 
 **Observed**: not checked on a device: Japanese composition in a text field in the sheet, a real

@@ -1,54 +1,21 @@
 //! Native sheets whose body is a frust view: the platform-neutral plumbing
 //! behind `show_native_sheet_view` and the host view the app places once.
 //!
-//! # Why the app places a host
-//!
 //! A plugin cannot mount a subtree into the main render root by itself, and
 //! an overlay a page registers stops painting when that page leaves the
 //! tree. So the body lives under [`NativeSheetHost`] ([`native_sheet_host`]),
-//! which the app places once near its root, above its navigator. While a view
-//! sheet is live the host mounts its body as a [`HostedSurface`] subtree with
-//! the sheet's own [`HostedSurfaceId`]: the main tree builds, lays out and
-//! focuses it, and it paints on the surface the platform arm places inside
-//! the native sheet, never on the main surface. When the sheet resolves, the
-//! next rebuild unmounts the body.
+//! which the app places once above its navigator; while a view sheet is live
+//! it mounts the body as a [`HostedSurface`] subtree that paints on the
+//! surface the platform arm places inside the native sheet.
 //!
-//! # The registry
+//! One process-wide slot ([`VIEW`], a `Mutex` recovering from poisoning)
+//! holds the placed host's token and the live body: at most one sheet is
+//! live, so one body slot is enough. Every change is generation-checked and
+//! owes the shell a frame, whose rebuild lets the host follow; the body
+//! builder runs only in the host's build, and nothing here sets a signal.
 //!
-//! One process-wide slot ([`VIEW`], the [`super::ACTIVE`] pattern: a
-//! `Mutex` whose lock recovers from poisoning) holds the placed host's token
-//! and the live body, if any. At most one sheet is live at a time (the sheet
-//! slot's Busy rule), so one body slot is enough. Every change to it is
-//! generation-checked and owes the shell a frame
-//! (`frust::texture::request_frame`), whose rebuild — every frame rebuilds
-//! the whole tree — lets the host follow. The body builder is never called
-//! here, only by the host's build on the UI thread, and nothing here sets a
-//! signal.
-//!
-//! # Lifecycle
-//!
-//! - **Request** ([`show_view_sheet_on`]): the spec gets a fresh hosted-surface
-//!   id and is validated (a title at most beside the body); with no host placed
-//!   it resolves [`PresentError::NoViewHost`] and presents nothing; otherwise
-//!   it takes the sheet slot like a plain sheet (`Busy` while one is live) and,
-//!   once the arm accepted it, mounts the body.
-//! - **End**: whichever half of the presentation's channel ends it, the slot's
-//!   release ([`super::release_if_live`]) also unmounts the body
-//!   ([`release`]).
-//! - **Drop**: dropping the `Presentation` before it resolves dismisses the
-//!   native sheet through the arm's `SheetHost::dismiss` and unmounts the body
-//!   ([`abandon`], the presentation's drop hook), so a sheet never stays up
-//!   with an empty body. A plain sheet's drop is unchanged.
-//!
-//! # Platform support
-//!
-//! Every target presents a view sheet through [`ViewSheetPlatformHost`]. On
-//! Android that is the sheet arm itself (`super::android_sheet::Host`), which
-//! reads the wire's `hostedSurface` key ([`super::wire::sheet_json`]) and
-//! places the shell's hosted surface view as the `BottomSheetDialog`'s body
-//! (`android_sheet`'s *A frust body*). Every other target, iOS included, has
-//! no hosting arm yet: [`UnsupportedSheet`](super::UnsupportedSheet) resolves
-//! `Unsupported` and mounts nothing.
+//! Request, end and drop semantics, and platform support, are in
+//! `docs/native-widgets/presentations.md` (*Sheets with Frust Content*).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -75,9 +42,6 @@ use super::{
 /// until its arm reads the wire's `hostedSurface` key.
 #[cfg(target_os = "android")]
 pub(crate) type ViewSheetPlatformHost = super::android_sheet::Host;
-/// The sheet arm a view sheet presents through: on Android the sheet arm,
-/// which hosts the body's surface; every other target answers `Unsupported`
-/// until its arm reads the wire's `hostedSurface` key.
 #[cfg(not(target_os = "android"))]
 pub(crate) type ViewSheetPlatformHost = UnsupportedSheet;
 

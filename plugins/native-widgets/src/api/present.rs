@@ -222,7 +222,10 @@ pub fn show_native_sheet_into(
 /// drag the body cannot scroll moves the sheet. A scroll view at its edge
 /// hands the drag over under the default (clamping) physics with no opt-in;
 /// `yield_drag_at_edge()` also skips its edge stretch, and a bouncing physics
-/// holds the pull as overscroll, so the sheet stays.
+/// holds the pull as overscroll, so the sheet stays. A vertical drag control
+/// in the body that is not a scroll surface (a slider, a reorder handle) loses
+/// the drag to the sheet after the touch slop. Only one finger is forwarded to
+/// the body, so it has no multi-touch.
 /// The app's frust Android shell must serve hosted surfaces, else the request
 /// resolves [`PresentError::Platform`] and nothing is shown; the same error
 /// arrives, with the sheet closed, if the body's surface is not ready within

@@ -28,8 +28,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   present a native bottom sheet whose body is a frust view, drawn on a hosted surface of its own
   inside the Material sheet. The app places `native_sheet_host(child)` once above its navigator;
   without it the request is `PresentError::NoViewHost`. The body's text fields take the keyboard
-  and its accessibility nodes are served by their own adapter. Other platforms answer
-  `Unsupported`.
+  and its accessibility nodes are served by their own adapter; a platform `Focus` or an unhandled
+  `Click` on one of them reaches the hosted surface as its own pointer events. Dragging the body
+  down while its scroll rests at the top (or a body with nothing to scroll) moves or dismisses the
+  sheet, and dragging up below the large detent expands the sheet before the body scrolls. A sheet
+  and the alert over it carry the Activity's `FLAG_SECURE`, and a frust body's surface is secure
+  with it, so a secured app does not expose them to screenshots or recording. Other platforms
+  answer `Unsupported`.
 
 - An event pass reports how far its scroll surfaces moved in answer to it:
   `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
@@ -59,10 +64,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
-- Android: in a native sheet with a frust body (`show_native_sheet_view`), dragging the body down
-  while its scroll rests at the top (or a body with nothing to scroll) moves or dismisses the
-  sheet, and dragging up below the large detent expands the sheet before the body scrolls. Before,
-  the body always kept the drag and the sheet moved only by its grabber and title.
 - `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
   (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
   Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.
@@ -74,9 +75,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
-- Accessibility: a platform `Focus` or an unhandled `Click` on a node inside a hosted surface
-  (a native sheet's frust body) now reaches that surface as its own pointer events. Before, the
-  fallback tap was addressed to the main surface at the node's surface-local position.
 - Apple: a window or overlay surface's `CAMetalLayer` is now released when its surface is dropped
   on a thread with no run loop. Surface configure runs inside an explicit Core Animation
   transaction; before, the layer stayed enrolled in an implicit one that was never committed.

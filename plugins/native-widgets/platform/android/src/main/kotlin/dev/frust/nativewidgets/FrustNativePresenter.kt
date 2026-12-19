@@ -45,6 +45,7 @@ import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -380,6 +381,7 @@ object FrustNativePresenter {
             val dialog = builder.create()
             dialog.setOnDismissListener { resolveAlert(generation, OUTCOME_DISMISSED, -1) }
             liveAlert = LiveAlert(generation, dialog, activity, overSheet)
+            secureLikeActivity(dialog, activity)
             dialog.show()
         } catch (t: Throwable) {
             liveAlert = null
@@ -568,6 +570,7 @@ object FrustNativePresenter {
             val attached = body == null || attachBody(live)
             // A failed attach has already resolved the sheet: show nothing.
             if (liveSheet !== live) return
+            secureLikeActivity(dialog, activity)
             dialog.show()
             if (!attached) awaitBody(live)
         } catch (t: Throwable) {
@@ -652,6 +655,20 @@ object FrustNativePresenter {
         column.layoutParams = params
     }
 
+    /** Whether [activity]'s window is marked `FLAG_SECURE`. */
+    private fun isWindowSecure(activity: Activity): Boolean {
+        return (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+    }
+
+    /**
+     * A dialog is its own window, and `FLAG_SECURE` is per window: carry the
+     * Activity's secure flag over so a dialog does not expose to screenshots,
+     * recording and the recents thumbnail what the Activity hides.
+     */
+    private fun secureLikeActivity(dialog: Dialog, activity: Activity) {
+        if (isWindowSecure(activity)) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     /**
      * Take the body's hosted surface view from the shell and place it in the
      * body frame. `false` while the shell has not created it yet; `true` once
@@ -671,6 +688,7 @@ object FrustNativePresenter {
         // Above the sheet's window, so the sheet's own background shows wherever the
         // body paints nothing (behind it, the punched hole would show the dimmed app).
         (view as? SurfaceView)?.setZOrderOnTop(true)
+        if (isWindowSecure(live.activity)) (view as? SurfaceView)?.setSecure(true)
         body.frame.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         body.attached = true
         return true
