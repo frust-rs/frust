@@ -1317,6 +1317,12 @@ pub(crate) fn custom_action_android_id(index: u32) -> i32 {
     CUSTOM_ACTION_ID_TAG | (index & (CUSTOM_ACTION_INDEX_LIMIT - 1)) as i32
 }
 
+/// Which accessibility adapter's custom-action bridge a native addresses: the
+/// handle value Kotlin holds, then `None` for the main surface's adapter or
+/// `Some(surface)` for hosted surface `surface`'s (`HostedSurfaceId::value`).
+/// Each adapter numbers its own actions, so an id resolves only on its bridge.
+pub(crate) type BridgeKey = (i64, Option<u64>);
+
 /// Numbers each `(node, custom action id)` pair TalkBack is offered with one
 /// Android action id, so an invoked id resolves back to the pair.
 ///

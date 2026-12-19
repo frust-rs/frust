@@ -85,6 +85,10 @@ use crate::app::{
     AndroidAppHandle, FrameExecutor, InlineExecutor, PaintedScene, RenderSignals, SplitExecutor,
 };
 use crate::ffi_support::{
+    BridgeKey, HOSTED_REPORT_WITHDRAWN, hosted_report_from_physical, hosted_surface_command_json,
+    hosted_surface_id_from_jlong, ime_json_with_hosted_surface,
+};
+use crate::ffi_support::{
     EditCommandWire, FRAME_SYNC_ALL_BITS, FrameObservation, FrameSyncLatch, ImeJsonHints,
     ImeJsonState, OnDiskCache, PlatformViewCommandJson, build_ime_state_json,
     build_platform_view_commands_json, differs_from_on_disk, edit_command_from_code,
@@ -92,10 +96,6 @@ use crate::ffi_support::{
     normalize_ime_indices, on_disk_cache, pipeline_cache_differs, pipeline_cache_path,
     platform_view_commands_up_to_date, publish_resolved_translucency, spawn_pipeline_cache_writer,
     write_pipeline_cache_in_order, write_pipeline_cache_recording,
-};
-use crate::ffi_support::{
-    HOSTED_REPORT_WITHDRAWN, hosted_report_from_physical, hosted_surface_command_json,
-    hosted_surface_id_from_jlong, ime_json_with_hosted_surface,
 };
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
 use frust_shell_common::hosted_surface::{HostedSurfaceReports, HostedSurfaceTable};
@@ -4136,25 +4136,10 @@ pub fn native_init_accessibility(env: EnvUnowned, handle: jlong, view: JObject) 
         let Some(app) = (unsafe { handle_mut(handle) }) else {
             return;
         };
-
-        // Bridge this call's `jni` 0.22 boundary handles into the `jni` 0.21
-        // types `accesskit_android::InjectingAdapter::new` expects.
-        //
-        // SAFETY: `env` is the JVM-owned env pointer for this native call — a
-        // valid attachment of the current (UI) thread; the cast only re-labels
-        // its jni-sys version. `from_raw` does a null check and wraps the
-        // pointer without taking ownership.
-        let mut ak_env = match unsafe { ak_jni::JNIEnv::from_raw(env.as_raw().cast()) } {
-            Ok(ak_env) => ak_env,
-            Err(err) => {
-                log::error!("frust-shell-android: nativeInitAccessibility: invalid JNIEnv: {err}");
-                return;
-            }
+        // SAFETY: `env` and `view` are this native call's own (see `bridge_jni`).
+        let Some((mut ak_env, ak_view)) = (unsafe { bridge_jni(&env, &view) }) else {
+            return;
         };
-        // SAFETY: `view` is the live, non-null host-`View` jobject Kotlin passed
-        // as `this`; `JObject::from_raw` just wraps the (cast) raw handle as a
-        // borrowed local ref (its `Drop` is a no-op), so no double-free.
-        let ak_view = unsafe { ak_jni::objects::JObject::from_raw(view.as_raw().cast()) };
         app.attach_accessibility(&mut ak_env, &ak_view);
         // Keyed by the handle value so the custom-action natives below can
         // reach the bridge without dereferencing the handle.
@@ -4162,11 +4147,92 @@ pub fn native_init_accessibility(env: EnvUnowned, handle: jlong, view: JObject) 
     });
 }
 
+/// Bridge this call's `jni` 0.22 boundary handles into the `jni` 0.21 types
+/// `accesskit_android::InjectingAdapter::new` expects; `None` (logged) for a
+/// null env.
+///
+/// # Safety
+///
+/// `env` must be the JVM-owned env pointer of the current native call (a
+/// valid attachment of the current, UI, thread) and `view` the live, non-null
+/// `View` jobject Kotlin passed in that call. The casts only re-label the
+/// jni-sys version: `from_raw` null-checks the env and wraps it without taking
+/// ownership, and the view is wrapped as a borrowed local ref whose `Drop` is a
+/// no-op, so nothing is freed twice.
+unsafe fn bridge_jni<'a>(
+    env: &EnvUnowned,
+    view: &JObject,
+) -> Option<(ak_jni::JNIEnv<'a>, ak_jni::objects::JObject<'a>)> {
+    // SAFETY: see the function's contract.
+    let ak_env = match unsafe { ak_jni::JNIEnv::from_raw(env.as_raw().cast()) } {
+        Ok(ak_env) => ak_env,
+        Err(err) => {
+            log::error!("frust-shell-android: accessibility init: invalid JNIEnv: {err}");
+            return None;
+        }
+    };
+    // SAFETY: see the function's contract.
+    let ak_view = unsafe { ak_jni::objects::JObject::from_raw(view.as_raw().cast()) };
+    Some((ak_env, ak_view))
+}
+
+/// `nativeHostedInitAccessibility`: attach an accesskit adapter of its own to
+/// hosted surface `surface_id`'s view, which serves that surface's subtree
+/// while the main surface's adapter leaves it out
+/// ([`AndroidAppHandle::attach_hosted_accessibility`]). Called by
+/// `FrustViewHost` when it creates the view; best-effort like
+/// `nativeInitAccessibility` (a failure leaves that view without one), and a
+/// no-op without the main adapter or for a surface that already has one.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedInitAccessibility<'local>(
+    env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+    view: JObject<'local>,
+) {
+    guard("nativeHostedInitAccessibility", (), || {
+        let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
+            return;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return;
+        };
+        // SAFETY: `env` and `view` are this native call's own (see `bridge_jni`).
+        let Some((mut ak_env, ak_view)) = (unsafe { bridge_jni(&env, &view) }) else {
+            return;
+        };
+        app.attach_hosted_accessibility(&mut ak_env, &ak_view, surface_id, handle);
+    });
+}
+
+/// `nativeHostedDropAccessibility`: drop hosted surface `surface_id`'s adapter
+/// when `FrustViewHost` disposes its view. A no-op for a surface without one.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedDropAccessibility<'local>(
+    _env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+) {
+    guard("nativeHostedDropAccessibility", (), || {
+        let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
+            return;
+        };
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.detach_hosted_accessibility(surface_id);
+        }
+    });
+}
+
 // ---------------------------------------------------------------------
 // The custom-action seam. accesskit_android 0.9.1 lists no custom actions, so
 // the vendored `Delegate.java` adds them through the host view's
 // `Delegate.CustomActionHost`, which `FrustSurfaceView` implements with these
-// three natives. All three run on the UI thread from inside the delegate's
+// three natives, and `FrustHostedSurfaceView` with their hosted twins. All
+// run on the UI thread from inside the delegate's
 // `AccessibilityNodeProvider`, look the handle value up in the bridge
 // registry and never dereference it (see `AndroidAppHandle::
 // a11y_arm_custom_actions`).
@@ -4178,8 +4244,7 @@ pub fn native_init_accessibility(env: EnvUnowned, handle: jlong, view: JObject) 
 /// the delegate skips the probe.
 pub fn native_a11y_arm_custom_actions(handle: jlong) -> jboolean {
     guard("nativeA11yArmCustomActions", false, || {
-        crate::ffi_support::handle_is_live(handle)
-            && AndroidAppHandle::a11y_arm_custom_actions(handle)
+        arm_custom_actions((handle, None))
     })
 }
 
@@ -4187,35 +4252,9 @@ pub fn native_a11y_arm_custom_actions(handle: jlong) -> jboolean {
 /// alternating the Android action id (decimal) and its label, or `null` when
 /// the probed node offers no custom action or the probe captured nothing. The
 /// probe is always reset.
-pub fn native_a11y_take_custom_actions(mut env: EnvUnowned, handle: jlong) -> jobjectArray {
+pub fn native_a11y_take_custom_actions(env: EnvUnowned, handle: jlong) -> jobjectArray {
     guard("nativeA11yTakeCustomActions", std::ptr::null_mut(), || {
-        if !crate::ffi_support::handle_is_live(handle) {
-            return std::ptr::null_mut();
-        }
-        let Some(actions) = AndroidAppHandle::a11y_take_custom_actions(handle) else {
-            return std::ptr::null_mut();
-        };
-        if actions.is_empty() {
-            return std::ptr::null_mut();
-        }
-        env.with_env(|env| -> jni::errors::Result<JObject> {
-            let first = JString::new(env, actions[0].0.to_string())?;
-            let array = JObjectArray::<JString>::new(env, actions.len() * 2, &first)?;
-            env.delete_local_ref(first);
-            // Each element's local ref is released once stored, so a node
-            // with many actions cannot exhaust the native frame's table.
-            for (slot, (id, label)) in actions.iter().enumerate() {
-                let id = JString::new(env, id.to_string())?;
-                array.set_element(env, slot * 2, &id)?;
-                env.delete_local_ref(id);
-                let label = JString::new(env, label)?;
-                array.set_element(env, slot * 2 + 1, &label)?;
-                env.delete_local_ref(label);
-            }
-            Ok(array.into())
-        })
-        .resolve::<LogErrorAndDefault>()
-        .into_raw()
+        take_custom_actions(env, (handle, None))
     })
 }
 
@@ -4224,9 +4263,105 @@ pub fn native_a11y_take_custom_actions(mut env: EnvUnowned, handle: jlong) -> jo
 /// node no longer offers it.
 pub fn native_a11y_perform_custom_action(handle: jlong, android_action_id: jint) -> jboolean {
     guard("nativeA11yPerformCustomAction", false, || {
-        crate::ffi_support::handle_is_live(handle)
-            && AndroidAppHandle::a11y_perform_custom_action(handle, android_action_id)
+        perform_custom_action((handle, None), android_action_id)
     })
+}
+
+/// `nativeHostedA11yArmCustomActions`: [`native_a11y_arm_custom_actions`] for
+/// hosted surface `surface_id`'s adapter.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yArmCustomActions<'local>(
+    _env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+) -> jboolean {
+    guard("nativeHostedA11yArmCustomActions", false, || {
+        hosted_surface_id_from_jlong(surface_id)
+            .is_some_and(|surface_id| arm_custom_actions((handle, Some(surface_id))))
+    })
+}
+
+/// `nativeHostedA11yTakeCustomActions`: [`native_a11y_take_custom_actions`]
+/// for hosted surface `surface_id`'s adapter.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yTakeCustomActions<'local>(
+    env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+) -> jobjectArray {
+    guard(
+        "nativeHostedA11yTakeCustomActions",
+        std::ptr::null_mut(),
+        || match hosted_surface_id_from_jlong(surface_id) {
+            Some(surface_id) => take_custom_actions(env, (handle, Some(surface_id))),
+            None => std::ptr::null_mut(),
+        },
+    )
+}
+
+/// `nativeHostedA11yPerformCustomAction`: [`native_a11y_perform_custom_action`]
+/// for hosted surface `surface_id`'s adapter.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yPerformCustomAction<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    surface_id: jlong,
+    android_action_id: jint,
+) -> jboolean {
+    guard("nativeHostedA11yPerformCustomAction", false, || {
+        hosted_surface_id_from_jlong(surface_id).is_some_and(|surface_id| {
+            perform_custom_action((handle, Some(surface_id)), android_action_id)
+        })
+    })
+}
+
+/// Arm the probe of the bridge `key` names; `false` for a dead handle.
+fn arm_custom_actions(key: BridgeKey) -> bool {
+    crate::ffi_support::handle_is_live(key.0) && AndroidAppHandle::a11y_arm_custom_actions(key)
+}
+
+/// Queue the custom action `android_action_id` on the bridge `key` names;
+/// `false` for a dead handle.
+fn perform_custom_action(key: BridgeKey, android_action_id: jint) -> bool {
+    crate::ffi_support::handle_is_live(key.0)
+        && AndroidAppHandle::a11y_perform_custom_action(key, android_action_id)
+}
+
+/// The probe's result from the bridge `key` names, as the `String[]` the
+/// delegate reads (see [`native_a11y_take_custom_actions`]), or `null`.
+fn take_custom_actions(mut env: EnvUnowned, key: BridgeKey) -> jobjectArray {
+    if !crate::ffi_support::handle_is_live(key.0) {
+        return std::ptr::null_mut();
+    }
+    let Some(actions) = AndroidAppHandle::a11y_take_custom_actions(key) else {
+        return std::ptr::null_mut();
+    };
+    if actions.is_empty() {
+        return std::ptr::null_mut();
+    }
+    env.with_env(|env| -> jni::errors::Result<JObject> {
+        let first = JString::new(env, actions[0].0.to_string())?;
+        let array = JObjectArray::<JString>::new(env, actions.len() * 2, &first)?;
+        env.delete_local_ref(first);
+        // Each element's local ref is released once stored, so a node
+        // with many actions cannot exhaust the native frame's table.
+        for (slot, (id, label)) in actions.iter().enumerate() {
+            let id = JString::new(env, id.to_string())?;
+            array.set_element(env, slot * 2, &id)?;
+            env.delete_local_ref(id);
+            let label = JString::new(env, label)?;
+            array.set_element(env, slot * 2 + 1, &label)?;
+            env.delete_local_ref(label);
+        }
+        Ok(array.into())
+    })
+    .resolve::<LogErrorAndDefault>()
+    .into_raw()
 }
 
 /// The hint flags a published [`ImeState`] asks for, copied field for field into
