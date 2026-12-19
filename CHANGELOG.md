@@ -27,7 +27,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - `frust-drive`: `[app] description`, `[linux] maintainer` and `[linux] depends` are read. The
   description goes to every installer format and is the `.deb` Description; the maintainer
-  (`Name <email>`, else `<desktop name> <noreply@localhost>` with a build note) is its Maintainer;
+  (`Name <email>`, else `<display name> <noreply@localhost>` with a build note) is its Maintainer;
   `depends` is its Depends, with no default dependencies added.
 
 - `frust-native-widgets` (Android): `show_native_sheet_view` and `show_native_sheet_view_into`

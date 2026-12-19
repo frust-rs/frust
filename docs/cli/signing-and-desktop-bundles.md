@@ -60,7 +60,7 @@ a desktop-lane plugin contribution.
 
 - A `.deb` takes its Description from `[app] description`, its Maintainer from `[linux]
   maintainer` and its Depends from `[linux] depends`. Without a maintainer frust writes
-  `<desktop name> <noreply@localhost>` and prints a note; without `depends` no Depends line is
+  `<display name> <noreply@localhost>` and prints a note; without `depends` no Depends line is
   written and frust adds no default dependencies.
 
 - An installer links against the build machine's glibc, so build on the oldest distribution the

@@ -434,9 +434,9 @@ requirement.
 
 ### `installer-nsis-uninstall-leaves-directories` — the NSIS uninstaller leaves empty asset directories and the install directory
 
-**Observed**: after uninstalling an NSIS-installed app that declares assets, every installed file is gone, but empty directories under `data\frust_assets` and the install directory itself remain. The uninstaller `cargo-packager` generates removes only the immediate parent directory of each installed resource file, not recursively and a parent before its child, and offers no uninstall hook. Passing each asset as its own resource does not change the outcome.
+**Observed**: after uninstalling an NSIS-installed app that declares assets, every installed file is gone, but the `data` directory, empty directories under `data\frust_assets` and the install directory itself remain. The uninstaller `cargo-packager` generates removes only the immediate parent directory of each installed resource file, not recursively and a parent before its child, and offers no uninstall hook.
 
-**Applies to**: Windows NSIS installers (`.exe`) of apps that declare assets. The WiX `.msi` uninstall removes everything.
+**Applies to**: Windows NSIS installers (`.exe`) of apps that declare assets. A WiX `.msi` uninstall, checked on Windows 11, left nothing behind.
 
 **Workaround**: delete the leftover install directory by hand, or ship the `.msi`.
 
