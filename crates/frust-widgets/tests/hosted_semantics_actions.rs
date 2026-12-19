@@ -7,9 +7,9 @@
 
 use frust_core::accesskit::{Action, NodeId, Role};
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EventCtx, EventResult,
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EventCtx, EventResult,
     FrameTime, HostedSurface, HostedSurfaceId, InputEvent, LayoutCtx, PaintCtx, PaintScene,
-    RenderRoot, SemanticsCtx, SemanticsUpdate, View, Widget, any, hosted_surface_nodes,
+    RenderRoot, SemanticsCtx, SemanticsUpdate, View, Widget, hosted_surface_nodes,
 };
 use frust_widgets::{GestureDetector, SizedBox, column, semantics, text_input};
 use kurbo::{Point, Size};
@@ -68,36 +68,38 @@ impl Widget for Page {
 
 struct App(HostedSurfaceId);
 
-fn main_target() -> AnyView<Hits> {
-    any(semantics(
-        GestureDetector(SizedBox::<Hits>(Some(WINDOW.width), Some(WINDOW.height)))
-            .on_tap(|hits: &mut Hits| hits.main += 1),
-    )
-    .button()
-    .label("main target"))
-}
-
-fn hosted_body() -> AnyView<Hits> {
-    let button = semantics(
-        GestureDetector(SizedBox::<Hits>(Some(SURFACE.width), Some(40.0)))
-            .on_tap(|hits: &mut Hits| hits.hosted += 1),
-    )
-    .button()
-    .label("hosted button");
-    any(column()
-        .child(text_input("", |hits: &mut Hits, _| hits.edits += 1).label("hosted field"))
-        .child(button))
-}
-
 impl View<Hits> for App {
     type Element = Page;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> Page {
         Page {
-            main: ChildPod::new(Box::new(main_target().build(ctx))),
+            main: ChildPod::new(Box::new(
+                semantics(
+                    GestureDetector(SizedBox::<Hits>(Some(WINDOW.width), Some(WINDOW.height)))
+                        .on_tap(|hits: &mut Hits| hits.main += 1),
+                )
+                .button()
+                .label("main target")
+                .build(ctx),
+            )),
             marker: ChildPod::new(Box::new(HostedSurface::new(
                 self.0,
-                Box::new(hosted_body().build(ctx)),
+                Box::new(
+                    column()
+                        .child(
+                            text_input("", |hits: &mut Hits, _| hits.edits += 1)
+                                .label("hosted field"),
+                        )
+                        .child(
+                            semantics(
+                                GestureDetector(SizedBox::<Hits>(Some(SURFACE.width), Some(40.0)))
+                                    .on_tap(|hits: &mut Hits| hits.hosted += 1),
+                            )
+                            .button()
+                            .label("hosted button"),
+                        )
+                        .build(ctx),
+                ),
             ))),
         }
     }
