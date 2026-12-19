@@ -54,9 +54,9 @@
 //! depends on) is placed in that frame, stacked above the sheet's window
 //! (`setZOrderOnTop`) so the sheet's own background shows wherever the body
 //! paints nothing. The view sizes the body from its own surface and forwards
-//! its touches itself; the frame only keeps `BottomSheetBehavior` from
-//! turning a drag that starts on the body into a sheet drag, so the sheet
-//! drags by its grabber and title while the body scrolls.
+//! its touches itself, and is `BottomSheetBehavior`'s nested-scrolling
+//! child: the body scrolls, and a drag it cannot take (a scroll at its edge,
+//! or nothing to scroll) moves the sheet, as do the grabber and title.
 //!
 //! The shell creates that view only once the frame carrying the body's
 //! `hostedSurface` command is polled, which can be after `showSheet` ran, so

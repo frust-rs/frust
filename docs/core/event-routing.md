@@ -48,6 +48,10 @@ or hit-testing.
   request flags (a hosted pod and a floated pod's ambient route included) and starts at zero each
   pass; motion the paint pump advances is reported by no pass. A component boundary carries it too.
 
+- **Accessibility tap fallback.** The tap a platform `Focus` or an unhandled `Click` falls back to
+  on a node inside a hosted surface travels as that surface's own pointer events, never as
+  main-surface input.
+
 ## Key Types
 
 | Type | Purpose |

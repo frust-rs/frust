@@ -24,6 +24,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-native-widgets` (Android): `show_native_sheet_view` and `show_native_sheet_view_into`
+  present a native bottom sheet whose body is a frust view, drawn on a hosted surface of its own
+  inside the Material sheet. The app places `native_sheet_host(child)` once above its navigator;
+  without it the request is `PresentError::NoViewHost`. The body's text fields take the keyboard
+  and its accessibility nodes are served by their own adapter. Other platforms answer
+  `Unsupported`.
+
 - An event pass reports how far its scroll surfaces moved in answer to it:
   `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
   `ScrollView`, `ListView`, `CustomScrollView` and every other surface on the shared scroll core
@@ -67,6 +74,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- Accessibility: a platform `Focus` or an unhandled `Click` on a node inside a hosted surface
+  (a native sheet's frust body) now reaches that surface as its own pointer events. Before, the
+  fallback tap was addressed to the main surface at the node's surface-local position.
 - Apple: a window or overlay surface's `CAMetalLayer` is now released when its surface is dropped
   on a thread with no run loop. Surface configure runs inside an explicit Core Animation
   transaction; before, the layer stayed enrolled in an implicit one that was never committed.

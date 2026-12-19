@@ -645,6 +645,28 @@ fixed size — no medium height, no detent changes; only an edge-attached sheet
 detents. Design the content to read well at both sizes; never rely on detent
 parity across idioms.
 
+**A sheet whose body is a frust view (Android only, for now).**
+`show_native_sheet_view(spec, builder)` and `show_native_sheet_view_into(spec,
+builder, signal)` take the same `SheetSpec` (a title, detents and the grabber;
+a message, image or action row beside the body is `InvalidSpec`) and a
+`Fn() -> impl View<()>` that builds the body. The body mounts under
+`native_sheet_host(child)`, which the app places once near its root, above its
+navigator; with none placed the request is `PresentError::NoViewHost`. It is
+drawn on its own surface inside the Material `BottomSheetDialog`, filling the
+sheet below the grabber and title. It holds the sheet slot like any sheet, and
+dropping its `Presentation` dismisses the sheet. Other platforms answer
+`Unsupported` once a host is placed. If the app's Android shell serves no hosted
+surfaces the request resolves `PresentError::Platform` and nothing shows; the
+same error arrives, with the sheet closed, if the body's surface is not ready
+within two seconds.
+
+*Scrolling.* An upward drag expands the sheet before the body scrolls, and a drag
+the body cannot take moves the sheet. A scroll view at its edge hands the drag
+over under the default (clamping) physics with no opt-in; `yield_drag_at_edge()`
+also skips its edge stretch, and a bouncing physics holds the pull as
+overscroll, so the sheet stays still. A text field in the body takes the
+keyboard like any field, and the sheet shrinks to what the keyboard leaves.
+
 ### Native toasts (Android / iOS / iPadOS)
 
 A **toast** is a short message above the app's own native chrome, optionally
