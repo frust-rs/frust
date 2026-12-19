@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 396
+Entries: 397
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -25,7 +25,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
 | [limitations/camera-barcode-video.md](limitations/camera-barcode-video.md) | 12 | The camera, barcode and video plugins and hosted platform views on desktop. |
-| [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 22 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
+| [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 23 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 14 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
