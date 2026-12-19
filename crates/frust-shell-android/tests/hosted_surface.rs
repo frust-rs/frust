@@ -545,3 +545,88 @@ fn the_hosted_state_is_process_statics_matching_the_overlay_pattern() {
         );
     }
 }
+
+#[test]
+fn the_ime_json_names_the_hosted_surface_holding_the_focus() {
+    // One builder for the export and the frame sync, so a move of the focused
+    // field between surfaces reports the IME bit.
+    let glue = code(GLUE);
+    let json = block(
+        &glue,
+        "fn ime_state_json(app: &AndroidAppHandle) -> String {",
+    );
+    assert!(json.contains("build_ime_state_json(&ime_state_to_json(state))"));
+    assert!(json.contains("app.ime_hosted_surface()"));
+    assert!(json.contains("ime_json_with_hosted_surface(json, hosted)"));
+    assert!(
+        block(&glue, "pub fn native_ime_state(").contains("let json = ime_state_json(app);"),
+        "nativeImeState serves the hosted surface"
+    );
+    assert!(
+        block(&glue, "pub fn native_frame_sync(").contains("let ime_json = ime_state_json(app);"),
+        "the frame sync compares the same JSON"
+    );
+    assert_eq!(
+        glue.matches("build_ime_state_json(&ime_state_to_json(app.ime_state()))")
+            .count(),
+        0,
+        "no IME JSON is built without the hosted surface"
+    );
+    // Derived live from what core publishes: the record whose focus link is
+    // the root's live session.
+    let input = code(INPUT);
+    let hosted = block(
+        &input,
+        "pub(crate) fn ime_hosted_surface(&self) -> Option<u64> {",
+    );
+    assert!(hosted.contains(
+        "focused_hosted_surface(self.app.hosted_surface_frames(), self.app.focus_epoch())"
+    ));
+}
+
+#[test]
+fn the_hosted_view_is_the_editor_while_its_subtree_holds_the_field() {
+    let view = squash(&code(HOSTED_VIEW));
+    for needle in [
+        "isFocusable = true",
+        "isFocusableInTouchMode = true",
+        "override fun onCheckIsTextEditor(): Boolean = frustView.isImeEditor(this)",
+        "override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? = \
+         frustView.createInputConnection(this, outAttrs)",
+        "override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean = \
+         frustView.onKeyPreIme(keyCode, event)",
+        "override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = \
+         frustView.onKeyDown(keyCode, event)",
+        "override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = \
+         frustView.onKeyUp(keyCode, event)",
+        "if (!gainFocus) frustView.hostedKeyFocusLost()",
+        "frustView.hostedWindowFocusChanged(this, hasWindowFocus)",
+    ] {
+        assert!(
+            view.contains(needle),
+            "FrustHostedSurfaceView.kt: `{needle}`"
+        );
+    }
+    for hook in [
+        "override fun onAttachedToWindow()",
+        "override fun onDetachedFromWindow()",
+    ] {
+        assert!(
+            block(&view, hook).contains("frustView.hostedViewWindowChanged()"),
+            "{hook} re-runs the IME poll so the editor follows the view"
+        );
+    }
+    // A down takes key focus in the view's own window; an up reports a tap.
+    let touch = block(
+        &view,
+        "override fun onTouchEvent(event: MotionEvent): Boolean {",
+    );
+    assert!(touch.contains("if (!isFocused) requestFocus()"));
+    assert!(touch.contains("forward(TOUCH_UP, event.getX(index), event.getY(index), tap)"));
+
+    let host = squash(&code(HOST));
+    assert!(host.contains(
+        "internal fun hostedSurfaceView(surfaceId: Long): FrustHostedSurfaceView? = \
+         hostedSurfaces[surfaceId]"
+    ));
+}

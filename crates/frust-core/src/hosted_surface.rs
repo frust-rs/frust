@@ -19,6 +19,9 @@
 //!   that, broadcasts, and focus-routed events down a live focus link. Pointer, scroll and scale
 //!   input needs a drawable surface. A plain positional event is window space and never
 //!   forwarded. A capture inside stays inside and always ends; a hosted `Up` frees none outside.
+//! * **Focus.** The root has one focus session; a field inside the subtree holds it like any
+//!   other. [`HostedSurfaceFrame::holds_focus`] tells a shell that the session lives in this
+//!   subtree, so it can route the platform text input to the surface's own view.
 //! * **Semantics.** See [`hosted_surface_nodes`]. Not in v1: overlays registered inside the
 //!   subtree are dropped and its platform views and input shields are not published; its IME
 //!   caret and selection-toolbar anchor are surface-local.
@@ -87,6 +90,10 @@ struct HostReport {
     ready: Cell<bool>,
     /// Bumped by every report that changes the size or the readiness.
     generation: Cell<u64>,
+    /// The focus epoch the hosted pod's focus link was stamped with when the marker last
+    /// forwarded an event into it or painted, `None` while it held no link. Not a report: the
+    /// marker writes it and [`HostedSurfaceFrame::holds_focus`] reads it.
+    focus_link: Cell<Option<u64>>,
 }
 
 /// One hosted subtree's record from one paint, in paint order beside the platform-view frames.
@@ -115,6 +122,23 @@ impl HostedSurfaceFrame {
     /// Whether this frame carries commands for the shell to draw.
     pub fn is_drawable(&self) -> bool {
         self.scene.is_some()
+    }
+
+    /// Whether the render root's focus session is inside this subtree: the hosted pod's focus
+    /// link names `focus_epoch`, the root's live session (`RenderRoot::focus_epoch`). Read live
+    /// through the marker, not frozen at paint: the marker records the link after every event it
+    /// forwards and at every paint, so a field the subtree focused in the dispatch that just ran
+    /// already reads `true`, and a session that ended or moved out of the subtree reads `false`
+    /// (the root's epoch moved past the link). `false` once the marker is gone.
+    ///
+    /// A shell routes the platform text input by it: while the focused field is inside, the
+    /// surface's own view is the editor. With hosted surfaces nested, the inner one comes first
+    /// in paint order and holds the session too.
+    pub fn holds_focus(&self, focus_epoch: u64) -> bool {
+        self.report
+            .upgrade()
+            .and_then(|report| report.focus_link.get())
+            == Some(focus_epoch)
     }
 
     /// Store a report on the marker behind this frame (a non-finite or negative size reads as
@@ -208,6 +232,14 @@ impl HostedSurface {
         scene
     }
 
+    /// Record where the hosted pod's focus link stands, for [`HostedSurfaceFrame::holds_focus`]:
+    /// the epoch its link was stamped with (the live session's or the dispatch's candidate, which
+    /// the root commits when the claim is honoured), or none.
+    fn note_focus_link(&self) {
+        let link = self.child.is_focused().then(|| self.child.focus_epoch());
+        self.report.focus_link.set(link);
+    }
+
     /// Whether a report changed the size or readiness since the gesture in flight began.
     fn gesture_interrupted(&self) -> bool {
         self.gesture
@@ -254,6 +286,48 @@ impl HostedSurface {
                 ..last
             };
             self.forward(ctx, &InputEvent::Pointer(cancel));
+        }
+    }
+
+    /// Route one event (see the module docs' *Input*).
+    fn route(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Overlay(overlay) if overlay.key == self.id.0 => {
+                let Some(local) = localize(&overlay.kind) else {
+                    return EventResult::Ignored;
+                };
+                // Positions are in the size the child last laid out at: stale unless drawable.
+                let positional = matches!(
+                    local,
+                    InputEvent::Pointer(_) | InputEvent::Scroll { .. } | InputEvent::Scale(_)
+                );
+                let ends_gesture = matches!(
+                    &local,
+                    InputEvent::Pointer(p) if matches!(p.phase, PointerPhase::Up | PointerPhase::Cancel)
+                );
+                let interrupted = self.gesture_interrupted();
+                if interrupted && positional && !ends_gesture {
+                    self.cancel_gesture(ctx);
+                }
+                // An interrupted gesture's own end goes through even while not drawable.
+                if positional && !self.is_drawable() && !(interrupted && ends_gesture) {
+                    return EventResult::Ignored;
+                }
+                let result = self.forward(ctx, &local);
+                if matches!(local, InputEvent::Key(_)) && result == EventResult::Handled {
+                    ctx.consume_overlay_key();
+                }
+                result
+            }
+            InputEvent::Overlay(_) => EventResult::Ignored,
+            _ if event.is_broadcast() => {
+                self.forward(ctx, event);
+                EventResult::Ignored
+            }
+            _ if event.is_focus_routed() && self.child.holds_live_focus() => {
+                self.forward(ctx, event)
+            }
+            _ => EventResult::Ignored,
         }
     }
 
@@ -324,6 +398,7 @@ impl Widget for HostedSurface {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        self.note_focus_link();
         let scene = self.is_drawable().then(|| self.paint_hosted(ctx));
         ctx.publish_hosted_surface(HostedSurfaceFrame {
             id: self.id,
@@ -336,44 +411,9 @@ impl Widget for HostedSurface {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         self.child.retire_stale_focus_link();
-        match event {
-            InputEvent::Overlay(overlay) if overlay.key == self.id.0 => {
-                let Some(local) = localize(&overlay.kind) else {
-                    return EventResult::Ignored;
-                };
-                // Positions are in the size the child last laid out at: stale unless drawable.
-                let positional = matches!(
-                    local,
-                    InputEvent::Pointer(_) | InputEvent::Scroll { .. } | InputEvent::Scale(_)
-                );
-                let ends_gesture = matches!(
-                    &local,
-                    InputEvent::Pointer(p) if matches!(p.phase, PointerPhase::Up | PointerPhase::Cancel)
-                );
-                let interrupted = self.gesture_interrupted();
-                if interrupted && positional && !ends_gesture {
-                    self.cancel_gesture(ctx);
-                }
-                // An interrupted gesture's own end goes through even while not drawable.
-                if positional && !self.is_drawable() && !(interrupted && ends_gesture) {
-                    return EventResult::Ignored;
-                }
-                let result = self.forward(ctx, &local);
-                if matches!(local, InputEvent::Key(_)) && result == EventResult::Handled {
-                    ctx.consume_overlay_key();
-                }
-                result
-            }
-            InputEvent::Overlay(_) => EventResult::Ignored,
-            _ if event.is_broadcast() => {
-                self.forward(ctx, event);
-                EventResult::Ignored
-            }
-            _ if event.is_focus_routed() && self.child.holds_live_focus() => {
-                self.forward(ctx, event)
-            }
-            _ => EventResult::Ignored,
-        }
+        let result = self.route(ctx, event);
+        self.note_focus_link();
+        result
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
@@ -1466,5 +1506,198 @@ mod tests {
             "the scroll's captor is cancelled at the scroll's position"
         );
         assert_eq!(phases(&h.fixture.right_log), [PointerPhase::Down]);
+    }
+
+    /// Which surface holds the root's single focus session, read right after each dispatch.
+    mod focus {
+        use super::*;
+        use crate::event::ImeState;
+
+        const FIELD: Size = Size::new(100.0, 30.0);
+
+        /// A field stand-in: takes focus on a `Down` and publishes an active IME surface.
+        struct Field;
+
+        impl Widget for Field {
+            fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(FIELD)
+            }
+            fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+            fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                match event {
+                    InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                        ctx.request_focus();
+                        ctx.publish_ime_state(ImeState {
+                            active: true,
+                            ..ImeState::default()
+                        });
+                        EventResult::Handled
+                    }
+                    _ => EventResult::Ignored,
+                }
+            }
+        }
+
+        /// A main-tree field at the origin and a hosted field under the marker.
+        struct Page {
+            field: ChildPod,
+            marker: ChildPod,
+        }
+
+        impl Widget for Page {
+            fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                self.field.layout_child(ctx, &bc.loosen());
+                self.field.set_origin(Point::ZERO);
+                self.marker.layout_child(ctx, &bc.loosen());
+                self.marker.set_origin(MARKER_AT);
+                bc.max()
+            }
+            fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+                self.field.paint_child(ctx, scene);
+                self.marker.paint_child(ctx, scene);
+            }
+            fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                if let InputEvent::Pointer(p) = event {
+                    let on_field = p.position.x < FIELD.width && p.position.y < FIELD.height;
+                    return if on_field {
+                        self.field.event_child(ctx, event)
+                    } else {
+                        EventResult::Ignored
+                    };
+                }
+                if event.is_focus_routed() && self.field.holds_live_focus() {
+                    return self.field.event_child(ctx, event);
+                }
+                self.marker.event_child(ctx, event)
+            }
+        }
+
+        #[derive(Clone)]
+        struct App(HostedSurfaceId);
+
+        impl View<()> for App {
+            type Element = Page;
+            fn build(&self, _ctx: &mut BuildCtx<'_>) -> Page {
+                Page {
+                    field: ChildPod::new(Box::new(Field)),
+                    marker: ChildPod::new(Box::new(HostedSurface::new(self.0, Box::new(Field)))),
+                }
+            }
+            fn rebuild(&self, _: &Self, _: &mut Page, _: &mut BuildCtx<'_>) -> ChangeFlags {
+                ChangeFlags::NONE
+            }
+        }
+
+        struct Fixture {
+            root: RenderRoot<(), App>,
+            id: HostedSurfaceId,
+        }
+
+        impl Fixture {
+            /// Mounted, reported and painted: the hosted field is drawable.
+            fn new() -> Self {
+                let id = HostedSurfaceId::next();
+                let mut fixture = Self {
+                    root: RenderRoot::new(),
+                    id,
+                };
+                fixture.root.rebuild(&mut |_: &mut ()| App(id), &mut ());
+                fixture.frame();
+                assert!(fixture.root.report_hosted_surface(id, Some(SURFACE), true));
+                fixture.frame();
+                fixture
+            }
+
+            fn frame(&mut self) {
+                self.root.layout(WINDOW);
+                let mut scene = Scene::new();
+                self.root
+                    .paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
+            }
+
+            fn tap(&mut self, event: impl Fn(PointerPhase) -> InputEvent) {
+                self.root.event(&mut (), &event(PointerPhase::Down));
+                self.root.event(&mut (), &event(PointerPhase::Up));
+            }
+
+            fn tap_hosted(&mut self) {
+                let id = self.id;
+                self.tap(|phase| {
+                    id.event(OverlayEventKind::Pointer(PointerEvent {
+                        phase,
+                        ..down(10.0, 10.0)
+                    }))
+                });
+            }
+
+            fn tap_main(&mut self, x: f64, y: f64) {
+                self.tap(|phase| {
+                    InputEvent::Pointer(PointerEvent {
+                        phase,
+                        ..down(x, y)
+                    })
+                });
+            }
+
+            /// Whether the last paint's record says the session is in the subtree.
+            fn hosted_holds_focus(&self) -> bool {
+                let frames = self.root.hosted_surface_frames();
+                assert_eq!(frames.len(), 1);
+                frames[0].holds_focus(self.root.focus_epoch())
+            }
+
+            fn ime_active(&self) -> bool {
+                self.root.ime_state().is_some_and(|ime| ime.active)
+            }
+        }
+
+        #[test]
+        fn a_field_focused_inside_reads_as_held_before_the_next_paint() {
+            let mut f = Fixture::new();
+            assert!(!f.hosted_holds_focus(), "nothing is focused yet");
+            f.tap_hosted();
+            assert!(f.ime_active());
+            assert!(
+                f.hosted_holds_focus(),
+                "the record answers from the marker, live, before any paint"
+            );
+            f.frame();
+            assert!(f.hosted_holds_focus(), "and still after a paint");
+        }
+
+        #[test]
+        fn focus_moving_to_the_main_surface_or_ending_releases_the_subtree() {
+            let mut f = Fixture::new();
+            f.tap_hosted();
+            f.frame();
+            f.tap_main(10.0, 10.0);
+            assert!(f.ime_active());
+            assert!(
+                !f.hosted_holds_focus(),
+                "a main-surface field took the session"
+            );
+            f.frame();
+            assert!(!f.hosted_holds_focus());
+
+            f.tap_hosted();
+            assert!(f.hosted_holds_focus(), "and back inside");
+            f.tap_main(300.0, 250.0);
+            assert!(!f.ime_active(), "a tap on nothing ends the session");
+            assert!(
+                !f.hosted_holds_focus(),
+                "an ended session is held by no surface"
+            );
+        }
+
+        #[test]
+        fn a_record_whose_marker_is_gone_holds_nothing() {
+            let mut f = Fixture::new();
+            f.tap_hosted();
+            let record = f.root.hosted_surface_frames()[0].clone();
+            let epoch = f.root.focus_epoch();
+            assert!(record.holds_focus(epoch));
+            drop(f);
+            assert!(!record.holds_focus(epoch));
+        }
     }
 }

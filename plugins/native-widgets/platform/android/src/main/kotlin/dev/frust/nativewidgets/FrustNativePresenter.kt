@@ -551,6 +551,7 @@ object FrustNativePresenter {
                 // The behavior offsets the sheet after laying it out, so the visible
                 // height is read once the pass is over; a size or inset change lays out again.
                 sheet.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sheet.post { fitBody(live) } }
+                (sheet.parent?.parent as? View)?.let { giveWayToKeyboard(body.frame, it) }
             }
             dialog.setOnCancelListener { resolveSheet(generation, OUTCOME_CANCELLED, -1) }
             dialog.setOnDismissListener {
@@ -598,6 +599,30 @@ object FrustNativePresenter {
         column.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         body.column = column
         return column
+    }
+
+    /**
+     * Make a frust-body sheet's dialog give way to the soft keyboard, the way
+     * `adjustResize` does for a window the keyboard resizes: the dialog's
+     * root [container] (the frame holding the sheet's coordinator) takes the
+     * keyboard's height as bottom padding, so the coordinator ends at the
+     * keyboard's top. The behavior then places the sheet against that shorter
+     * parent (half of it at a half detent), and [fitBody] sizes the body to
+     * what is left above the keyboard: the hosted surface shrinks, the
+     * subtree is laid out to it, and a scrolling body keeps its focused field
+     * in view. Needed because the Material dialog's window is not resized by
+     * the keyboard. The keyboard's height is read where the insets reach the
+     * body's own [frame], which no one else listens on, and passed on there
+     * unchanged; the container's other padding is left as it is.
+     */
+    private fun giveWayToKeyboard(frame: View, container: View) {
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { _, insets ->
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (container.paddingBottom != keyboard) {
+                container.setPadding(container.paddingLeft, container.paddingTop, container.paddingRight, keyboard)
+            }
+            insets
+        }
     }
 
     /**

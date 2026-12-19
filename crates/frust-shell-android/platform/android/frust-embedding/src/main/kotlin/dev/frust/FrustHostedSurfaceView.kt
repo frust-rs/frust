@@ -2,9 +2,14 @@ package dev.frust
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewConfiguration
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 
 /**
  * The view a frust hosted surface draws on: one per hosted id, created by
@@ -36,7 +41,17 @@ import android.view.SurfaceView
  * the hosted pointer event names no pointer, so a second finger has nothing
  * to address and is ignored. The gesture ends with that pointer's up, or a
  * cancel when the platform takes the gesture away (a parent intercepting a
- * drag) or the surface goes. Every method runs on the main thread.
+ * drag) or the surface goes. A down takes key focus in this view's window.
+ *
+ * **Text input.** The render root has one focus session; while the focused
+ * field is inside this surface's subtree, this view is the IME editor
+ * ([FrustSurfaceView.isImeEditor]), because its window (a sheet's dialog) holds
+ * the input focus and the platform serves only that window's focused view. It
+ * answers `onCheckIsTextEditor` and builds the same input connection against
+ * the same IME state as the main surface ([FrustSurfaceView.createInputConnection]);
+ * the main surface hands the editor over and back. Hardware keys reaching this
+ * view go to the main surface's key handlers, the same key-first path.
+ * Every method runs on the main thread.
  */
 class FrustHostedSurfaceView internal constructor(
     context: Context,
@@ -51,10 +66,22 @@ class FrustHostedSurfaceView internal constructor(
     private var lastX = 0f
     private var lastY = 0f
 
+    // The forwarded contact's down position and time, and whether the gesture
+    // is still a tap (the main surface's rule: within the touch slop, shorter
+    // than the long-press timeout, no cancel).
+    private var tapDownX = 0f
+    private var tapDownY = 0f
+    private var tapDownTime = 0L
+    private var gestureIsTap = false
+
     init {
         holder.setFormat(PixelFormat.TRANSLUCENT)
         holder.addCallback(this)
         isClickable = true
+        // Key focus in its own window, so the IME can serve it and hardware
+        // keys reach it while its window (a sheet's dialog) has the focus.
+        isFocusable = true
+        isFocusableInTouchMode = true
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -78,19 +105,37 @@ class FrustHostedSurfaceView internal constructor(
             MotionEvent.ACTION_DOWN -> {
                 // A down always opens a gesture; one left open is ended first.
                 cancelGesture()
+                if (!isFocused) requestFocus()
                 val index = event.actionIndex
                 activePointerId = event.getPointerId(index)
-                forward(TOUCH_DOWN, event.getX(index), event.getY(index))
+                tapDownX = event.getX(index)
+                tapDownY = event.getY(index)
+                tapDownTime = event.eventTime
+                gestureIsTap = true
+                forward(TOUCH_DOWN, tapDownX, tapDownY)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId == NO_POINTER) return true
                 val index = event.findPointerIndex(activePointerId)
-                if (index >= 0) forward(TOUCH_MOVE, event.getX(index), event.getY(index))
+                if (index >= 0) {
+                    val x = event.getX(index)
+                    val y = event.getY(index)
+                    if (gestureIsTap) {
+                        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+                        val dx = x - tapDownX
+                        val dy = y - tapDownY
+                        if (dx * dx + dy * dy > slop * slop) gestureIsTap = false
+                    }
+                    forward(TOUCH_MOVE, x, y)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val index = event.actionIndex
                 if (activePointerId != NO_POINTER && event.getPointerId(index) == activePointerId) {
-                    forward(TOUCH_UP, event.getX(index), event.getY(index))
+                    val tap = gestureIsTap &&
+                        event.eventTime - tapDownTime < ViewConfiguration.getLongPressTimeout()
+                    gestureIsTap = false
+                    forward(TOUCH_UP, event.getX(index), event.getY(index), tap)
                     activePointerId = NO_POINTER
                 }
             }
@@ -105,14 +150,54 @@ class FrustHostedSurfaceView internal constructor(
     /** End the forwarded gesture with a cancel at its last position; a no-op between gestures. */
     internal fun cancelGesture() {
         if (activePointerId == NO_POINTER) return
+        gestureIsTap = false
         frustView.hostedTouch(surfaceId, TOUCH_CANCEL, activePointerId, lastX, lastY)
         activePointerId = NO_POINTER
     }
 
-    private fun forward(action: Int, x: Float, y: Float) {
+    private fun forward(action: Int, x: Float, y: Float, tap: Boolean = false) {
         lastX = x
         lastY = y
-        frustView.hostedTouch(surfaceId, action, activePointerId, x, y)
+        frustView.hostedTouch(surfaceId, action, activePointerId, x, y, tap)
+    }
+
+    /** An editor only while the focused frust field is inside this surface. */
+    override fun onCheckIsTextEditor(): Boolean = frustView.isImeEditor(this)
+
+    /** The main surface's input connection, built against this view (`null` unless it is the editor). */
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+        frustView.createInputConnection(this, outAttrs)
+
+    // Hardware keys typed while this view's window has the focus take the
+    // main surface's key-first path: offered to the tree before the IME, then
+    // the same post-IME rules.
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean =
+        frustView.onKeyPreIme(keyCode, event)
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        frustView.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        frustView.onKeyUp(keyCode, event)
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) frustView.hostedKeyFocusLost()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        frustView.hostedWindowFocusChanged(this, hasWindowFocus)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        frustView.hostedViewWindowChanged()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        frustView.hostedViewWindowChanged()
     }
 
     private companion object {

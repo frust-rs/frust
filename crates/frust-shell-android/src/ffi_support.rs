@@ -524,6 +524,26 @@ pub(crate) fn build_ime_state_json(state: &ImeJsonState) -> String {
     )
 }
 
+/// Name the hosted surface the focused field is in, as a `"hostedSurface"`
+/// key appended to a [`build_ime_state_json`] object: the number its
+/// `hostedSurface` op carried. The Kotlin view then makes that surface's own
+/// view the platform editor instead of itself. `None` (the main surface, or no
+/// field) appends nothing, so that JSON stays byte-identical. The key is part
+/// of the string the frame sync compares, so a move of the focused field
+/// between surfaces reports the IME bit even when nothing else changed.
+pub(crate) fn ime_json_with_hosted_surface(
+    mut json: String,
+    hosted_surface: Option<u64>,
+) -> String {
+    if let Some(surface) = hosted_surface
+        && json.ends_with('}')
+    {
+        json.pop();
+        json.push_str(&format!(",\"hostedSurface\":{surface}}}"));
+    }
+    json
+}
+
 // ---------------------------------------------------------------------
 // Platform-view command JSON: the host-testable
 // core of `nativePlatformViewCommands`.
@@ -1690,6 +1710,18 @@ mod tests {
         // Multi-byte UTF-8 (accent, CJK, astral emoji) is valid inside a JSON
         // string and must not be escaped.
         assert_eq!(json_escape("café 日本語 😀"), "café 日本語 😀");
+    }
+
+    #[test]
+    fn the_hosted_surface_key_is_appended_only_for_a_hosted_field() {
+        let json = build_ime_state_json(&ImeJsonState::default());
+        assert_eq!(ime_json_with_hosted_surface(json.clone(), None), json);
+        let hosted = ime_json_with_hosted_surface(json.clone(), Some(42));
+        assert_eq!(
+            hosted,
+            format!("{},\"hostedSurface\":42}}", &json[..json.len() - 1])
+        );
+        assert!(hosted.ends_with(",\"keyboardType\":\"text\",\"hostedSurface\":42}"));
     }
 
     #[test]
