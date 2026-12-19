@@ -3299,14 +3299,60 @@ mod tests {
         assert!(all[1].starts_with("stream cargo run "), "{all:?}");
     }
 
+    /// A scratch directory removed, with everything below it, when dropped, a
+    /// panicking test included.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A project under the temp dir whose manifest declares one package
-    /// library, `frustclinlprobe`, with its built cdylib already in `target/debug`.
-    fn project_declaring_a_library(tag: &str, declare: bool) -> PathBuf {
+    /// library (named by `lib`, unique to the fixture), with its built cdylib
+    /// already in the cargo target directory. Dropping it removes the root and,
+    /// when `CARGO_TARGET_DIR` redirects the target directory, the dummy
+    /// library written there.
+    struct LibraryProject {
+        root: Scratch,
+        lib: String,
+        redirected_artifact: Option<PathBuf>,
+    }
+
+    impl std::ops::Deref for LibraryProject {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.root
+        }
+    }
+
+    impl Drop for LibraryProject {
+        fn drop(&mut self) {
+            if let Some(artifact) = &self.redirected_artifact {
+                let _ = std::fs::remove_file(artifact);
+            }
+        }
+    }
+
+    fn project_declaring_a_library(tag: &str, declare: bool) -> LibraryProject {
+        use std::sync::atomic::AtomicU32;
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lib = format!("frustclinlprobe{}x{n}", std::process::id());
         let root = std::env::temp_dir().join(format!(
             "frust-cli-run-native-libs-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
+        let root = Scratch(root);
         std::fs::create_dir_all(root.join("target").join("debug")).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
@@ -3314,33 +3360,41 @@ mod tests {
         )
         .unwrap();
         let library = if declare {
-            "[[native-library]]\nname = \"frustclinlprobe\"\npackage = \"frustclinlprobe\"\n"
+            format!("[[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n")
         } else {
-            ""
+            String::new()
         };
         std::fs::write(
             root.join("frust.toml"),
             format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{library}"),
         )
         .unwrap();
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("target"));
+        let redirected = std::env::var_os("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let target = redirected.clone().unwrap_or_else(|| root.join("target"));
         std::fs::create_dir_all(target.join("debug")).unwrap();
-        std::fs::write(target.join("debug/libfrustclinlprobe.so"), b"cdylib").unwrap();
-        root
+        let artifact = target.join(format!("debug/lib{lib}.so"));
+        std::fs::write(&artifact, b"cdylib").unwrap();
+        LibraryProject {
+            root,
+            lib,
+            redirected_artifact: redirected.map(|_| artifact),
+        }
     }
 
     /// The runner a desktop run of `root` meets: the lock refresh's resolve
     /// (`stream cargo metadata ...`), the native library graph read (`cargo
     /// metadata ... --manifest-path <root>/Cargo.toml`, answered with the app
     /// alone), the library build and `cargo run`.
-    fn library_runner(root: &Path) -> Arc<RecordingRunner> {
+    fn library_runner(project: &LibraryProject) -> Arc<RecordingRunner> {
+        let root: &Path = project;
+        let lib = &project.lib;
         RecordingRunner::new(
             FakeProcessRunner::new()
                 .with("cargo metadata --format-version 1", ok("{}"))
                 .with(graph_read_key(root), app_only_graph(root))
-                .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
+                .with(format!("cargo build -p {lib} --lib"), ok("Finished"))
                 .with(
                     "cargo run --features frust/perf-trace --features frust/devtools",
                     ok(""),
@@ -3377,7 +3431,7 @@ mod tests {
         .unwrap();
         assert_eq!(out, 0);
         let all = runner.all.lock().unwrap().clone();
-        let build = position(&all, "stream cargo build -p frustclinlprobe --lib")
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib))
             .unwrap_or_else(|| panic!("{all:?}"));
         let run = position(&all, "stream cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < run, "{all:?}");
@@ -3393,10 +3447,9 @@ mod tests {
             "{all:?}"
         );
         assert_eq!(
-            std::fs::read(root.join("build/desktop/run/libfrustclinlprobe.so")).unwrap(),
+            std::fs::read(root.join(format!("build/desktop/run/lib{}.so", root.lib))).unwrap(),
             b"cdylib"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]
@@ -3415,10 +3468,10 @@ mod tests {
         let all = runner.all.lock().unwrap().clone();
         let builds = all
             .iter()
-            .filter(|call| call.starts_with("stream cargo build -p frustclinlprobe --lib"))
+            .filter(|call| call.starts_with(&format!("stream cargo build -p {} --lib", root.lib)))
             .count();
         assert_eq!(builds, 1, "{all:?}");
-        let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib)).unwrap();
         let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < first_spawn, "{all:?}");
         // Every relaunch of the loop is the same declaring plan.
@@ -3428,7 +3481,6 @@ mod tests {
                 .all(|call| *call == format!("spawn {DECLARING_DEBUG_RUN}")),
             "{all:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3454,7 +3506,6 @@ mod tests {
         assert_eq!(all[1], graph_read_key(&root), "{all:?}");
         assert!(all[2].starts_with("stream cargo run "), "{all:?}");
         assert!(!root.join("build").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "linux")]
@@ -3465,7 +3516,7 @@ mod tests {
             FakeProcessRunner::new()
                 .with("cargo metadata --format-version 1", ok("{}"))
                 .with(
-                    "cargo build -p frustclinlprobe --lib",
+                    format!("cargo build -p {} --lib", root.lib),
                     Output {
                         success: false,
                         stdout: String::new(),
@@ -3483,10 +3534,9 @@ mod tests {
             &root,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("frustclinlprobe"), "{err:#}");
+        assert!(format!("{err:#}").contains(root.lib.as_str()), "{err:#}");
         let all = runner.all.lock().unwrap().clone();
         assert!(position(&all, "stream cargo run ").is_none(), "{all:?}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A malformed `frust.toml` stops a desktop run, plain and `--watch`,
@@ -3519,16 +3569,15 @@ mod tests {
                 all.iter().all(|call| !call.starts_with("stream cargo run")),
                 "{all:?}"
             );
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
     /// A project under the temp dir declaring one asset file and no library.
-    fn project_declaring_assets(tag: &str) -> PathBuf {
+    fn project_declaring_assets(tag: &str) -> Scratch {
         let root =
             std::env::temp_dir().join(format!("frust-cli-run-assets-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = Scratch(root);
+        std::fs::create_dir_all(&*root).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfrust = \"0.6.0\"\n",
@@ -3644,7 +3693,6 @@ mod tests {
         .unwrap();
         assert_eq!(out, 0);
         assert_staged_before_every_run(&runner, &root, "stream");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3658,7 +3706,6 @@ mod tests {
         });
         let _ = run_desktop_fallback_in(&runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
         assert_staged_before_every_run(&runner, &root, "spawn");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The hooks of a hot `--watch` whose session cannot start: the backend
@@ -3732,9 +3779,12 @@ mod tests {
         let root = project_declaring_a_library("hot-cold", true);
         std::fs::write(
             root.join("frust.toml"),
-            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n\
-             [[native-library]]\nname = \"frustclinlprobe\"\npackage = \"frustclinlprobe\"\n\n\
-             [assets]\ninclude = [\"notes.txt\"]\n",
+            format!(
+                "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n\
+                 [[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n\n\
+                 [assets]\ninclude = [\"notes.txt\"]\n",
+                lib = root.lib
+            ),
         )
         .unwrap();
         std::fs::write(root.join("notes.txt"), b"hello").unwrap();
@@ -3743,7 +3793,7 @@ mod tests {
                 FakeProcessRunner::new()
                     .with("cargo metadata --format-version 1", ok("{}"))
                     .with(graph_read_key(&root), app_only_graph(&root))
-                    .with("cargo build -p frustclinlprobe --lib", ok("Finished"))
+                    .with(format!("cargo build -p {} --lib", root.lib), ok("Finished"))
                     .with_hanging_stream(
                         "cargo run --features frust/perf-trace --features frust/devtools \
                          --features frust/dev-native-library-dir --features frust/dev-asset-dir",
@@ -3765,10 +3815,10 @@ mod tests {
         let all = runner.inner.all.lock().unwrap().clone();
         let builds = all
             .iter()
-            .filter(|call| call.starts_with("stream cargo build -p frustclinlprobe --lib"))
+            .filter(|call| call.starts_with(&format!("stream cargo build -p {} --lib", root.lib)))
             .count();
         assert_eq!(builds, 1, "{all:?}");
-        let build = position(&all, "stream cargo build -p frustclinlprobe --lib").unwrap();
+        let build = position(&all, &format!("stream cargo build -p {} --lib", root.lib)).unwrap();
         let first_spawn = position(&all, "spawn cargo run ").unwrap_or_else(|| panic!("{all:?}"));
         assert!(build < first_spawn, "{all:?}");
         let spawns: Vec<&String> = all
@@ -3784,7 +3834,7 @@ mod tests {
             assert!(spawn.contains("--features frust/dev-asset-dir"), "{spawn}");
         }
         assert!(
-            root.join("build/desktop/run/libfrustclinlprobe.so")
+            root.join(format!("build/desktop/run/lib{}.so", root.lib))
                 .is_file()
         );
         assert!(
@@ -3798,7 +3848,6 @@ mod tests {
                 assert!(env.iter().any(|(key, _)| key == name), "{name}: {env:?}");
             }
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A project declaring nothing issues the commands it always did when
@@ -3826,7 +3875,6 @@ mod tests {
             "{all:?}"
         );
         assert!(!root.join("build").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A staging failure on the cold fallback ends the run with the error,
@@ -3856,7 +3904,6 @@ mod tests {
             all.iter().all(|call| !call.starts_with("spawn cargo run")),
             "{all:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
