@@ -3,7 +3,7 @@
 // `com.android.application` alone is enough.
 //
 // This is the full Frust build-mode matrix: debug,
-// profile, and release build types, key.properties release signing, optional
+// profile, and release build types, release signing, optional
 // per-ABI splits, version plumbing via local.properties, and a
 // `-P`-parameterized cargo-ndk step. Every input the Frust CLI passes is a
 // Gradle `-P` project property or a `local.properties`/`key.properties` entry
