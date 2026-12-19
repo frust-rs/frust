@@ -276,6 +276,28 @@ OnePlus 9, Android 15, debug build of this demo from `1dd21fc78`; gesture naviga
 
 Re-check of rows 1 and 4 after the pull-to-refresh fixes (OnePlus 9, Android 15, debug build from `313967238`, 2026-12-14): **PASS**. Mid-pull the switches move down with their rows and none is left above the list; a pull from the top still shows Release, refreshes and bumps the counter. After scrolling to the end, typing in the masked field and closing the keyboard, a drag down scrolls the page back up (it no longer starts a refresh mid-page) and a second drag reaches the top with the large title restored; the switches track their rows throughout. On Android the scroll view's default physics clamps at the edge, so a pull there comes from the direct drag at the top, not from overscroll. Rows 2, 3, 6 and 7 were not re-run; row 5 (switches over the sheet's scrim without `FRUST_OVERLAYS`) is unchanged.
 
+### View sheet page (Android, 2026-12-19)
+
+Pixel 5, Android 14, debug build of this demo from `4cf260816`; gesture navigation; stock keyboard. Driven over adb from the Dialogs tab, Sheet section; accessibility through a UiAutomation probe, not TalkBack. One phone only.
+
+| Row | Result | Evidence |
+|-----|--------|----------|
+| 1 Form sheet opens at medium | PASS | The grabber reads "Half expanded"; the body starts directly under the native title with no gap. |
+| 2 Typing in a field | PASS | A tap on "Form name" raises the keyboard and the sheet moves up so the field stays above it; "alice" lands once; "Form secret" shows six dots for six characters. |
+| 3 A composed entry | NOT RUN | No composing keyboard was used. |
+| 4 Save | PASS | The sheet closes, the keyboard is gone, the page reads `Saved name "alice", secret "s3cret"` and `Dismissed(Programmatic)`. |
+| 5 List sheet | PASS | A tap on a row updates the readout in the sheet and on the page. From medium an upward drag expands the sheet, then scrolls the list. A drag in the middle of the list scrolls it and the sheet stays. A drag down at the list's top moves the sheet, and releasing it hides the sheet with `Dismissed(User)`. |
+| 6 Plain body | PASS | With no scroll view, a drag on the body moves the sheet up to expanded and down to dismiss. |
+| 7 Ways to close | PASS | Back and a drag down read `Dismissed(User)`; the Close button, which dismisses through the handle, reads `Dismissed(Programmatic)`. |
+| 8 Ten open and close cycles | PASS | Every open drew its body; no crash. `dumpsys meminfo` Graphics: 77.9 MB before, 131.9 MB with the sheet open, 78.3 MB after the tenth close. |
+| 9 Accessibility | PASS | With the form sheet open the tree lists the body text, both fields and Save at their on-screen bounds, and none of the page's buttons; an accessibility Click on Save closes the sheet; the page's buttons are listed again after. |
+| 10 Rotation | PASS | Rotated to landscape and back with the list sheet open: the body follows both times and keeps its readout. |
+| 11 Plain native sheet | PASS | "Show sheet" still opens the native sheet with its title, message and buttons; Back closes it. |
+| 12 Overlays not requested | PASS | This build sets no `FRUST_OVERLAYS`; every row above ran that way. |
+
+Not checked here: a window marked `FLAG_SECURE` (nothing in this demo sets it), a real TalkBack gesture with speech, and a second phone.
+
+
 ### Frust parts page (iPhone, 2026-12-15)
 
 iPhone 13 mini, iOS 27.3, debug build of this demo from `676280b2b` (`frust run -d`), Mode B. This was the first Swift build of the embedding and of the plugin's Apple arm with these changes: both compile with no source change. Driven by an XCUITest runner, not a finger; opened with `native-widgets-demo://section/frust-parts` and by the Lab button. Japanese Romaji and English keyboards. Rows are numbered as in the Android table.
