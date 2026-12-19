@@ -238,6 +238,9 @@ pub(crate) fn desktop_child_env_with(
     info: &BuildInfo,
 ) -> Vec<(String, String)> {
     let mut env = desktop_env(info);
+    // An unreadable `frust.toml` declares nothing here: this builder has no
+    // error channel, and the staging that always precedes the spawn
+    // ([`stage_desktop_run`]) reports the manifest error and stops the run.
     let declared =
         declared_libraries(runner, root).is_ok_and(|resolution| !resolution.libraries.is_empty());
     let mut add = |name: &str, dir: PathBuf| {
@@ -248,7 +251,7 @@ pub(crate) fn desktop_child_env_with(
     if declared {
         add(NATIVE_LIBRARY_DIR_ENV, run_staging_dir(root));
     }
-    if declares_assets(root) {
+    if declares_assets(root).unwrap_or(false) {
         add(ASSET_DIR_ENV, run_staging_dir(root).join(ASSETS_DIR_NAME));
     }
     env.sort();
@@ -258,26 +261,27 @@ pub(crate) fn desktop_child_env_with(
 /// Whether `root`'s `frust.toml` declares assets for a development run: a
 /// non-empty collected set, or, when collecting fails, a non-empty `include`
 /// list (staging then reports the failure before anything spawns). A `root`
-/// whose `frust.toml` is absent or unreadable declares none.
-fn declares_assets(root: &Path) -> bool {
-    let Ok(Some(manifest)) = manifest::load_optional(root) else {
-        return false;
+/// whose `frust.toml` is absent declares none; one that cannot be parsed is
+/// an error naming it.
+fn declares_assets(root: &Path) -> Result<bool> {
+    let Some(manifest) = manifest::load_optional(root)? else {
+        return Ok(false);
     };
-    match assets::collect(root, &manifest) {
+    Ok(match assets::collect(root, &manifest) {
         Ok(set) => !set.is_empty(),
         Err(_) => manifest
             .assets
             .as_ref()
             .is_some_and(|section| !section.include.is_empty()),
-    }
+    })
 }
 
 /// The app's resolved `[[native-library]]` entries and its plugins', the
-/// graph read through `runner`. A `root` whose `frust.toml` is absent or
-/// unreadable declares none, so a preview that ran before this key existed
-/// still runs; an invalid declaration is an error.
+/// graph read through `runner`. A `root` whose `frust.toml` is absent
+/// declares none, so a preview that ran before this key existed still runs;
+/// an unreadable `frust.toml` or an invalid declaration is an error.
 fn declared_libraries(runner: &dyn ProcessRunner, root: &Path) -> Result<Resolution> {
-    let Ok(Some(manifest)) = manifest::load_optional(root) else {
+    let Some(manifest) = manifest::load_optional(root)? else {
         return Ok(Resolution::complete(Vec::new()));
     };
     Ok(native_libs::resolve(root, &manifest, runner)?)
@@ -444,16 +448,17 @@ fn stage_desktop_run_for(
 /// Stages the assets `root` declares into `build/desktop/run/frust_assets`
 /// and returns that directory (absolute), copying only what changed since the
 /// last run. Declaring none removes a stale staged directory, creates nothing
-/// and returns `None`; a `root` whose `frust.toml` is absent or unreadable
-/// declares none. The rest of `build/desktop/run` is never touched.
+/// and returns `None`; a `root` whose `frust.toml` is absent declares none.
+/// A `frust.toml` that cannot be parsed is an error and nothing staged
+/// earlier is removed. The rest of `build/desktop/run` is never touched.
 pub fn stage_run_assets(root: &Path, on_line: &mut dyn FnMut(&str)) -> Result<Option<PathBuf>> {
     let dest = root
         .join(BuildLayout::desktop_run_staging())
         .join(ASSETS_DIR_NAME);
-    let set = match manifest::load_optional(root) {
-        Ok(Some(manifest)) => assets::collect(root, &manifest)
+    let set = match manifest::load_optional(root)? {
+        Some(manifest) => assets::collect(root, &manifest)
             .with_context(|| format!("reading the assets `{}` declares", root.display()))?,
-        Ok(None) | Err(_) => assets::AssetSet::default(),
+        None => assets::AssetSet::default(),
     };
     if set.is_empty() {
         assets::unstage(&dest)?;
@@ -1716,6 +1721,72 @@ mod tests {
         let err = stage_run_assets(&root, &mut |_| {}).unwrap_err();
         assert!(format!("{err:#}").contains("missing.txt"), "{err:#}");
         assert!(!root.join("build").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project whose `frust.toml` is not valid TOML.
+    fn project_with_broken_manifest(tag: &str) -> PathBuf {
+        let root = project_with_manifest(tag, "");
+        std::fs::write(root.join("frust.toml"), "[app\nname = ").unwrap();
+        root
+    }
+
+    #[test]
+    fn a_broken_frust_toml_is_an_error_naming_it_in_all_three_readers() {
+        let root = project_with_broken_manifest("broken-readers");
+        let err = declares_assets(&root).unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let err = declared_libraries(&FakeProcessRunner::new(), &root).unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let err = stage_run_assets(&root, &mut |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let err = stage_desktop_run_for(
+            &FakeProcessRunner::new(),
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("frust.toml"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_absent_frust_toml_still_declares_nothing() {
+        let bare = project_with_deps("absent-readers", "");
+        assert!(!declares_assets(&bare).unwrap());
+        assert!(
+            declared_libraries(&FakeProcessRunner::new(), &bare)
+                .unwrap()
+                .libraries
+                .is_empty()
+        );
+        assert_eq!(stage_run_assets(&bare, &mut |_| {}).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn a_broken_frust_toml_leaves_the_staged_assets_in_place() {
+        let root = project_with_broken_manifest("broken-keeps-staged");
+        let staged = root.join("build/desktop/run/frust_assets");
+        std::fs::create_dir_all(staged.join("files")).unwrap();
+        std::fs::write(staged.join("manifest.txt"), b"earlier").unwrap();
+        stage_run_assets(&root, &mut |_| {}).unwrap_err();
+        stage_desktop_run_for(
+            &FakeProcessRunner::new(),
+            &crate::doctor::FakeEnv::new(),
+            &root,
+            &build_info(BuildMode::Debug),
+            Some(DesktopBundleTarget::Linux),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            std::fs::read(staged.join("manifest.txt")).unwrap(),
+            b"earlier"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

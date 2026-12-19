@@ -41,6 +41,8 @@ library's `name` must equal the cargo artifact stem of the package (the package 
 turned to `_`), and the package needs `crate-type = ["cdylib"]`. The `prebuilt` keys are
 `android-arm64`, `android-arm`, `android-x64`, `ios`, `ios-sim`, `macos`, `linux-x64`,
 `linux-arm64` and `windows-x64`; each path is project-relative, written with `/`, with no `..`.
+A `profile` may hold only ASCII letters, digits, `-` and `_`, may not start with `-`, and may not be
+`test` or `bench`; a plugin's table follows the same rule.
 
 Unknown keys inside a `[[native-library]]` table are errors. A misspelt top-level section name
 (`[[native-libary]]`) is ignored, as any unknown section is. Names are unique across the app and
@@ -84,8 +86,9 @@ discovery in both cases.
 | Windows | `$FRUST_NATIVE_LIBRARY_DIR/<name>.dll` when read and present, else `<exe dir>/<name>.dll` |
 | Web | `None` |
 
-An invalid name returns `None`. `FRUST_NATIVE_LIBRARY_DIR` is a development-run mechanism: it is
-read on macOS, Linux and Windows only, and only when the opt-in cargo feature
+A name that breaks the declaration rule (a lowercase letter first, then lowercase letters, digits
+and `_`, at most 64 characters) returns `None`. `FRUST_NATIVE_LIBRARY_DIR` is a development-run
+mechanism: it is read on macOS, Linux and Windows only, and only when the opt-in cargo feature
 `dev-native-library-dir` (`frust-paths`, forwarded as `frust/dev-native-library-dir`, in no default
 set) is compiled in. The `frust` tool adds it to a desktop development launch exactly when it sets
 the variable; `frust build` and installers never do, so a built or installed app ignores the
@@ -122,7 +125,9 @@ Xcode only package what is already staged.
   the libraries into the bundle once it is assembled. See
   [signing-and-desktop-bundles.md](signing-and-desktop-bundles.md) for signing and installers.
 - **Desktop development runs.** `frust run` (plain and `--watch`) and the terminal workbench stage
-  once per run into `build/desktop/run`, before the first launch, and every launch gets
+  once per run into `build/desktop/run`, before the first launch (a `frust.toml` that cannot be
+  parsed stops the run with the parse error; a hot session that cannot start falls back to a cold
+  run that stages once first), and every launch gets
   `FRUST_NATIVE_LIBRARY_DIR` pointing there, with the `dev-native-library-dir` feature added to the
   build. A hot session stages when it starts, and its build gets the feature too. Run staging does
   not clear `build/desktop/run` when the graph read fails. For an app that declares a library,
@@ -138,12 +143,14 @@ Xcode only package what is already staged.
 On iOS the Runner target needs the `Embed Frust bundle` script phase, which copies the staged
 frameworks into `Runner.app` (and signs them in a signed build) before Xcode signs the app. New
 apps carry it. For an app scaffolded earlier, the first iOS lane (`frust build ios|ipa`, or
-`frust run` on a simulator or device) that finds a declared library adds the phase to
-`ios/Runner.xcodeproj/project.pbxproj` and prints one line; later runs find it present and write
+`frust run` on a simulator or device, or the terminal workbench's iOS device run, plain or hot)
+that finds a declared library adds the phase to `ios/Runner.xcodeproj/project.pbxproj` and prints
+one line; later runs find it present and write
 nothing. Android and desktop builds and runs never touch the Xcode project. When the dependency
 graph is unreadable the phase is added only if `frust.toml` itself declares a library. A project
 file the edit cannot parse is left unchanged and the error points to the manual steps in
-[migrating-scaffolded-apps.md](../development/migrating-scaffolded-apps.md).
+[migrating-scaffolded-apps.md](../development/migrating-scaffolded-apps.md); the CLI stops on it,
+the workbench prints it as a `warning:` line and runs on.
 
 ## Limits
 

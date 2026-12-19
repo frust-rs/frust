@@ -47,6 +47,8 @@ pdb.workspace = true
 
 [dev-dependencies]
 frust-drive = { path = ".", features = ["test-util"] }
+# Test-only: the build-time and run-time native library name rules must agree.
+frust-paths = { workspace = true }
 
 [[test]]
 name = "templates_packaged"
