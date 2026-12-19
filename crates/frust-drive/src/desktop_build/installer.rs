@@ -75,7 +75,7 @@
 //! silicon at all (`open` fails with LaunchServices error, POSIX 163), and
 //! the identity's own signature cannot be carried over, because it seals the
 //! assembled bundle's resources and the packager reassembles them. The ad-hoc
-//! signature covers the executable alone — `codesign --verify --strict` on the
+//! signature covers the executable alone — `codesign --verify --deep --strict` on the
 //! `.app` reports "code has no resources but signature indicates they must be
 //! present", exactly as it does for the linker's ad-hoc signature on an
 //! unconfigured build — and carries no Hardened Runtime, so library validation
@@ -2489,7 +2489,7 @@ mod tests {
     /// finding F-6: classifying it as local made the packager skip signing
     /// and ship a `.dmg` whose inner app carried an *invalid* signature), so
     /// it is carried through to `cargo-packager` exactly like a Developer ID
-    /// one: `signingIdentity` present, no skip note, no signature-stripped
+    /// one: `signingIdentity` present, no skip note, no ad-hoc signed
     /// binary staged, and the packager pointed at the bundle's executable.
     #[test]
     fn dmg_config_carries_an_apple_development_identity_through() {
