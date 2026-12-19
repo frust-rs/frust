@@ -6,6 +6,8 @@
 <p align="center"><em>Fearless UI in Rust</em></p>
 <p align="center"><a href="https://frust.dev">frust.dev</a></p>
 
+<p align="center"><a href="https://rustyard.store/apps/frust/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard"></a></p>
+
 Frust is a Rust-native, mobile-first declarative UI framework: write one `View` tree in Rust and
 ship it to Android, iOS, macOS, Windows, Linux, and the web, rendered everywhere by the
 frust-owned `frust-engine` GPU pipeline.
