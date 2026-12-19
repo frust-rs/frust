@@ -85,6 +85,7 @@ struct RootDispatch {
     root_opted_in: bool,
     /// A `Key`/`KeyUp` a widget left to the platform (`EventCtx::leave_key_to_platform`).
     left_to_platform: bool,
+    /// The scroll distance widgets consumed during this dispatch.
     scroll_consumed: Vec2,
 }
 

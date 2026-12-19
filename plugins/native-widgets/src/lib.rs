@@ -116,8 +116,9 @@
 //! crate root like the builders. `show_native_sheet_view` /
 //! `show_native_sheet_view_into` present a sheet whose body is a frust view,
 //! mounted under `native_sheet_host`, the host view an app places once above
-//! its navigator; no platform hosts that body yet, so every target answers
-//! [`PresentError::Unsupported`].
+//! its navigator; Android hosts the body in its bottom sheet, every other
+//! target answers [`PresentError::Unsupported`], and an Android shell
+//! without hosted surfaces answers a [`PresentError::Platform`] error.
 //!
 //! # Charter: a platform plugin
 //!

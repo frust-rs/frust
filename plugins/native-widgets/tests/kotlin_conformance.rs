@@ -1738,3 +1738,50 @@ fn a_frust_body_leaves_the_drag_to_the_hosted_views_nested_scrolling() {
         "{KOTLIN_PRESENTER_PATH}'s SheetBodyFrame answers as the hosted view does"
     );
 }
+
+#[test]
+fn every_dialog_window_carries_the_activitys_secure_flag() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // FLAG_SECURE is per window and a dialog is its own window: the alert and
+    // the sheet carry the Activity's flag over before they are shown, and a
+    // frust body's surface is marked secure before it is placed.
+    let secure = kotlin_member_body(&kotlin, "private fun secureLikeActivity(");
+    for needle in [
+        "isWindowSecure(activity)",
+        "dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)",
+    ] {
+        assert!(
+            secure.contains(needle),
+            "{KOTLIN_PRESENTER_PATH}'s secureLikeActivity lost `{needle}`"
+        );
+    }
+    let probe = kotlin_member_body(&kotlin, "private fun isWindowSecure(");
+    assert!(
+        probe.contains(
+            "activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE"
+        ),
+        "{KOTLIN_PRESENTER_PATH}'s isWindowSecure must read the Activity window's flags"
+    );
+    assert_eq!(
+        kotlin
+            .matches("secureLikeActivity(dialog, activity)")
+            .count(),
+        2,
+        "{KOTLIN_PRESENTER_PATH}: the alert and the sheet each secure their dialog"
+    );
+    for member in ["private fun showSheetNow(", "private fun attachBody("] {
+        let body = kotlin_member_body(&kotlin, member);
+        assert!(
+            body.contains("secureLikeActivity(dialog, activity)")
+                || body.contains("(view as? SurfaceView)?.setSecure(true)"),
+            "{KOTLIN_PRESENTER_PATH}'s {member} must apply the secure flag"
+        );
+    }
+    let attach = kotlin_member_body(&kotlin, "private fun attachBody(");
+    let secure_at = attach.find("setSecure(true)").expect("setSecure");
+    let place_at = attach.find("body.frame.addView(view").expect("addView");
+    assert!(
+        secure_at < place_at,
+        "{KOTLIN_PRESENTER_PATH}: the surface is secured before it is attached"
+    );
+}
