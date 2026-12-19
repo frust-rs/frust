@@ -3428,11 +3428,11 @@ mod tests {
     /// before any thread or resolve.
     #[tokio::test]
     async fn an_unresolvable_desktop_plan_still_fails_start() {
-        let root = std::env::temp_dir().join(format!(
+        let root = Scratch::new(std::env::temp_dir().join(format!(
             "frust-tui-supervisor-ambiguous-{}",
             std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        )));
+        std::fs::create_dir_all(&*root).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
@@ -3448,43 +3448,124 @@ mod tests {
         assert!(sup.start(&spec).is_err());
         assert!(runner.calls().is_empty(), "{:?}", runner.calls());
         assert_eq!(sup.session_ids().count(), 0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // ── Native library staging ──────────────────────────────────────────────
 
-    const LIB_BUILD: &str = "cargo build -p probe --lib";
-
     /// The facade feature a plan setting the library directory compiles in.
     const DEV_FEATURE: &str = "frust/dev-native-library-dir";
 
+    /// A directory removed, with everything below it, when dropped, a
+    /// panicking test included. It derefs to the path a test works in, which
+    /// can sit below the directory that is removed.
+    struct Scratch {
+        path: PathBuf,
+        remove: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(path: PathBuf) -> Self {
+            Self {
+                remove: path.clone(),
+                path,
+            }
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.remove);
+        }
+    }
+
     /// A temp project declaring one package library (and a built artifact for
-    /// staging to copy), or none when `declared` is false.
-    fn project_declaring(tag: &str, declared: bool) -> PathBuf {
+    /// staging to copy), or none when `declared` is false. The library's name
+    /// is unique to the fixture, so the artifact it places in a redirected
+    /// `CARGO_TARGET_DIR` collides with nothing and is removed when the
+    /// fixture is dropped.
+    struct LibraryProject {
+        dir: Scratch,
+        lib: String,
+        redirected: Vec<PathBuf>,
+    }
+
+    impl std::ops::Deref for LibraryProject {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.dir
+        }
+    }
+
+    impl Drop for LibraryProject {
+        fn drop(&mut self) {
+            for path in &self.redirected {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// `cargo build` of the fixture's library, as the runner sees it.
+    fn lib_build(project: &LibraryProject) -> String {
+        format!("cargo build -p {} --lib", project.lib)
+    }
+
+    fn project_declaring(tag: &str, declared: bool) -> LibraryProject {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let lib = format!("probe{}x{n}", std::process::id());
         let dir =
             std::env::temp_dir().join(format!("frust-tui-staging-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new(dir);
+        std::fs::create_dir_all(&*dir).unwrap();
         let libs = if declared {
-            "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\n"
+            format!("[[native-library]]\nname = \"{lib}\"\npackage = \"{lib}\"\n")
         } else {
-            ""
+            String::new()
         };
         std::fs::write(
             dir.join("frust.toml"),
             format!("[app]\nname = \"app\"\norg = \"dev.f0x\"\n{libs}"),
         )
         .unwrap();
+        let mut redirected = Vec::new();
         if declared {
+            // Staging looks in `CARGO_TARGET_DIR` when it is set, else in the
+            // project's own `target`; the artifact goes where it will look.
+            let env = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty());
+            let base = env
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir.join("target"));
             for profile in ["debug", "release"] {
-                let built = dir.join("target").join(profile);
+                let built = base.join(profile);
                 std::fs::create_dir_all(&built).unwrap();
-                for name in ["libprobe.so", "libprobe.dylib", "probe.dll"] {
-                    std::fs::write(built.join(name), b"cdylib").unwrap();
+                for name in [
+                    format!("lib{lib}.so"),
+                    format!("lib{lib}.dylib"),
+                    format!("{lib}.dll"),
+                ] {
+                    let artifact = built.join(name);
+                    std::fs::write(&artifact, b"cdylib").unwrap();
+                    if env.is_some() {
+                        redirected.push(artifact);
+                    }
                 }
             }
         }
-        dir
+        LibraryProject {
+            dir,
+            lib,
+            redirected,
+        }
     }
 
     fn staging_spec(root: &Path, mode: BuildMode) -> SessionSpec {
@@ -3501,15 +3582,6 @@ mod tests {
         }
     }
 
-    /// Whether this process's cargo output location is the project's own
-    /// `target`, where the fixture's fake library artifact sits. A caller that
-    /// redirects `CARGO_TARGET_DIR` makes staging look elsewhere, so the
-    /// tests below then assert the command order only (never writing into the
-    /// redirected directory).
-    fn artifact_is_found() -> bool {
-        std::env::var_os("CARGO_TARGET_DIR").is_none_or(|dir| dir.is_empty())
-    }
-
     /// A declared library is built after the resolve and before the spawn.
     #[tokio::test]
     async fn a_declared_library_is_built_between_the_resolve_and_the_spawn() {
@@ -3518,7 +3590,7 @@ mod tests {
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with(RESOLVE_KEY, resolved())
-                .with(LIB_BUILD, built_ok())
+                .with(lib_build(&root), built_ok())
                 .with_stream(&run, ["hello"], true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3528,7 +3600,7 @@ mod tests {
         let calls = runner.calls();
         let position = |needle: &str| calls.iter().position(|call| call.contains(needle));
         let resolve = position(RESOLVE_KEY).expect("resolve issued");
-        let build = position(LIB_BUILD).expect("library build issued");
+        let build = position(&lib_build(&root)).expect("library build issued");
         assert!(resolve < build, "{calls:?}");
         // The plan sets the library directory, so it compiles the read of it
         // in, and the resolve runs under that same list.
@@ -3538,20 +3610,13 @@ mod tests {
             )),
             "{calls:?}"
         );
-        if artifact_is_found() {
-            let spawn = position("spawn cargo run").expect("app spawned");
-            assert!(build < spawn, "{calls:?}");
-            assert_eq!(calls[spawn], format!("spawn {run}"));
-            assert_eq!(
-                events.last(),
-                Some(&SessionEventKind::State(SessionState::Exited(true)))
-            );
-        } else {
-            assert!(
-                position("spawn cargo run").is_none() || position("spawn cargo run") > Some(build)
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
+        let spawn = position("spawn cargo run").expect("app spawned");
+        assert!(build < spawn, "{calls:?}");
+        assert_eq!(calls[spawn], format!("spawn {run}"));
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true)))
+        );
     }
 
     /// A Release launch that declares a library stages it too, with no
@@ -3562,7 +3627,7 @@ mod tests {
         let run = format!("cargo run --release --features lean --features {DEV_FEATURE}");
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
-                .with("cargo build -p probe --lib --release", built_ok())
+                .with(format!("{} --release", lib_build(&root)), built_ok())
                 .with_stream(&run, Vec::<&str>::new(), true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3571,27 +3636,24 @@ mod tests {
         let calls = runner.calls();
         let build = calls
             .iter()
-            .position(|call| call.contains("cargo build -p probe --lib --release"))
+            .position(|call| call.contains(&format!("{} --release", lib_build(&root))))
             .unwrap_or_else(|| panic!("no library build in {calls:?}"));
         assert!(
             calls.iter().all(|call| !call.contains(RESOLVE_KEY)),
             "{calls:?}"
         );
-        if artifact_is_found() {
-            assert_eq!(
-                events.last(),
-                Some(&SessionEventKind::State(SessionState::Exited(true))),
-                "{events:?}"
-            );
-            // Locating the built artifact may ask cargo for its target directory first.
-            assert!(
-                calls[build + 1..]
-                    .iter()
-                    .any(|call| *call == format!("spawn {run}")),
-                "{calls:?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            events.last(),
+            Some(&SessionEventKind::State(SessionState::Exited(true))),
+            "{events:?}"
+        );
+        // Locating the built artifact may ask cargo for its target directory first.
+        assert!(
+            calls[build + 1..]
+                .iter()
+                .any(|call| *call == format!("spawn {run}")),
+            "{calls:?}"
+        );
     }
 
     /// A failed library build ends the session `Exited(false)`, names the
@@ -3607,7 +3669,7 @@ mod tests {
         let runner = GatedRunner::open(
             FakeProcessRunner::new()
                 .with(RESOLVE_KEY, resolved())
-                .with(LIB_BUILD, failed)
+                .with(lib_build(&root), failed)
                 .with_stream(DEBUG_DESKTOP_RUN, ["hello"], true),
         );
         let (mut sup, mut rx) = Supervisor::new(Arc::clone(&runner) as _);
@@ -3619,7 +3681,9 @@ mod tests {
             Some(&SessionEventKind::State(SessionState::Exited(false)))
         );
         assert!(
-            lines_of(&events).iter().any(|line| line.contains("probe")),
+            lines_of(&events)
+                .iter()
+                .any(|line| line.contains(root.lib.as_str())),
             "{events:?}"
         );
         assert!(
@@ -3630,7 +3694,6 @@ mod tests {
             "{:?}",
             runner.calls()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A `frust.toml` that cannot be parsed fails the launch with the
@@ -3676,7 +3739,6 @@ mod tests {
             lines_of(&events).iter().any(|line| line == "hello"),
             "{events:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Declaring nothing issues exactly the commands a launch always did.
@@ -3696,7 +3758,6 @@ mod tests {
         assert!(calls[0].contains(RESOLVE_KEY), "{calls:?}");
         assert_eq!(calls[1], format!("spawn {DEBUG_DESKTOP_RUN}"));
         assert!(!root.join("build").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The facade feature a plan setting the asset directory compiles in.
@@ -3704,11 +3765,12 @@ mod tests {
 
     /// A temp project declaring `include` as its only asset (and no library),
     /// with `notes.txt` on disk.
-    fn project_declaring_assets(tag: &str, include: &str) -> PathBuf {
+    fn project_declaring_assets(tag: &str, include: &str) -> Scratch {
         let dir =
             std::env::temp_dir().join(format!("frust-tui-assets-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new(dir);
+        std::fs::create_dir_all(&*dir).unwrap();
         std::fs::write(
             dir.join("frust.toml"),
             format!(
@@ -3759,7 +3821,6 @@ mod tests {
                 .any(|line| line.starts_with("assets: staged 1 file(s)")),
             "{events:?}"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Staging gates the spawn: assets that fail to stage end the session
@@ -3794,7 +3855,6 @@ mod tests {
             "{:?}",
             runner.calls()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A Release launch declaring assets stages them too, with no resolve.
@@ -3817,7 +3877,6 @@ mod tests {
             root.join("build/desktop/run/frust_assets/manifest.txt")
                 .is_file()
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The asset variable alone also decides staging, and for real projects
@@ -3851,7 +3910,6 @@ mod tests {
                 "{mode:?} {features:?}"
             );
             assert!(!features.contains(&DEV_FEATURE), "{mode:?} {features:?}");
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
@@ -3888,7 +3946,6 @@ mod tests {
                     .windows(2)
                     .any(|pair| pair[0] == "--features" && pair[1] == DEV_FEATURE);
                 assert_eq!(has_feature, has_var, "{mode:?} {:?}", plan.args);
-                let _ = std::fs::remove_dir_all(&root);
             }
         }
     }
@@ -3916,12 +3973,11 @@ mod tests {
             runner
                 .calls()
                 .iter()
-                .all(|call| !call.contains("cargo build -p probe")),
+                .all(|call| !call.contains(&format!("cargo build -p {}", root.lib))),
             "{:?}",
             runner.calls()
         );
         assert!(!root.join("build").join("desktop").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // ── One-time project hooks on the device path ───────────────────────────
@@ -3931,11 +3987,14 @@ mod tests {
 
     /// An app scaffolded before the Gradle assets lines existed, declaring
     /// one asset in its `frust.toml`.
-    fn pre_assets_app(tag: &str) -> PathBuf {
+    fn pre_assets_app(tag: &str) -> Scratch {
         let root =
             std::env::temp_dir().join(format!("frust-tui-hooks-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("app");
+        let scratch = Scratch {
+            path: dir.clone(),
+            remove: root,
+        };
         let ctx = frust_drive::scaffold::TemplateContext {
             project_name: "my_app".into(),
             title_case_name: "My App".into(),
@@ -3963,7 +4022,7 @@ mod tests {
             std::fs::read_to_string(&toml).unwrap() + "\n[assets]\ninclude = [\"notes.txt\"]\n";
         std::fs::write(&toml, text).unwrap();
         std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
-        dir
+        scratch
     }
 
     fn has_assets_lines(dir: &Path) -> bool {
@@ -4083,7 +4142,6 @@ mod tests {
             "a process ran before the hook: {calls:?}"
         );
         assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// A Gradle script the edit cannot parse does not end the session: the
@@ -4116,7 +4174,6 @@ mod tests {
             "{lines:?}"
         );
         assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// A workbench HOT Android device session adds the Gradle assets lines
@@ -4150,7 +4207,6 @@ mod tests {
             calls.iter().all(|(_, wired)| *wired),
             "a process ran before the hook: {calls:?}"
         );
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// A Gradle script the edit cannot parse is a warning line in a hot
@@ -4175,7 +4231,6 @@ mod tests {
         );
         assert!(!runner.calls().is_empty(), "the start stopped at the hook");
         assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), script);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// A desktop hot session takes no hook step and edits no project file.
@@ -4202,6 +4257,5 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), gradle);
         assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
