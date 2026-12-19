@@ -632,6 +632,40 @@ class FrustSurfaceView(
     override fun performCustomAction(actionId: Int): Boolean =
         handle != 0L && nativeA11yPerformCustomAction(handle, actionId)
 
+    // Hosted surface accessibility: an accesskit adapter of its own on each
+    // [FrustHostedSurfaceView], serving that surface's subtree (which this
+    // view's adapter then leaves out), plus the custom-action natives keyed by
+    // the hosted id. All hand-written in `jni_glue.rs`.
+    private external fun nativeHostedInitAccessibility(handle: Long, surfaceId: Long, view: View)
+    private external fun nativeHostedDropAccessibility(handle: Long, surfaceId: Long)
+    private external fun nativeHostedA11yArmCustomActions(handle: Long, surfaceId: Long): Boolean
+    private external fun nativeHostedA11yTakeCustomActions(handle: Long, surfaceId: Long): Array<String>?
+    private external fun nativeHostedA11yPerformCustomAction(
+        handle: Long,
+        surfaceId: Long,
+        androidActionId: Int,
+    ): Boolean
+
+    /** [FrustViewHost] built hosted surface [surfaceId]'s [view]: give it its own accessibility. */
+    internal fun hostedAccessibilityAttached(surfaceId: Long, view: View) {
+        if (handle != 0L) nativeHostedInitAccessibility(handle, surfaceId, view)
+    }
+
+    /** [FrustViewHost] disposed hosted surface [surfaceId]'s view: drop its accessibility. */
+    internal fun hostedAccessibilityDetached(surfaceId: Long) {
+        if (handle != 0L) nativeHostedDropAccessibility(handle, surfaceId)
+    }
+
+    // [Delegate.CustomActionHost] for a hosted surface's view, by its id.
+    internal fun hostedArmCustomActions(surfaceId: Long): Boolean =
+        handle != 0L && nativeHostedA11yArmCustomActions(handle, surfaceId)
+
+    internal fun hostedTakeCustomActions(surfaceId: Long): Array<String>? =
+        if (handle != 0L) nativeHostedA11yTakeCustomActions(handle, surfaceId) else null
+
+    internal fun hostedPerformCustomAction(surfaceId: Long, actionId: Int): Boolean =
+        handle != 0L && nativeHostedA11yPerformCustomAction(handle, surfaceId, actionId)
+
     // Insets. The eight floats are physical px: `viewPadding` (system-bar/cutout
     // occlusion, vp*) then `viewInsets` (the IME area, vi*), each l/t/r/b —
     // see [dispatchInsets].

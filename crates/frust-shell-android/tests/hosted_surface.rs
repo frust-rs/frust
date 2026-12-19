@@ -24,6 +24,7 @@ const HOST: &str =
 const HOSTED_VIEW: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustHostedSurfaceView.kt"
 );
+const A11Y: &str = include_str!("../src/app/a11y.rs");
 
 /// `source` with every comment-only line dropped.
 fn code(source: &str) -> String {
@@ -203,7 +204,7 @@ fn the_hosted_view_is_translucent_touchable_and_sized_by_its_own_surface() {
         "class FrustHostedSurfaceView internal constructor( context: Context, private val \
          frustView: FrustSurfaceView,"
     ));
-    assert!(view.contains(") : SurfaceView(context), SurfaceHolder.Callback {"));
+    assert!(view.contains(") : SurfaceView(context), SurfaceHolder.Callback,"));
     assert!(view.contains("holder.setFormat(PixelFormat.TRANSLUCENT)"));
     assert!(view.contains("holder.addCallback(this)"));
     assert!(view.contains("override fun onTouchEvent(event: MotionEvent): Boolean {"));
@@ -629,4 +630,159 @@ fn the_hosted_view_is_the_editor_while_its_subtree_holds_the_field() {
         "internal fun hostedSurfaceView(surfaceId: Long): FrustHostedSurfaceView? = \
          hostedSurfaces[surfaceId]"
     ));
+}
+
+#[test]
+fn each_hosted_view_gets_its_own_adapter_through_hand_written_exports() {
+    let glue = squash(&code(GLUE));
+    let surface = squash(&code(SURFACE));
+    for (name, kotlin) in [
+        (
+            "nativeHostedInitAccessibility",
+            "private external fun nativeHostedInitAccessibility(handle: Long, surfaceId: Long, \
+             view: View)",
+        ),
+        (
+            "nativeHostedDropAccessibility",
+            "private external fun nativeHostedDropAccessibility(handle: Long, surfaceId: Long)",
+        ),
+        (
+            "nativeHostedA11yArmCustomActions",
+            "private external fun nativeHostedA11yArmCustomActions(handle: Long, surfaceId: \
+             Long): Boolean",
+        ),
+        (
+            "nativeHostedA11yTakeCustomActions",
+            "private external fun nativeHostedA11yTakeCustomActions(handle: Long, surfaceId: \
+             Long): Array<String>?",
+        ),
+        (
+            "nativeHostedA11yPerformCustomAction",
+            "private external fun nativeHostedA11yPerformCustomAction( handle: Long, surfaceId: \
+             Long, androidActionId: Int, ): Boolean",
+        ),
+    ] {
+        let signature = format!(
+            "#[unsafe(no_mangle)] pub extern \"system\" fn Java_dev_frust_FrustSurfaceView_{name}<"
+        );
+        assert!(
+            glue.contains(&signature),
+            "{name} must be hand-written in jni_glue.rs"
+        );
+        assert!(
+            !LIB.contains(name),
+            "{name} must not be in the android_app! macro"
+        );
+        assert!(
+            surface.contains(kotlin),
+            "{name} must be declared in FrustSurfaceView.kt"
+        );
+    }
+    let init = export_body(&glue, "nativeHostedInitAccessibility");
+    assert!(
+        init.contains(
+            "app.attach_hosted_accessibility(&mut ak_env, &ak_view, surface_id, handle);"
+        )
+    );
+    let drop = export_body(&glue, "nativeHostedDropAccessibility");
+    assert!(drop.contains("app.detach_hosted_accessibility(surface_id);"));
+    // The hosted custom-action natives address the surface's own bridge.
+    for name in [
+        "nativeHostedA11yArmCustomActions",
+        "nativeHostedA11yTakeCustomActions",
+        "nativeHostedA11yPerformCustomAction",
+    ] {
+        assert!(
+            glue[glue.find(&format!("FrustSurfaceView_{name}<")).unwrap()..]
+                .split("#[unsafe(no_mangle)]")
+                .next()
+                .unwrap()
+                .contains("(handle, Some(surface_id))"),
+            "{name} keys its bridge by the surface"
+        );
+    }
+
+    // The view host attaches one on create and drops it on dispose, after the window.
+    let host = squash(&code(HOST));
+    let create = block(&host, "private fun applyHostedSurface(");
+    let stored = position(create, "hostedSurfaces[surfaceId] = view", "create");
+    let attached = position(
+        create,
+        "surfaceView.hostedAccessibilityAttached(surfaceId, view)",
+        "create",
+    );
+    assert!(stored < attached);
+    let dispose = block(&host, "private fun applyDisposeHostedSurface(");
+    let withdrawn = position(
+        dispose,
+        "surfaceView.hostedSurfaceDestroyed(surfaceId)",
+        "dispose",
+    );
+    let dropped = position(
+        dispose,
+        "surfaceView.hostedAccessibilityDetached(surfaceId)",
+        "dispose",
+    );
+    assert!(withdrawn < dropped);
+    for (wrapper, call) in [
+        (
+            "internal fun hostedAccessibilityAttached(",
+            "if (handle != 0L) nativeHostedInitAccessibility(handle, surfaceId, view)",
+        ),
+        (
+            "internal fun hostedAccessibilityDetached(",
+            "if (handle != 0L) nativeHostedDropAccessibility(handle, surfaceId)",
+        ),
+    ] {
+        assert!(
+            block(&surface, wrapper).contains(call),
+            "{wrapper} guards the handle"
+        );
+    }
+
+    // The hosted view is the delegate's custom-action host for its own surface.
+    let view = squash(&code(HOSTED_VIEW));
+    for needle in [
+        ") : SurfaceView(context), SurfaceHolder.Callback, Delegate.CustomActionHost {",
+        "override fun armCustomActions(): Boolean = frustView.hostedArmCustomActions(surfaceId)",
+        "override fun takeCustomActions(): Array<String>? = \
+         frustView.hostedTakeCustomActions(surfaceId)",
+        "override fun performCustomAction(actionId: Int): Boolean = \
+         frustView.hostedPerformCustomAction(surfaceId, actionId)",
+    ] {
+        assert!(
+            view.contains(needle),
+            "FrustHostedSurfaceView.kt: `{needle}`"
+        );
+    }
+    assert!(
+        !view.contains("importantForAccessibility"),
+        "never hidden from accessibility"
+    );
+}
+
+#[test]
+fn the_tree_is_split_so_every_node_has_one_host() {
+    let a11y = code(A11Y);
+    let publish = block(&a11y, "pub(super) fn publish_semantics(&mut self) {");
+    let split = position(publish, "split_hosted_semantics(update)", "publish");
+    let main = position(
+        publish,
+        "tree_update_from_semantics(split.main, scale)",
+        "publish",
+    );
+    let hosted = position(
+        publish,
+        "hosted_tree_update(hosted_trees.remove(surface_id), scale)",
+        "publish",
+    );
+    assert!(split < main && main < hosted);
+    assert!(
+        !publish.contains("tree_update_from_semantics(update"),
+        "the main adapter is never handed the unsplit tree"
+    );
+    // A hosted adapter queues into the main adapter's queue: one action path.
+    let attach = block(&a11y, "pub(crate) fn attach_hosted_accessibility(");
+    assert!(attach.contains("HostedA11y::new(env, host, &a11y.pending_actions)"));
+    assert!(attach.contains("a11y.owes_push = true;"));
 }

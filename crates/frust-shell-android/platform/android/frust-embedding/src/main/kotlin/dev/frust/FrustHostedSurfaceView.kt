@@ -10,6 +10,7 @@ import android.view.SurfaceView
 import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import dev.accesskit.android.Delegate
 
 /**
  * The view a frust hosted surface draws on: one per hosted id, created by
@@ -51,6 +52,12 @@ import android.view.inputmethod.InputConnection
  * the same IME state as the main surface ([FrustSurfaceView.createInputConnection]);
  * the main surface hands the editor over and back. Hardware keys reaching this
  * view go to the main surface's key handlers, the same key-first path.
+ *
+ * **Accessibility.** The view carries an accessibility adapter of its own,
+ * attached by [FrustViewHost] when it builds the view: its node tree is this
+ * surface's subtree, with bounds offset by this view's screen position, and
+ * the main surface leaves those nodes out. Actions on them take the main
+ * surface's path, custom actions included ([Delegate.CustomActionHost]).
  * Every method runs on the main thread.
  */
 class FrustHostedSurfaceView internal constructor(
@@ -58,7 +65,7 @@ class FrustHostedSurfaceView internal constructor(
     private val frustView: FrustSurfaceView,
     /** The hosted id this view draws, as the `hostedSurface` op carried it. */
     val surfaceId: Long,
-) : SurfaceView(context), SurfaceHolder.Callback {
+) : SurfaceView(context), SurfaceHolder.Callback, Delegate.CustomActionHost {
     /** The forwarded contact's pointer id, or [NO_POINTER] between gestures. */
     private var activePointerId = NO_POINTER
 
@@ -160,6 +167,13 @@ class FrustHostedSurfaceView internal constructor(
         lastY = y
         frustView.hostedTouch(surfaceId, action, activePointerId, x, y, tap)
     }
+
+    override fun armCustomActions(): Boolean = frustView.hostedArmCustomActions(surfaceId)
+
+    override fun takeCustomActions(): Array<String>? = frustView.hostedTakeCustomActions(surfaceId)
+
+    override fun performCustomAction(actionId: Int): Boolean =
+        frustView.hostedPerformCustomAction(surfaceId, actionId)
 
     /** An editor only while the focused frust field is inside this surface. */
     override fun onCheckIsTextEditor(): Boolean = frustView.isImeEditor(this)

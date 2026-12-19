@@ -200,7 +200,8 @@ class FrustViewHost(
      * (an update, or a replay after a surface recreate) keeps its view. The
      * op's `size`/`drawable` echo what the Rust side was told and need no
      * action here: the view is sized by its container and reports its own
-     * surface.
+     * surface. A new view gets its own accessibility adapter, which serves
+     * the surface's subtree once the view is placed in a window.
      */
     private fun applyHostedSurface(cmd: JSONObject) {
         val surfaceId = cmd.optLong("surface", -1L)
@@ -212,13 +213,15 @@ class FrustViewHost(
             return
         }
         hostedSurfaces[surfaceId] = view
+        surfaceView.hostedAccessibilityAttached(surfaceId, view)
     }
 
     /**
      * Drop hosted surface `surface`'s view: detached from wherever a caller
      * put it, its window withdrawn on the native side (a no-op when its own
-     * `surfaceDestroyed` already did), and forgotten, so a later create of
-     * the same id builds a new one. An unknown id is a no-op.
+     * `surfaceDestroyed` already did), its accessibility adapter dropped,
+     * and forgotten, so a later create of the same id builds a new one. An
+     * unknown id is a no-op.
      */
     private fun applyDisposeHostedSurface(cmd: JSONObject) {
         val surfaceId = cmd.optLong("surface", -1L)
@@ -226,6 +229,7 @@ class FrustViewHost(
         view.cancelGesture()
         detach(view)
         surfaceView.hostedSurfaceDestroyed(surfaceId)
+        surfaceView.hostedAccessibilityDetached(surfaceId)
     }
 
     /** One live hosted view, its factory, and the reusable per-frame scratch. */
