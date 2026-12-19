@@ -113,7 +113,12 @@
 //! `show_native_alert_into` / `show_native_sheet_into` /
 //! `show_native_toast_into` (writing the outcome into an `RwSignal`, spawned
 //! on `frust::spawn_local`) are the app-facing front door, re-exported at the
-//! crate root like the builders.
+//! crate root like the builders. `show_native_sheet_view` /
+//! `show_native_sheet_view_into` present a sheet whose body is a frust view,
+//! mounted under `native_sheet_host`, the host view an app places once above
+//! its navigator; Android hosts the body in its bottom sheet, every other
+//! target answers [`PresentError::Unsupported`], and an Android shell
+//! without hosted surfaces answers a [`PresentError::Platform`] error.
 //!
 //! # Charter: a platform plugin
 //!
@@ -201,11 +206,15 @@ pub use demo::{
 // Native presentations (alerts, sheets, toasts): imperative, host-owned UI resolving
 // one outcome through a plain `Future` — see the crate doc's *Native
 // presentations*. Deliberately outside the `frust-api` gate: it names no
-// framework type, so the bare platform plugin serves it too.
+// framework type, so the bare platform plugin serves it too. Its one
+// framework-facing half, the view sheet (`present::view_sheet`), is gated on
+// `frust-api` inside it.
 pub mod present;
 // Flat re-export of the presentation vocabulary, same convention as `api`
 // above; the two entry points stay namespaced (`present::show_alert`,
-// `present::dismiss`).
+// `present::dismiss`). The view-sheet names (`show_native_sheet_view`,
+// `native_sheet_host`) arrive through `api::*`, since a frust body needs the
+// `frust-api` feature.
 pub use present::{
     ActionRole, AlertAction, AlertOutcome, AlertSpec, AlertStyle, AnchorRect, Detent,
     DismissReason, PresentError, Presentation, PresentationHandle, SheetAction, SheetContent,

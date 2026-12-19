@@ -123,6 +123,20 @@
 //! constants, which Android 10+ collapses into one), the `showToast`/`dismissToast` signatures against the JNI
 //! descriptors `src/present/android_toast.rs` calls them with, and the two
 //! chrome hooks the presenter places a toast with.
+//!
+//! # The frust-body sheet twins
+//!
+//! [`frust_body_sheet_wire_matches_between_kotlin_and_rust`] pins a sheet
+//! whose body is a frust view: Kotlin's `OUTCOME_NO_SURFACE`, its two
+//! `SURFACE_*` reasons and the `HOSTED_SURFACE_WAIT_MS` retry bound against
+//! `present::wire`'s, the `hostedSurface` key under the spelling Rust writes,
+//! and the `hostsSurfaces` probe against the JNI descriptor
+//! `src/present/android_sheet.rs` calls it with.
+//! [`the_presenter_calls_the_shells_hosted_surface_members`] pins the three
+//! `dev.frust.FrustViewHost` members the presenter calls (`of`,
+//! `acquireHostedSurface`, `releaseHostedSurface`) against the embedding's
+//! declarations, and that every sheet outcome hands the view back before it
+//! is reported.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1508,4 +1522,266 @@ fn toast_wire_matches_between_kotlin_and_rust() {
             "{KOTLIN_PRESENTER_PATH} no longer calls FrustNativeChrome.{hook}"
         );
     }
+}
+
+// --- the frust-body sheet twins ----------------------------------------------
+
+/// The Android sheet arm: the `hostsSurfaces` probe it calls.
+const RUST_ANDROID_SHEET_PATH: &str = "plugins/native-widgets/src/present/android_sheet.rs";
+/// The embedding's view host, whose hosted-surface members the presenter
+/// calls through the plugin module's compile-time `:frust-embedding`
+/// dependency.
+const KOTLIN_VIEW_HOST_PATH: &str = "crates/frust-shell-android/platform/android/frust-embedding/\
+                                     src/main/kotlin/dev/frust/FrustViewHost.kt";
+
+/// The integer of Kotlin's `const val <name> = <int>`, `private` or not.
+fn kotlin_const_int_any(contents: &str, name: &str, source_path: &str) -> i64 {
+    let needle = format!("const val {name} = ");
+    let line = contents
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            line.strip_prefix("private ")
+                .unwrap_or(line)
+                .starts_with(&needle)
+        })
+        .unwrap_or_else(|| panic!("no `{needle}` found in {source_path}"));
+    let value = &line[line.find(&needle).expect("matched above") + needle.len()..];
+    value
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("parsing `{line}` in {source_path}: {e}"))
+}
+
+#[test]
+fn frust_body_sheet_wire_matches_between_kotlin_and_rust() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    let rust_mod = read(RUST_PRESENT_MOD_PATH);
+    let rust_arm = read(RUST_ANDROID_SHEET_PATH);
+
+    for (name, rust_decl) in [
+        (
+            "OUTCOME_NO_SURFACE",
+            "pub(crate) const OUTCOME_NO_SURFACE: i32 = ",
+        ),
+        (
+            "SURFACE_NO_SHELL",
+            "pub(crate) const SURFACE_NO_SHELL: i32 = ",
+        ),
+        (
+            "SURFACE_TIMED_OUT",
+            "pub(crate) const SURFACE_TIMED_OUT: i32 = ",
+        ),
+        (
+            "HOSTED_SURFACE_WAIT_MS",
+            "pub(crate) const HOSTED_SURFACE_WAIT_MS: u32 = ",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_const_int_any(&kotlin, name, KOTLIN_PRESENTER_PATH),
+            quoted_free_int_after(&rust_mod, rust_decl, RUST_PRESENT_MOD_PATH),
+            "{KOTLIN_PRESENTER_PATH}'s {name} drifted from present::wire's"
+        );
+    }
+
+    // Both reasons are reported, and Rust decodes the code as an outcome.
+    for report in [
+        "nativeOnOutcome(generation, OUTCOME_NO_SURFACE, SURFACE_NO_SHELL)",
+        "failBody(live, SURFACE_TIMED_OUT)",
+        "resolveSheet(live.generation, OUTCOME_NO_SURFACE, reason)",
+    ] {
+        assert!(
+            kotlin.contains(report),
+            "{KOTLIN_PRESENTER_PATH} no longer reports `{report}`"
+        );
+    }
+    assert!(
+        rust_mod.contains("OUTCOME_NO_SURFACE => Err(no_surface_error(action_index)),"),
+        "{RUST_PRESENT_MOD_PATH}'s sheet_outcome must decode OUTCOME_NO_SURFACE"
+    );
+
+    // The body's surface id travels under the key Rust writes.
+    assert!(
+        rust_mod.contains("put(\"hostedSurface\", &surface.to_string());"),
+        "{RUST_PRESENT_MOD_PATH}'s sheet_json lost the hostedSurface key"
+    );
+    assert!(
+        kotlin.contains("spec.has(\"hostedSurface\")")
+            && kotlin.contains("spec.getLong(\"hostedSurface\")"),
+        "{KOTLIN_PRESENTER_PATH} must read hostedSurface as Rust spells it"
+    );
+
+    // The probe android_sheet.rs asks before parking a frust-body sheet.
+    assert!(
+        kotlin.contains("@JvmStatic\n    fun hostsSurfaces(): Boolean"),
+        "{KOTLIN_PRESENTER_PATH} must declare `@JvmStatic fun hostsSurfaces(): Boolean`"
+    );
+    assert!(
+        rust_arm.contains("jni_str!(\"hostsSurfaces\"), jni_sig!(\"()Z\")"),
+        "{RUST_ANDROID_SHEET_PATH} must call hostsSurfaces as ()Z"
+    );
+}
+
+#[test]
+fn the_presenter_calls_the_shells_hosted_surface_members() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    let host = read(KOTLIN_VIEW_HOST_PATH);
+
+    assert!(
+        kotlin.contains("\nimport dev.frust.FrustViewHost\n"),
+        "{KOTLIN_PRESENTER_PATH} references the shell class directly, never by reflection"
+    );
+    for (declaration, call) in [
+        (
+            "@JvmStatic\n        fun of(activity: Activity): FrustViewHost?",
+            "FrustViewHost.of(activity)",
+        ),
+        (
+            "fun acquireHostedSurface(surfaceId: Long): View?",
+            "body.host.acquireHostedSurface(body.surfaceId)",
+        ),
+        (
+            "fun releaseHostedSurface(surfaceId: Long)",
+            "body.host.releaseHostedSurface(body.surfaceId)",
+        ),
+    ] {
+        assert!(
+            host.contains(declaration),
+            "{KOTLIN_VIEW_HOST_PATH} lost `{declaration}`, which the presenter calls"
+        );
+        assert!(
+            kotlin.contains(call),
+            "{KOTLIN_PRESENTER_PATH} no longer calls `{call}`"
+        );
+    }
+
+    // Every sheet outcome hands the body's view back before reporting it, and
+    // an abandoned sheet taken down hands it back too.
+    let resolve = kotlin_member_body(&kotlin, "private fun resolveSheet(");
+    let release = resolve
+        .find("releaseBody(live)")
+        .unwrap_or_else(|| panic!("{KOTLIN_PRESENTER_PATH}'s resolveSheet must call releaseBody"));
+    let report = resolve
+        .find("nativeOnOutcome(")
+        .unwrap_or_else(|| panic!("{KOTLIN_PRESENTER_PATH}'s resolveSheet must report"));
+    assert!(
+        release < report,
+        "{KOTLIN_PRESENTER_PATH}'s resolveSheet must release the hosted surface before reporting"
+    );
+    assert!(
+        kotlin_member_body(&kotlin, "private fun closeStaleSheet(").contains("releaseBody(live)"),
+        "{KOTLIN_PRESENTER_PATH}'s closeStaleSheet must release the hosted surface"
+    );
+}
+
+#[test]
+fn a_frust_body_sheet_gives_way_to_the_keyboard() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // Installed for a frust body only, on the dialog's root container (the
+    // coordinator's parent), read from the body's own frame.
+    let show = kotlin_member_body(&kotlin, "private fun showSheetNow(");
+    let body_branch = show
+        .find("if (body != null) {\n                // The behavior offsets the sheet")
+        .unwrap_or_else(|| panic!("{KOTLIN_PRESENTER_PATH}: the frust-body layout branch moved"));
+    assert!(
+        show[body_branch..]
+            .contains("(sheet.parent?.parent as? View)?.let { giveWayToKeyboard(body.frame, it) }"),
+        "{KOTLIN_PRESENTER_PATH}'s showSheetNow must make a frust-body sheet give way to the keyboard"
+    );
+    assert_eq!(
+        kotlin.matches("giveWayToKeyboard(").count(),
+        2,
+        "{KOTLIN_PRESENTER_PATH}: one declaration, one call (frust bodies only)"
+    );
+    let give = kotlin_member_body(&kotlin, "private fun giveWayToKeyboard(");
+    for needle in [
+        "ViewCompat.setOnApplyWindowInsetsListener(frame) { _, insets ->",
+        "val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom",
+        "container.setPadding(container.paddingLeft, container.paddingTop, container.paddingRight, keyboard)",
+    ] {
+        assert!(
+            give.contains(needle),
+            "{KOTLIN_PRESENTER_PATH}'s giveWayToKeyboard lost `{needle}`"
+        );
+    }
+    assert!(
+        give.trim_end().ends_with("insets\n        }"),
+        "{KOTLIN_PRESENTER_PATH}'s giveWayToKeyboard must pass the insets on unchanged"
+    );
+    assert!(
+        !give.contains("setOnApplyWindowInsetsListener(container)"),
+        "{KOTLIN_PRESENTER_PATH}: the container's own insets handling is left alone"
+    );
+}
+
+#[test]
+fn a_frust_body_leaves_the_drag_to_the_hosted_views_nested_scrolling() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // The hosted view inside is the behavior's nested-scrolling child: the
+    // frame neither claims that role nor a scroll of its own, and lets the
+    // behavior see every event (its fling velocity reads them).
+    let frame = kotlin_member_body(&kotlin, "private class SheetBodyFrame(");
+    for absent in [
+        "isNestedScrollingEnabled",
+        "requestDisallowInterceptTouchEvent",
+    ] {
+        assert!(
+            !frame.contains(absent),
+            "{KOTLIN_PRESENTER_PATH}'s SheetBodyFrame must not touch `{absent}`"
+        );
+    }
+    assert!(
+        frame.contains(
+            "override fun canScrollVertically(direction: Int): Boolean =\n            \
+             getChildAt(0)?.canScrollVertically(direction) ?: false"
+        ),
+        "{KOTLIN_PRESENTER_PATH}'s SheetBodyFrame answers as the hosted view does"
+    );
+}
+
+#[test]
+fn every_dialog_window_carries_the_activitys_secure_flag() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // FLAG_SECURE is per window and a dialog is its own window: the alert and
+    // the sheet carry the Activity's flag over before they are shown, and a
+    // frust body's surface is marked secure before it is placed.
+    let secure = kotlin_member_body(&kotlin, "private fun secureLikeActivity(");
+    for needle in [
+        "isWindowSecure(activity)",
+        "dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)",
+    ] {
+        assert!(
+            secure.contains(needle),
+            "{KOTLIN_PRESENTER_PATH}'s secureLikeActivity lost `{needle}`"
+        );
+    }
+    let probe = kotlin_member_body(&kotlin, "private fun isWindowSecure(");
+    assert!(
+        probe.contains(
+            "activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE"
+        ),
+        "{KOTLIN_PRESENTER_PATH}'s isWindowSecure must read the Activity window's flags"
+    );
+    assert_eq!(
+        kotlin
+            .matches("secureLikeActivity(dialog, activity)")
+            .count(),
+        2,
+        "{KOTLIN_PRESENTER_PATH}: the alert and the sheet each secure their dialog"
+    );
+    for member in ["private fun showSheetNow(", "private fun attachBody("] {
+        let body = kotlin_member_body(&kotlin, member);
+        assert!(
+            body.contains("secureLikeActivity(dialog, activity)")
+                || body.contains("(view as? SurfaceView)?.setSecure(true)"),
+            "{KOTLIN_PRESENTER_PATH}'s {member} must apply the secure flag"
+        );
+    }
+    let attach = kotlin_member_body(&kotlin, "private fun attachBody(");
+    let secure_at = attach.find("setSecure(true)").expect("setSecure");
+    let place_at = attach.find("body.frame.addView(view").expect("addView");
+    assert!(
+        secure_at < place_at,
+        "{KOTLIN_PRESENTER_PATH}: the surface is secured before it is attached"
+    );
 }

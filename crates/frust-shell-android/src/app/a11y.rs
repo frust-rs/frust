@@ -6,6 +6,13 @@
 //! 0.9.1 lists no custom actions on an `AccessibilityNodeInfo`, so the vendored
 //! `Delegate.java` adds them itself through three natives keyed by the handle
 //! value (see [`AndroidAppHandle::a11y_arm_custom_actions`]).
+//!
+//! **Hosted surfaces.** Each hosted surface's view gets a second adapter of its
+//! own ([`HostedA11y`]), fed its subtree split off the one tree
+//! ([`split_hosted_semantics`]): node ids are kept and every adapter queues into
+//! the main one's action queue, so an action on a hosted node takes the main
+//! surface's path. The main adapter is served the rest, so no node is offered
+//! twice; an adapter reports bounds offset by its own view's screen position.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
@@ -15,15 +22,16 @@ use accesskit_android::jni as ak_jni;
 use frust_core::SemanticsUpdate;
 use frust_core::accesskit::{
     Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role,
-    Toggled, TreeId, TreeUpdate,
+    TreeId, TreeInfo, TreeUpdate,
 };
+use frust_shell_common::hosted_surface::split_hosted_semantics;
 use frust_shell_common::{
     publish_radio_selection_as_checked, sanitize_scale, tree_update_from_parts,
 };
 
 use super::AndroidAppHandle;
 use super::input::under_root_owner;
-use crate::ffi_support::CustomActionInterner;
+use crate::ffi_support::{BridgeKey, CustomActionInterner};
 
 /// Per-handle accessibility state: the injecting accesskit Android
 /// adapter plus the two UI-thread-shared channels its handlers use to talk to
@@ -67,6 +75,10 @@ pub(super) struct AndroidA11y {
     /// The custom-action bridge, shared with [`ForgeActionHandler`] and, by a
     /// [`Weak`] in [`BRIDGES`], with the custom-action natives.
     bridge: Arc<Mutex<A11yBridge>>,
+    /// Each hosted surface view's adapter, by `HostedSurfaceId::value`.
+    hosted: BTreeMap<u64, HostedA11y>,
+    /// Whether an adapter attached since the last push and has no tree yet.
+    owes_push: bool,
     /// The semantics generation last assembled and pushed, so the frame loop
     /// skips reassembling+re-pushing an unchanged tree (via
     /// [`AppTree::semantics_if_changed`](frust_shell_common::AppTree::semantics_if_changed)).
@@ -92,6 +104,41 @@ impl AndroidA11y {
     fn new(env: &mut ak_jni::JNIEnv, host: &ak_jni::objects::JObject) -> Self {
         let pending_actions: Arc<Mutex<VecDeque<ActionRequest>>> =
             Arc::new(Mutex::new(VecDeque::new()));
+        let HostedA11y {
+            adapter,
+            tree_snapshot,
+            bridge,
+        } = HostedA11y::new(env, host, &pending_actions);
+        Self {
+            adapter,
+            pending_actions,
+            tree_snapshot,
+            bridge,
+            hosted: BTreeMap::new(),
+            owes_push: false,
+            last_pushed_gen: 0,
+            last_pushed_scale: 0.0,
+        }
+    }
+}
+
+/// One adapter with its own tree snapshot and custom-action bridge: a hosted
+/// surface view's, and the shape of the main one's. Its action handler queues
+/// into the queue it was built over, which is always the main adapter's.
+struct HostedA11y {
+    adapter: InjectingAdapter,
+    tree_snapshot: Arc<Mutex<Option<TreeUpdate>>>,
+    bridge: Arc<Mutex<A11yBridge>>,
+}
+
+impl HostedA11y {
+    /// Attach an adapter to `host` that queues actions into `pending_actions`.
+    /// Panics as [`InjectingAdapter::new`] does; the caller's `guard` catches it.
+    fn new(
+        env: &mut ak_jni::JNIEnv,
+        host: &ak_jni::objects::JObject,
+        pending_actions: &Arc<Mutex<VecDeque<ActionRequest>>>,
+    ) -> Self {
         let tree_snapshot: Arc<Mutex<Option<TreeUpdate>>> = Arc::new(Mutex::new(None));
         let bridge = Arc::new(Mutex::new(A11yBridge::new(
             tree_snapshot.clone(),
@@ -110,13 +157,33 @@ impl AndroidA11y {
         );
         Self {
             adapter,
-            pending_actions,
             tree_snapshot,
             bridge,
-            last_pushed_gen: 0,
-            last_pushed_scale: 0.0,
         }
     }
+}
+
+/// Hand `tree` to one adapter: snapshot it for a late activation, flag its
+/// custom actions for the bridge, then push it.
+fn push_tree(
+    adapter: &mut InjectingAdapter,
+    tree_snapshot: &Mutex<Option<TreeUpdate>>,
+    bridge: &Mutex<A11yBridge>,
+    tree: TreeUpdate,
+) {
+    let has_custom = tree
+        .nodes
+        .iter()
+        .any(|(_, node)| offers_custom_actions(node));
+    if let Ok(mut slot) = tree_snapshot.lock() {
+        *slot = Some(tree.clone());
+    }
+    // Released before the adapter call below: `do_action` takes this lock
+    // under the adapter's own.
+    if let Ok(mut bridge) = bridge.lock() {
+        bridge.has_custom = has_custom;
+    }
+    adapter.update_if_active(move || tree);
 }
 
 /// accesskit `ActivationHandler`: hands a newly-activated screen reader the
@@ -326,15 +393,23 @@ fn offering_node(tree: &TreeUpdate, id: NodeId) -> Option<&Node> {
         .filter(|node| offers_custom_actions(node))
 }
 
-/// The custom-action natives' view of each live handle's bridge, keyed by the
-/// handle value. The natives only look a key up here and never dereference the
+/// The custom-action natives' view of each live adapter's bridge, by
+/// [`BridgeKey`]. The natives only look a key up here and never dereference the
 /// handle, so the handlers-never-touch-the-handle invariant above holds for
 /// them too. Dead entries are pruned on every insert.
-static BRIDGES: Mutex<BTreeMap<i64, Weak<Mutex<A11yBridge>>>> = Mutex::new(BTreeMap::new());
+static BRIDGES: Mutex<BTreeMap<BridgeKey, Weak<Mutex<A11yBridge>>>> = Mutex::new(BTreeMap::new());
 
 /// The live bridge registered under `key`, if any.
-fn bridge_for(key: i64) -> Option<Arc<Mutex<A11yBridge>>> {
+fn bridge_for(key: BridgeKey) -> Option<Arc<Mutex<A11yBridge>>> {
     BRIDGES.lock().ok()?.get(&key).and_then(Weak::upgrade)
+}
+
+/// Register `bridge` under `key`, replacing any earlier entry.
+fn register_bridge(key: BridgeKey, bridge: &Arc<Mutex<A11yBridge>>) {
+    if let Ok(mut bridges) = BRIDGES.lock() {
+        bridges.retain(|_, bridge| bridge.strong_count() > 0);
+        bridges.insert(key, Arc::downgrade(bridge));
+    }
 }
 
 /// Assemble an accesskit [`TreeUpdate`] from a [`SemanticsUpdate`] via the
@@ -355,6 +430,32 @@ fn tree_update_from_semantics(update: SemanticsUpdate, scale: f64) -> TreeUpdate
         publish_radio_selection_as_checked(node);
     }
     tree_update_from_parts(nodes, update.root, focus, scale)
+}
+
+/// The single node of a hosted tree whose subtree is not published (the
+/// surface is not drawable): an id the render root does not hand out in
+/// practice, so an action aimed at it finds no node.
+const EMPTY_HOSTED_ROOT: NodeId = NodeId(u64::MAX);
+
+/// A hosted surface view's tree: its subtree, rooted at the tagged container,
+/// which stands in for the window of that view (`Role::Window`, as the main
+/// tree's root), with the density on it like the main tree's; a bare window
+/// while the subtree is not published.
+fn hosted_tree_update(update: Option<SemanticsUpdate>, scale: f64) -> TreeUpdate {
+    let Some(update) = update else {
+        return TreeUpdate {
+            nodes: vec![(EMPTY_HOSTED_ROOT, Node::new(Role::Window))],
+            tree: Some(TreeInfo::new(EMPTY_HOSTED_ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: EMPTY_HOSTED_ROOT,
+        };
+    };
+    let root = update.root;
+    let mut tree = tree_update_from_semantics(update, scale);
+    if let Some((_, node)) = tree.nodes.iter_mut().find(|(id, _)| *id == root) {
+        node.set_role(Role::Window);
+    }
+    tree
 }
 
 impl AndroidAppHandle {
@@ -384,35 +485,67 @@ impl AndroidAppHandle {
     /// value Kotlin holds) for the custom-action natives. A no-op without an
     /// attached adapter; re-registering replaces the entry.
     pub(crate) fn register_accessibility_bridge(&self, key: i64) {
-        let Some(a11y) = self.a11y.as_ref() else {
-            return;
-        };
-        if let Ok(mut bridges) = BRIDGES.lock() {
-            bridges.retain(|_, bridge| bridge.strong_count() > 0);
-            bridges.insert(key, Arc::downgrade(&a11y.bridge));
+        if let Some(a11y) = self.a11y.as_ref() {
+            register_bridge((key, None), &a11y.bridge);
         }
     }
 
-    /// `nativeA11yArmCustomActions`: arm the probe of the bridge registered
-    /// under `key`. `false`, the fast path, when no node offers a custom
-    /// action or no bridge is registered. Never dereferences `key`.
-    pub(crate) fn a11y_arm_custom_actions(key: i64) -> bool {
+    /// Attach an adapter of its own to hosted surface `surface_id`'s view
+    /// (`nativeHostedInitAccessibility`) and register its bridge under
+    /// `(key, Some(surface_id))`. A no-op without the main adapter, or when
+    /// that surface already has one (the view keeps it until
+    /// [`Self::detach_hosted_accessibility`]). The next publish owes every
+    /// adapter a tree, so the new one is served at once. A panic constructing
+    /// it unwinds into the caller's `guard` and leaves nothing attached.
+    pub(crate) fn attach_hosted_accessibility(
+        &mut self,
+        env: &mut ak_jni::JNIEnv,
+        host: &ak_jni::objects::JObject,
+        surface_id: u64,
+        key: i64,
+    ) {
+        let Some(a11y) = self.a11y.as_mut() else {
+            return;
+        };
+        if a11y.hosted.contains_key(&surface_id) {
+            return;
+        }
+        let hosted = HostedA11y::new(env, host, &a11y.pending_actions);
+        register_bridge((key, Some(surface_id)), &hosted.bridge);
+        a11y.hosted.insert(surface_id, hosted);
+        a11y.owes_push = true;
+    }
+
+    /// Drop hosted surface `surface_id`'s adapter (`nativeHostedDropAccessibility`),
+    /// which takes its delegate off the view; its bridge entry dies with it. A
+    /// no-op for a surface with none.
+    pub(crate) fn detach_hosted_accessibility(&mut self, surface_id: u64) {
+        if let Some(a11y) = self.a11y.as_mut() {
+            a11y.hosted.remove(&surface_id);
+        }
+    }
+
+    /// `nativeA11yArmCustomActions` (and its hosted twin): arm the probe of
+    /// the bridge registered under `key`. `false`, the fast path, when no node
+    /// offers a custom action or no bridge is registered. Never dereferences
+    /// the handle.
+    pub(crate) fn a11y_arm_custom_actions(key: BridgeKey) -> bool {
         bridge_for(key).is_some_and(|bridge| bridge.lock().is_ok_and(|mut b| b.arm()))
     }
 
-    /// `nativeA11yTakeCustomActions`: take the probe's result from the bridge
-    /// registered under `key`, leaving the probe idle. Never dereferences
-    /// `key`.
-    pub(crate) fn a11y_take_custom_actions(key: i64) -> Option<Vec<(i32, String)>> {
+    /// `nativeA11yTakeCustomActions` (and its hosted twin): take the probe's
+    /// result from the bridge registered under `key`, leaving the probe idle.
+    /// Never dereferences the handle.
+    pub(crate) fn a11y_take_custom_actions(key: BridgeKey) -> Option<Vec<(i32, String)>> {
         let bridge = bridge_for(key)?;
         let mut bridge = bridge.lock().ok()?;
         bridge.take_custom_actions()
     }
 
-    /// `nativeA11yPerformCustomAction`: queue the custom action `android_id`
-    /// names on the bridge registered under `key`, if its node still offers
-    /// it. Never dereferences `key`.
-    pub(crate) fn a11y_perform_custom_action(key: i64, android_id: i32) -> bool {
+    /// `nativeA11yPerformCustomAction` (and its hosted twin): queue the custom
+    /// action `android_id` names on the bridge registered under `key`, if its
+    /// node still offers it. Never dereferences the handle.
+    pub(crate) fn a11y_perform_custom_action(key: BridgeKey, android_id: i32) -> bool {
         bridge_for(key).is_some_and(|bridge| {
             bridge
                 .lock()
@@ -459,30 +592,34 @@ impl AndroidAppHandle {
         performed
     }
 
-    /// Publish the current accessibility tree to the adapter, if it
+    /// Publish the current accessibility tree to the adapters, if it
     /// changed since the last push. Must run **after** [`Self::frame`]'s layout
     /// so node bounds are valid.
     ///
     /// Gated twice over: the [`AppTree::semantics_if_changed`](frust_shell_common::AppTree::semantics_if_changed)
     /// generation check skips reassembling an unchanged tree here (a density
-    /// change, which moves no generation, forces the walk instead), and the
-    /// adapter's own `update_if_active` is a cheap no-op until a screen reader
-    /// activates. The assembled tree is also snapshotted for a late-activating
-    /// screen reader's `request_initial_tree`, so it sees real content rather
-    /// than the adapter's placeholder window. Its root carries the same
+    /// change, which moves no generation, forces the walk instead, as does an
+    /// adapter attached since the last push), and each adapter's own
+    /// `update_if_active` is a cheap no-op until a screen reader activates.
+    /// The tree is split per host ([`split_hosted_semantics`]): the main adapter
+    /// gets it without the hosted subtrees, each hosted adapter its own subtree
+    /// (or a bare window while that is not published). Each assembled tree is
+    /// also snapshotted for a late-activating screen reader's
+    /// `request_initial_tree`, so it sees real content rather than the
+    /// adapter's placeholder window. Every root carries the same
     /// `sanitize_scale`d density the frame laid out and painted with, so
     /// TalkBack's focus rects land in physical px.
     pub(super) fn publish_semantics(&mut self) {
         // Cheap generation gate first (immutable `a11y` borrow, released before
         // the `&mut self.app` call below).
-        let (last_gen, last_scale) = match self.a11y.as_ref() {
-            Some(a11y) => (a11y.last_pushed_gen, a11y.last_pushed_scale),
+        let (last_gen, last_scale, owes_push) = match self.a11y.as_ref() {
+            Some(a11y) => (a11y.last_pushed_gen, a11y.last_pushed_scale, a11y.owes_push),
             None => return,
         };
         let scale = sanitize_scale(self.scale);
         // A density change does not move the generation, so it forces the
         // walk itself: the same nodes with a new root transform.
-        let update = if scale == last_scale {
+        let update = if scale == last_scale && !owes_push {
             self.app.semantics_if_changed(last_gen)
         } else {
             Some(self.app.semantics())
@@ -491,23 +628,23 @@ impl AndroidAppHandle {
             return; // tree and density unchanged since the last push
         };
         let current_gen = self.app.semantics_generation();
-        let tree_update = tree_update_from_semantics(update, scale);
-        let has_custom = tree_update
-            .nodes
-            .iter()
-            .any(|(_, node)| offers_custom_actions(node));
+        let split = split_hosted_semantics(update);
+        let mut hosted_trees: BTreeMap<u64, SemanticsUpdate> = split.hosted.into_iter().collect();
         if let Some(a11y) = self.a11y.as_mut() {
-            if let Ok(mut slot) = a11y.tree_snapshot.lock() {
-                *slot = Some(tree_update.clone());
+            let main = tree_update_from_semantics(split.main, scale);
+            push_tree(&mut a11y.adapter, &a11y.tree_snapshot, &a11y.bridge, main);
+            for (surface_id, hosted) in &mut a11y.hosted {
+                let tree = hosted_tree_update(hosted_trees.remove(surface_id), scale);
+                push_tree(
+                    &mut hosted.adapter,
+                    &hosted.tree_snapshot,
+                    &hosted.bridge,
+                    tree,
+                );
             }
-            // Released before the adapter call below: `do_action` takes this
-            // lock under the adapter's own.
-            if let Ok(mut bridge) = a11y.bridge.lock() {
-                bridge.has_custom = has_custom;
-            }
-            a11y.adapter.update_if_active(move || tree_update);
             a11y.last_pushed_gen = current_gen;
             a11y.last_pushed_scale = scale;
+            a11y.owes_push = false;
         }
     }
 }
@@ -527,7 +664,10 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
-    use super::{A11yBridge, ForgeActionHandler, Probe, tree_update_from_semantics};
+    use super::{
+        A11yBridge, EMPTY_HOSTED_ROOT, ForgeActionHandler, Probe, hosted_tree_update,
+        tree_update_from_semantics,
+    };
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
         Action, ActionData, ActionHandler, ActionRequest, Affine, CustomAction, Node, NodeId, Rect,
@@ -807,5 +947,47 @@ mod tests {
         ];
         let out = published(nodes.clone());
         assert_eq!(out, nodes);
+    }
+
+    #[test]
+    fn a_hosted_handler_queues_into_the_main_queue() {
+        let (_, pending) = handler_over(None);
+        let hosted_bridge = A11yBridge::new(Arc::new(Mutex::new(None)), pending.clone());
+        let mut hosted = ForgeActionHandler {
+            pending_actions: pending.clone(),
+            bridge: Arc::new(Mutex::new(hosted_bridge)),
+        };
+        hosted.do_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(9),
+            data: None,
+        });
+        let queued = pending.lock().unwrap().pop_front().expect("queued");
+        assert_eq!(
+            (queued.action, queued.target_node),
+            (Action::Click, NodeId(9))
+        );
+    }
+
+    #[test]
+    fn a_hosted_tree_is_rooted_at_its_container_as_a_window() {
+        let mut container = Node::new(Role::GenericContainer);
+        container.set_children(vec![NodeId(9)]);
+        let update = SemanticsUpdate {
+            nodes: vec![(NodeId(8), container), (NodeId(9), Node::new(Role::Button))],
+            root: NodeId(8),
+            focus: None,
+        };
+        let tree = hosted_tree_update(Some(update), PIXEL_5_DENSITY);
+        assert_eq!(tree.tree, Some(TreeInfo::new(NodeId(8))));
+        assert_eq!(tree.focus, NodeId(8));
+        let (_, root) = &tree.nodes[0];
+        assert_eq!(root.role(), Role::Window);
+        assert_eq!(root.transform(), Some(&Affine::scale(PIXEL_5_DENSITY)));
+
+        let empty = hosted_tree_update(None, PIXEL_5_DENSITY);
+        assert_eq!(empty.tree, Some(TreeInfo::new(EMPTY_HOSTED_ROOT)));
+        assert_eq!(empty.nodes.len(), 1);
     }
 }

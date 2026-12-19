@@ -18,8 +18,30 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-shell-common`: `ViewCommand` has two new variants, `HostedSurface` and
   `DisposeHostedSurface`. A shell outside this repository that matches the enum exhaustively must
   add arms for them; ignoring both is correct for a shell that hosts no surface.
+- `frust-core`: `EventOutcome` has a new public field, `scroll_consumed`, and no longer derives
+  `Eq` (a float field cannot). It is also `#[non_exhaustive]` now, so a later field is not another
+  break: outside `frust-core`, start from `EventOutcome::default()` and set the fields you need
+  rather than writing a struct literal. Compare outcomes with `==` (`PartialEq` stays).
 
 ### Added
+
+- `frust-native-widgets` (Android): `show_native_sheet_view` and `show_native_sheet_view_into`
+  present a native bottom sheet whose body is a frust view, drawn on a hosted surface of its own
+  inside the Material sheet. The app places `native_sheet_host(child)` once above its navigator;
+  without it the request is `PresentError::NoViewHost`. The body's text fields take the keyboard
+  and its accessibility nodes are served by their own adapter; a platform `Focus` or an unhandled
+  `Click` on one of them reaches the hosted surface as its own pointer events. Dragging the body
+  down while its scroll rests at the top (or a body with nothing to scroll) moves or dismisses the
+  sheet, and dragging up below the large detent expands the sheet before the body scrolls. A sheet
+  and the alert over it carry the Activity's `FLAG_SECURE`, and a frust body's surface is secure
+  with it, so a secured app does not expose them to screenshots or recording. Other platforms
+  answer `Unsupported`.
+
+- An event pass reports how far its scroll surfaces moved in answer to it:
+  `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
+  `ScrollView`, `ListView`, `CustomScrollView` and every other surface on the shared scroll core
+  call for a drag move or a wheel step. A shell forwarding a drag into the tree can tell a list
+  pinned at its edge (zero) from one that scrolled. A fling or settle reports nothing.
 
 - Native libraries: an app (`[[native-library]]` in `frust.toml`) or a plugin
   (`[[package.metadata.frust.plugin.native-library]]`) can ship a separate dynamic library, built

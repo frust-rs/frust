@@ -40,7 +40,9 @@
 //!   [`PresentError::Platform`]), or when the caller drops the
 //!   [`Presentation`]. Dropping the future frees only this module's
 //!   bookkeeping: the platform UI stays up until the user answers it, and
-//!   that answer is discarded.
+//!   that answer is discarded. A sheet whose body is a frust view is the one
+//!   exception: dropping its future also dismisses the sheet and unmounts
+//!   the body (`view_sheet`'s module doc).
 //! - **Awaitable anywhere.** [`Presentation`] is a plain [`Future`] with no
 //!   executor dependency: resolution is driven by the platform's main thread,
 //!   so it can be polled from `frust::spawn_local` or any other executor.
@@ -77,6 +79,14 @@
 //! `apple_host` holds what every Apple arm shares: host discovery, the
 //! main-queue hop and the live-presentation guard.
 //!
+//! A sheet whose body is a frust view (`view_sheet`, behind the `frust-api`
+//! feature) rides the same sheet slot and seam: its [`SheetSpec`] carries the
+//! body's hosted-surface id ([`wire::sheet_json`]'s `hostedSurface` key) and
+//! the app-placed host view mounts the body while the sheet is live. Android
+//! reads that key (`android_sheet`'s *A frust body*): the `BottomSheetDialog`
+//! parents the shell's hosted surface view below its grabber and title. Every
+//! other target presents a view sheet through `UnsupportedSheet`.
+//!
 //! # Toasts
 //!
 //! A toast ([`show_toast`]) is the third, independent kind: a transient
@@ -105,7 +115,9 @@ mod oneshot;
 mod android_alert;
 #[cfg(target_os = "android")]
 mod android_host;
-#[cfg(target_os = "android")]
+// Also built into the host's test binary: its target-neutral request and
+// outcome rules are tested there; the JNI half stays Android-only.
+#[cfg(any(target_os = "android", test))]
 mod android_sheet;
 #[cfg(target_os = "android")]
 mod android_toast;
@@ -122,6 +134,8 @@ mod apple_toast;
 mod toast;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod unsupported;
+#[cfg(feature = "frust-api")]
+pub(crate) mod view_sheet;
 
 #[cfg(target_os = "android")]
 use android_alert::Host as PlatformHost;
@@ -596,6 +610,10 @@ pub struct SheetSpec {
     pub dark: Option<bool>,
     on_detent: Option<DetentListener>,
     row_taps: Vec<RowTap>,
+    /// The hosted-surface id of the frust view the sheet shows as its body;
+    /// `None` for a plain sheet. Set only by the view-sheet entry points
+    /// (`view_sheet`), which also hold the body itself.
+    hosted_surface: Option<u64>,
 }
 
 impl SheetSpec {
@@ -615,6 +633,7 @@ impl SheetSpec {
             dark: None,
             on_detent: None,
             row_taps: Vec::new(),
+            hosted_surface: None,
         }
     }
 
@@ -686,6 +705,23 @@ impl SheetSpec {
         self
     }
 
+    /// The first native row a view body cannot share the sheet with: a
+    /// non-empty message, an image or an action row, named for the
+    /// [`Self::validate`] refusal. `None` when only a title (or nothing) is
+    /// set.
+    fn body_conflict(&self) -> Option<&'static str> {
+        let content = &self.content;
+        if content.message.as_deref().is_some_and(|m| !m.is_empty()) {
+            Some("a message")
+        } else if content.image.is_some() {
+            Some("an image")
+        } else if !content.actions.is_empty() {
+            Some("action rows")
+        } else {
+            None
+        }
+    }
+
     /// The [`Self::on_row_tap`] listener of the action row at `index` (spec
     /// order), if that row is an event.
     #[cfg_attr(
@@ -709,11 +745,23 @@ impl SheetSpec {
     /// when given, finite and non-negative; every [`Self::on_row_tap`] id
     /// one of the action rows.
     ///
+    /// A sheet whose body is a frust view (`show_native_sheet_view`) needs no
+    /// content of its own, since the body is its content, and takes the title
+    /// at most: a non-empty message, an image or an action row beside the
+    /// body is refused. Its detents, grabber and the rest follow the rules
+    /// above.
+    ///
     /// # Errors
     /// [`PresentError::InvalidSpec`] naming the first rule broken.
     pub fn validate(&self) -> Result<(), PresentError> {
         let invalid = |message: String| Err(PresentError::InvalidSpec(message));
-        if self.content.is_empty() {
+        if self.hosted_surface.is_some() {
+            if let Some(row) = self.body_conflict() {
+                return invalid(format!(
+                    "a sheet with a view body takes a title only, not {row}"
+                ));
+            }
+        } else if self.content.is_empty() {
             return invalid(
                 "a sheet needs content: a title, a message, an image or an action".to_string(),
             );
@@ -874,6 +922,12 @@ pub enum PresentError {
     /// that ended without an outcome).
     #[error("native presentation: platform error: {0}")]
     Platform(String),
+    /// A sheet whose body is a frust view was requested while no
+    /// `native_sheet_host` view is placed in the app, so the body has nowhere
+    /// to mount: nothing was presented. Place the host once, near the app's
+    /// root and above its navigator.
+    #[error("native presentation: no native_sheet_host is placed to mount the sheet's view")]
+    NoViewHost,
 }
 
 /// Names one accepted presentation, for [`dismiss`]. Stale once that
@@ -894,6 +948,11 @@ pub struct PresentationHandle {
 pub struct Presentation<T> {
     state: PresentationState<T>,
     handle: Option<PresentationHandle>,
+    /// What dropping an accepted presentation does beyond releasing its slot,
+    /// called with its generation; `None` for everything but a sheet whose
+    /// body is a frust view, which dismisses the sheet and unmounts the body
+    /// (`view_sheet`).
+    abandon: Option<fn(u64)>,
 }
 
 /// Either an already-decided result (validation failure, `Busy`, a host's
@@ -909,6 +968,7 @@ impl<T> Presentation<T> {
         Self {
             state: PresentationState::Ready(Some(result)),
             handle: None,
+            abandon: None,
         }
     }
 
@@ -916,6 +976,7 @@ impl<T> Presentation<T> {
         Self {
             state: PresentationState::Pending(receiver),
             handle: Some(PresentationHandle { generation }),
+            abandon: None,
         }
     }
 
@@ -953,6 +1014,18 @@ impl<T> fmt::Debug for Presentation<T> {
             .field("state", &state)
             .field("handle", &self.handle)
             .finish()
+    }
+}
+
+impl<T> Drop for Presentation<T> {
+    /// Runs the drop hook of an accepted presentation (see `abandon`), before
+    /// the receiver's own drop releases the slot: a hook that dismisses its
+    /// sheet still finds it live. Its generation guard makes the hook a
+    /// no-op once the presentation has resolved.
+    fn drop(&mut self) {
+        if let (Some(abandon), Some(handle)) = (self.abandon, self.handle) {
+            abandon(handle.generation);
+        }
     }
 }
 
@@ -1144,12 +1217,18 @@ fn lock_active() -> MutexGuard<'static, Slots> {
 /// channel halves call (`oneshot`'s module doc). A no-op when a newer
 /// presentation holds the slot or none does.
 pub(crate) fn release_if_live(generation: u64) {
-    let mut slots = lock_active();
-    match slots.kind_of(generation) {
-        Some(Kind::Alert) => slots.alert = None,
-        Some(Kind::Sheet) => slots.sheet = None,
-        None => {}
+    {
+        let mut slots = lock_active();
+        match slots.kind_of(generation) {
+            Some(Kind::Alert) => slots.alert = None,
+            Some(Kind::Sheet) => slots.sheet = None,
+            None => {}
+        }
     }
+    // A view sheet's body leaves with its presentation, whichever half ended
+    // it; generation-checked, so a no-op for every other presentation.
+    #[cfg(feature = "frust-api")]
+    view_sheet::release(generation);
 }
 
 /// The sheet the live alert `alert_generation` was accepted over — what an
@@ -1495,6 +1574,41 @@ pub(crate) mod wire {
     pub(crate) const OUTCOME_ROW: i32 = 7;
     /// A toast's duration ran out (`super::toast::wire::toast_outcome`).
     pub(crate) const OUTCOME_TIMED_OUT: i32 = 8;
+    /// A sheet whose body is a frust view could not place the body's hosted
+    /// surface, so the presenter closed it (or never showed it);
+    /// `actionIndex` is one of the `SURFACE_*` reasons below. Terminal:
+    /// decoded as [`no_surface_error`].
+    pub(crate) const OUTCOME_NO_SURFACE: i32 = 9;
+
+    /// [`OUTCOME_NO_SURFACE`]'s reason: the Activity's frust shell serves no
+    /// hosted surfaces (no `dev.frust.FrustViewHost` for it, or an embedding
+    /// that predates hosted surfaces). Nothing was shown.
+    pub(crate) const SURFACE_NO_SHELL: i32 = 0;
+    /// [`OUTCOME_NO_SURFACE`]'s reason: the shell had not created the body's
+    /// hosted surface view [`HOSTED_SURFACE_WAIT_MS`] after the sheet was
+    /// shown. The sheet was closed.
+    pub(crate) const SURFACE_TIMED_OUT: i32 = 1;
+    /// How long the presenter waits for the body's hosted surface view to
+    /// exist, retrying once per display frame — mirrored by the Kotlin
+    /// `HOSTED_SURFACE_WAIT_MS`.
+    pub(crate) const HOSTED_SURFACE_WAIT_MS: u32 = 2000;
+
+    /// The error an [`OUTCOME_NO_SURFACE`] report with `reason` resolves a
+    /// sheet with; also what the Android arm refuses a view sheet with when
+    /// its shell serves no hosted surfaces ([`SURFACE_NO_SHELL`]).
+    pub(crate) fn no_surface_error(reason: i32) -> PresentError {
+        PresentError::Platform(match reason {
+            SURFACE_NO_SHELL => "the sheet's frust body has no surface: this app's frust Android \
+                                 shell serves no hosted surfaces (dev.frust.FrustViewHost missing \
+                                 or predating them)"
+                .to_string(),
+            SURFACE_TIMED_OUT => format!(
+                "the sheet's frust body has no surface: the shell did not create its hosted \
+                 surface view within {HOSTED_SURFACE_WAIT_MS} ms, so the sheet was closed"
+            ),
+            other => format!("the sheet's frust body has no surface (reason {other})"),
+        })
+    }
 
     /// An action's [`ActionRole::Default`] wire code.
     pub(crate) const ROLE_DEFAULT: i32 = 0;
@@ -1569,6 +1683,7 @@ pub(crate) mod wire {
             OUTCOME_FAILED => Err(PresentError::Platform(
                 "the presenter failed to show the sheet".to_string(),
             )),
+            OUTCOME_NO_SURFACE => Err(no_surface_error(action_index)),
             other => Err(unknown(other)),
         }
     }
@@ -1637,9 +1752,10 @@ pub(crate) mod wire {
 
     /// `showSheet`'s `specJson`: one flat object (the chrome wire's shape),
     /// every key always present except `action{i}Event` (written `true` only
-    /// for an [`SheetSpec::on_row_tap`] row) and `cornerRadius`, `tint` and
-    /// `dark`, which are omitted for `None`. The image travels beside it as
-    /// bytes.
+    /// for an [`SheetSpec::on_row_tap`] row), `cornerRadius`, `tint` and
+    /// `dark`, which are omitted for `None`, and `hostedSurface`: the
+    /// hosted-surface id (a number) of a sheet whose body is a frust view,
+    /// absent for a plain sheet. The image travels beside it as bytes.
     pub(crate) fn sheet_json(spec: &SheetSpec) -> String {
         let content = &spec.content;
         let mut out = String::from("{");
@@ -1683,6 +1799,9 @@ pub(crate) mod wire {
         }
         if let Some(dark) = spec.dark {
             put("dark", &dark.to_string());
+        }
+        if let Some(surface) = spec.hosted_surface {
+            put("hostedSurface", &surface.to_string());
         }
         out.push('}');
         out
@@ -1889,7 +2008,9 @@ mod tests {
         Pin::new(presentation).poll(&mut cx)
     }
 
-    fn poll_once<T>(presentation: &mut Presentation<T>) -> Poll<Result<T, PresentError>> {
+    pub(super) fn poll_once<T>(
+        presentation: &mut Presentation<T>,
+    ) -> Poll<Result<T, PresentError>> {
         poll_with(presentation, &counting_waker().0)
     }
 
@@ -2379,6 +2500,93 @@ mod tests {
             wire::sheet_json(&spec)
                 .ends_with(",\"cornerRadius\":12.5,\"tint\":4278223103,\"dark\":true}")
         );
+        assert!(!wire::sheet_json(&spec).contains("hostedSurface"));
+    }
+
+    #[test]
+    fn only_a_view_sheet_carries_the_hosted_surface_key() {
+        let plain = SheetSpec::new(SheetContent::new().with_title("Pick"));
+        assert!(!wire::sheet_json(&plain).contains("hostedSurface"));
+        let mut body = plain.clone();
+        body.hosted_surface = Some(42);
+        assert_eq!(
+            wire::sheet_json(&body),
+            "{\"title\":\"Pick\",\"message\":\"\",\"actionCount\":0,\"detentCount\":2,\
+             \"detent0Full\":false,\"detent0Ratio\":0.5,\"detent1Full\":true,\
+             \"detent1Ratio\":1,\"selected\":0,\"grabber\":true,\"dismissible\":true,\
+             \"hostedSurface\":42}"
+        );
+    }
+
+    /// `spec` with a view body, as the view-sheet entry points mark it.
+    fn with_body(mut spec: SheetSpec) -> SheetSpec {
+        spec.hosted_surface = Some(7);
+        spec
+    }
+
+    #[test]
+    fn a_view_sheet_takes_a_title_detents_and_the_grabber() {
+        // No content of its own: the body is the content.
+        assert_eq!(
+            with_body(SheetSpec::new(SheetContent::new())).validate(),
+            Ok(())
+        );
+        let mut spec = with_body(
+            SheetSpec::new(SheetContent::new().with_title("Pick a colour"))
+                .with_detents([Detent::Custom(0.3), Detent::Large])
+                .with_selected(Detent::Large),
+        );
+        spec.grabber = false;
+        assert_eq!(spec.validate(), Ok(()));
+        // An empty message is no message.
+        assert_eq!(
+            with_body(SheetSpec::new(SheetContent::new().with_message(""))).validate(),
+            Ok(())
+        );
+        // The detent rules still hold.
+        assert_invalid_sheet(&with_body(
+            SheetSpec::new(SheetContent::new()).with_detents([]),
+        ));
+    }
+
+    #[test]
+    fn a_view_sheet_refuses_a_message_an_image_or_action_rows() {
+        for (content, row) in [
+            (SheetContent::new().with_message("m"), "a message"),
+            (
+                SheetContent::new().with_image(vec![0x89, b'P', b'N', b'G']),
+                "an image",
+            ),
+            (
+                SheetContent::new().with_action("ok", "OK", ActionRole::Default),
+                "action rows",
+            ),
+        ] {
+            let spec = with_body(SheetSpec::new(content.with_title("t")));
+            assert_eq!(
+                spec.validate(),
+                Err(PresentError::InvalidSpec(format!(
+                    "a sheet with a view body takes a title only, not {row}"
+                )))
+            );
+            // The same content is a valid plain sheet.
+            let mut plain = spec.clone();
+            plain.hosted_surface = None;
+            assert_eq!(plain.validate(), Ok(()));
+        }
+        // A row tap names no row on a body sheet.
+        assert_invalid_sheet(&with_body(
+            SheetSpec::new(SheetContent::new()).on_row_tap("ok", || {}),
+        ));
+    }
+
+    #[test]
+    fn no_view_host_names_the_host_view() {
+        assert!(
+            PresentError::NoViewHost
+                .to_string()
+                .contains("native_sheet_host")
+        );
     }
 
     // --- Sheets ----------------------------------------------------------
@@ -2386,18 +2594,19 @@ mod tests {
     /// The sheet counterpart of [`FakeState`]: one live sender, and a record
     /// of every show / dismiss / detent move that reached the host.
     #[derive(Default)]
-    struct FakeSheetState {
+    pub(super) struct FakeSheetState {
         live: Option<(u64, SheetSender)>,
-        shown: usize,
-        dismissed: Vec<u64>,
+        pub(super) shown: usize,
+        pub(super) dismissed: Vec<u64>,
         moved: Vec<(u64, Detent)>,
     }
 
     thread_local! {
-        static FAKE_SHEET: RefCell<FakeSheetState> = RefCell::new(FakeSheetState::default());
+        pub(super) static FAKE_SHEET: RefCell<FakeSheetState> =
+            RefCell::new(FakeSheetState::default());
     }
 
-    struct FakeSheetHost;
+    pub(super) struct FakeSheetHost;
 
     impl SheetHost for FakeSheetHost {
         fn show_sheet(
@@ -2434,7 +2643,7 @@ mod tests {
 
     /// The platform delivering `outcome` for whatever sheet is live — `false`
     /// when none is.
-    fn sheet_resolves(outcome: Result<SheetOutcome, PresentError>) -> bool {
+    pub(super) fn sheet_resolves(outcome: Result<SheetOutcome, PresentError>) -> bool {
         match FAKE_SHEET.with(|fake| fake.borrow_mut().live.take()) {
             Some((_, tx)) => {
                 tx.send(outcome);
@@ -2445,7 +2654,7 @@ mod tests {
     }
 
     /// [`isolated`] plus the sheet fake's reset.
-    fn isolated_sheet<R>(f: impl FnOnce() -> R) -> R {
+    pub(super) fn isolated_sheet<R>(f: impl FnOnce() -> R) -> R {
         isolated(|| {
             let reset = || FAKE_SHEET.with(|fake| *fake.borrow_mut() = FakeSheetState::default());
             reset();
@@ -2455,7 +2664,7 @@ mod tests {
         })
     }
 
-    fn sheet_spec() -> SheetSpec {
+    pub(super) fn sheet_spec() -> SheetSpec {
         SheetSpec::new(
             SheetContent::new()
                 .with_title("Share draft")
@@ -3157,6 +3366,7 @@ mod tests {
             ("DETENT".to_string(), wire::OUTCOME_DETENT),
             ("ROW".to_string(), wire::OUTCOME_ROW),
             ("TIMED_OUT".to_string(), wire::OUTCOME_TIMED_OUT),
+            ("NO_SURFACE".to_string(), wire::OUTCOME_NO_SURFACE),
         ]);
         assert_eq!(
             kotlin, rust,
@@ -3196,6 +3406,7 @@ mod tests {
             "fun showSheet(generation: Long, specJson: String, image: ByteArray?)",
             "fun dismissSheet(generation: Long)",
             "fun selectSheetDetent(generation: Long, index: Int)",
+            "fun hostsSurfaces(): Boolean",
         ] {
             assert!(
                 PRESENTER_KT.contains(member),

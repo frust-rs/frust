@@ -3,6 +3,9 @@
 //! awaitable forms, and [`show_native_alert_into`] / [`show_native_sheet_into`]
 //! / [`show_native_toast_into`], the events-as-signals forms
 //! (`super::signals`' idiom) that need no `async` block at all.
+//! [`show_native_sheet_view`] / [`show_native_sheet_view_into`] are the same
+//! two forms for a sheet whose body is a frust view, mounted under the
+//! app-placed [`native_sheet_host`](crate::present::view_sheet::native_sheet_host).
 //!
 //! # The contract both forms keep
 //!
@@ -44,8 +47,10 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use frust::{RwSignal, Set, Theme};
+use frust_core::View;
 
 use super::theme::{argb_u32, is_dark};
+use crate::present::view_sheet::{self, ViewSheetPlatformHost};
 use crate::present::{
     self, AlertOutcome, AlertSpec, PresentError, Presentation, PresentationHandle, SheetHandle,
     SheetOutcome, SheetSpec, ToastOutcome, ToastSpec,
@@ -175,6 +180,113 @@ pub fn show_native_sheet_into(
     signal: RwSignal<Option<SheetOutcome>>,
 ) -> Result<SheetHandle, PresentError> {
     let presentation = show_native_sheet(spec);
+    let sheet_handle = presentation.sheet_handle();
+    deliver_into(
+        presentation,
+        move |outcome| signal.set(Some(outcome)),
+        frust::spawn_local,
+    )?;
+    sheet_handle.ok_or_else(|| {
+        PresentError::Platform("an accepted native sheet carried no handle".to_string())
+    })
+}
+
+/// Present a native sheet whose body is the frust view `builder` builds, and
+/// await its one outcome — [`show_native_sheet`] with a view instead of
+/// native rows.
+///
+/// The body mounts under the app's
+/// [`native_sheet_host`](crate::present::view_sheet::native_sheet_host),
+/// which the app places **once**, near its root and **above its
+/// navigator**; it lays the body out to the sheet's size and paints it on the
+/// sheet's own surface. `builder` runs only in that host's build, on the UI
+/// thread, again on every rebuild while the sheet is live, so the body reads
+/// the app's signals like any other view; it is `Send + Sync` because the
+/// request is held process-wide. The body is a `View<()>`: it reaches app
+/// state through signals, not the host's state. When the sheet resolves the
+/// body is unmounted, and dropping the returned [`Presentation`] before then
+/// dismisses the sheet and unmounts the body (unlike a plain sheet, whose
+/// drop leaves the native UI up).
+///
+/// `spec` may carry a title, detents and the grabber with the body. It
+/// resolves `Err` on its first poll with `InvalidSpec` for a message, an
+/// image or an action row beside the body (or a broken detent rule),
+/// [`PresentError::NoViewHost`] when no host is placed (nothing is
+/// presented), `Busy` while a sheet or an alert is live, and otherwise
+/// whatever the platform arm answers.
+///
+/// **Platform support:** Android only, for now. On Android the body is the
+/// Material `BottomSheetDialog`'s content below its grabber and title, filling
+/// the sheet's visible height at every detent and drawn on the shell's hosted
+/// surface. The body scrolls; an upward drag expands the sheet first, and a
+/// drag the body cannot scroll moves the sheet. A scroll view at its edge
+/// hands the drag over under the default (clamping) physics with no opt-in;
+/// `yield_drag_at_edge()` also skips its edge stretch, and a bouncing physics
+/// holds the pull as overscroll, so the sheet stays. A vertical drag control
+/// in the body that is not a scroll surface (a slider, a reorder handle) loses
+/// the drag to the sheet after the touch slop. Only one finger is forwarded to
+/// the body, so it has no multi-touch.
+/// The app's frust Android shell must serve hosted surfaces, else the request
+/// resolves [`PresentError::Platform`] and nothing is shown; the same error
+/// arrives, with the sheet closed, if the body's surface is not ready within
+/// two seconds. As for a plain sheet, the Activity theme must derive from
+/// `Theme.Material3.*`. Other platforms (iOS, macOS, desktop, web) do not host
+/// a view body yet: they resolve `Unsupported` once a host is placed, and
+/// nothing is mounted.
+///
+/// Must be called on the UI thread: the body's hosted-surface id is unique
+/// per UI thread.
+///
+/// ```ignore
+/// let picked: RwSignal<Option<String>> = RwSignal::new(None);
+/// let spec = SheetSpec::new(SheetContent::new().with_title("Pick a colour"))
+///     .with_detents([Detent::Medium]);
+/// let presentation = show_native_sheet_view(spec, move || {
+///     column()
+///         .child(text(picked.get().unwrap_or_default()))
+///         .child(button("Red").on_press(move || picked.set(Some("red".into()))))
+/// });
+/// frust::spawn_local(async move {
+///     let _ = presentation.await;
+/// });
+/// ```
+pub fn show_native_sheet_view<V, F>(spec: SheetSpec, builder: F) -> Presentation<SheetOutcome>
+where
+    V: View<()>,
+    F: Fn() -> V + Send + Sync + 'static,
+{
+    view_sheet::show_view_sheet_on::<ViewSheetPlatformHost>(spec, view_sheet::body_build(builder))
+}
+
+/// Present a native sheet whose body is the frust view `builder` builds, and
+/// write its one outcome into `signal` as `Some(outcome)` —
+/// [`show_native_sheet_view`]'s no-`async` form, with exactly
+/// [`show_native_sheet_into`]'s contract: synchronous refusals come back as
+/// `Err` and never touch `signal`; a later platform error is logged, not
+/// written. Needs the app-placed
+/// [`native_sheet_host`](crate::present::view_sheet::native_sheet_host).
+///
+/// Returns the [`SheetHandle`] that moves or dismisses the sheet. Must be
+/// called on the UI thread.
+///
+/// **Platform support:** Android only, for now (see
+/// [`show_native_sheet_view`]); other platforms answer `Err(Unsupported)`
+/// once a host is placed.
+///
+/// # Errors
+/// `InvalidSpec`, [`PresentError::NoViewHost`], `Busy`, or a platform
+/// refusal decided on the spot: `NoHost` or `Platform` on Android (no resumed
+/// Activity, a shell without hosted surfaces), `Unsupported` everywhere else.
+pub fn show_native_sheet_view_into<V, F>(
+    spec: SheetSpec,
+    builder: F,
+    signal: RwSignal<Option<SheetOutcome>>,
+) -> Result<SheetHandle, PresentError>
+where
+    V: View<()>,
+    F: Fn() -> V + Send + Sync + 'static,
+{
+    let presentation = show_native_sheet_view(spec, builder);
     let sheet_handle = presentation.sheet_handle();
     deliver_into(
         presentation,
@@ -530,6 +642,53 @@ mod tests {
         assert!(tx.send(Ok(ToastOutcome::Action)));
         assert_eq!(poll(&mut task), Poll::Ready(()));
         assert_eq!(signal.get_untracked(), Some(ToastOutcome::Action));
+    }
+
+    /// A sheet body: any `View<()>`.
+    fn body() -> frust::TextView {
+        frust::text("body")
+    }
+
+    #[test]
+    fn the_view_sheet_forms_fail_safe_without_a_host() {
+        let _guard = crate::present::test_support::serialize();
+        view_sheet::test_support::reset();
+        let spec = SheetSpec::new(SheetContent::new().with_title("Pick"));
+        let mut presentation = show_native_sheet_view(spec.clone(), body);
+        assert_eq!(presentation.sheet_handle(), None);
+        assert_eq!(
+            Pin::new(&mut presentation).poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(PresentError::NoViewHost))
+        );
+        let signal: RwSignal<Option<SheetOutcome>> = RwSignal::new(None);
+        assert_eq!(
+            show_native_sheet_view_into(spec, body, signal),
+            Err(PresentError::NoViewHost)
+        );
+        assert_eq!(signal.get_untracked(), None);
+    }
+
+    /// Off Android no arm hosts a view body: with a host placed, both forms
+    /// answer `Unsupported` on the spot, and a body beside native rows is
+    /// refused.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn the_view_sheet_forms_are_unsupported_off_android() {
+        let _guard = crate::present::test_support::serialize();
+        view_sheet::test_support::reset();
+        view_sheet::test_support::place_host();
+        let spec = SheetSpec::new(SheetContent::new().with_title("Pick"));
+        let signal: RwSignal<Option<SheetOutcome>> = RwSignal::new(None);
+        assert_eq!(
+            show_native_sheet_view_into(spec, body, signal),
+            Err(PresentError::Unsupported)
+        );
+        assert!(matches!(
+            show_native_sheet_view_into(sheet(), body, signal),
+            Err(PresentError::InvalidSpec(_))
+        ));
+        assert_eq!(signal.get_untracked(), None);
+        view_sheet::test_support::reset();
     }
 
     #[test]

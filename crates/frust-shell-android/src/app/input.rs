@@ -11,12 +11,15 @@ use frust_shell_common::hardware_key::{
     KeyAction, KeyVerdict, MobilePlatform, modifiers_from_android_meta, named_from_android_keycode,
     resolve_key,
 };
+use frust_shell_common::hosted_surface::{
+    focused_hosted_surface, hosted_pointer_event, hosted_surface_id,
+};
 use frust_shell_common::perf;
 use frust_shell_common::resample::RawPointerSample;
 use frust_shell_common::sanitize_scale;
 use kurbo::Point;
 
-use crate::ffi_support::TouchPhase;
+use crate::ffi_support::{TouchPhase, hosted_point_logical};
 
 use super::AndroidAppHandle;
 
@@ -169,6 +172,59 @@ impl AndroidAppHandle {
         }
     }
 
+    /// Deliver one touch on hosted surface `surface_id`'s view
+    /// (`nativeHostedTouch`): `(x, y)` are physical px local to that view,
+    /// divided by the same `sanitize_scale` value [`Self::dispatch_touch`]
+    /// uses and never translated, since the hosted subtree's origin is its
+    /// surface's. The id resolves against the last paint's records; one with
+    /// no live record is dropped. Delivered at once through
+    /// `hosted_pointer_event` under [`under_root_owner`], latching the frame
+    /// gate like every other input entry.
+    ///
+    /// Differences from the main surface, all from `hosted_pointer_event`
+    /// naming no pointer: the hosted view forwards one contact per gesture
+    /// (its first down pointer, `android_pointer_id`, kept only for the log)
+    /// and drops the others, so there is no hosted multi-touch; the contact is
+    /// not resampled (the resampler's lanes carry window-space contacts), so
+    /// a hosted move lands at its own event time rather than the frame
+    /// boundary; and the event carries the primary button. Cancel behaves as
+    /// on the main surface, and the view sends its own cancel before its
+    /// surface goes away.
+    ///
+    /// Returns the pass's `scroll_consumed` in physical px, `(x, y)`, positive
+    /// toward the content's end; zero for a dropped event. The view hands
+    /// what frust did not take to the platform's nested-scrolling parent.
+    pub(crate) fn dispatch_hosted_touch(
+        &mut self,
+        surface_id: u64,
+        phase: TouchPhase,
+        android_pointer_id: i32,
+        x: f32,
+        y: f32,
+    ) -> (f32, f32) {
+        // Frame-gate latch, set even for a dropped event (see `dispatch_touch`).
+        self.events_since_last_frame = true;
+        let Some(id) = hosted_surface_id(self.app.hosted_surface_frames(), surface_id) else {
+            log::debug!(
+                "frust-hosted: touch on hosted surface {surface_id} (pointer \
+                 {android_pointer_id}) has no live record; dropped"
+            );
+            return (0.0, 0.0);
+        };
+        let scale = sanitize_scale(self.scale);
+        let (lx, ly) = hosted_point_logical(x, y, scale);
+        let core_phase = match phase {
+            TouchPhase::Down => PointerPhase::Down,
+            TouchPhase::Move => PointerPhase::Move,
+            TouchPhase::Up => PointerPhase::Up,
+            TouchPhase::Cancel => PointerPhase::Cancel,
+        };
+        let event = hosted_pointer_event(id, core_phase, Point::new(lx, ly));
+        let app = &mut self.app;
+        let consumed = under_root_owner(|| app.event(&event)).scroll_consumed;
+        ((consumed.x * scale) as f32, (consumed.y * scale) as f32)
+    }
+
     /// The mouse moved to physical view-local `(x, y)` (`nativeOnMouseHover`),
     /// with or without a button held: a mouse-identity `Move` through the shared
     /// [`MousePointer`](frust_shell_common::MousePointer), delivered directly
@@ -268,6 +324,20 @@ impl AndroidAppHandle {
     /// `AppTree::ime_state`; `None` when nothing is focused.
     pub(crate) fn ime_state(&self) -> Option<ImeState> {
         self.app.ime_state()
+    }
+
+    /// The hosted surface whose subtree holds the focus session, as the
+    /// number its `hostedSurface` op carried (`HostedSurfaceId::value`), or
+    /// `None` while the session is on the main surface or there is none.
+    /// Read live after a dispatch (`focused_hosted_surface`), so the IME poll
+    /// that follows the tap focusing a sheet's field already names its
+    /// surface; it rides the IME JSON as `"hostedSurface"`, and the Kotlin
+    /// view makes that surface's own view the platform editor, because the
+    /// view sits in another window (the sheet's dialog), which holds the
+    /// platform's input focus.
+    pub(crate) fn ime_hosted_surface(&self) -> Option<u64> {
+        focused_hosted_surface(self.app.hosted_surface_frames(), self.app.focus_epoch())
+            .map(|id| id.value())
     }
 
     /// The focus/IME session generation — `nativeFocusGeneration`'s whole

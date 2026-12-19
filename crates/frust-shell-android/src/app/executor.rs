@@ -16,13 +16,14 @@ use std::time::Duration;
 use frust_core::FrameTime;
 use frust_render::{RenderContext, SurfacePhase, SurfaceRenderer};
 use frust_scene::Scene;
+use frust_shell_common::hosted_surface::HostedDraw;
 use frust_shell_common::perf::{self, FramePasses, FrameStats, StartupSpans, UiSpans};
 use frust_shell_common::{
     FrameMeta, RenderCommand, RenderSender, SceneFrame, SceneReturnReceiver, SurfaceSize,
 };
 
 use super::render::{RenderSignals, gpu_passes, render_scene};
-use crate::jni_glue::{DevicePublisher, publish_gpu_handle};
+use crate::jni_glue::{DevicePublisher, prepare_hosted_surfaces, publish_gpu_handle};
 
 /// One finished frame's payload crossing the UI→render-thread handoff in the
 /// split: the painted [`Scene`] plus the clear color it was
@@ -35,6 +36,24 @@ use crate::jni_glue::{DevicePublisher, publish_gpu_handle};
 pub(crate) struct PaintedScene {
     pub(crate) scene: Scene,
     pub(crate) base_color: peniko::Color,
+    /// The frame's hosted scenes, drawn on their own surfaces and never on
+    /// this one.
+    pub(crate) hosted: HostedScenes,
+}
+
+/// One painted frame's hosted scenes (`frust_shell_common::hosted_surface::
+/// hosted_draws`, one per record that carries a scene) and the device scale
+/// they are drawn at. Both executor arms hand it to
+/// [`render_scene`](super::render::render_scene), which pairs each draw with
+/// its live hosted surface; a draw with none is drawn nowhere. Empty, and
+/// allocation-free, while nothing is hosted. `Send` like the rest of
+/// [`PaintedScene`].
+#[derive(Debug)]
+pub(crate) struct HostedScenes {
+    pub(crate) draws: Vec<HostedDraw>,
+    /// Logical to physical px, the same sanitised value the main scene's
+    /// root transform used.
+    pub(crate) scale: f64,
 }
 
 /// The render-path half of the Android frame loop: either the
@@ -122,6 +141,7 @@ impl InlineExecutor {
         ui: UiSpans,
         paint_serial: u64,
         perf_on: bool,
+        hosted: &HostedScenes,
     ) -> Duration {
         // A recreate (driven from the FFI layer) may have rebuilt the device
         // since the last frame; republish picks up a new generation.
@@ -130,6 +150,9 @@ impl InlineExecutor {
         // Named before the encode, so the ledger published once this scene is
         // committed carries it.
         self.renderer.note_scene_serial(paint_serial);
+        // The hosted surfaces live this frame, built on this thread's device
+        // exactly as the split builds them on the render thread.
+        let hosted_surfaces = prepare_hosted_surfaces(&self.renderer, &mut self.render_cx);
         render_scene(
             &mut self.renderer,
             &self.render_cx,
@@ -141,6 +164,8 @@ impl InlineExecutor {
             perf_on,
             &self.signals,
             self.frame_id,
+            hosted,
+            hosted_surfaces,
         )
     }
 
@@ -472,7 +497,9 @@ impl FrameExecutor {
     /// only when none is available yet, and returning `Duration::ZERO` (encode
     /// is off-thread, so it does not count against the UI thread's deadline).
     /// `paint_serial` is the paint's `PaintOutcome::paint_serial`, named to the
-    /// renderer before it encodes the scene on either path.
+    /// renderer before it encodes the scene on either path. `hosted` rides
+    /// with the frame on both arms: inline draws it right after the main
+    /// frame, the split moves it across with the scene.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_frame(
         &mut self,
@@ -483,16 +510,18 @@ impl FrameExecutor {
         size: SurfaceSize,
         paint_serial: u64,
         perf_on: bool,
+        hosted: HostedScenes,
     ) -> Duration {
         match self {
             FrameExecutor::Inline(inline) => {
-                inline.submit_frame(scene, base_color, ui, paint_serial, perf_on)
+                inline.submit_frame(scene, base_color, ui, paint_serial, perf_on, &hosted)
             }
             FrameExecutor::Split(split) => {
                 let replacement = split.take_reusable_scene();
                 let painted = PaintedScene {
                     scene: std::mem::replace(scene, replacement),
                     base_color,
+                    hosted,
                 };
                 split.submit_frame(painted, ui, frame_time, size, paint_serial);
                 Duration::ZERO

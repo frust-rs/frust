@@ -20,6 +20,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 
 - [controls-and-components.md](native-widgets/controls-and-components.md) — `runtime`, `controls/`, `events.rs`, `component.rs`, `api/`, the Android, Apple and AppKit arms, `coretext.rs`, `demo.rs`.
 - [presentations.md](native-widgets/presentations.md) — `present/`. Read when changing alerts, sheets or toasts.
+  A sheet can also host a frust view as its body (`show_native_sheet_view`, `native_sheet_host`; Android only for now) — see `plugins/native-widgets/README.md` § Native presentations.
 - [chrome.md](native-widgets/chrome.md) — `chrome/`, `api/scaffold.rs` and the chrome hosts. Read when changing app chrome.
 
 ## Layer Dependencies

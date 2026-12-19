@@ -8,13 +8,17 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use frust_render::overlay::SegmentedPresents;
+use frust_render::overlay::{OverlayFrame, SegmentedPresents};
 use frust_render::{AcquireOutcome, EncodeOutcome, FrameOutcome, RenderContext, SurfaceRenderer};
 use frust_scene::Scene;
+use frust_shell_common::hosted_surface::assemble_hosted_draws;
 use frust_shell_common::perf::{
     self, FramePasses, FrameStats, GpuPasses, RenderSpans, StartupSpans, UiSpans,
 };
 use frust_shell_common::render_split::{publish_resident_pages, request_retained_repaint};
+
+use super::executor::HostedScenes;
+use crate::jni_glue::FrameHosted;
 
 /// What the render side publishes about the frames it renders, read by the UI
 /// thread — one instance shared by both sides through an `Arc`, the same
@@ -178,6 +182,36 @@ fn submit_with_overlays(
     Ok(outcome.frame)
 }
 
+/// Draw one frame's hosted scenes, each on its own hosted surface, after the
+/// main frame: [`assemble_hosted_draws`] pairs the draws with the surfaces
+/// taken out for this frame (`surfaces`, `None` when none is live), and each
+/// pair is drawn with `OverlaySurface::render_scene` at the device scale and
+/// presented. A draw with no live surface is drawn nowhere, never on the main
+/// surface; a live surface with no draw this frame keeps its last frame. An
+/// engine refusal leaves that surface's previous frame on screen and is noted
+/// for the log its land writes. Dropping `surfaces` lands them back in the
+/// hosted table.
+fn render_hosted_scenes(hosted: &HostedScenes, surfaces: Option<FrameHosted>) {
+    let Some(mut surfaces) = surfaces else {
+        return;
+    };
+    for draw in assemble_hosted_draws(&hosted.draws, surfaces.live_ids()) {
+        let Some(surface) = surfaces.surface_mut(draw.surface_id) else {
+            continue;
+        };
+        match surface.render_scene(&draw.scene, hosted.scale) {
+            Ok(OverlayFrame::Rendered(_)) => {
+                surface.present();
+            }
+            // A stale swapchain was reconfigured, or no image this time: the
+            // next frame draws again.
+            Ok(OverlayFrame::Reconfigured | OverlayFrame::Skipped) => {}
+            Err(error) => surfaces.note_refusal(draw.surface_id, &error),
+        }
+    }
+    drop(surfaces);
+}
+
 /// Run the encode→acquire→submit tail for one painted `scene`, timing each span
 /// behind `perf_on` (the FFI-path perf convention: zero clock reads when
 /// disabled), recording the folded [`FramePasses`] through the single emitter
@@ -190,6 +224,12 @@ fn submit_with_overlays(
 /// The caller names the scene's paint serial to `renderer` first
 /// ([`SurfaceRenderer::note_scene_serial`] — `FrameMeta::paint_serial` in the
 /// split), so the ledger published once the scene is committed carries it.
+///
+/// `hosted` and `hosted_surfaces` are the frame's hosted scenes and the hosted
+/// surfaces taken out for it (`crate::jni_glue::prepare_hosted_surfaces`):
+/// drawn by [`render_hosted_scenes`] once the main frame is done, on both
+/// arms, whatever the overlay switch says. Nothing hosted is ever encoded into
+/// the main surface's frame.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_scene(
     renderer: &mut SurfaceRenderer,
@@ -206,6 +246,8 @@ pub(crate) fn render_scene(
     // actual present so a platform-view geometry batch can be paired back to
     // the frame that produced it (the release gate; see `RenderSignals`).
     frame_id: u64,
+    hosted: &HostedScenes,
+    hosted_surfaces: Option<FrameHosted>,
 ) -> Duration {
     // Install the platform importers once the device is known to support them;
     // a no-op on every later frame.
@@ -365,6 +407,10 @@ pub(crate) fn render_scene(
     if frame_stats.should_emit() {
         frame_stats.emit_log();
     }
+
+    // The hosted surfaces, after the main frame and outside its timed spans:
+    // each is its own swapchain with its own record's scene.
+    render_hosted_scenes(hosted, hosted_surfaces);
 
     encode_time
 }

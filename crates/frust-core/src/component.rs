@@ -410,7 +410,17 @@ impl<C: Component> Widget for ComponentWidget<C> {
         let hover_eligible = ctx.is_hover_eligible();
         // A cursor request needs no threading: it rides a pass-scoped slot (see
         // `crate::event::pass`'s cursor slot).
-        let (result, needs_redraw, layout, captured, hover_claimed, focus_req, focus_rel, ime) = {
+        let (
+            result,
+            needs_redraw,
+            layout,
+            captured,
+            hover_claimed,
+            focus_req,
+            focus_rel,
+            ime,
+            scrolled,
+        ) = {
             #[cfg(feature = "hotpatch")]
             let state_any: &mut dyn Any = self
                 .state
@@ -439,11 +449,13 @@ impl<C: Component> Widget for ComponentWidget<C> {
                 inner.is_focus_requested(),
                 inner.is_focus_released(),
                 inner.take_ime_state(),
+                inner.scroll_consumed(),
             )
         };
         if needs_redraw {
             ctx.request_redraw();
         }
+        ctx.report_scroll_consumed(scrolled);
         ctx.absorb_layout(layout.0, layout.1);
         if captured {
             ctx.capture_pointer();

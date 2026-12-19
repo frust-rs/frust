@@ -1280,12 +1280,18 @@ impl<PodState: 'static> OverlaySlot<PodState> {
             // owner's context on its own.
             None => pod.event_child(ctx, local),
             Some(state) => {
-                let (result, needs_redraw, needs_layout) = {
+                let (result, needs_redraw, needs_layout, scrolled) = {
                     let mut inner =
                         EventCtx::new(state, self.window_rect.origin(), self.window_rect.size());
                     let result = pod.event_child(&mut inner, local);
-                    (result, inner.needs_redraw(), inner.needs_layout())
+                    (
+                        result,
+                        inner.needs_redraw(),
+                        inner.needs_layout(),
+                        inner.scroll_consumed(),
+                    )
                 };
+                ctx.report_scroll_consumed(scrolled);
                 if needs_redraw {
                     ctx.request_redraw();
                 }

@@ -41,6 +41,17 @@ or hit-testing.
   WIDGETS_ARCHITECTURE.md). A transform with no inverse (singular, non-finite) hits and paints
   nothing; a pod with no transform takes the exact pre-existing path.
 
+- **Scroll consumed.** `EventOutcome::scroll_consumed` (logical px, offset space, positive toward
+  the content's end) sums what the pass's scroll surfaces reported through
+  `EventCtx::report_scroll_consumed`: the change in each one's stored position, past-edge
+  displacement included, for a drag `Move` or a wheel step. It folds child to parent with the other
+  request flags (a hosted pod and a floated pod's ambient route included) and starts at zero each
+  pass; motion the paint pump advances is reported by no pass. A component boundary carries it too.
+
+- **Accessibility tap fallback.** The tap a platform `Focus` or an unhandled `Click` falls back to
+  on a node inside a hosted surface travels as that surface's own pointer events, never as
+  main-surface input.
+
 ## Key Types
 
 | Type | Purpose |

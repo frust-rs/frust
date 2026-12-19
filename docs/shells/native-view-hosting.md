@@ -102,8 +102,8 @@ directly above its own slot's view, so interleaved content stays under a later n
 
 A hosted surface (`frust_core::hosted_surface`, see [overlay-portal.md](../core/overlay-portal.md))
 is a subtree a shell presents on a surface it places itself, such as a native sheet; its content is
-never drawn on the main surface. `frust-shell-common::hosted_surface` is the shell side. **No shell
-implements it yet:** the Android, iOS and macOS shells ignore both commands below.
+never drawn on the main surface. `frust-shell-common::hosted_surface` is the shell side. **Only the
+Android shell implements it** (Android host, below); the iOS and macOS shells ignore both commands.
 
 - **Commands.** After each painted frame, `PlatformViewState::ingest_hosted_surfaces` diffs the
   records by id into the same backlog: `ViewCommand::HostedSurface` on a new id or a changed size or
@@ -135,8 +135,36 @@ implements it yet:** the Android, iOS and macOS shells ignore both commands belo
   kept across presentations. Each owns one swapchain and one overlay renderer (the
   `HostedSurfaceTable` is an `OverlayTable` of its own, keyed by surface id).
 - **Input and accessibility.** `hosted_pointer_event` and `hosted_scroll_event` take surface-local
-  positions. `hosted_nodes` feeds the surface's own accessibility host and `hosted_subtree_nodes` is
-  what a main adapter leaves out.
+  positions. `split_hosted_semantics` cuts one semantics tree into a `HostedSemantics`: the main
+  surface's tree without any hosted subtree, and one tree per hosted surface (`hosted_nodes`,
+  `hosted_subtree_nodes`), node ids unchanged so every host routes actions alike. Text input follows
+  the root's single focus session: `HostedSurfaceFrame::holds_focus` and `focused_hosted_surface`
+  name the surface whose subtree holds it.
+- **Android host.** `FrustViewHost` builds one `FrustHostedSurfaceView` (a translucent
+  `SurfaceView`) per hosted id on the command and drops it on the dispose, whatever the overlay
+  switch says. A caller such as the native-widgets sheet reaches the host with
+  `FrustViewHost.of(activity)`, takes the view with `acquireHostedSurface(id)` (detached from any
+  other parent first; `null` before the command has been polled), places it in its own container,
+  possibly another window, and hands it back with `releaseHostedSurface(id)`, which cancels an open
+  gesture. `hostedSurfaceView(id)` finds a view wherever it sits. The subtree is laid out to the
+  view's own surface, which Android destroys and recreates on detach; a gesture in flight is
+  cancelled first.
+  - *Touch.* The view forwards one contact per gesture (the first pointer) through
+    `nativeHostedTouch`, which returns the pass's `scroll_consumed` in physical px, packed as two
+    `f32`. The view is a nested-scrolling child, so a parent such as a bottom sheet's behavior
+    shares a vertical drag: upward travel is offered to the parent first, downward travel once frust
+    has consumed nothing past its touch slop, and frust gets a `Cancel` when the parent takes
+    travel. Without a nested parent the drag is frust's alone.
+  - *Keyboard.* While `focused_hosted_surface` names a surface, its view is the IME editor (its
+    window holds the platform's input focus) and the main surface hands the editor over and back:
+    one editor at a time, the previous field's composition dropped. The sheet's presenter
+    resizes its dialog to what the soft keyboard leaves. Hardware keys reaching the view go to the
+    main surface's key handlers, the same key-first path.
+  - *Accessibility.* Each hosted view gets one extra adapter fed its split subtree, with bounds
+    offset by the view's screen position; hosted nodes are not offered on the main surface. Actions
+    queue into the main adapter's path. The tap a platform `Focus` or an unhandled `Click` falls
+    back to on a hosted node is delivered as that surface's own pointer events
+    (`crates/frust-core/src/app/semantics.rs`), never as main-surface input.
 
 Apple limits (full-window overlay per cut, creation-order stacking, a transparent overlay above a
 hidden slot) are in [LIMITATIONS.md](../LIMITATIONS.md) § `apple-overlay-limits`.

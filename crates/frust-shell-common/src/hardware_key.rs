@@ -628,10 +628,9 @@ mod tests {
                 self.editable = false;
                 self.epoch += 2;
             }
-            EventOutcome {
-                handled: self.handled,
-                needs_redraw: false,
-            }
+            let mut outcome = EventOutcome::default();
+            outcome.handled = self.handled;
+            outcome
         }
         fn ime_apply(&mut self, _state: EditingState) -> EventOutcome {
             unimplemented!()

@@ -3,7 +3,7 @@
 
 use std::any::Any;
 
-use kurbo::{Point, Size};
+use kurbo::{Point, Size, Vec2};
 
 use super::contact::{
     current_pointer_id, current_pointer_press_seq, note_capture_released, note_contacts_requested,
@@ -58,10 +58,14 @@ pub enum EventResult {
 
 /// The result of a whole [`crate::app::RenderRoot::event`] pass: whether any widget consumed the
 /// event, and whether the shell should schedule a redraw (the pass itself never repaints).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct EventOutcome {
     pub handled: bool,
     pub needs_redraw: bool,
+    /// How far the pass's scroll surfaces moved, summed, in logical px of offset space (positive
+    /// = toward the content's end); see [`EventCtx::report_scroll_consumed`].
+    pub scroll_consumed: Vec2,
 }
 
 /// A child dispatch's request flags and published IME surface, folded into its parent by
@@ -75,6 +79,7 @@ pub(crate) struct ChildFold {
     pub(crate) hover_claimed: bool,
     pub(crate) focus_requested: bool,
     pub(crate) focus_released: bool,
+    pub(crate) scroll_consumed: Vec2,
     pub(crate) ime_state: Option<ImeState>,
 }
 
@@ -104,6 +109,7 @@ pub struct EventCtx<'a> {
     /// The last completed hover pass's epoch; a claim in this pass records `hover_claim_epoch`.
     hover_epoch: u64,
     hover_root: u64,
+    scroll_consumed: Vec2,
     ime_state: Option<ImeState>,
     semantics_slot: Option<u16>,
     origin: Point,
@@ -133,6 +139,7 @@ impl<'a> EventCtx<'a> {
             hover_eligible: false,
             hover_epoch: 0,
             hover_root: 0,
+            scroll_consumed: Vec2::ZERO,
             ime_state: None,
             semantics_slot: None,
             origin,
@@ -169,6 +176,18 @@ impl<'a> EventCtx<'a> {
     /// Whether a layout was requested during this (sub)dispatch.
     pub fn needs_layout(&self) -> bool {
         self.needs_layout
+    }
+
+    /// From a scroll surface, in an event pass that moved its stored position: add `amount`
+    /// (logical px along its axis, positive toward the content's end) to the pass's
+    /// [`EventOutcome::scroll_consumed`]. Motion a frame pump applies is not reported.
+    pub fn report_scroll_consumed(&mut self, amount: Vec2) {
+        self.scroll_consumed += amount;
+    }
+
+    /// The scroll reported during this (sub)dispatch, a child's included.
+    pub fn scroll_consumed(&self) -> Vec2 {
+        self.scroll_consumed
     }
 
     /// Whether this (sub)dispatch dirtied a pod below this context.
@@ -550,6 +569,7 @@ impl<'a> EventCtx<'a> {
             hover_eligible,
             hover_epoch: self.hover_epoch,
             hover_root: self.hover_root,
+            scroll_consumed: Vec2::ZERO,
             ime_state: None,
             semantics_slot: None,
             origin,
@@ -567,6 +587,7 @@ impl<'a> EventCtx<'a> {
             hover_claimed: self.hover_claimed,
             focus_requested: self.focus_requested,
             focus_released: self.focus_released,
+            scroll_consumed: std::mem::take(&mut self.scroll_consumed),
             ime_state: self.ime_state.take(),
         }
     }
@@ -581,6 +602,7 @@ impl<'a> EventCtx<'a> {
         self.hover_claimed |= child.hover_claimed;
         self.focus_requested |= child.focus_requested;
         self.focus_released |= child.focus_released;
+        self.scroll_consumed += child.scroll_consumed;
         if child.ime_state.is_some() {
             self.ime_state = child.ime_state;
         }

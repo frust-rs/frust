@@ -18,7 +18,13 @@
 //!    `frust_render::overlay::OverlaySurface::record_scene` at the device pixel ratio.
 //! 4. **Input and accessibility.** [`hosted_pointer_event`] and [`hosted_scroll_event`] take
 //!    surface-local positions, untranslated; [`hosted_nodes`] feeds the surface's own host and
-//!    [`hosted_subtree_nodes`] is what a main adapter leaves out.
+//!    [`hosted_subtree_nodes`] is what a main adapter leaves out. [`split_hosted_semantics`]
+//!    cuts one tree into both, keeping node ids, so every host routes actions alike.
+//! 5. **Text input.** The render root has one focus session. [`focused_hosted_surface`] names
+//!    the surface whose subtree holds it, so the shell makes that surface's own view the
+//!    platform editor (it sits in another window, which holds the platform's input focus); with
+//!    none, the main surface's view stays the editor. The IME state itself is the root's, as for
+//!    any field, with its caret in the surface's local space.
 //!
 //! **Never on the main surface.** A record without a scene (before a report, not ready,
 //! resizing) and an id with no live surface draw nothing anywhere; only ordinary overlays fall
@@ -102,6 +108,20 @@ pub fn hosted_surface_id(
         .iter()
         .map(|frame| frame.id)
         .find(|id| id.value() == surface_id)
+}
+
+/// The surface whose subtree holds the render root's focus session, read live after a
+/// dispatch: `focus_epoch` is the root's (`AppTree::focus_epoch`). `None` while the session is on
+/// the main surface or there is none. With hosted surfaces nested, the innermost holder comes
+/// first in paint order and is the one returned.
+pub fn focused_hosted_surface(
+    frames: &[HostedSurfaceFrame],
+    focus_epoch: u64,
+) -> Option<HostedSurfaceId> {
+    frames
+        .iter()
+        .find(|frame| frame.holds_focus(focus_epoch))
+        .map(|frame| frame.id)
 }
 
 /// The handshake, on the render root's thread: surface `surface_id`'s logical size and whether
@@ -280,6 +300,116 @@ pub fn hosted_subtree_nodes(update: &SemanticsUpdate) -> HashSet<NodeId> {
     hosted
 }
 
+/// One semantics tree per accessibility host, split by [`split_hosted_semantics`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostedSemantics {
+    /// The main surface's tree: every hosted subtree left out and unlinked from its parent, the
+    /// focus kept only when it is outside them.
+    pub main: SemanticsUpdate,
+    /// Each hosted surface's tree by `HostedSurfaceId::value`, ascending: its tagged container
+    /// as the root, then its subtree in pre-order, bounds surface-local. A hosted subtree nested
+    /// inside it is its own entry, unlinked here; the focus is kept only when it is inside.
+    pub hosted: Vec<(u64, SemanticsUpdate)>,
+}
+
+/// The surface number a hosted container's tag names (`HostedSurfaceId::value`).
+fn hosted_container_surface(node: &accesskit::Node) -> Option<u64> {
+    node.author_id()?
+        .strip_prefix(HOSTED_AUTHOR_ID_PREFIX)?
+        .parse()
+        .ok()
+}
+
+/// Split `update` into the main surface's tree and one tree per hosted surface, so each node is
+/// served by exactly one host: the node sets are disjoint and their union is `update`'s, but
+/// for a container whose tag names no surface number, which with its subtree is left out. Node
+/// ids are unchanged, so an action on any of them goes to the render root as on the main tree.
+pub fn split_hosted_semantics(update: SemanticsUpdate) -> HostedSemantics {
+    let hosted_ids = hosted_subtree_nodes(&update);
+    let SemanticsUpdate { nodes, root, focus } = update;
+    if hosted_ids.contains(&root) {
+        // A tagged root has no main tree to leave: serve the whole tree there.
+        let main = SemanticsUpdate { nodes, root, focus };
+        return HostedSemantics {
+            main,
+            hosted: Vec::new(),
+        };
+    }
+    let mut main_nodes = Vec::with_capacity(nodes.len() - hosted_ids.len());
+    let mut pool: HashMap<NodeId, accesskit::Node> = HashMap::with_capacity(hosted_ids.len());
+    let mut containers: Vec<(u64, NodeId)> = Vec::new();
+    for (id, mut node) in nodes {
+        if hosted_ids.contains(&id) {
+            if let Some(surface) = hosted_container_surface(&node) {
+                containers.push((surface, id));
+            }
+            pool.insert(id, node);
+            continue;
+        }
+        if node
+            .children()
+            .iter()
+            .any(|child| hosted_ids.contains(child))
+        {
+            let kept: Vec<NodeId> = node
+                .children()
+                .iter()
+                .copied()
+                .filter(|child| !hosted_ids.contains(child))
+                .collect();
+            node.set_children(kept);
+        }
+        main_nodes.push((id, node));
+    }
+    containers.sort_unstable();
+    let hosted = containers
+        .into_iter()
+        .map(|(surface, container)| {
+            let tree = take_hosted_tree(&mut pool, container);
+            let focus = focus.filter(|id| tree.iter().any(|(node, _)| node == id));
+            let update = SemanticsUpdate {
+                nodes: tree,
+                root: container,
+                focus,
+            };
+            (surface, update)
+        })
+        .collect();
+    let main = SemanticsUpdate {
+        nodes: main_nodes,
+        root,
+        focus: focus.filter(|id| !hosted_ids.contains(id)),
+    };
+    HostedSemantics { main, hosted }
+}
+
+/// Move `container`'s subtree out of `pool` in pre-order, unlinking any child that is another
+/// hosted container or is no longer in the pool.
+fn take_hosted_tree(
+    pool: &mut HashMap<NodeId, accesskit::Node>,
+    container: NodeId,
+) -> Vec<(NodeId, accesskit::Node)> {
+    let mut tree = Vec::new();
+    let mut stack = vec![container];
+    while let Some(id) = stack.pop() {
+        let Some(mut node) = pool.remove(&id) else {
+            continue;
+        };
+        let kept: Vec<NodeId> = node
+            .children()
+            .iter()
+            .copied()
+            .filter(|child| pool.get(child).is_some_and(|n| !is_hosted_container(n)))
+            .collect();
+        if kept.len() != node.children().len() {
+            node.set_children(kept.clone());
+        }
+        stack.extend(kept.iter().rev());
+        tree.push((id, node));
+    }
+    tree
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -305,9 +435,12 @@ mod tests {
     const SURFACE: Size = Size::new(120.0, 80.0);
 
     type Log = Rc<RefCell<Vec<(PointerPhase, Point)>>>;
+    type Actions = Rc<RefCell<Vec<accesskit::Action>>>;
 
-    /// The hosted subtree: fills its box, logs pointer input, publishes one button.
-    struct Body(Log);
+    /// The hosted subtree: fills its box, logs pointer input and routed actions, publishes one
+    /// clickable button, and takes the focus session (an active IME surface) on a `Down`, as a
+    /// field does.
+    struct Body(Log, Actions);
 
     impl Widget for Body {
         fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
@@ -317,15 +450,32 @@ mod tests {
             let color = frust_theme::Theme::neutral().light.primary;
             scene.fill_rect(ctx.origin(), ctx.size(), color);
         }
-        fn event(&mut self, _ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            if let InputEvent::Semantics(routed) = event {
+                if ctx.semantics_slot() != Some(0) {
+                    return EventResult::Ignored;
+                }
+                self.1.borrow_mut().push(routed.action);
+                return EventResult::Handled;
+            }
             let InputEvent::Pointer(pointer) = event else {
                 return EventResult::Ignored;
             };
             self.0.borrow_mut().push((pointer.phase, pointer.position));
+            if pointer.phase == PointerPhase::Down {
+                ctx.request_focus();
+                ctx.publish_ime_state(frust_core::event::ImeState {
+                    active: true,
+                    ..Default::default()
+                });
+            }
             EventResult::Handled
         }
         fn semantics(&self, ctx: &mut SemanticsCtx) {
-            ctx.push_node(Role::Button, |node| node.set_label("hosted"));
+            ctx.push_node(Role::Button, |node| {
+                node.set_label("hosted");
+                node.add_action(accesskit::Action::Click);
+            });
         }
     }
 
@@ -366,13 +516,14 @@ mod tests {
     struct App {
         id: Option<HostedSurfaceId>,
         log: Log,
+        actions: Actions,
         /// Bumped to replace the marker while keeping its id.
         epoch: u32,
     }
 
     impl App {
         fn marker(&self) -> Option<ChildPod> {
-            let body = Body(Rc::clone(&self.log));
+            let body = Body(Rc::clone(&self.log), Rc::clone(&self.actions));
             self.id
                 .map(|id| ChildPod::new(Box::new(HostedSurface::new(id, Box::new(body)))))
         }
@@ -406,6 +557,7 @@ mod tests {
                 app: App {
                     id: Some(HostedSurfaceId::next()),
                     log: Log::default(),
+                    actions: Actions::default(),
                     epoch: 0,
                 },
             };
@@ -952,5 +1104,211 @@ mod tests {
         tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
         let frame = &tree.hosted_surface_frames()[0];
         assert_eq!((frame.size, frame.is_drawable()), (Some(SURFACE), false));
+    }
+
+    #[test]
+    fn the_surface_holding_the_focus_session_is_named_live_through_a_boxed_app_tree() {
+        let harness = Harness::new();
+        let id = harness.value();
+        let app = harness.app.clone();
+        let mut tree: Box<dyn AppTree> =
+            crate::app_tree::new_boxed_app((), move |_: &mut ()| app.clone());
+        tree.rebuild();
+        let mut scene = Scene::new();
+        let mut frame = |tree: &mut Box<dyn AppTree>| {
+            tree.layout(WINDOW, &mut ());
+            tree.paint(&mut SceneBuilder::new(&mut scene), FrameTime::ZERO);
+        };
+        frame(&mut tree);
+        assert!(report_hosted_surface(&mut *tree, id, Some(SURFACE), true));
+        frame(&mut tree);
+        let focused = |tree: &dyn AppTree| {
+            focused_hosted_surface(tree.hosted_surface_frames(), tree.focus_epoch())
+        };
+        assert_eq!(focused(&*tree), None, "no session yet");
+
+        let hosted_id = hosted_surface_id(tree.hosted_surface_frames(), id).expect("live");
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            tree.event(&hosted_pointer_event(
+                hosted_id,
+                phase,
+                Point::new(5.0, 5.0),
+            ));
+        }
+        assert_eq!(
+            focused(&*tree),
+            Some(hosted_id),
+            "named right after the dispatch, before a paint"
+        );
+        frame(&mut tree);
+        assert_eq!(focused(&*tree), Some(hosted_id));
+
+        // A tap on the main surface's empty area ends the session.
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            tree.event(&InputEvent::Pointer(PointerEvent {
+                phase,
+                position: Point::new(390.0, 290.0),
+                button: PointerButton::Primary,
+            }));
+        }
+        assert!(tree.ime_state().is_none_or(|ime| !ime.active));
+        assert_eq!(
+            focused(&*tree),
+            None,
+            "an ended session is held by no surface"
+        );
+    }
+
+    /// A drawable harness and its semantics, laid out and painted.
+    fn drawable_semantics() -> (Harness, SemanticsUpdate) {
+        let mut harness = Harness::new();
+        harness.frame();
+        assert!(harness.report(Some(SURFACE), true));
+        harness.frame();
+        let update = harness.root.semantics();
+        (harness, update)
+    }
+
+    fn ids(update: &SemanticsUpdate) -> HashSet<NodeId> {
+        update.nodes.iter().map(|(id, _)| *id).collect()
+    }
+
+    #[test]
+    fn the_split_serves_every_node_from_exactly_one_host() {
+        let (harness, update) = drawable_semantics();
+        let split = split_hosted_semantics(update.clone());
+        assert_eq!(split.hosted.len(), 1);
+        let (surface, hosted) = &split.hosted[0];
+        assert_eq!(*surface, harness.value());
+        assert_eq!(hosted.root, hosted_nodes(&update, harness.id())[0]);
+        let in_order: Vec<NodeId> = hosted.nodes.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            in_order,
+            hosted_nodes(&update, harness.id()),
+            "container first"
+        );
+
+        let (main, served) = (ids(&split.main), ids(hosted));
+        assert!(main.is_disjoint(&served));
+        assert_eq!(&main | &served, ids(&update), "nothing lost, nothing added");
+        assert_eq!(served, hosted_subtree_nodes(&update));
+        assert_eq!(split.main.root, update.root);
+        assert!(
+            split
+                .main
+                .nodes
+                .iter()
+                .all(|(_, node)| node.children().iter().all(|child| main.contains(child))),
+            "the main tree is unlinked from the hosted subtree"
+        );
+        // Without a drawable surface there is nothing to split off.
+        let mut gone = Harness::new();
+        gone.frame();
+        let whole = gone.root.semantics();
+        let split = split_hosted_semantics(whole.clone());
+        assert!(split.hosted.is_empty());
+        assert_eq!(split.main, whole);
+    }
+
+    /// A node of `role` with `children`, tagged as hosted surface `surface` when given.
+    fn node(role: Role, surface: Option<u64>, children: &[u64]) -> accesskit::Node {
+        let mut node = accesskit::Node::new(role);
+        if let Some(surface) = surface {
+            node.set_author_id(format!("{HOSTED_AUTHOR_ID_PREFIX}{surface}"));
+        }
+        node.set_children(children.iter().copied().map(NodeId).collect::<Vec<_>>());
+        node
+    }
+
+    #[test]
+    fn a_nested_surface_and_the_focus_go_to_the_host_that_holds_them() {
+        // 1 window > 2 button, 3 surface 7 > (4 field, 5 surface 9 > 6 button).
+        let update = SemanticsUpdate {
+            nodes: vec![
+                (NodeId(2), node(Role::Button, None, &[])),
+                (NodeId(4), node(Role::TextInput, None, &[])),
+                (NodeId(6), node(Role::Button, None, &[])),
+                (NodeId(5), node(Role::GenericContainer, Some(9), &[6])),
+                (NodeId(3), node(Role::GenericContainer, Some(7), &[4, 5])),
+                (NodeId(1), node(Role::Window, None, &[2, 3])),
+            ],
+            root: NodeId(1),
+            focus: Some(NodeId(4)),
+        };
+        let split = split_hosted_semantics(update.clone());
+        assert_eq!(ids(&split.main), HashSet::from([NodeId(1), NodeId(2)]));
+        assert_eq!(split.main.focus, None, "the field is served by its surface");
+        let surfaces: Vec<u64> = split.hosted.iter().map(|(surface, _)| *surface).collect();
+        assert_eq!(surfaces, [7, 9]);
+        let (outer, inner) = (&split.hosted[0].1, &split.hosted[1].1);
+        assert_eq!(outer.root, NodeId(3));
+        assert_eq!(ids(outer), HashSet::from([NodeId(3), NodeId(4)]));
+        assert_eq!(
+            outer.nodes[0].1.children(),
+            [NodeId(4)],
+            "the nested one unlinked"
+        );
+        assert_eq!(outer.focus, Some(NodeId(4)));
+        assert_eq!(inner.root, NodeId(5));
+        assert_eq!(ids(inner), HashSet::from([NodeId(5), NodeId(6)]));
+        assert_eq!(inner.focus, None);
+        let all = &(&ids(&split.main) | &ids(outer)) | &ids(inner);
+        assert_eq!(all, ids(&update));
+    }
+
+    #[test]
+    fn an_action_on_a_hosted_node_reaches_its_handler() {
+        let (mut harness, update) = drawable_semantics();
+        let split = split_hosted_semantics(update);
+        let (_, hosted) = &split.hosted[0];
+        let (button, _) = hosted
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button)
+            .expect("the body's button is served by the surface");
+        let outcome =
+            harness
+                .root
+                .perform_accessibility_action(&mut (), *button, accesskit::Action::Click);
+        assert!(outcome.handled);
+        assert_eq!(*harness.app.actions.borrow(), [accesskit::Action::Click]);
+        assert!(
+            harness.app.log.borrow().is_empty(),
+            "answered as a routed action, no tap synthesized"
+        );
+    }
+
+    /// Where an adapter puts `id` on screen: its bounds through the root's transform, offset by
+    /// the position of the view serving the tree (accesskit_android adds the host view's
+    /// `getLocationOnScreen`).
+    fn on_screen(update: &accesskit::TreeUpdate, id: NodeId, view_at: Point) -> Rect {
+        let root = update.tree.as_ref().expect("a full tree").root;
+        let node_of = |id| &update.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+        let transform = node_of(root).transform().copied().unwrap_or_default();
+        let rect = transform.transform_rect_bbox(node_of(id).bounds().expect("bounds"));
+        Rect::new(rect.x0, rect.y0, rect.x1, rect.y1) + view_at.to_vec2()
+    }
+
+    #[test]
+    fn hosted_bounds_are_offset_by_the_hosted_view_not_the_main_view() {
+        const DENSITY: f64 = 2.75;
+        let (_, update) = drawable_semantics();
+        let split = split_hosted_semantics(update);
+        let (_, hosted) = split.hosted.into_iter().next().expect("one surface");
+        let button = hosted.nodes[1].0;
+        let tree = crate::tree_update_from_parts(hosted.nodes, hosted.root, hosted.root, DENSITY);
+        // The sheet's view sits low on screen; the main view at the top-left.
+        let (sheet_view, main_view) = (Point::new(0.0, 1400.0), Point::ZERO);
+        let local = Rect::from_origin_size(Point::ZERO, SURFACE);
+        let expected = Rect::new(
+            local.x0 * DENSITY,
+            local.y0 * DENSITY,
+            local.x1 * DENSITY,
+            local.y1 * DENSITY,
+        ) + sheet_view.to_vec2();
+        assert_eq!(on_screen(&tree, button, sheet_view), expected);
+        // Not where the marker sits in the main window (50, 60), nor at the main view.
+        assert_ne!(on_screen(&tree, button, main_view), expected);
+        assert_eq!(on_screen(&tree, button, main_view).origin(), Point::ZERO);
     }
 }

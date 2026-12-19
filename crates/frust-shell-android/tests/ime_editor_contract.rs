@@ -2,7 +2,9 @@
 //!
 //! No cargo gate compiles the Kotlin view, so this file pins on the source
 //! (same pattern as `tests/hardware_keys.rs`) that `FrustSurfaceView` reports
-//! as a text editor only while a frust field is active.
+//! as a text editor only while a frust field is active, and that exactly one
+//! view is the editor: this view, or the hosted surface's view the focused
+//! field lives in (the editor hand-off).
 
 const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
@@ -63,9 +65,12 @@ fn view() -> String {
 fn view_is_a_text_editor_only_while_a_field_is_active() {
     let src = view();
     assert!(
-        src.contains("override fun onCheckIsTextEditor(): Boolean = imeActive"),
+        src.contains(
+            "override fun onCheckIsTextEditor(): Boolean = imeActive && imeEditor === this"
+        ),
         "the surface must answer onCheckIsTextEditor() from imeActive, or an idle app \
-         raises the soft keyboard on every window-focus gain"
+         raises the soft keyboard on every window-focus gain, and only while it is the \
+         editor, or it competes with a hosted view's field"
     );
     assert!(
         !src.contains("onCheckIsTextEditor(): Boolean = true"),
@@ -79,11 +84,20 @@ fn active_edge_sets_the_flag_before_focus_and_keyboard_calls() {
     let src = view();
     let poll = block(&src, "private fun pollImeAfterDispatch");
     let flag = at(poll, "imeActive = true");
+    let editor = at(poll, "imeEditor = editor");
+    assert!(
+        flag < editor,
+        "the active edge sets the flag, then the editor, both read by onCheckIsTextEditor()"
+    );
     for call in [
-        "requestFocus()",
-        "imm.restartInput(this)",
-        "imm.showSoftInput(this, 0)",
+        "editor.requestFocus()",
+        "imm.restartInput(editor)",
+        "imm.showSoftInput(editor, 0)",
     ] {
+        assert!(
+            editor < at(poll, call),
+            "the editor is chosen before `{call}`, which goes to it"
+        );
         assert!(
             flag < at(poll, call),
             "`imeActive = true` must precede `{call}`: the system asks \
@@ -97,10 +111,19 @@ fn active_edge_sets_the_flag_before_focus_and_keyboard_calls() {
 fn inactive_edge_clears_the_flag_before_hiding_the_keyboard() {
     let src = view();
     let poll = block(&src, "private fun pollImeAfterDispatch");
+    let cleared = at(poll, "imeActive = false");
+    let token = at(poll, "val token = editorWindowToken()");
+    let reset = at(poll, "imeEditor = this");
+    let hide = at(poll, "imm.hideSoftInputFromWindow(token, 0)");
     assert!(
-        at(poll, "imeActive = false") < at(poll, "imm.hideSoftInputFromWindow(windowToken, 0)"),
+        cleared < hide,
         "`imeActive = false` must precede hideSoftInputFromWindow: otherwise the view \
          still reports as an editor while the keyboard is dismissed and it can reopen"
+    );
+    assert!(
+        token < reset && reset < hide,
+        "the keyboard is hidden from the editor's own window (a sheet's dialog for a hosted \
+         field), and the editor returns to this view at the end of the session"
     );
 }
 
@@ -243,7 +266,7 @@ fn reconcile_restarts_input_when_the_text_differs() {
     let src = view();
     let reconcile = block(&src, "fun reconcileTo(state: ImeWireState)");
     let text = at(reconcile, "if (curText != state.text)");
-    let restart = at(reconcile, "imm.restartInput(this@FrustSurfaceView)");
+    let restart = at(reconcile, "imm.restartInput(target)");
     let selection = at(reconcile, "else if (curStart != state.selBase");
     assert!(
         text < restart && restart < selection,
@@ -267,7 +290,7 @@ fn type_change_restarts_input_without_hiding() {
     let end = at(body, "} else if");
     let body = &body[..end];
     assert!(
-        body.contains("imm.restartInput(this)"),
+        body.contains("restartEditor()"),
         "a type change restarts input"
     );
     assert!(!body.contains("hideSoftInput") && !body.contains("showSoftInput"));
@@ -295,8 +318,8 @@ fn focus_move_between_active_fields_restarts_without_showing() {
         "the composition must be dropped"
     );
     assert!(
-        body.contains("imm.restartInput(this)"),
-        "a fresh IME session is required"
+        body.contains("restartEditor()"),
+        "a fresh IME session is required, on the current editor"
     );
     assert!(
         !body.contains("showSoftInput"),
@@ -313,10 +336,10 @@ fn focus_move_onto_a_suppressed_field_still_hides_the_keyboard() {
     let src = view();
     let poll = block(&src, "private fun pollImeAfterDispatch");
     let body = focus_move_branch(poll);
-    let restart = at(body, "imm.restartInput(this)");
+    let restart = at(body, "restartEditor()");
     let hide = at(
         body,
-        "if (state.suppressSoftKeyboard) { imm.hideSoftInputFromWindow(windowToken, 0) }",
+        "if (state.suppressSoftKeyboard) { imm.hideSoftInputFromWindow(editorWindowToken(), 0) }",
     );
     assert!(
         restart < hide,
@@ -420,4 +443,130 @@ fn hint_flags_parse_fail_closed() {
         ),
         "wireFlag must take only a real JSON boolean"
     );
+}
+
+// --- the editor hand-off between this view and a hosted surface's view ------
+
+#[test]
+fn the_ime_state_names_the_hosted_surface_its_field_is_in() {
+    let src = view();
+    let parse = block(&src, "private fun parseImeState");
+    assert!(
+        parse.contains("hostedSurface = obj.optLong(\"hostedSurface\", NO_HOSTED_SURFACE),"),
+        "parseImeState must read the hosted surface the Rust side names"
+    );
+    assert!(src.contains("val hostedSurface: Long = NO_HOSTED_SURFACE,"));
+    assert!(src.contains("private const val NO_HOSTED_SURFACE = -1L"));
+    let editor_for = block(&src, "private fun editorFor(hostedSurface: Long): View?");
+    for needle in [
+        "if (hostedSurface == NO_HOSTED_SURFACE) return this",
+        "platformViewHost?.hostedSurfaceView(hostedSurface) ?: return null",
+        "return if (hosted.isAttachedToWindow) hosted else null",
+    ] {
+        assert!(editor_for.contains(needle), "editorFor: `{needle}`");
+    }
+}
+
+#[test]
+fn the_poll_hands_the_editor_over_when_the_field_changes_surface() {
+    let src = view();
+    let poll = block(&src, "private fun pollImeAfterDispatch");
+    let chosen = at(
+        poll,
+        "val editor = if (state.active) editorFor(state.hostedSurface) else this",
+    );
+    let handoff = at(poll, "state.active && imeActive && editor !== imeEditor");
+    assert!(chosen < at(poll, "state.active && !imeActive"));
+    assert!(
+        at(poll, "!state.active && imeActive") < handoff
+            && handoff < at(poll, "state.active && imeActive && focusMoved"),
+        "the hand-off follows the edges and precedes the in-surface focus move"
+    );
+    assert!(poll[handoff..].contains("handOffEditor(editor, state)"));
+    // Every editor call in the poll goes to the editor, never to this view by name.
+    for stale in [
+        "imm.restartInput(this)",
+        "imm.showSoftInput(this, 0)",
+        "hideSoftInputFromWindow(windowToken",
+    ] {
+        assert!(!poll.contains(stale), "the poll must not call `{stale}`");
+    }
+}
+
+#[test]
+fn the_hand_off_drops_the_old_session_before_starting_the_new_one() {
+    let src = view();
+    let hand = block(
+        &src,
+        "private fun handOffEditor(editor: View?, state: ImeWireState)",
+    );
+    let set = at(hand, "imeEditor = editor");
+    let dropped = at(hand, "activeConnection?.dropComposition()");
+    let forgotten = at(hand, "activeConnection = null");
+    let old = at(hand, "imm.restartInput(previous)");
+    let focus = at(hand, "editor.requestFocus()");
+    let restart = at(hand, "imm.restartInput(editor)");
+    let show = at(hand, "imm.showSoftInput(editor, 0)");
+    assert!(
+        set < old && dropped < old && forgotten < old,
+        "the old connection may push nothing once the editor moved (one editor, no \
+         duplicated text)"
+    );
+    assert!(old < focus && focus < restart && restart < show);
+    assert!(hand.contains(
+        "if (state.suppressSoftKeyboard) { imm.hideSoftInputFromWindow(editor.windowToken, 0) }"
+    ));
+    assert!(
+        !hand.contains("nativeImeApply"),
+        "the hand-off pushes no mirror into the field that now has focus"
+    );
+}
+
+#[test]
+fn only_the_editor_gets_a_connection_and_it_edits_through_its_own_view() {
+    let src = view();
+    assert!(src.contains(
+        "override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? = \
+         createInputConnection(this, outAttrs)"
+    ));
+    let create = block(
+        &src,
+        "internal fun createInputConnection(target: View, outAttrs: EditorInfo): InputConnection?",
+    );
+    assert!(
+        at(create, "if (target !== imeEditor) return null")
+            < at(create, "FrustInputConnection(target)"),
+        "a view that is not the editor gets no connection"
+    );
+    assert!(create.contains("activeConnection = it"));
+    assert!(src.contains(
+        "internal fun isImeEditor(view: View): Boolean = imeActive && imeEditor === view"
+    ));
+    assert!(src.contains(") : BaseInputConnection(target, true) {"));
+    assert!(
+        !src.contains("this@FrustSurfaceView"),
+        "every IMM call a connection makes names the view it edits through"
+    );
+}
+
+#[test]
+fn a_hosted_contact_reconciles_the_ime_like_a_main_one() {
+    let src = view();
+    let touch = block(&src, "internal fun hostedTouch(");
+    assert!(
+        at(
+            touch,
+            "nativeHostedTouch(handle, surfaceId, action, pointerId, x, y)"
+        ) < at(touch, "pollImeAfterDispatch(touchUp = tap)"),
+        "a hosted contact may focus a field; the poll that follows makes its view the editor"
+    );
+    let changed = block(&src, "internal fun hostedViewWindowChanged()");
+    assert!(changed.contains("post { pollImeAfterDispatch() }"));
+    let focus = block(
+        &src,
+        "internal fun hostedWindowFocusChanged(view: View, hasFocus: Boolean)",
+    );
+    assert!(focus.contains("cancelHeldKeys()"));
+    assert!(focus.contains("imm.showSoftInput(view, 0)"));
+    assert!(block(&src, "internal fun hostedKeyFocusLost()").contains("cancelHeldKeys()"));
 }

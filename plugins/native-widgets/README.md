@@ -645,6 +645,19 @@ fixed size — no medium height, no detent changes; only an edge-attached sheet
 detents. Design the content to read well at both sizes; never rely on detent
 parity across idioms.
 
+**A sheet whose body is a frust view (Android only, for now).**
+`show_native_sheet_view(spec, builder)` and `show_native_sheet_view_into(spec,
+builder, signal)` take a `SheetSpec` (title, detents, grabber) and a builder for
+a `View<()>`; the app places `native_sheet_host(child)` once above its
+navigator, else the request is `PresentError::NoViewHost`. Other platforms
+answer `Unsupported`; without hosted-surface support in the Android shell, or if
+the body's surface is not ready in two seconds, `PresentError::Platform`.
+
+*Scrolling.* A scroll view at its edge hands the drag to the sheet under the
+default (clamping) physics with no opt-in; `yield_drag_at_edge()` also skips its
+edge stretch, and a bouncing physics keeps the pull as overscroll, so the sheet
+stays still. The full contract is in `docs/native-widgets/presentations.md`.
+
 ### Native toasts (Android / iOS / iPadOS)
 
 A **toast** is a short message above the app's own native chrome, optionally

@@ -17,7 +17,8 @@ slot or an outcome.
 | `present/apple_alert.rs` / `present/apple_sheet.rs` / `present/apple_toast.rs` | The iOS/iPadOS arms: a `UIAlertController` (an iPad action sheet anchored as a popover), a plugin-owned controller presented as a page sheet under `UISheetPresentationController`, and a plugin-owned capsule view in the key window above the root view controller's view |
 | `present/appkit_alert.rs` | The macOS alert arm: an `NSAlert` presented as a window sheet |
 | `present/android_host.rs` + `present/android_alert.rs` | The Android alert arm: the Kotlin `FrustNativePresenter` object (tracking the resumed `Activity` via the manifest-declared `FrustNativePresenterInitProvider`) building a framework `android.app.AlertDialog`, answered through its one `nativeOnOutcome` export; at most one live entry per `LiveKind` (alert, sheet, toast) |
-| `present/android_sheet.rs` | The Android sheet arm: a Material `BottomSheetDialog` built by the same `FrustNativePresenter` (`showSheet`/`dismissSheet`/`selectSheetDetent`), resolved through `nativeOnOutcome`; a detent change (`OUTCOME_DETENT`) and an event row's tap (`OUTCOME_ROW`) are non-terminal |
+| `present/view_sheet.rs` | The platform-neutral plumbing of a view sheet: the process-wide registry of the placed host and the live body, the `native_sheet_host` view that mounts the body as a hosted surface, and `ViewSheetPlatformHost`, the arm a view sheet presents through (the Android sheet arm, else `UnsupportedSheet`) |
+| `present/android_sheet.rs` | The Android sheet arm: a Material `BottomSheetDialog` built by the same `FrustNativePresenter` (`showSheet`/`dismissSheet`/`selectSheetDetent`), resolved through `nativeOnOutcome`; a detent change (`OUTCOME_DETENT`) and an event row's tap (`OUTCOME_ROW`) are non-terminal; for a view sheet it also hosts the body's surface view in the dialog and returns it when the sheet ends |
 | `present/android_toast.rs` | The Android toast arm: a Material `Snackbar` the presenter shows (`showToast`/`dismissToast`, plain statics, so the export set is unchanged) in its own `ToastLayer` above the chrome, anchored above `FrustNativeChrome.toastAnchor` while a bar shows |
 | `present/unsupported.rs` | The alert arm off Android/iOS/macOS (desktop Linux, Windows, web) and the toast arm off Android/iOS (macOS included) |
 
@@ -75,9 +76,32 @@ slot or an outcome.
 
 ## Sheets with Frust Content
 
-The native sheet takes a title, a message, an image and action rows, nothing else. A prototype that
-hosts frust content in the Android sheet exists on an unmerged branch and is not shipped: its
-keyboard and accessibility did not work, and iOS is unproven. What to use today:
+A native sheet's own content is a title, a message, an image and action rows. A sheet whose body is
+a frust view is a second form (Android only for now):
+
+- **View sheet.** `show_native_sheet_view` / `show_native_sheet_view_into` take a `SheetSpec` with a
+  title, detents and the grabber (a message, image or action row beside the body is `InvalidSpec`)
+  and a builder for a `View<()>`. The body mounts under `native_sheet_host(child)`, which the app
+  places once above its navigator (none placed: `PresentError::NoViewHost`), and is drawn on a
+  hosted surface placed in the Material `BottomSheetDialog` below the grabber and title (see
+  [native-view-hosting.md](../shells/native-view-hosting.md)). Other platforms answer
+  `Unsupported`; a shell without hosted surfaces answers `Platform`, and a surface not ready
+  within two seconds closes the sheet with the same error. Dropping the `Presentation` dismisses
+  the sheet.
+- **View sheet lifecycle.** One process-wide slot holds the placed host's token and the live body
+  (at most one sheet is live, so one body slot suffices); each change is generation-checked and
+  requests a frame, whose rebuild lets the host follow. The body builder runs only in the host's
+  build on the UI thread. A request with no host placed resolves `NoViewHost` and presents nothing;
+  otherwise it takes the sheet slot like a plain sheet (`Busy` while one is live) and mounts the
+  body once the arm accepted it. Either half of the presentation's channel ending releases the slot
+  and unmounts the body; dropping the `Presentation` before it resolves dismisses the native sheet
+  and unmounts the body, so a sheet never stays up empty.
+- **Scrolling.** An upward drag expands the sheet before the body scrolls; a drag the body cannot
+  take moves the sheet. A scroll view at its edge hands it over under the default clamping
+  physics; bouncing physics keeps the pull as overscroll, and `yield_drag_at_edge()` also skips
+  the edge stretch.
+
+Alternatives:
 
 - **The native sheet for confirmations.** The message may carry composed text.
 - **beUI `bottom_sheet` inside the scaffold body.** It is frust-drawn, so it cannot cover the
@@ -97,9 +121,10 @@ keyboard and accessibility did not work, and iOS is unproven. What to use today:
 |------|---------|
 | `show_native_alert` / `show_native_alert_into` | App-facing alert entry points: the awaitable form, and the events-as-signals form writing the outcome into an app `RwSignal` once |
 | `show_native_sheet` / `show_native_sheet_into` / `show_native_toast` / `show_native_toast_into` | The same two forms for a sheet and a toast |
+| `show_native_sheet_view` / `show_native_sheet_view_into` / `native_sheet_host` | The two forms for a sheet with a frust view body, and the host view that mounts the body |
 | `AlertSpec` (+ `AlertAction` / `ActionRole` / `AlertStyle` / `AnchorRect`) | A native alert's request: title, message, up to three actions, cancelable, centered-alert-vs-action-sheet style, and the popover anchor an iPad action sheet points from |
 | `SheetSpec` (+ `SheetContent` / `SheetAction` / `Detent`) | A native sheet's request: constrained native content (title, message, image, up to three action rows), its detents (`Medium`/`Large`/`Custom(fraction)`), selected detent, grabber, dismissibility, detent listener and `on_row_tap` event rows |
 | `ToastSpec` (+ `ToastDuration`) / `ToastOutcome` | A toast's request (message, at most one action, `Short`/`Long`/`Custom` duration, the iOS glass flag) and its outcome: `TimedOut`/`Action`/`Dismissed` |
 | `AlertOutcome` / `SheetOutcome` / `DismissReason` | The one terminal outcome: an alert's `Action`/`Cancelled`/`Dismissed`/`HostLost`; a sheet's `Action`/`Dismissed(DismissReason)`/`HostLost`, where `DismissReason` is `User` or `Programmatic` |
-| `PresentError` | Why a presentation could not be shown or complete: `Busy`/`NoHost`/`Unsupported`/`InvalidSpec`/`Platform` |
+| `PresentError` | Why a presentation could not be shown or complete: `Busy`/`NoHost`/`NoViewHost`/`Unsupported`/`InvalidSpec`/`Platform` |
 | `Presentation<T>` / `PresentationHandle` / `SheetHandle` | The awaitable future every request answers with, the handle naming it for `dismiss`, and a sheet's handle adding `select_detent` |
