@@ -845,13 +845,25 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_directory_becomes_a_file() {
+        let t = Temp::new("dir-to-file");
+        t.write("src.txt", "one");
+        let dest = t.0.join("out");
+        stage(&single(&t, "a/b.txt", "src.txt"), &dest).unwrap();
+        assert!(dest.join("files/a").is_dir());
+        stage(&single(&t, "a", "src.txt"), &dest).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("files/a")).unwrap(), "one");
+    }
+
+    #[test]
     fn a_refused_key_touches_nothing_already_staged() {
         let t = Temp::new("refuse-keeps");
         t.write("src.txt", "s");
-        let outside = t.0.join("outside.txt");
-        fs::write(&outside, "keep").unwrap();
         let dest = t.0.join("out");
         stage(&single(&t, "a", "src.txt"), &dest).unwrap();
+        // Where `files/../outside.txt` would land if the key were followed.
+        let outside = dest.join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
         let set = AssetSet {
             entries: vec![
                 AssetEntry {
