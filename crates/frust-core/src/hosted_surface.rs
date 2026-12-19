@@ -19,9 +19,6 @@
 //!   that, broadcasts, and focus-routed events down a live focus link. Pointer, scroll and scale
 //!   input needs a drawable surface. A plain positional event is window space and never
 //!   forwarded. A capture inside stays inside and always ends; a hosted `Up` frees none outside.
-//! * **Focus.** The root has one focus session; a field inside the subtree holds it like any
-//!   other. [`HostedSurfaceFrame::holds_focus`] tells a shell that the session lives in this
-//!   subtree, so it can route the platform text input to the surface's own view.
 //! * **Semantics.** See [`hosted_surface_nodes`]. Not in v1: overlays registered inside the
 //!   subtree are dropped and its platform views and input shields are not published; its IME
 //!   caret and selection-toolbar anchor are surface-local.
@@ -90,9 +87,7 @@ struct HostReport {
     ready: Cell<bool>,
     /// Bumped by every report that changes the size or the readiness.
     generation: Cell<u64>,
-    /// The focus epoch the hosted pod's focus link was stamped with when the marker last
-    /// forwarded an event into it or painted, `None` while it held no link. Not a report: the
-    /// marker writes it and [`HostedSurfaceFrame::holds_focus`] reads it.
+    /// The focus epoch of the hosted pod's focus link at the last event or paint, if any.
     focus_link: Cell<Option<u64>>,
 }
 
@@ -124,16 +119,9 @@ impl HostedSurfaceFrame {
         self.scene.is_some()
     }
 
-    /// Whether the render root's focus session is inside this subtree: the hosted pod's focus
-    /// link names `focus_epoch`, the root's live session (`RenderRoot::focus_epoch`). Read live
-    /// through the marker, not frozen at paint: the marker records the link after every event it
-    /// forwards and at every paint, so a field the subtree focused in the dispatch that just ran
-    /// already reads `true`, and a session that ended or moved out of the subtree reads `false`
-    /// (the root's epoch moved past the link). `false` once the marker is gone.
-    ///
-    /// A shell routes the platform text input by it: while the focused field is inside, the
-    /// surface's own view is the editor. With hosted surfaces nested, the inner one comes first
-    /// in paint order and holds the session too.
+    /// Whether the root's focus session (`focus_epoch`, from `RenderRoot::focus_epoch`) is inside
+    /// this subtree. Read live through the marker, so it is already true after the dispatch that
+    /// focused a field inside; `false` once the marker is gone. A shell routes text input by it.
     pub fn holds_focus(&self, focus_epoch: u64) -> bool {
         self.report
             .upgrade()
@@ -232,9 +220,7 @@ impl HostedSurface {
         scene
     }
 
-    /// Record where the hosted pod's focus link stands, for [`HostedSurfaceFrame::holds_focus`]:
-    /// the epoch its link was stamped with (the live session's or the dispatch's candidate, which
-    /// the root commits when the claim is honoured), or none.
+    /// Record the epoch of the hosted pod's focus link, or none.
     fn note_focus_link(&self) {
         let link = self.child.is_focused().then(|| self.child.focus_epoch());
         self.report.focus_link.set(link);
