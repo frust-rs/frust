@@ -3731,11 +3731,13 @@ mod tests {
     }
 
     /// Records the environment of every `cargo run` spawn.
+    #[cfg(target_os = "linux")]
     struct SpawnEnvs {
         inner: Arc<RecordingRunner>,
         envs: Mutex<Vec<Vec<(String, String)>>>,
     }
 
+    #[cfg(target_os = "linux")]
     impl ProcessRunner for SpawnEnvs {
         fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
             self.inner.run(cmd, args)
