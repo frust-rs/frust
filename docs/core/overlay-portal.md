@@ -90,13 +90,24 @@ so a subtree that is not ready paints nowhere and is never drawn on the main sur
 `RenderRoot::report_hosted_surface`. The subtree is drawable only once a layout has run at the
 reported size while the last report said ready. A report that changes the size or the readiness
 withdraws the stored record at once, in that call, and the next paint restores it; a report for an
-id with no live record reaches nothing.
+id with no live record reaches nothing. A report lives on the marker, so a host MUST report again
+when it receives `ViewCommand::HostedSurface` with size `None` and drawable false for an id it
+already holds; that command is sent again whenever the marker instance
+(`HostedSurfaceFrame::marker_instance`) for an id changes, so a marker replaced under the same id
+always asks the host again.
 
 **Input.** A shell delivers the surface's input as `HostedSurfaceId::event`, an overlay event
 quoting the id with surface-local positions. The marker forwards only that, broadcasts, and keyboard
 events while the subtree holds focus. Pointer, scroll and scale input is ignored while the surface
 is not drawable, and a plain window-space event is never forwarded. A capture taken inside stays
 inside, and a hosted `Up` or `Cancel` never frees a capture the main tree holds.
+
+Core tracks one hosted gesture (a single contact) for any capture the subtree takes on a forwarded
+event (a `Down`, a `Move`, a scroll or a scale event). A report that changes size or readiness
+interrupts it: the gesture's own `Up` or `Cancel` is still delivered while the surface is not
+drawable, and otherwise the subtree receives exactly one synthesized `Cancel` before the next
+positional event, delivered lazily with that event. A shell must still deliver `Cancel` for a
+gesture it abandons without such a report.
 
 **Not in v1.** Overlays registered inside the subtree are dropped, and its platform views and input
 shields are not published. Its IME caret and selection-toolbar anchor are surface-local. Semantics

@@ -116,9 +116,16 @@ implements it yet:** the Android, iOS and macOS shells ignore both commands belo
   sets the report. On the render root's thread a report applies at once; any other thread parks it
   in `HostedSurfaceReports::record` for the owning thread to `forward` ahead of its next frame. The
   ordering rule: a newer direct report goes through `HostedSurfaceReports::report_now`, which drops
-  an older parked one for the id, so a later `forward` never reapplies stale data. A shell sends its
-  own gesture cancel before withdrawing readiness, since hosted input is ignored while the surface
-  is not drawable.
+  an older parked one for the id, so a later `forward` never reapplies stale data. A host MUST
+  report again when it receives `ViewCommand::HostedSurface` with size `None` and drawable false for
+  an id it already holds: a report lives on the marker, and that command is sent again whenever the
+  marker instance (`HostedSurfaceFrame::marker_instance`) for an id changes, so a marker replaced
+  under the same id always asks the host again. Core tracks one hosted gesture (a single contact)
+  for any capture the subtree takes on a forwarded event (a `Down`, a `Move`, a scroll or a scale
+  event). A report that changes size or readiness interrupts it: the gesture's own `Up` or `Cancel`
+  is still delivered while the surface is not drawable, and otherwise the subtree receives exactly
+  one synthesized `Cancel` before the next positional event, delivered lazily with that event. A
+  shell must still deliver `Cancel` for a gesture it abandons without such a report.
 - **Draw.** `hosted_draws` copies a frame's drawable scenes for the render thread, where
   `assemble_hosted_draws` pairs them with the live surfaces, ascending by id. A draw with no live
   surface is dropped and a record without a scene draws nothing: neither falls back to the main
