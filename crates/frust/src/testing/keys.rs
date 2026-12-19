@@ -10,12 +10,11 @@ use frust_core::{Chord, EventOutcome, InputEvent, KeyEvent, View};
 use super::Tester;
 
 /// Both flags OR-ed and the scroll summed, as one outcome for a press and its release.
-fn fold(a: EventOutcome, b: EventOutcome) -> EventOutcome {
-    EventOutcome {
-        handled: a.handled || b.handled,
-        needs_redraw: a.needs_redraw || b.needs_redraw,
-        scroll_consumed: a.scroll_consumed + b.scroll_consumed,
-    }
+fn fold(mut a: EventOutcome, b: EventOutcome) -> EventOutcome {
+    a.handled |= b.handled;
+    a.needs_redraw |= b.needs_redraw;
+    a.scroll_consumed += b.scroll_consumed;
+    a
 }
 
 fn parse(chord: &str) -> Chord {

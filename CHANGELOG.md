@@ -19,8 +19,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `DisposeHostedSurface`. A shell outside this repository that matches the enum exhaustively must
   add arms for them; ignoring both is correct for a shell that hosts no surface.
 - `frust-core`: `EventOutcome` has a new public field, `scroll_consumed`, and no longer derives
-  `Eq` (a float field cannot). A struct literal must name the field or end in
-  `..EventOutcome::default()`; compare outcomes with `==` (`PartialEq` stays).
+  `Eq` (a float field cannot). It is also `#[non_exhaustive]` now, so a later field is not another
+  break: outside `frust-core`, start from `EventOutcome::default()` and set the fields you need
+  rather than writing a struct literal. Compare outcomes with `==` (`PartialEq` stays).
 
 ### Added
 

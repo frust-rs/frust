@@ -59,6 +59,7 @@ pub enum EventResult {
 /// The result of a whole [`crate::app::RenderRoot::event`] pass: whether any widget consumed the
 /// event, and whether the shell should schedule a redraw (the pass itself never repaints).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct EventOutcome {
     pub handled: bool,
     pub needs_redraw: bool,
