@@ -1131,11 +1131,13 @@ object FrustNativePresenter {
     }
 
     /**
-     * The frame a frust body's hosted surface view sits in. A drag that starts
-     * on it belongs to the body: it is the sheet's nested-scrolling child and
-     * claims it can scroll, so [BottomSheetBehavior] never captures the drag,
-     * and it stops its parents intercepting once a gesture starts on it. The
-     * sheet drags by its grabber and title. It also records when a touch is
+     * The frame a frust body's hosted surface view sits in. The hosted view
+     * itself is the sheet's nested-scrolling child: [BottomSheetBehavior]
+     * records it, leaves a drag over it to nested scrolling, and moves the
+     * sheet when the view offers travel frust cannot take (a scroll at its
+     * edge, or a body with nothing to scroll). The frame answers
+     * [canScrollVertically] as that view does and lets the behavior see every
+     * event, which its fling velocity needs. It also records when a touch is
      * being dispatched to the body, which the shell forwards synchronously.
      */
     private class SheetBodyFrame(context: Context) : FrameLayout(context) {
@@ -1143,14 +1145,10 @@ object FrustNativePresenter {
         var dispatching = false
             private set
 
-        init {
-            isNestedScrollingEnabled = true
-        }
-
-        override fun canScrollVertically(direction: Int): Boolean = true
+        override fun canScrollVertically(direction: Int): Boolean =
+            getChildAt(0)?.canScrollVertically(direction) ?: false
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
             dispatching = true
             try {
                 return super.dispatchTouchEvent(ev)

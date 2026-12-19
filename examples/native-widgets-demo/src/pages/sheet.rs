@@ -29,7 +29,9 @@
 //! medium detent, so the keyboard covers it unless the body gives way. The
 //! whole body scrolls, so it keeps the focused field above the keyboard (its
 //! caret reveal) once the sheet shrinks the body to the area the keyboard
-//! leaves. The body is the [`FrustSheetBody`] component, mounted under
+//! leaves. Dragged down at its top, the body moves the sheet; dragged up
+//! below the large detent, it expands the sheet first. The body is the
+//! [`FrustSheetBody`] component, mounted under
 //! the `native_sheet_host` the app places at its root; the readout under the
 //! button shows the last outcome. Android only for now (the
 //! `BottomSheetDialog` parents the shell's hosted surface); every other
@@ -53,8 +55,8 @@ use std::time::Duration;
 
 use frust::{
     AnyView, ButtonStyle, Color, Component, CrossAxisAlignment, EdgeInsets, FlexChild, Get,
-    GetUntracked, Padding, Set, SizedBox, Theme, View, button, column, component, inflexible, row,
-    scroll_view, text, text_input,
+    GetUntracked, Padding, ScrollView, Set, SizedBox, Theme, View, button, column, component,
+    inflexible, row, scroll_view, text, text_input,
 };
 use frust_native_widgets::{
     ActionRole, AlertSpec, Detent, PresentError, Presentation, SheetContent, SheetHandle,
@@ -198,7 +200,7 @@ impl Component for FrustSheetBody {
         let rows_below: Vec<_> = (FRUST_SHEET_ROWS_ABOVE_LOWER_FIELD + 1..=FRUST_SHEET_ROWS)
             .map(|number| frust_sheet_row(number, ink))
             .collect();
-        scroll_view(
+        sheet_scroll(
             column()
                 .child(Padding(EdgeInsets::symmetric(16.0, 4.0), head))
                 .children(rows_above)
@@ -207,6 +209,12 @@ impl Component for FrustSheetBody {
                 .cross_axis(CrossAxisAlignment::Stretch),
         )
     }
+}
+
+/// The frust sheet body's scroll: at its top (or end) a drag moves the sheet
+/// instead of stretching the list.
+fn sheet_scroll(content: impl View<()>) -> ScrollView<()> {
+    scroll_view(content).yield_drag_at_edge()
 }
 
 /// Present the frust-content sheet — title, medium and large detents, the
@@ -655,4 +663,209 @@ pub fn page(state: &S) -> AnyView<S> {
     let mut children = vec![page_header(SECTION)];
     children.extend(section(state));
     page_column(children)
+}
+
+/// What a drag over the frust sheet body's scroll reports from the hosted
+/// pass: the `scroll_consumed` the Android shell returns to the hosted view
+/// (times the density). Past frust's slop, a move that consumed nothing is
+/// the view's cue to hand the drag to the sheet.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frust::ScrollController;
+    use frust_core::{
+        BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, FrameTime,
+        HostedSurface, HostedSurfaceId, InputEvent, LayoutCtx, OverlayEventKind, PaintCtx,
+        PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, TOUCH_SLOP, Widget,
+    };
+    use kurbo::{Point, Size};
+
+    const WINDOW: Size = Size::new(390.0, 400.0);
+    /// 40 rows of [`FRUST_SHEET_ROW_HEIGHT`]: 2080 px of content in a 400 px body.
+    const ROWS: usize = 40;
+    const PRESS: Point = Point::new(100.0, 200.0);
+    const TRAVEL: f64 = 120.0;
+
+    struct NullScene;
+
+    impl PaintScene for NullScene {
+        fn fill_rect(&mut self, _origin: Point, _size: Size, _color: Color) {}
+        fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    }
+
+    /// The root: the body inside a hosted surface, every event forwarded.
+    struct HostedRoot(ChildPod);
+
+    impl Widget for HostedRoot {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.0.layout_child(ctx, &bc.loosen());
+            bc.max()
+        }
+
+        fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+            self.0.paint_child(ctx, scene);
+        }
+
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            self.0.event_child(ctx, event)
+        }
+    }
+
+    /// Rows in [`sheet_scroll`], or the same rows with no scroll at all.
+    #[derive(Clone)]
+    struct Body {
+        id: HostedSurfaceId,
+        scroll: Option<ScrollController>,
+    }
+
+    impl View<()> for Body {
+        type Element = HostedRoot;
+
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> HostedRoot {
+            let rows: Vec<_> = (0..ROWS)
+                .map(|_| SizedBox(None, Some(FRUST_SHEET_ROW_HEIGHT)))
+                .collect();
+            let content = column()
+                .children(rows)
+                .cross_axis(CrossAxisAlignment::Stretch);
+            let body: Box<dyn Widget> = match &self.scroll {
+                Some(c) => Box::new(sheet_scroll(content).controller(c.clone()).build(ctx)),
+                None => Box::new(content.build(ctx)),
+            };
+            HostedRoot(ChildPod::new(Box::new(HostedSurface::new(self.id, body))))
+        }
+
+        fn rebuild(&self, _: &Self, _: &mut HostedRoot, _: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    struct Sheet {
+        root: RenderRoot<(), Body>,
+        body: Body,
+        clock_ms: f64,
+    }
+
+    impl Sheet {
+        fn new(scroll: Option<ScrollController>) -> Self {
+            let body = Body {
+                id: HostedSurfaceId::next(),
+                scroll,
+            };
+            let mut sheet = Self {
+                root: RenderRoot::new(),
+                body,
+                clock_ms: 0.0,
+            };
+            sheet.frame();
+            assert!(
+                sheet
+                    .root
+                    .report_hosted_surface(sheet.body.id, Some(WINDOW), true)
+            );
+            sheet.settle();
+            sheet
+        }
+
+        fn frame(&mut self) {
+            let body = self.body.clone();
+            self.root
+                .rebuild(&mut move |_: &mut ()| body.clone(), &mut ());
+            self.root.layout(WINDOW);
+            self.root.paint(
+                &mut NullScene,
+                FrameTime::from_nanos((self.clock_ms * 1e6) as u64),
+            );
+            self.clock_ms += 16.0;
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.frame();
+                self.root.event(&mut (), &InputEvent::Housekeeping);
+            }
+        }
+
+        /// One hosted contact at surface-local `y`, as `hosted_pointer_event`
+        /// builds it; returns the pass's consumed vertical scroll.
+        fn touch(&mut self, phase: PointerPhase, y: f64) -> f64 {
+            let event = self.body.id.event(OverlayEventKind::Pointer(PointerEvent {
+                phase,
+                position: Point::new(PRESS.x, y),
+                button: PointerButton::Primary,
+            }));
+            self.root.event(&mut (), &event).scroll_consumed.y
+        }
+
+        /// A drag of `dy` finger px from [`PRESS`] in 10 px moves: what each
+        /// move consumed once the travel before it had passed frust's slop.
+        fn drag(&mut self, dy: f64) -> Vec<f64> {
+            let steps = (dy.abs() / 10.0) as usize;
+            let mut past_slop = Vec::new();
+            assert_eq!(self.touch(PointerPhase::Down, PRESS.y), 0.0);
+            self.frame();
+            let mut last = PRESS.y;
+            for step in 1..=steps {
+                let y = PRESS.y + dy * step as f64 / steps as f64;
+                let consumed = self.touch(PointerPhase::Move, y);
+                if (last - PRESS.y).abs() > TOUCH_SLOP {
+                    past_slop.push(consumed);
+                }
+                last = y;
+                self.frame();
+            }
+            assert_eq!(self.touch(PointerPhase::Up, last), 0.0);
+            self.settle();
+            past_slop
+        }
+    }
+
+    fn scrolled_to(place: impl Fn(&ScrollController)) -> Sheet {
+        let controller = ScrollController::new();
+        let mut sheet = Sheet::new(Some(controller.clone()));
+        place(&controller);
+        sheet.settle();
+        sheet
+    }
+
+    #[test]
+    fn a_drag_in_the_middle_of_the_list_is_frusts_both_ways() {
+        let mut sheet = scrolled_to(|c| c.jump_to(600.0));
+        let down = sheet.drag(TRAVEL);
+        assert!(
+            !down.is_empty() && down.iter().all(|&c| c < 0.0),
+            "{down:?}"
+        );
+        let up = sheet.drag(-TRAVEL);
+        assert!(!up.is_empty() && up.iter().all(|&c| c > 0.0), "{up:?}");
+    }
+
+    #[test]
+    fn a_list_at_its_top_dragged_down_consumes_nothing() {
+        let mut sheet = scrolled_to(|c| c.jump_to(0.0));
+        let down = sheet.drag(TRAVEL);
+        assert!(
+            !down.is_empty() && down.iter().all(|&c| c == 0.0),
+            "{down:?}"
+        );
+    }
+
+    #[test]
+    fn a_list_at_its_end_dragged_up_consumes_nothing() {
+        let mut sheet = scrolled_to(ScrollController::jump_to_end);
+        let up = sheet.drag(-TRAVEL);
+        assert!(!up.is_empty() && up.iter().all(|&c| c == 0.0), "{up:?}");
+    }
+
+    #[test]
+    fn a_body_with_no_scroll_consumes_nothing_either_way() {
+        let mut sheet = Sheet::new(None);
+        for travel in [TRAVEL, -TRAVEL] {
+            let moves = sheet.drag(travel);
+            assert!(
+                !moves.is_empty() && moves.iter().all(|&c| c == 0.0),
+                "{moves:?}"
+            );
+        }
+    }
 }

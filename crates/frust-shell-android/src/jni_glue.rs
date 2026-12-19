@@ -1018,6 +1018,9 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedSurfaceDestro
 /// pointer, so a second finger has nothing to address. Delivered under the
 /// render root's owner like every main-surface touch
 /// ([`AndroidAppHandle::dispatch_hosted_touch`]).
+///
+/// Returns the scroll the pass consumed, physical px, packed by
+/// [`pack_hosted_scroll_consumed`]; `0` (both zero) when nothing ran.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedTouch<'local>(
     _env: EnvUnowned<'local>,
@@ -1028,18 +1031,27 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedTouch<'local>
     pointer_id: jint,
     x: jfloat,
     y: jfloat,
-) {
-    guard("nativeHostedTouch", (), || {
+) -> jlong {
+    guard("nativeHostedTouch", 0, || {
         pump_reactive_runtime();
         let Some(surface_id) = hosted_surface_id_from_jlong(surface_id) else {
-            return;
+            return 0;
         };
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
-        if let Some(app) = unsafe { handle_mut(handle) } {
-            let phase = crate::ffi_support::touch_phase_from_action(action);
-            app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);
-        }
-    });
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return 0;
+        };
+        let phase = crate::ffi_support::touch_phase_from_action(action);
+        let (cx, cy) = app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);
+        pack_hosted_scroll_consumed(cx, cy)
+    })
+}
+
+/// `nativeHostedTouch`'s return: the consumed `(x, y)` as two `f32` bit
+/// patterns, `x` in the high 32 bits and `y` in the low. Kotlin reads `y` with
+/// `Float.fromBits(packed.toInt())`.
+fn pack_hosted_scroll_consumed(x: f32, y: f32) -> jlong {
+    ((u64::from(x.to_bits()) << 32) | u64::from(y.to_bits())) as jlong
 }
 
 /// The render step ahead of a frame, on either executor arm: build a surface
@@ -4749,5 +4761,28 @@ mod ime_hint_wire {
         let json = build_ime_state_json(&ime_state_to_json(Some(state)));
         assert!(json.contains(r#""secret":true"#), "{json}");
         assert!(json.contains(r#""keyboardType":"number""#), "{json}");
+    }
+}
+
+/// [`pack_hosted_scroll_consumed`] against the Kotlin unpacking. Compiled only
+/// for Android, like [`ime_hint_wire`].
+#[cfg(test)]
+mod hosted_scroll_wire {
+    use super::pack_hosted_scroll_consumed;
+
+    /// Kotlin's `Float.fromBits((packed ushr 32).toInt())` and `Float.fromBits(packed.toInt())`.
+    fn unpack(packed: i64) -> (f32, f32) {
+        (
+            f32::from_bits(((packed as u64) >> 32) as u32),
+            f32::from_bits(packed as u32),
+        )
+    }
+
+    #[test]
+    fn both_axes_survive_with_their_signs() {
+        for (x, y) in [(0.0, 0.0), (0.0, -42.5), (12.25, 300.0), (-1.0, 1.0)] {
+            assert_eq!(unpack(pack_hosted_scroll_consumed(x, y)), (x, y));
+        }
+        assert_eq!(pack_hosted_scroll_consumed(0.0, 0.0), 0);
     }
 }

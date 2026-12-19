@@ -1713,3 +1713,28 @@ fn a_frust_body_sheet_gives_way_to_the_keyboard() {
         "{KOTLIN_PRESENTER_PATH}: the container's own insets handling is left alone"
     );
 }
+
+#[test]
+fn a_frust_body_leaves_the_drag_to_the_hosted_views_nested_scrolling() {
+    let kotlin = read(KOTLIN_PRESENTER_PATH);
+    // The hosted view inside is the behavior's nested-scrolling child: the
+    // frame neither claims that role nor a scroll of its own, and lets the
+    // behavior see every event (its fling velocity reads them).
+    let frame = kotlin_member_body(&kotlin, "private class SheetBodyFrame(");
+    for absent in [
+        "isNestedScrollingEnabled",
+        "requestDisallowInterceptTouchEvent",
+    ] {
+        assert!(
+            !frame.contains(absent),
+            "{KOTLIN_PRESENTER_PATH}'s SheetBodyFrame must not touch `{absent}`"
+        );
+    }
+    assert!(
+        frame.contains(
+            "override fun canScrollVertically(direction: Int): Boolean =\n            \
+             getChildAt(0)?.canScrollVertically(direction) ?: false"
+        ),
+        "{KOTLIN_PRESENTER_PATH}'s SheetBodyFrame answers as the hosted view does"
+    );
+}

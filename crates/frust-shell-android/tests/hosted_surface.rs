@@ -25,6 +25,7 @@ const HOSTED_VIEW: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustHostedSurfaceView.kt"
 );
 const A11Y: &str = include_str!("../src/app/a11y.rs");
+const CORE_INPUT: &str = include_str!("../../frust-core/src/input.rs");
 
 /// `source` with every comment-only line dropped.
 fn code(source: &str) -> String {
@@ -66,16 +67,16 @@ fn block<'a>(source: &'a str, signature: &str) -> &'a str {
     panic!("unterminated block after `{signature}`");
 }
 
-/// The body of the export whose signature contains `name`, which opens with
-/// `) {` after the parameter list.
+/// The body of the export whose signature contains `name`: the first `{`
+/// after the parameter list (`) {` or `) -> T {`), whose types hold no `)`.
 fn export_body<'a>(source: &'a str, name: &str) -> &'a str {
+    let opener = format!("fn Java_dev_frust_FrustSurfaceView_{name}<'local>(");
     let start = source
-        .find(&format!(
-            "fn Java_dev_frust_FrustSurfaceView_{name}<'local>("
-        ))
+        .find(&opener)
         .unwrap_or_else(|| panic!("{name} export not found"));
-    let params_end = start + source[start..].find(") {").expect("body opens");
-    block(&source[params_end..], ") {")
+    let params = start + opener.len();
+    let params_end = params + source[params..].find(')').expect("parameters close");
+    block(&source[params_end..], ")")
 }
 
 /// Byte offset of `needle` in `haystack`, failing with `what` when absent.
@@ -116,7 +117,7 @@ fn the_exports_are_hand_written_in_the_glue_and_declared_in_kotlin() {
         (
             "nativeHostedTouch",
             "private external fun nativeHostedTouch( handle: Long, surfaceId: Long, action: Int, \
-             pointerId: Int, x: Float, y: Float, )",
+             pointerId: Int, x: Float, y: Float, ): Long",
         ),
     ] {
         let signature = format!(
@@ -230,8 +231,9 @@ fn the_hosted_view_is_translucent_touchable_and_sized_by_its_own_surface() {
     );
     assert!(cancel < withdraw, "cancel first, then withdraw readiness");
     let cancel = block(&view, "internal fun cancelGesture(");
+    assert!(cancel.contains("cancelFrust()"));
     assert!(
-        cancel.contains(
+        block(&view, "private fun cancelFrust(").contains(
             "frustView.hostedTouch(surfaceId, TOUCH_CANCEL, activePointerId, lastX, lastY)"
         )
     );
@@ -491,7 +493,10 @@ fn the_hosted_table_has_its_own_ungated_drop_at_surface_loss_and_exit() {
 fn touches_reach_the_tree_through_the_hosted_event_under_the_root_owner() {
     let glue = code(GLUE);
     let touch = export_body(&glue, "nativeHostedTouch");
-    assert!(touch.contains("app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);"));
+    assert!(touch.contains(
+        "let (cx, cy) = app.dispatch_hosted_touch(surface_id, phase, pointer_id, x, y);"
+    ));
+    assert!(touch.contains("pack_hosted_scroll_consumed(cx, cy)"));
     let input = code(INPUT);
     let dispatch = block(&input, "pub(crate) fn dispatch_hosted_touch(");
     for needle in [
@@ -743,7 +748,8 @@ fn each_hosted_view_gets_its_own_adapter_through_hand_written_exports() {
     // The hosted view is the delegate's custom-action host for its own surface.
     let view = squash(&code(HOSTED_VIEW));
     for needle in [
-        ") : SurfaceView(context), SurfaceHolder.Callback, Delegate.CustomActionHost {",
+        ") : SurfaceView(context), SurfaceHolder.Callback, Delegate.CustomActionHost, \
+         NestedScrollingChild3 {",
         "override fun armCustomActions(): Boolean = frustView.hostedArmCustomActions(surfaceId)",
         "override fun takeCustomActions(): Array<String>? = \
          frustView.hostedTakeCustomActions(surfaceId)",
@@ -785,4 +791,189 @@ fn the_tree_is_split_so_every_node_has_one_host() {
     let attach = block(&a11y, "pub(crate) fn attach_hosted_accessibility(");
     assert!(attach.contains("HostedA11y::new(env, host, &a11y.pending_actions)"));
     assert!(attach.contains("a11y.owes_push = true;"));
+}
+
+#[test]
+fn the_consumed_scroll_returns_to_kotlin_in_physical_px() {
+    let input = code(INPUT);
+    let dispatch = block(&input, "pub(crate) fn dispatch_hosted_touch(");
+    assert!(dispatch.contains(") -> (f32, f32) {"));
+    assert!(
+        dispatch.contains("return (0.0, 0.0);"),
+        "a dropped touch consumed nothing"
+    );
+    let pass = position(
+        dispatch,
+        "under_root_owner(|| app.event(&event)).scroll_consumed;",
+        "pass",
+    );
+    let physical = position(
+        dispatch,
+        "((consumed.x * scale) as f32, (consumed.y * scale) as f32)",
+        "conversion",
+    );
+    assert!(pass < physical, "logical px to physical on the Rust side");
+
+    let glue = squash(&code(GLUE));
+    let export = squash(export_body(&code(GLUE), "nativeHostedTouch"));
+    assert!(
+        glue.contains("x: jfloat, y: jfloat, ) -> jlong { guard(\"nativeHostedTouch\", 0, || {")
+    );
+    assert!(export.contains("return 0;"));
+    assert!(
+        block(&glue, "fn pack_hosted_scroll_consumed(")
+            .contains("((u64::from(x.to_bits()) << 32) | u64::from(y.to_bits())) as jlong")
+    );
+
+    // Kotlin hands the packed value back and reads `y` from the low 32 bits.
+    let surface = squash(&code(SURFACE));
+    let wrapper = block(&surface, "internal fun hostedTouch(");
+    assert!(wrapper.contains("tap: Boolean = false, ): Long {"));
+    assert!(wrapper.contains("if (handle == 0L) return 0L"));
+    assert!(wrapper.contains("return consumed"));
+    let view = squash(&code(HOSTED_VIEW));
+    assert!(view.contains("Float.fromBits(packed.toInt())"));
+    assert!(
+        block(&view, "private fun forward(").contains(
+            "return frustView.hostedTouch(surfaceId, action, activePointerId, x, y, tap)"
+        )
+    );
+}
+
+#[test]
+fn the_hosted_view_shares_a_vertical_drag_with_a_nested_scrolling_parent() {
+    let view = squash(&code(HOSTED_VIEW));
+    assert!(view.contains("Delegate.CustomActionHost, NestedScrollingChild3 {"));
+    assert!(view.contains("NestedScrollingChildHelper(this)"));
+    assert!(block(&view, "init {").contains("isNestedScrollingEnabled = true"));
+    for (method, delegate) in [
+        (
+            "override fun isNestedScrollingEnabled()",
+            "nested.isNestedScrollingEnabled",
+        ),
+        (
+            "override fun startNestedScroll(axes: Int, type: Int)",
+            "nested.startNestedScroll(axes, type)",
+        ),
+        (
+            "override fun stopNestedScroll(type: Int)",
+            "nested.stopNestedScroll(type)",
+        ),
+        (
+            "override fun dispatchNestedPreFling(",
+            "nested.dispatchNestedPreFling(velocityX, velocityY)",
+        ),
+        (
+            "override fun dispatchNestedFling(",
+            "nested.dispatchNestedFling(velocityX, velocityY, consumed)",
+        ),
+    ] {
+        let at = position(&view, method, method);
+        assert!(
+            view[at..].contains(delegate),
+            "{method} delegates to the helper"
+        );
+    }
+
+    // Vertical, before a long press, and only with a parent that accepts.
+    let decide = block(&view, "private fun decideDrag(");
+    assert!(decide.contains("abs(y - tapDownY) > abs(x - tapDownX)"));
+    assert!(decide.contains("ViewConfiguration.getLongPressTimeout()"));
+    assert!(
+        decide
+            .contains("startNestedScroll(ViewCompat.SCROLL_AXIS_VERTICAL, ViewCompat.TYPE_TOUCH)")
+    );
+
+    // Parent first for upward travel (or downward once frust cannot take it),
+    // then frust, then the parent gets what frust left.
+    let shared = block(&view, "private fun nestedMove(");
+    let first = position(
+        shared,
+        "if (dy > 0 || atStart) dy -= preScroll(dy)",
+        "nestedMove",
+    );
+    let frust = position(shared, "val used = scrollFrust(x, dy)", "nestedMove");
+    let again = position(
+        shared,
+        "if (dy < 0 && atStart) dy -= preScroll(dy)",
+        "nestedMove",
+    );
+    let after = position(
+        shared,
+        "nested.dispatchNestedScroll(0, used, 0, dy, scrollOffset, ViewCompat.TYPE_TOUCH)",
+        "nestedMove",
+    );
+    assert!(first < frust && frust < again && again < after);
+    let pre = block(&view, "private fun preScroll(");
+    let offered = position(
+        pre,
+        "nested.dispatchNestedPreScroll(0, dy, scrollConsumed, scrollOffset, ViewCompat.TYPE_TOUCH)",
+        "preScroll",
+    );
+    let cancelled = position(pre, "if (taken != 0) cancelFrust()", "preScroll");
+    assert!(
+        offered < cancelled,
+        "travel the parent took ends frust's gesture"
+    );
+    // The view's own movement stays out of the next move and the velocity.
+    let offset = block(&view, "private fun applyOffset(");
+    assert!(offset.contains("touchY -= scrollOffset[1]"));
+    assert!(offset.contains("nestedYOffset += scrollOffset[1]"));
+    assert!(
+        block(&view, "private fun trackVelocity(")
+            .contains("copy.offsetLocation(0f, nestedYOffset.toFloat())")
+    );
+
+    // Frust sees only its share; past its slop a move it consumed nothing of
+    // marks the direction, which `canScrollVertically` answers from.
+    let scroll = block(&view, "private fun scrollFrust(");
+    assert!(
+        scroll.contains("forward(TOUCH_DOWN, x, lastY)"),
+        "a reopened gesture"
+    );
+    assert!(scroll.contains("val packed = forward(TOUCH_MOVE, x, lastY - dy)"));
+    assert!(scroll.contains("if (dy < 0) atStart = used == 0 else atEnd = used == 0"));
+    assert!(view.contains(
+        "override fun canScrollVertically(direction: Int): Boolean = if (direction < 0) \
+         !atStart else direction > 0 && !atEnd"
+    ));
+    let core_slop = code(CORE_INPUT)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("pub const TOUCH_SLOP: f64 = "))
+        .map(|v| v.trim_end_matches(';').to_string())
+        .expect("frust-core's TOUCH_SLOP");
+    assert!(
+        view.contains(&format!(
+            "const val FRUST_TOUCH_SLOP_DP = {}f",
+            core_slop.trim_end_matches(".0")
+        )),
+        "the view's slop is frust-core's TOUCH_SLOP ({core_slop})"
+    );
+
+    // The release: the fling to the parent, frust's end, then the nested scroll's.
+    let release = block(&view, "private fun endNestedDrag(");
+    let pre_fling = position(
+        release,
+        "nested.dispatchNestedPreFling(0f, velocity)",
+        "release",
+    );
+    let fling = position(
+        release,
+        "nested.dispatchNestedFling(0f, velocity, frustOpen)",
+        "release",
+    );
+    assert!(pre_fling < fling);
+    assert!(release.contains(
+        "if (!flingTaken && (!reopened || reopenedScrolled)) forward(TOUCH_UP, x, lastY) else cancelFrust()"
+    ));
+    assert!(
+        block(&view, "private fun endDrag(")
+            .contains("if (drag == DRAG_NESTED) stopNestedScroll(ViewCompat.TYPE_TOUCH)")
+    );
+    let touch = block(
+        &view,
+        "override fun onTouchEvent(event: MotionEvent): Boolean {",
+    );
+    assert!(touch.contains("endNestedDrag(event.getX(index), event.getY(index))"));
+    assert!(touch.contains("MotionEvent.ACTION_CANCEL -> cancelGesture()"));
 }

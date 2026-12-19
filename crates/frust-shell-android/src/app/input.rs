@@ -190,6 +190,10 @@ impl AndroidAppHandle {
     /// boundary; and the event carries the primary button. Cancel behaves as
     /// on the main surface, and the view sends its own cancel before its
     /// surface goes away.
+    ///
+    /// Returns the pass's `scroll_consumed` in physical px, `(x, y)`, positive
+    /// toward the content's end; zero for a dropped event. The view hands
+    /// what frust did not take to the platform's nested-scrolling parent.
     pub(crate) fn dispatch_hosted_touch(
         &mut self,
         surface_id: u64,
@@ -197,7 +201,7 @@ impl AndroidAppHandle {
         android_pointer_id: i32,
         x: f32,
         y: f32,
-    ) {
+    ) -> (f32, f32) {
         // Frame-gate latch, set even for a dropped event (see `dispatch_touch`).
         self.events_since_last_frame = true;
         let Some(id) = hosted_surface_id(self.app.hosted_surface_frames(), surface_id) else {
@@ -205,7 +209,7 @@ impl AndroidAppHandle {
                 "frust-hosted: touch on hosted surface {surface_id} (pointer \
                  {android_pointer_id}) has no live record; dropped"
             );
-            return;
+            return (0.0, 0.0);
         };
         let scale = sanitize_scale(self.scale);
         let (lx, ly) = hosted_point_logical(x, y, scale);
@@ -217,7 +221,8 @@ impl AndroidAppHandle {
         };
         let event = hosted_pointer_event(id, core_phase, Point::new(lx, ly));
         let app = &mut self.app;
-        let _ = under_root_owner(|| app.event(&event));
+        let consumed = under_root_owner(|| app.event(&event)).scroll_consumed;
+        ((consumed.x * scale) as f32, (consumed.y * scale) as f32)
     }
 
     /// The mouse moved to physical view-local `(x, y)` (`nativeOnMouseHover`),
