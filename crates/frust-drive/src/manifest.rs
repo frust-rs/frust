@@ -57,10 +57,25 @@ pub struct Manifest {
     /// kept as written and validated by [`crate::native_libs::resolve`].
     #[serde(default, rename = "native-library")]
     pub native_library: Vec<NativeLibrarySection>,
+    /// `[assets]` — files and directories shipped with the app, staged by
+    /// [`crate::assets`].
+    #[serde(default)]
+    pub assets: Option<AssetsSection>,
     /// `[flavors.<name>]`, keyed by flavor name, each value kept as written:
     /// read through [`Manifest::flavor`], which validates the one selected.
     #[serde(default)]
     flavors: BTreeMap<String, toml::Value>,
+}
+
+/// `[assets]` as written: the project-relative paths to ship. A path ending
+/// in `/` is a directory included recursively; any other path is one file.
+/// The paths are checked by [`crate::assets::collect`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct AssetsSection {
+    /// Project-relative paths with forward slashes.
+    #[serde(default)]
+    pub include: Vec<String>,
 }
 
 /// One `[[native-library]]` entry as written. Only the shape is checked here

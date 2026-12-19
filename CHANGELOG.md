@@ -25,6 +25,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Xcode `Embed Frust bundle` phase added on its first iOS lane that needs it. A build stops when a
   plugin's libraries cannot be resolved; a development run warns and goes on. Web is not supported. See
   [docs/cli/native-libraries.md](docs/cli/native-libraries.md).
+- Assets: an app can ship files and directories (`[assets] include` in `frust.toml`) and read
+  them by key with `frust::assets` (`load`, `load_async`, `list`, `exists`, `path`, `dir`,
+  `stamp`). `frust` stages them into the APK, the iOS app, the macOS, Linux and Windows bundles,
+  every desktop installer format and the web build. On Android `path` and `dir` extract to the
+  data directory on first use; the web reads with `load_async` only. A development run on desktop
+  sets `FRUST_ASSET_DIR`, which a built app ignores. An app scaffolded before this gets the Gradle
+  assets lines (including `androidResources.ignoreAssetsPatterns += "!.*"`, which also changes
+  which names in the app's own `src/main/assets` are ignored) or the Xcode `Embed Frust bundle`
+  phase on its first lane that needs them. See [docs/cli/assets.md](docs/cli/assets.md).
 
 ### Changed
 

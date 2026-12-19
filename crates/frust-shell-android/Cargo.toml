@@ -41,6 +41,8 @@ libc = { workspace = true }
 # The shell writes the JavaVM/Context via `frust_plugin::android::initialize`; plugins read them back. A shell -> leaf edge:
 # `frust-plugin` has no `frust-*` deps of its own.
 frust-plugin = { workspace = true }
+# The shell installs the app's `AAssetManager` at start-up; `frust::assets` reads through it. A shell -> leaf edge.
+frust-assets = { workspace = true }
 android_logger = { workspace = true }
 accesskit_android = { workspace = true }
 

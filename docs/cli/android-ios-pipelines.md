@@ -77,6 +77,11 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
   `build/desktop/run`, points `FRUST_NATIVE_LIBRARY_DIR` there and compiles in the opt-in
   `dev-native-library-dir` feature that reads it; a hot session stages at start. See
   [native-libraries.md](native-libraries.md).
+- Declared `[assets]` stage the same way: Android lanes into `build/android/assets/frust_assets`
+  (`android_build::stage_assets`), iOS lanes into `build/ios/bundle/<sdk>/frust_assets`, and the
+  desktop preview into `build/desktop/run/frust_assets` with `FRUST_ASSET_DIR` and the
+  `dev-asset-dir` feature. `prepare_native_build` adds the Gradle assets lines or the Xcode embed
+  phase to an app scaffolded earlier. See [assets.md](assets.md).
 
 ## Key Types
 

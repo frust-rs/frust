@@ -324,7 +324,8 @@ fn run_watch_on_device(
 }
 
 /// The platform a lane prepared by [`prepare_native_build`] targets. Only
-/// the iOS lanes touch the Xcode project.
+/// the iOS lanes touch the Xcode project, and only the Android lanes the
+/// Gradle script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeLane {
     /// An Android build, device run or watch.
@@ -339,7 +340,9 @@ pub(crate) enum NativeLane {
 /// stops, the command stops here with its message and nothing built. Wiring
 /// lines go to `on_line`, warnings to `on_warning`. The Xcode embed-phase
 /// step runs only on [`NativeLane::Ios`]; an Android lane never reads or
-/// edits the iOS project.
+/// edits the iOS project. The Gradle assets step runs only on
+/// [`NativeLane::Android`]; an iOS lane never reads or edits the Gradle
+/// script.
 pub(crate) fn prepare_native_build(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
@@ -359,16 +362,43 @@ pub(crate) fn prepare_native_build(
     if stop.stops() {
         bail!("{stop}");
     }
-    if lane != NativeLane::Ios {
-        return Ok(());
+    match lane {
+        NativeLane::Android => ensure_android_assets_wiring(project_dir, on_line),
+        NativeLane::Ios => ensure_native_library_wiring(&locator, project_dir, on_line),
     }
-    ensure_native_library_wiring(&locator, project_dir, on_line)
 }
 
-/// When the app may declare a native library, gives an iOS project scaffolded
-/// before the `Embed Frust bundle` build phase existed that phase, printing
-/// one line when it edits the project file. An app that declares nothing,
-/// read from a dependency graph `locator` could read, is left alone.
+/// When the app declares assets, gives an Android app module scaffolded
+/// before assets existed the `build/android/assets` source directory
+/// ([`project_wiring::ensure_android_assets_dir`]), printing one line when it
+/// edits the Gradle script. Assets are declared in `frust.toml` alone, so no
+/// dependency graph is read; an app that declares none is left alone.
+fn ensure_android_assets_wiring(project_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<()> {
+    let Some(manifest) = manifest::load_optional(project_dir)? else {
+        return Ok(());
+    };
+    let no_assets = manifest
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.include.is_empty());
+    if no_assets {
+        return Ok(());
+    }
+    if project_wiring::ensure_android_assets_dir(project_dir)? == WiringOutcome::Applied {
+        on_line(&format!(
+            "Added the assets source directory to {}",
+            project_wiring::APP_BUILD_GRADLE_REL
+        ));
+    }
+    Ok(())
+}
+
+/// When the app may declare a native library or declares assets, gives an iOS
+/// project scaffolded before the `Embed Frust bundle` build phase existed that
+/// phase, printing one line when it edits the project file. An app that
+/// declares neither, read from a dependency graph `locator` could read, is
+/// left alone. Assets are declared in `frust.toml` alone, so they need no
+/// readable graph.
 ///
 /// A graph that cannot be read leaves the plugins' libraries unknown. The
 /// phase is then added only when `frust.toml` itself declares a library; an
@@ -384,12 +414,17 @@ fn ensure_native_library_wiring(
         return Ok(());
     };
     let resolution = native_libs::resolve_from(project_dir, &manifest, locator)?;
-    let nothing_declared = if resolution.is_complete() {
+    let no_library = if resolution.is_complete() {
         resolution.libraries.is_empty()
     } else {
         manifest.native_library.is_empty()
     };
-    if nothing_declared {
+    // Assets are declared in frust.toml alone, so the graph never matters.
+    let no_assets = manifest
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.include.is_empty());
+    if no_library && no_assets {
         return Ok(());
     }
     if project_wiring::ensure_ios_embed_phase(project_dir)? == WiringOutcome::Applied {
@@ -517,17 +552,13 @@ fn run_desktop_fallback(
     run_desktop_fallback_in(runner, info, extra_features, watch, no_hot, hooks, &cwd)
 }
 
-/// Builds and stages the native libraries `root` declares, once, before the
-/// first desktop spawn of a run. Nothing declared runs nothing. A relaunch
-/// or a hot patch never calls this again: staging clears the directory, and
-/// a library is built once per run. A library that fails to build fails the
-/// run.
-fn stage_desktop_libraries(
-    runner: &dyn ProcessRunner,
-    info: &BuildInfo,
-    root: &Path,
-) -> Result<()> {
-    desktop_run::stage_native_libraries(runner, root, info, &mut |line| println!("{line}"))?;
+/// Builds and stages the native libraries `root` declares, and stages its
+/// declared assets, once, before the first desktop spawn of a run. Nothing
+/// declared runs nothing. A relaunch or a hot patch never calls this again:
+/// a library is built once per run. A library that fails to build, or assets
+/// that fail to stage, fail the run.
+fn stage_desktop_run(runner: &dyn ProcessRunner, info: &BuildInfo, root: &Path) -> Result<()> {
+    desktop_run::stage_desktop_run(runner, root, info, &mut |line| println!("{line}"))?;
     Ok(())
 }
 
@@ -570,12 +601,12 @@ fn run_desktop_fallback_in(
             return run_desktop_hot(runner, info, &plan, &env, &cwd, hooks);
         }
         preflight_desktop_resolve(runner, info, &plan, &cwd)?;
-        stage_desktop_libraries(runner, info, &cwd)?;
+        stage_desktop_run(runner, info, &cwd)?;
         return run_desktop_watch(runner, &plan, &env, &cwd, hooks);
     }
 
     preflight_desktop_resolve(runner, info, &plan, &cwd)?;
-    stage_desktop_libraries(runner, info, &cwd)?;
+    stage_desktop_run(runner, info, &cwd)?;
     let mut on_line = |line: &str| println!("{line}");
     // `cwd` is `None` rather than `plan.cwd`: the plan's working directory IS
     // this process's current directory (that is what it was resolved from), so
@@ -2839,6 +2870,175 @@ mod tests {
         let _ = std::fs::remove_dir_all(plain.parent().unwrap());
     }
 
+    const ASSETS: &str = "\n[assets]\ninclude = [\"notes.txt\"]\n";
+
+    /// Declared assets alone, with no native library, wire the embed phase,
+    /// once; an empty `include` declares nothing.
+    #[test]
+    fn declared_assets_wire_the_ios_embed_phase() {
+        let dir = pre_embed_phase_app("embed-assets", ASSETS);
+        let runner = readable_graph(&dir);
+        let mut lines = Vec::new();
+        wire(&dir, &runner, &mut lines);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Embed Frust bundle"), "{lines:?}");
+        let wired = std::fs::read_to_string(dir.join(PBXPROJ)).unwrap();
+        assert!(wired.contains(&project_wiring::embed_phase_block(
+            project_wiring::EMBED_PHASE_ID
+        )));
+        lines.clear();
+        wire(&dir, &runner, &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+
+        let empty = pre_embed_phase_app("embed-assets-empty", "\n[assets]\ninclude = []\n");
+        let before = std::fs::read(empty.join(PBXPROJ)).unwrap();
+        wire(&empty, &readable_graph(&empty), &mut lines);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(std::fs::read(empty.join(PBXPROJ)).unwrap(), before);
+        for dir in [dir, empty] {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    /// Assets need no dependency graph: an unreadable one still wires them.
+    #[test]
+    fn declared_assets_wire_the_phase_when_the_graph_is_unreadable() {
+        let dir = pre_embed_phase_app("embed-assets-unreadable", ASSETS);
+        let runner = FakeProcessRunner::new().with(
+            graph_read_key(&dir),
+            frust_drive::process::Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "error: failed to load manifest".to_string(),
+            },
+        );
+        let mut lines = Vec::new();
+        wire(&dir, &runner, &mut lines);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An app with assets and no library gets the phase on an iOS lane, and
+    /// an Android lane leaves the project file byte-identical.
+    #[test]
+    fn assets_wire_the_phase_on_the_ios_lane_only() {
+        let dir = pre_embed_phase_app("lane-assets", ASSETS);
+        let before = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+
+        let lines = prepare(&dir, NativeLane::Ios).unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("Embed Frust bundle")),
+            "{lines:?}"
+        );
+        assert_ne!(std::fs::read(dir.join(PBXPROJ)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    const GRADLE: &str = "android/app/build.gradle.kts";
+
+    /// Removes the assets lines from the app's Gradle script, as in an app
+    /// scaffolded before assets existed, returning the script as `frust
+    /// create` renders it today.
+    fn strip_gradle_assets(dir: &Path) -> String {
+        let path = dir.join(GRADLE);
+        let fresh = std::fs::read_to_string(&path).unwrap();
+        let mut old = fresh.clone();
+        for statement in [
+            project_wiring::ANDROID_ASSETS_STATEMENT,
+            project_wiring::ANDROID_ASSETS_PATTERN_STATEMENT,
+        ] {
+            let lines = project_wiring::android_gradle_lines(statement);
+            assert!(old.contains(&lines), "{statement}");
+            old = old.replacen(&lines, "", 1);
+        }
+        std::fs::write(&path, old).unwrap();
+        fresh
+    }
+
+    /// An Android lane with assets declared gives an old Gradle script the
+    /// assets lines, once, with one line naming the file, and leaves the
+    /// Xcode project byte-identical.
+    #[test]
+    fn declared_assets_wire_the_gradle_script_on_the_android_lane() {
+        let dir = pre_embed_phase_app("gradle-assets", ASSETS);
+        let fresh = strip_gradle_assets(&dir);
+        let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.as_str()
+                    == "Added the assets source directory to android/app/build.gradle.kts")
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), fresh);
+        assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+
+        let lines = prepare(&dir, NativeLane::Android).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("assets source directory")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(GRADLE)).unwrap(), fresh);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An iOS lane with assets declared never reads or edits the Gradle
+    /// script, nor fails on one the wiring could not parse.
+    #[test]
+    fn an_ios_lane_leaves_the_gradle_script_alone() {
+        let dir = pre_embed_phase_app("gradle-ios", ASSETS);
+        strip_gradle_assets(&dir);
+        let old = std::fs::read(dir.join(GRADLE)).unwrap();
+        let lines = prepare(&dir, NativeLane::Ios).unwrap();
+        assert!(
+            !lines.iter().any(|l| l.contains("assets source directory")),
+            "{lines:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), old);
+
+        std::fs::write(dir.join(GRADLE), "not a gradle script").unwrap();
+        prepare(&dir, NativeLane::Ios).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(GRADLE)).unwrap(),
+            b"not a gradle script"
+        );
+        assert!(prepare(&dir, NativeLane::Android).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An app that declares no assets (and no library) is left untouched on
+    /// both lanes: the Gradle script and the Xcode project stay
+    /// byte-identical.
+    #[test]
+    fn an_app_declaring_nothing_is_untouched_on_both_lanes() {
+        for extra in ["", "\n[assets]\ninclude = []\n"] {
+            let dir = pre_embed_phase_app("gradle-none", extra);
+            strip_gradle_assets(&dir);
+            let gradle = std::fs::read(dir.join(GRADLE)).unwrap();
+            let pbxproj = std::fs::read(dir.join(PBXPROJ)).unwrap();
+            for lane in [NativeLane::Android, NativeLane::Ios] {
+                let lines = prepare(&dir, lane).unwrap();
+                assert!(
+                    !lines.iter().any(|l| l.contains("assets source directory")
+                        || l.contains("Embed Frust bundle")),
+                    "{lane:?} {extra:?}: {lines:?}"
+                );
+                assert_eq!(std::fs::read(dir.join(GRADLE)).unwrap(), gradle);
+                assert_eq!(std::fs::read(dir.join(PBXPROJ)).unwrap(), pbxproj);
+            }
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
     /// [`prepare_native_build`] on `lane` for the app at `dir`, returning the
     /// lines it printed.
     fn prepare(dir: &Path, lane: NativeLane) -> Result<Vec<String>> {
@@ -3113,9 +3313,12 @@ mod tests {
 
     /// The Debug `cargo run` of a project declaring a library: the mode's
     /// features, then the one that compiles the library directory's read in.
+    /// Used by the Linux-only staging tests below.
+    #[cfg(target_os = "linux")]
     const DECLARING_DEBUG_RUN: &str = "cargo run --features frust/perf-trace \
          --features frust/devtools --features frust/dev-native-library-dir";
 
+    #[cfg(target_os = "linux")]
     fn position(all: &[String], prefix: &str) -> Option<usize> {
         all.iter().position(|call| call.starts_with(prefix))
     }
@@ -3246,6 +3449,144 @@ mod tests {
         assert!(format!("{err:#}").contains("frustclinlprobe"), "{err:#}");
         let all = runner.all.lock().unwrap().clone();
         assert!(position(&all, "stream cargo run ").is_none(), "{all:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project under the temp dir declaring one asset file and no library.
+    fn project_declaring_assets(tag: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("frust-cli-run-assets-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nfrust = \"0.6.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"dev.f0x\"\n\n[assets]\ninclude = [\"notes.txt\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), b"hello").unwrap();
+        root
+    }
+
+    /// The Debug `cargo run` of a project declaring assets only.
+    const ASSETS_DEBUG_RUN: &str = "cargo run --features frust/perf-trace \
+         --features frust/devtools --features frust/dev-asset-dir";
+
+    /// A runner that notes, at every `cargo run`, whether the staged asset
+    /// manifest is already on disk and what `FRUST_ASSET_DIR` the child gets.
+    struct SeesAssets {
+        inner: FakeProcessRunner,
+        manifest: PathBuf,
+        runs: Mutex<Vec<(String, bool, Option<String>)>>,
+    }
+
+    impl SeesAssets {
+        fn new(root: &Path) -> Self {
+            Self {
+                inner: FakeProcessRunner::new()
+                    .with("cargo metadata --format-version 1", ok("{}"))
+                    .with(graph_read_key(root), app_only_graph(root))
+                    .with(ASSETS_DEBUG_RUN, ok("")),
+                manifest: root.join("build/desktop/run/frust_assets/manifest.txt"),
+                runs: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn note(&self, kind: &str, cmd: &str, args: &[&str], env: &[(&str, &str)]) {
+            if args.first() == Some(&"run") {
+                let dir = env
+                    .iter()
+                    .find(|(key, _)| *key == "FRUST_ASSET_DIR")
+                    .map(|(_, value)| (*value).to_string());
+                self.runs.lock().unwrap().push((
+                    format!("{kind} {}", invocation(cmd, args)),
+                    self.manifest.is_file(),
+                    dir,
+                ));
+            }
+        }
+    }
+
+    impl ProcessRunner for SeesAssets {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.note("stream", cmd, args, env);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.note("spawn", cmd, args, env);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    /// Every `cargo run` the runner saw had the assets staged and the
+    /// variable pointing at them, with the feature that reads it compiled in.
+    fn assert_staged_before_every_run(runner: &SeesAssets, root: &Path, kind: &str) {
+        let runs = runner.runs.lock().unwrap().clone();
+        assert!(!runs.is_empty(), "no cargo run");
+        let dir = std::path::absolute(root.join("build/desktop/run/frust_assets")).unwrap();
+        for (call, staged, env) in &runs {
+            assert_eq!(*call, format!("{kind} {ASSETS_DEBUG_RUN}"));
+            assert!(*staged, "{call}: assets not staged before it");
+            assert_eq!(
+                env.as_deref(),
+                Some(dir.to_string_lossy().as_ref()),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_desktop_run_stages_declared_assets_before_cargo_run() {
+        let root = project_declaring_assets("plain");
+        let runner = SeesAssets::new(&root);
+        let out = run_desktop_fallback_in(
+            &runner,
+            &debug_info(),
+            NO_EXTRA,
+            false,
+            false,
+            WatchHooks::fake(),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(out, 0);
+        assert_staged_before_every_run(&runner, &root, "stream");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_watch_run_stages_declared_assets_before_the_first_spawn() {
+        let root = project_declaring_assets("watch");
+        let runner = SeesAssets::new(&root);
+        let mut hooks = WatchHooks::fake();
+        hooks.spawn_watcher = Box::new(|_root, tx| {
+            tx.send(()).unwrap();
+            Ok(Box::new(()) as Box<dyn std::any::Any>)
+        });
+        let _ = run_desktop_fallback_in(&runner, &debug_info(), NO_EXTRA, true, true, hooks, &root);
+        assert_staged_before_every_run(&runner, &root, "spawn");
         let _ = std::fs::remove_dir_all(&root);
     }
 

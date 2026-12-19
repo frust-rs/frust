@@ -1,7 +1,8 @@
 //! Host-side tripwire for the Android Gradle build-directory redirect: every
 //! hand-written path literal in the rendered `crates/frust-drive/templates/app/android.tmpl/`
 //! tree (`settings.gradle.kts`'s `beforeProject` redirects and the plugin
-//! include block, `app/build.gradle.kts`'s `jniLibs` staging directory) must
+//! include block, `app/build.gradle.kts`'s `jniLibs` staging directory and
+//! its `assets` source directory) must
 //! agree with [`frust_drive::build_dirs::BuildLayout`] — the single source of
 //! truth `frust-drive`'s own Android pipelines resolve their output through
 //! (see `crates/frust-drive/src/build_dirs.rs`'s module doc). Every expected
@@ -143,6 +144,41 @@ fn app_build_gradle_jni_libs_dir_matches_build_layout_in_both_sites() {
         build_gradle.contains(&src_dirs_site),
         "app/build.gradle.kts's `jniLibs.setSrcDirs(...)` must REPLACE AGP's \
          default source set with `{jni_libs_path}` (BuildLayout::android_jni_libs()):\n{build_gradle}"
+    );
+
+    let _ = fs::remove_dir_all(&dest);
+}
+
+/// `app/build.gradle.kts` adds `BuildLayout::android_assets()` — the
+/// directory `frust build`/`frust run` stage `frust_assets` into — to the
+/// main source set's assets, resolved as `../../<accessor>` from the module
+/// directory, *beside* AGP's default `src/main/assets` (`srcDir`, never
+/// `setSrcDirs`). The wiring for existing apps inserts the same statement
+/// (`project_wiring::ANDROID_ASSETS_STATEMENT`).
+#[test]
+fn app_build_gradle_assets_dir_matches_build_layout() {
+    let dest = rendered_app("assets-dir");
+    let build_gradle = fs::read_to_string(dest.join("android/app/build.gradle.kts"))
+        .expect("read generated app/build.gradle.kts");
+
+    let assets_path = format!(
+        "../../{}",
+        to_portable_string(&BuildLayout::android_assets())
+    );
+    let src_dir_site = format!("sourceSets.getByName(\"main\").assets.srcDir(\"{assets_path}\")");
+    assert!(
+        build_gradle.lines().any(|line| line.trim() == src_dir_site),
+        "app/build.gradle.kts must add `{assets_path}` (BuildLayout::android_assets()) to the \
+         main source set's assets:\n{build_gradle}"
+    );
+    assert_eq!(
+        src_dir_site,
+        frust_drive::project_wiring::ANDROID_ASSETS_STATEMENT,
+        "the wiring for existing apps must insert the template's statement"
+    );
+    assert!(
+        !build_gradle.contains("assets.setSrcDirs"),
+        "the default `src/main/assets` must stay a source:\n{build_gradle}"
     );
 
     let _ = fs::remove_dir_all(&dest);

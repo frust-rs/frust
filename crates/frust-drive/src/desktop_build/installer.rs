@@ -111,6 +111,20 @@
 //! declared library missing from the bundle fails the installer build
 //! ([`InstallerError::NativeLibraryNotInBundle`]) instead of shipping without it.
 //!
+//! **Declared assets are carried the same way**: the bundle's staged
+//! `frust_assets` directory ([`super::bundle_assets_dir`]) goes to `.dmg` as a
+//! top-level `resources` entry (the packager copies those into
+//! `Contents/Resources/`), to NSIS/WiX as `resources` at `data/frust_assets`
+//! beside the `.exe`, to AppImage as `appimage.files` at
+//! `usr/bin/data/frust_assets`, and to `.deb` as `deb.files` at the per-app
+//! `usr/lib/<binary>/frust_assets` (the run-time lookup tries
+//! `<exe dir>/data/` first and `<exe dir>/../lib/<binary>/` second). Assets
+//! missing from the bundle fail the build
+//! ([`InstallerError::AssetsNotInBundle`]), and a format that cannot place
+//! them where the run-time lookup looks fails it too
+//! ([`InstallerError::AssetsUnplaceable`]): an installer never ships without
+//! declared assets.
+//!
 //! **`.rpm` is a typed refusal, not a supported format.** `cargo-packager`
 //! 0.11 has no RPM backend at all (only `.deb`, AppImage, and pacman on
 //! Linux) — [`InstallerFormat::requested`] refuses `"rpm"` up front and names
@@ -128,6 +142,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::assets::{self, AssetError, MANIFEST_NAME};
+use crate::build_dirs::ASSETS_DIR_NAME;
 use crate::build_info::{BuildInfo, resolve_version};
 use crate::manifest;
 use crate::native_libs::desktop::{bundle_library_dir, desktop_file_name};
@@ -353,6 +369,30 @@ pub enum InstallerError {
         libraries: String,
         missing: PathBuf,
     },
+
+    /// The `[assets]` declaration is invalid.
+    #[error(transparent)]
+    Assets(#[from] AssetError),
+
+    /// The bundle lacks the staged assets, so the installer would too.
+    #[error(
+        "the {format} installer must carry the declared assets, but '{}' is not in the \
+         bundle — rebuild it with `frust build {}` first",
+        missing.display(),
+        format.target()
+    )]
+    AssetsNotInBundle {
+        format: InstallerFormat,
+        /// The staged manifest the bundle should hold.
+        missing: PathBuf,
+    },
+
+    /// `format` cannot place the assets where the run-time lookup looks.
+    #[error("the {format} installer cannot carry the declared assets: {reason}")]
+    AssetsUnplaceable {
+        format: InstallerFormat,
+        reason: &'static str,
+    },
 }
 
 /// A non-fatal observation about an installer build, returned instead of
@@ -478,6 +518,8 @@ pub fn build_installer(
         // Strict: an installer never ships without a plugin's library.
         &native_libs::resolve(project_dir, &manifest, runner)?.strict()?,
     )?;
+    // Like the libraries: an installer never ships without declared assets.
+    let asset_dir = bundled_assets(format, bundle, &assets::collect(project_dir, &manifest)?)?;
 
     let out_dir = format
         .target()
@@ -498,6 +540,7 @@ pub fn build_installer(
         &mut notes,
     );
     packager_config.carry_native_libraries(format, &libraries);
+    packager_config.carry_assets(format, asset_dir.as_deref())?;
     // A `.dmg` whose identity was suppressed still points `binaries` at the
     // assembled bundle's executable — a binary that suppressed identity
     // already signed. `cargo-packager` reassembles its own bundle around the
@@ -615,6 +658,29 @@ fn bundled_libraries(
             }
         })
         .collect()
+}
+
+/// The bundle's staged `frust_assets` directory when `declared` is not empty,
+/// `None` when it is, or [`InstallerError::AssetsNotInBundle`] when the bundle
+/// has no staged manifest.
+fn bundled_assets(
+    format: InstallerFormat,
+    bundle: &BundleReport,
+    declared: &assets::AssetSet,
+) -> Result<Option<PathBuf>, InstallerError> {
+    if declared.is_empty() {
+        return Ok(None);
+    }
+    let dir = super::bundle_assets_dir(bundle.target, &bundle.root);
+    let manifest = dir.join(MANIFEST_NAME);
+    if manifest.is_file() {
+        Ok(Some(dir))
+    } else {
+        Err(InstallerError::AssetsNotInBundle {
+            format,
+            missing: manifest,
+        })
+    }
 }
 
 /// Copies `executable` to `<out_dir>/unsigned/<name>` and runs
@@ -774,13 +840,17 @@ struct PackagerConfig {
     /// this key out of the written JSON entirely.
     #[serde(skip_serializing_if = "Option::is_none")]
     macos: Option<PackagerMacosConfig>,
-    /// Native libraries for NSIS/WiX, which place `resources` beside the `.exe`.
+    /// Native libraries and assets for NSIS/WiX, which place `resources`
+    /// beside the `.exe`, and assets for `.dmg`, which places them in
+    /// `Contents/Resources/`.
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<Vec<PackagerResource>>,
-    /// Native libraries for `.deb`: source path to path inside the package.
+    /// Native libraries and assets for `.deb`: source path to path inside the
+    /// package.
     #[serde(skip_serializing_if = "Option::is_none")]
     deb: Option<PackagerFiles>,
-    /// Native libraries for AppImage: source path to path inside the AppDir.
+    /// Native libraries and assets for AppImage: source path to path inside
+    /// the AppDir.
     #[serde(skip_serializing_if = "Option::is_none")]
     appimage: Option<PackagerFiles>,
 }
@@ -949,12 +1019,7 @@ impl PackagerConfig {
                 .map(|(file, path)| (src(path), format!("{dir}/{file}")))
                 .collect(),
         };
-        // The executable's file name as the package installs it in `usr/bin`.
-        let binary = self
-            .binaries
-            .first()
-            .and_then(|binary| Path::new(&binary.path).file_name())
-            .map(|name| name.to_string_lossy().into_owned());
+        let binary = self.binary_file_name();
         match format {
             InstallerFormat::Dmg => {
                 if let Some(macos) = self.macos.as_mut() {
@@ -983,6 +1048,67 @@ impl PackagerConfig {
             }
             InstallerFormat::AppImage => self.appimage = Some(files_in("usr/bin/lib")),
         }
+    }
+
+    /// The executable's file name as the package installs it in `usr/bin`.
+    fn binary_file_name(&self) -> Option<String> {
+        self.binaries
+            .first()
+            .and_then(|binary| Path::new(&binary.path).file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+    }
+
+    /// Adds the bundle's staged assets directory `dir` to the field `format`
+    /// reads, at the location the run-time lookup expects, beside any native
+    /// libraries already there. `None` writes nothing, so the config is
+    /// unchanged. A `.deb` whose executable has no file name has no per-app
+    /// directory to hold them, and fails rather than ship without them.
+    fn carry_assets(
+        &mut self,
+        format: InstallerFormat,
+        dir: Option<&Path>,
+    ) -> Result<(), InstallerError> {
+        let Some(dir) = dir else {
+            return Ok(());
+        };
+        let src = dir.to_string_lossy().into_owned();
+        let mut resource = |target: &str| {
+            self.resources
+                .get_or_insert_with(Vec::new)
+                .push(PackagerResource {
+                    src: src.clone(),
+                    target: target.to_string(),
+                });
+        };
+        let file = |files: &mut Option<PackagerFiles>, target: String| {
+            files
+                .get_or_insert_with(|| PackagerFiles {
+                    files: BTreeMap::new(),
+                })
+                .files
+                .insert(src.clone(), target);
+        };
+        match format {
+            InstallerFormat::Dmg => resource(ASSETS_DIR_NAME),
+            InstallerFormat::NsisExe | InstallerFormat::WixMsi => {
+                resource(&format!("data/{ASSETS_DIR_NAME}"));
+            }
+            InstallerFormat::Deb => {
+                let binary = self
+                    .binary_file_name()
+                    .ok_or(InstallerError::AssetsUnplaceable {
+                        format,
+                        reason: "the executable has no file name to name its \
+                                 `usr/lib/<binary>` directory",
+                    })?;
+                file(&mut self.deb, format!("usr/lib/{binary}/{ASSETS_DIR_NAME}"));
+            }
+            InstallerFormat::AppImage => file(
+                &mut self.appimage,
+                format!("usr/bin/data/{ASSETS_DIR_NAME}"),
+            ),
+        }
+        Ok(())
     }
 
     /// Whether this config actually asks `cargo-packager` to codesign — i.e.
@@ -1050,6 +1176,7 @@ mod tests {
                 executable,
                 artifacts: Vec::new(),
                 entitlements: None,
+                assets: None,
                 notes: Vec::new(),
             }
         }
@@ -1102,6 +1229,7 @@ mod tests {
                 executable,
                 artifacts,
                 entitlements: None,
+                assets: None,
                 notes: Vec::new(),
             }
         }
@@ -1574,6 +1702,224 @@ mod tests {
                 msg.contains(format.as_str()) && msg.contains("probe, codec"),
                 "{msg}"
             );
+        }
+    }
+
+    const ASSETS_MANIFEST: &str = "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+         [desktop]\nname = \"My App\"\nidentifier = \"dev.f0x.my_app\"\n\n\
+         [assets]\ninclude = [\"notes.txt\"]\n";
+
+    /// Runs `format` over a bundle whose `frust_assets` directory is staged
+    /// (`staged`) or absent, for a project declaring `notes.txt`, and returns
+    /// the result, the config JSON and the bundle's assets directory.
+    fn installer_with_assets(
+        tag: &str,
+        manifest: &str,
+        (target, binary, format): (DesktopBundleTarget, &str, InstallerFormat),
+        staged: bool,
+    ) -> (
+        Result<InstallerReport, InstallerError>,
+        Option<serde_json::Value>,
+        PathBuf,
+    ) {
+        let fixture = Fixture::new(&format!("{tag}-{format}")).manifest(manifest);
+        fs::write(fixture.path("notes.txt"), b"hello").unwrap();
+        let bundle = if target == DesktopBundleTarget::Macos {
+            fixture.macos_app(binary, false)
+        } else {
+            fixture.bundle(target, binary)
+        };
+        let dir = super::super::bundle_assets_dir(target, &bundle.root);
+        if staged {
+            fs::create_dir_all(dir.join("files")).unwrap();
+            fs::write(dir.join("files/notes.txt"), b"hello").unwrap();
+            fs::write(dir.join(MANIFEST_NAME), b"frust-assets 1 s\n5\tnotes.txt\n").unwrap();
+        }
+        let libs = bundle_library_dir(target, &bundle.root);
+        fs::create_dir_all(&libs).unwrap();
+        for name in ["probe", "codec"] {
+            let file = crate::native_libs::desktop::desktop_file_name(name, target);
+            fs::write(libs.join(file), b"lib").unwrap();
+        }
+        let config_path = target
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join(format.as_str())
+            .join("packager.json");
+        let runner = version_ok().with(
+            format!("cargo packager --config {}", config_path.to_string_lossy()),
+            Output {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        );
+        let result = build_installer(&runner, &fixture.dir, &info(), &bundle, format, &mut |_| {});
+        let config = fs::read_to_string(&config_path)
+            .ok()
+            .map(|text| serde_json::from_str(&text).unwrap());
+        (result, config, dir)
+    }
+
+    /// Where each format's config places the assets directory, inside the
+    /// installed layout, and the field that carries it.
+    fn asset_target(format: InstallerFormat) -> (&'static str, &'static str) {
+        match format {
+            InstallerFormat::Dmg => ("resources", "frust_assets"),
+            InstallerFormat::NsisExe | InstallerFormat::WixMsi => {
+                ("resources", "data/frust_assets")
+            }
+            InstallerFormat::Deb => ("deb", "usr/lib/my_app/frust_assets"),
+            InstallerFormat::AppImage => ("appimage", "usr/bin/data/frust_assets"),
+        }
+    }
+
+    /// Every format carries the bundle's staged assets directory at the place
+    /// the run-time lookup expects: `Contents/Resources/` for `.dmg`, beside
+    /// the `.exe` for NSIS/WiX, inside the image for AppImage and the per-app
+    /// `usr/lib/<binary>/` for `.deb`.
+    #[test]
+    fn every_format_carries_the_staged_assets() {
+        for case in FORMATS {
+            let format = case.2;
+            let (result, config, dir) =
+                installer_with_assets("assets", ASSETS_MANIFEST, case, true);
+            result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            let config = config.unwrap();
+            let src = dir.to_string_lossy().into_owned();
+            let (key, target) = asset_target(format);
+            match key {
+                "resources" => assert_eq!(
+                    config[key],
+                    serde_json::json!([{"src": src, "target": target}]),
+                    "{format}: {config}"
+                ),
+                _ => assert_eq!(
+                    config[key]["files"],
+                    serde_json::json!({ src: target }),
+                    "{format}: {config}"
+                ),
+            }
+            // The library fields stay unset: this project declares none.
+            if let Some(macos) = config.get("macos") {
+                assert!(macos.get("frameworks").is_none(), "{config}");
+            }
+        }
+    }
+
+    /// Assets and libraries share the NSIS/WiX `resources` list and the
+    /// `deb`/`appimage` `files` maps without displacing each other.
+    #[test]
+    fn assets_travel_beside_the_native_libraries() {
+        let manifest = format!("{LIBS_MANIFEST}\n[assets]\ninclude = [\"notes.txt\"]\n");
+        for case in FORMATS {
+            let format = case.2;
+            let (result, config, dir) = installer_with_assets("both", &manifest, case, true);
+            result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            let config = config.unwrap();
+            let src = dir.to_string_lossy().into_owned();
+            let (key, target) = asset_target(format);
+            match format {
+                InstallerFormat::Dmg => {
+                    assert_eq!(
+                        config["macos"]["frameworks"].as_array().unwrap().len(),
+                        2,
+                        "{config}"
+                    );
+                    assert_eq!(
+                        config["resources"],
+                        serde_json::json!([{"src": src, "target": target}]),
+                        "{config}"
+                    );
+                }
+                InstallerFormat::NsisExe | InstallerFormat::WixMsi => {
+                    let resources = config[key].as_array().unwrap();
+                    assert_eq!(resources.len(), 3, "{format}: {config}");
+                    assert_eq!(
+                        resources[2],
+                        serde_json::json!({"src": src, "target": target}),
+                        "{format}: {config}"
+                    );
+                }
+                InstallerFormat::Deb | InstallerFormat::AppImage => {
+                    let files = config[key]["files"].as_object().unwrap();
+                    assert_eq!(files.len(), 3, "{format}: {config}");
+                    assert_eq!(files[&src], target, "{format}: {config}");
+                }
+            }
+        }
+    }
+
+    /// A bundle without the staged assets never becomes an installer without
+    /// them: the build fails naming the format, before any config is written.
+    #[test]
+    fn assets_missing_from_the_bundle_fail_the_installer() {
+        for case in FORMATS {
+            let format = case.2;
+            let (result, config, dir) =
+                installer_with_assets("assets-missing", ASSETS_MANIFEST, case, false);
+            let err = result.unwrap_err();
+            match &err {
+                InstallerError::AssetsNotInBundle { format: f, missing } => {
+                    assert_eq!(*f, format);
+                    assert_eq!(*missing, dir.join(MANIFEST_NAME));
+                }
+                other => panic!("{format}: {other}"),
+            }
+            assert!(err.to_string().contains(format.as_str()), "{err}");
+            assert!(config.is_none(), "{format}");
+        }
+    }
+
+    /// A `.deb` whose executable has no file name has no per-app directory
+    /// for the assets, so it fails naming the format instead of falling back
+    /// to a directory every package shares. The other formats place them
+    /// without the name.
+    #[test]
+    fn a_deb_without_an_executable_name_cannot_carry_assets() {
+        let fixture = Fixture::new("deb-no-name").manifest(ASSETS_MANIFEST);
+        let manifest = manifest::load(&fixture.dir).unwrap();
+        let config = DesktopConfig::resolve(&fixture.dir, &manifest).unwrap();
+        let bundle = fixture.bundle(DesktopBundleTarget::Linux, "my_app");
+        let dir = PathBuf::from("/bundle/data/frust_assets");
+        for format in [
+            InstallerFormat::Deb,
+            InstallerFormat::AppImage,
+            InstallerFormat::NsisExe,
+        ] {
+            let mut packager = PackagerConfig::new(
+                &config,
+                None,
+                &bundle,
+                format,
+                &fixture.dir,
+                &fixture.dir,
+                &mut Vec::new(),
+            );
+            packager.binaries[0].path = "/".to_string();
+            let result = packager.carry_assets(format, Some(&dir));
+            if format == InstallerFormat::Deb {
+                let err = result.unwrap_err();
+                let unplaceable = matches!(err, InstallerError::AssetsUnplaceable { format: f, .. } if f == format);
+                assert!(unplaceable, "{err}");
+                assert!(err.to_string().contains("deb"), "{err}");
+                assert!(packager.deb.is_none());
+            } else {
+                result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            }
+            // Nothing declared writes nothing, whatever the name.
+            let mut untouched = PackagerConfig::new(
+                &config,
+                None,
+                &bundle,
+                format,
+                &fixture.dir,
+                &fixture.dir,
+                &mut Vec::new(),
+            );
+            untouched.carry_assets(format, None).unwrap();
+            assert!(untouched.resources.is_none() && untouched.deb.is_none());
+            assert!(untouched.appimage.is_none());
         }
     }
 

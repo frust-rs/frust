@@ -424,6 +424,9 @@ fn prepare_session_with(
             return Ok(None);
         }
     }
+    // Declared `[assets]`, staged where the app module's Gradle script reads
+    // them; removed when the app declares none.
+    crate::android_build::stage_assets(&project.root, manifest.as_ref(), on_line)?;
     let build_out = gradle::assemble_excluding(
         runner,
         &project.root,
@@ -2323,6 +2326,64 @@ mod tests {
                 building < staged && staged < finished && building.is_some(),
                 "{lines:?}"
             );
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        /// A run lane stages declared assets before Gradle runs, and unstages
+        /// them before the next run once the section is removed.
+        #[test]
+        fn declared_assets_are_staged_before_gradle_and_unstaged_when_removed() {
+            use crate::android_build::asset_probe::{AssetProbe, declare_assets, remove_assets};
+            let dir = unique_project_dir("assets");
+            declare_assets(&dir);
+            let out_dir = output_dir(&dir, BuildMode::Debug, None);
+            let staged = dir
+                .join(crate::build_dirs::BuildLayout::android_assets())
+                .join(crate::build_dirs::ASSETS_DIR_NAME);
+            let run = |lines: &mut Vec<String>| {
+                fs::create_dir_all(&out_dir).unwrap();
+                fs::write(out_dir.join("app-debug.apk"), b"fake").unwrap();
+                let apk_path = out_dir.join("app-debug.apk").to_string_lossy().into_owned();
+                let task =
+                    "assembleDebug -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false";
+                let probe = AssetProbe::new(
+                    stop_after_install(
+                        preflight_ok_runner().with(gradlew_key(&dir, task), ok("BUILD SUCCESSFUL")),
+                        &apk_path,
+                    ),
+                    &dir,
+                );
+                let err = prepare_session_with(
+                    &probe,
+                    &dir,
+                    &device(),
+                    &info(BuildMode::Debug, None),
+                    NO_EXTRA,
+                    &fake_env(),
+                    &mut |line| lines.push(line.to_string()),
+                    &AtomicBool::new(false),
+                    NativeLib::Gradle,
+                    &mut None,
+                )
+                .err()
+                .expect("the scripted install stops the pipeline");
+                assert!(err.to_string().contains("adb install"), "{err}");
+                probe.seen()
+            };
+
+            let mut lines = Vec::new();
+            assert_eq!(run(&mut lines), vec![true], "staged before Gradle");
+            assert_eq!(
+                lines.iter().filter(|l| l.contains("hidden")).count(),
+                1,
+                "{lines:?}"
+            );
+            assert!(staged.join("files/data/_nested/a.bin").is_file());
+
+            remove_assets(&dir);
+            let mut lines = Vec::new();
+            assert_eq!(run(&mut lines), vec![false], "unstaged before Gradle");
+            assert!(!staged.exists());
             let _ = fs::remove_dir_all(&dir);
         }
 

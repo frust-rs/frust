@@ -473,6 +473,46 @@ pub(super) fn stage_embedder(
     Ok(written)
 }
 
+/// The artifact-directory subdirectory the declared `[assets]` are staged into: the layout
+/// `frust-assets`' web backend fetches (`frust_assets/manifest.txt`, `frust_assets/files/<key>`).
+pub(super) const ASSETS_DIR: &str = "frust_assets";
+
+/// What [`stage_assets`] staged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StagedWebAssets {
+    /// `<artifact dir>/frust_assets`.
+    pub(super) dir: PathBuf,
+    /// Hidden files skipped inside included directories.
+    pub(super) skipped_hidden: usize,
+}
+
+/// Stages the project's declared `[assets]` into `<artifact_dir>/frust_assets`.
+///
+/// `None`, with nothing created, when `manifest` declares no assets. Runs after
+/// [`stage_embedder`], over the freshly prepared artifact directory.
+pub(super) fn stage_assets(
+    project_dir: &Path,
+    manifest: Option<&crate::manifest::Manifest>,
+    artifact_dir: &Path,
+) -> Result<Option<StagedWebAssets>, WebBuildError> {
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    let assets_err = |err: crate::assets::AssetError| WebBuildError::Assets {
+        reason: err.to_string(),
+    };
+    let set = crate::assets::collect(project_dir, manifest).map_err(assets_err)?;
+    if set.is_empty() {
+        return Ok(None);
+    }
+    let dir = artifact_dir.join(ASSETS_DIR);
+    crate::assets::stage(&set, &dir).map_err(assets_err)?;
+    Ok(Some(StagedWebAssets {
+        dir,
+        skipped_hidden: set.skipped_hidden,
+    }))
+}
+
 /// Every file `wasm-bindgen` left in `pkg/`, sorted by file name so a report's
 /// artifact list is stable across runs (directory iteration order is not).
 ///

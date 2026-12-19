@@ -1,0 +1,34 @@
+[package]
+name = "frust-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Run-time access to the assets the frust tool bundles with an app: read by key, list, or reach as a file."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+# The only `frust-*` dependency: a leaf crate the facade re-exports as `frust::assets`.
+frust-paths = { workspace = true }
+log = { workspace = true }
+
+# Declared ahead of the Android backend so filling it does not touch any lockfile.
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { workspace = true }
+ndk-sys = { workspace = true }
+
+# Declared ahead of the web backend (a fetch beside the page) for the same reason.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "WorkerGlobalScope", "Request", "RequestInit", "Response"] }
+
+[features]
+# Opt-in, never default: compiles in the read of `FRUST_ASSET_DIR`. The `frust` tool is its sole
+# enabler (through the facade), for development runs only; a built app lacks it.
+dev-asset-dir = []

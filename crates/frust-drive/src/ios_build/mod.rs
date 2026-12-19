@@ -142,6 +142,48 @@ fn build_with_env(
     )
 }
 
+/// Stages the app's declared `[assets]` into
+/// `build/ios/bundle/<sdk>/frust_assets` for the Runner target's `Embed Frust
+/// bundle` phase, beside the staged frameworks and without touching them.
+/// With nothing declared (or no `frust.toml`) the directory is removed, so
+/// the phase drops assets the app no longer declares. Hidden entries skipped
+/// inside included directories are noted in one line.
+pub(crate) fn stage_assets(
+    project_dir: &Path,
+    manifest: Option<&crate::manifest::Manifest>,
+    sdk: IosSdk,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let dest = project_dir
+        .join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+            sdk.platform_name(),
+        ))
+        .join(crate::build_dirs::ASSETS_DIR_NAME);
+    let set = match manifest {
+        Some(manifest) => crate::assets::collect(project_dir, manifest)
+            .with_context(|| format!("reading the assets `{}` declares", project_dir.display()))?,
+        None => crate::assets::AssetSet::default(),
+    };
+    if set.is_empty() {
+        crate::assets::unstage(&dest)?;
+        return Ok(());
+    }
+    let staged = crate::assets::stage(&set, &dest)?;
+    if set.skipped_hidden > 0 {
+        let count = set.skipped_hidden;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        on_line(&format!(
+            "assets: skipped {count} hidden {noun} (names starting with `.`)"
+        ));
+    }
+    on_line(&format!(
+        "assets: staged {} file(s) in {}",
+        staged.file_count,
+        dest.display()
+    ));
+    Ok(())
+}
+
 /// [`build_with_env`] staging native libraries for `lane`
 /// ([`native_libs::ios::stage`]).
 #[allow(clippy::too_many_arguments)]
@@ -203,6 +245,7 @@ fn build_in_lane(
         },
         on_line,
     )?;
+    stage_assets(project_dir, manifest.as_ref(), sdk, on_line)?;
 
     match target {
         IosArtifact::App {
@@ -623,6 +666,73 @@ fn base64_encode(input: &[u8]) -> String {
         });
     }
     out
+}
+
+/// A runner double that notes, at every `xcodebuild` invocation, whether the
+/// staged assets and frameworks of one SDK were already on disk.
+#[cfg(test)]
+pub(crate) mod asset_probe {
+    use super::*;
+    use crate::native_libs::ios::test_support::RecordingRunner;
+    use std::sync::Mutex;
+
+    pub(crate) struct AssetProbe {
+        pub(crate) inner: RecordingRunner,
+        stage: PathBuf,
+        /// `(manifest staged, Frameworks staged)` at each `xcodebuild`.
+        pub(crate) seen: Mutex<Vec<(bool, bool)>>,
+    }
+
+    impl AssetProbe {
+        pub(crate) fn new(inner: RecordingRunner, project_dir: &Path, sdk: IosSdk) -> Self {
+            Self {
+                inner,
+                stage: project_dir.join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+                    sdk.platform_name(),
+                )),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn note(&self, cmd: &str, args: &[&str]) {
+            if cmd == "xcrun" && args.get(..2) == Some(&["xcodebuild", "-project"][..]) {
+                self.seen.lock().unwrap().push((
+                    self.stage.join("frust_assets/manifest.txt").is_file(),
+                    self.stage.join("Frameworks").is_dir(),
+                ));
+            }
+        }
+    }
+
+    impl ProcessRunner for AssetProbe {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.note(cmd, args);
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            self.note(cmd, args);
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<crate::process::StreamHandle> {
+            self.note(cmd, args);
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1753,6 +1863,180 @@ mod tests {
             assert!(framework.join("Info.plist").is_file(), "{artifact:?}");
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Declares two assets (one in a directory with a hidden entry) and
+    /// writes the files.
+    fn declare_assets(dir: &Path) {
+        fs::create_dir_all(dir.join("assets/img")).unwrap();
+        fs::write(dir.join("assets/notes.txt"), "notes").unwrap();
+        fs::write(dir.join("assets/img/a.png"), "png").unwrap();
+        fs::write(dir.join("assets/img/.DS_Store"), "x").unwrap();
+        let mut text = fs::read_to_string(dir.join("frust.toml")).unwrap();
+        text.push_str("\n[assets]\ninclude = [\"assets/notes.txt\", \"assets/img/\"]\n");
+        fs::write(dir.join("frust.toml"), text).unwrap();
+    }
+
+    /// Declared assets are staged before the simulator, device and archive
+    /// `xcodebuild`, beside a staged framework; removing the section
+    /// unstages them and leaves the framework.
+    #[test]
+    fn declared_assets_are_staged_before_each_xcodebuild_flow_and_unstaged() {
+        use crate::native_libs::ios::test_support::{RecordingRunner, declare_probe};
+        use asset_probe::AssetProbe;
+        let sim = format!(
+            "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphonesimulator -destination generic/platform=iOS Simulator -derivedDataPath build/ios ARCHS={} FRUST_FEATURES=bGVhbg== build",
+            xcodebuild::host_sim_arch()
+        );
+        let device = "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== DEVELOPMENT_TEAM=TEAMID1234 CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES -allowProvisioningUpdates -allowProvisioningDeviceRegistration build";
+        let archive = "xcrun xcodebuild -project ios/Runner.xcodeproj -scheme Runner -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/ios FRUST_FEATURES=bGVhbg== DEVELOPMENT_TEAM=TEAMID1234 CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES -allowProvisioningUpdates -allowProvisioningDeviceRegistration -archivePath build/ios/archive/Runner.xcarchive archive";
+        let cases = [
+            (
+                IosArtifact::App {
+                    simulator: true,
+                    codesign: false,
+                },
+                IosSdk::Simulator,
+                sim.as_str(),
+            ),
+            (
+                IosArtifact::App {
+                    simulator: false,
+                    codesign: true,
+                },
+                IosSdk::Device,
+                device,
+            ),
+            (
+                IosArtifact::Ipa {
+                    export_method: "debugging".to_string(),
+                },
+                IosSdk::Device,
+                archive,
+            ),
+        ];
+        for (artifact, sdk, xcodebuild_key) in cases {
+            let dir = temp_project("assets-flow");
+            declare_assets(&dir);
+            let simulator = sdk == IosSdk::Simulator;
+            plant_products(&dir, "Release", simulator, "Runner.app");
+            fs::create_dir_all(dir.join("build/ios/ipa")).unwrap();
+            fs::write(dir.join("build/ios/ipa/Runner.ipa"), b"fake").unwrap();
+            let fake = base_runner()
+                .with(
+                    "security find-identity -v -p codesigning",
+                    ok(r#"  1) H "Apple Development: Ada (TEAMID1234)""#),
+                )
+                .with(xcodebuild_key, ok("Build succeeded"))
+                .with("xcrun xcodebuild -exportArchive", ok("Export succeeded"));
+            let probe = AssetProbe::new(
+                RecordingRunner::new(declare_probe(&dir, sdk, "--release", fake)),
+                &dir,
+                sdk,
+            );
+            let mut lines = Vec::new();
+            build_with_env(
+                &probe,
+                &FakeEnv::new(),
+                &dir,
+                &info(BuildMode::Release),
+                &artifact,
+                NO_EXTRA,
+                &mut |l| lines.push(l.to_string()),
+            )
+            .unwrap_or_else(|err| panic!("{artifact:?}: {err:#}"));
+            let seen = probe.seen.lock().unwrap().clone();
+            assert!(!seen.is_empty(), "{artifact:?}: xcodebuild never ran");
+            assert!(
+                seen.iter()
+                    .all(|&(assets, frameworks)| assets && frameworks),
+                "{artifact:?}: {seen:?}"
+            );
+            assert_eq!(
+                lines.iter().filter(|l| l.contains("hidden")).count(),
+                1,
+                "{lines:?}"
+            );
+            let stage = dir.join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+                sdk.platform_name(),
+            ));
+            assert_eq!(
+                fs::read_to_string(stage.join("frust_assets/files/assets/notes.txt")).unwrap(),
+                "notes"
+            );
+            assert!(stage.join("frust_assets/files/assets/img/a.png").is_file());
+            assert!(stage.join("Frameworks/Probe.framework").is_dir());
+
+            // The section is removed: the assets go, the framework stays.
+            fs::write(
+                dir.join("frust.toml"),
+                "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
+            )
+            .unwrap();
+            let fake = base_runner()
+                .with(
+                    "security find-identity -v -p codesigning",
+                    ok(r#"  1) H "Apple Development: Ada (TEAMID1234)""#),
+                )
+                .with(xcodebuild_key, ok("Build succeeded"))
+                .with("xcrun xcodebuild -exportArchive", ok("Export succeeded"));
+            let runner = RecordingRunner::new(declare_probe(&dir, sdk, "--release", fake));
+            build_with_env(
+                &runner,
+                &FakeEnv::new(),
+                &dir,
+                &info(BuildMode::Release),
+                &artifact,
+                NO_EXTRA,
+                &mut |_| {},
+            )
+            .unwrap_or_else(|err| panic!("{artifact:?}: {err:#}"));
+            assert!(!stage.join("frust_assets").exists(), "{artifact:?}");
+            assert!(stage.join("Frameworks/Probe.framework").is_dir());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Staging frameworks never removes staged assets: an app that stops
+    /// declaring its library, read from a readable graph, loses the stale
+    /// `Frameworks` directory and keeps `frust_assets`.
+    #[test]
+    fn framework_staging_leaves_staged_assets_in_place() {
+        use crate::native_libs::ios::test_support::RecordingRunner;
+        use crate::native_libs::test_support::write_cargo_toml;
+        let dir = temp_project("assets-and-frameworks");
+        write_cargo_toml(&dir);
+        declare_assets(&dir);
+        plant_products(&dir, "Release", false, "Runner.app");
+        let stage = dir.join(crate::build_dirs::BuildLayout::ios_bundle_staging(
+            "iphoneos",
+        ));
+        fs::create_dir_all(stage.join("Frameworks/Stale.framework")).unwrap();
+        let runner = RecordingRunner::new(
+            with_app_graph(base_runner(), &dir).with(NO_CODESIGN_BUILD, ok("Build succeeded")),
+        );
+        let build = || {
+            build_with_env(
+                &runner,
+                &FakeEnv::new(),
+                &dir,
+                &info(BuildMode::Release),
+                &IosArtifact::App {
+                    simulator: false,
+                    codesign: false,
+                },
+                NO_EXTRA,
+                &mut |_| {},
+            )
+            .unwrap();
+        };
+        build();
+        assert!(!stage.join("Frameworks").exists());
+        assert!(stage.join("frust_assets/manifest.txt").is_file());
+        // A second build with nothing changed keeps the assets as they were.
+        build();
+        assert!(stage.join("frust_assets/files/assets/notes.txt").is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
