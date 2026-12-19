@@ -33,6 +33,9 @@ icon = "assets/logo.png"
 # Linux-only: the `Categories=` entry of `linux/app.desktop`.
 # [linux]
 # categories = ["Utility"]
+# `.deb` metadata: `maintainer` (`Name <email>`; default `<desktop name> <noreply@localhost>`) and `depends` (Debian packages, Debian syntax, passed through unchanged; none by default).
+# maintainer = "Jane Doe <jane@example.com>"
+# depends = ["libssl3 (>= 3.0)"]
 
 # Extra native dynamic library shipped with the app: a cargo package with a cdylib target (or a `[native-library.prebuilt]` table of per-target files instead of `package`).
 # [[native-library]]

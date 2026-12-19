@@ -198,6 +198,12 @@ pub struct AppSection {
     /// platform's default.
     #[serde(default, rename = "build-number", deserialize_with = "de_build_number")]
     pub build_number: Option<u32>,
+    /// `description` — one line saying what the app is. The desktop
+    /// installers carry it as the package description (the `.deb`'s
+    /// `Description:`), with line breaks and other control characters turned
+    /// into spaces. Absent or blank: the installer carries none.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 fn de_display_name<'de, D>(d: D) -> Result<Option<String>, D::Error>
@@ -394,6 +400,59 @@ pub struct LinuxSection {
     /// `.desktop` `Categories=` entries.
     #[serde(default)]
     pub categories: Option<Vec<String>>,
+    /// `maintainer` — the `.deb`'s `Maintainer:` field, in the form
+    /// `Name <email>`. Absent: frust writes `<desktop name> <noreply@localhost>`.
+    #[serde(default, deserialize_with = "de_maintainer")]
+    pub maintainer: Option<String>,
+    /// `depends` — Debian packages the `.deb` requires, in Debian dependency
+    /// syntax (`libssl3 (>= 3.0)`, `a | b`), passed through unchanged.
+    #[serde(default, deserialize_with = "de_depends")]
+    pub depends: Option<Vec<String>>,
+}
+
+fn de_maintainer<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(maintainer) = Option::<String>::deserialize(d)? else {
+        return Ok(None);
+    };
+    if maintainer.trim().is_empty() {
+        return Err(serde::de::Error::custom(
+            "invalid `[linux] maintainer`: it must not be empty (use the form `Name <email>`, \
+             or remove the key to use the default)",
+        ));
+    }
+    if maintainer.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom(
+            "invalid `[linux] maintainer`: it must be a single line with no control characters",
+        ));
+    }
+    Ok(Some(maintainer))
+}
+
+fn de_depends<'de, D>(d: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(depends) = Option::<Vec<String>>::deserialize(d)? else {
+        return Ok(None);
+    };
+    for dependency in &depends {
+        if dependency.trim().is_empty() {
+            return Err(serde::de::Error::custom(
+                "invalid `[linux] depends`: an entry must not be empty (remove it from the list)",
+            ));
+        }
+        if dependency.chars().any(char::is_control) {
+            return Err(serde::de::Error::custom(format!(
+                "invalid `[linux] depends` entry '{}': it must be a single line with no control \
+                 characters",
+                dependency.escape_debug()
+            )));
+        }
+    }
+    Ok(Some(depends))
 }
 
 /// The default `[web] host-dir` — where a scaffolded project keeps the
@@ -781,6 +840,43 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("invalid frust.toml"), "{err}");
+    }
+
+    #[test]
+    fn the_description_maintainer_and_depends_keys_parse() {
+        let m = parse(
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\ndescription = \"A thing\"\n\n\
+             [linux]\nmaintainer = \"Jane <jane@example.com>\"\n\
+             depends = [\"libssl3 (>= 3.0)\", \"a | b\"]\n",
+        )
+        .unwrap();
+        assert_eq!(m.app.description.as_deref(), Some("A thing"));
+        let linux = m.linux.unwrap();
+        assert_eq!(linux.maintainer.as_deref(), Some("Jane <jane@example.com>"));
+        assert_eq!(
+            linux.depends,
+            Some(vec!["libssl3 (>= 3.0)".to_string(), "a | b".to_string()])
+        );
+    }
+
+    #[test]
+    fn invalid_maintainer_and_depends_values_are_refused() {
+        for (line, needle) in [
+            ("maintainer = \"\"", "[linux] maintainer"),
+            ("maintainer = \"  \"", "[linux] maintainer"),
+            ("maintainer = \"A <a@b>\\nX: y\"", "single line"),
+            ("depends = [\"\"]", "must not be empty"),
+            ("depends = [\"libssl3\", \" \"]", "must not be empty"),
+            ("depends = [\"libssl3\\nX: y\"]", "single line"),
+            ("maintainer = \"A\\u000b <a@b>\"", "control characters"),
+            ("depends = [\"lib\\tssl3\"]", "control characters"),
+        ] {
+            let err = parse(&format!(
+                "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\n[linux]\n{line}\n"
+            ))
+            .unwrap_err();
+            assert!(format!("{err:#}").contains(needle), "{line}: {err:#}");
+        }
     }
 
     #[test]

@@ -50,6 +50,23 @@ a desktop-lane plugin contribution.
   AppImage. A declared library missing from the bundle fails the installer build, naming the format
   and asking for a fresh `frust build`. See [native-libraries.md](native-libraries.md).
 
+- A `.dmg` built with a non-Apple `[macos] signing-identity` skips the packager's own signing (it
+  always asks for a timestamp). The executable copy handed to the packager is ad-hoc signed
+  (`codesign --force --sign -`, no Hardened Runtime), so the app in the image starts on the Mac that
+  built it and Gatekeeper blocks it elsewhere until it is signed with a Developer ID; the build
+  prints a note saying so. The signature covers the executable only, so `codesign --verify --deep
+  --strict` fails on that app, as on a build with no identity. Bundled libraries keep the
+  identity's signature.
+
+- A `.deb` takes its Description from `[app] description`, its Maintainer from `[linux]
+  maintainer` and its Depends from `[linux] depends`. Without a maintainer frust writes
+  `<display name> <noreply@localhost>` and prints a note; without `depends` no Depends line is
+  written and frust adds no default dependencies.
+
+- An installer links against the build machine's glibc, so build on the oldest distribution the
+  app targets: a `.deb` built on a rolling distribution installs on Debian 13, then fails to
+  start with `GLIBC_2.x not found`.
+
 - Declared `[assets]` are staged into the bundle's `frust_assets` directory (`Contents/Resources/`
   on macOS, `data/` on Linux and Windows) and carried into every installer format: dmg and
   NSIS/WiX as `resources`, `.deb` at `usr/lib/<binary>/frust_assets`, AppImage at
@@ -89,5 +106,5 @@ a desktop-lane plugin contribution.
 |------|---------|
 | `DesktopContribution` / `desktop_contributions` | `frust-drive::plugin`'s desktop-lane detection seam: the installed-plugin, base-contributions-only row list `desktop_build::contributions` merges at build time |
 | `DesktopBundleTarget` / `BundleReport` / `BundleNote` / `DesktopBuildError` | The desktop bundle-assembly contract: host-locked target enum, the report of what was written plus non-fatal typed notes (icon/signing/generated-file/plugin-contribution observations), and the typed failure enum (host mismatch, manifest, compile, codesign, plugin-contribution collection/application). `BundleReport::entitlements: Option<PathBuf>` is the exact file this build's `codesign` step signed with (`None` on an unsigned or entitlement-free build); `build_installer` threads it into the `.dmg` packager's own signing config verbatim, falling back to a filesystem probe only when `None` |
-| `InstallerFormat` / `InstallerReport` / `InstallerError` / `InstallerNote` | `desktop_build::installer`'s format enum (`Dmg`/`NsisExe`/`WixMsi`/`Deb`/`AppImage`), its per-run artifact report (carrying `InstallerNote`s — e.g. non-Apple `[macos] signing-identity` suppressed for the packager's own `.dmg` signing pass), and its typed failures (tool missing/version mismatch, format-target mismatch, `.rpm` refusal, packager failure) |
+| `InstallerFormat` / `InstallerReport` / `InstallerError` / `InstallerNote` | `desktop_build::installer`'s format enum (`Dmg`/`NsisExe`/`WixMsi`/`Deb`/`AppImage`), its per-run artifact report (carrying `InstallerNote`s — e.g. non-Apple `[macos] signing-identity` kept out of the packager's own `.dmg` signing pass), and its typed failures (tool missing/version mismatch, format-target mismatch, `.rpm` refusal, packager failure) |
 | `ResolvedSigning` / `GeneratedProperties` | The signing gate's one resolved-material value, and the owner-only generated-properties guard that writes/deletes it around a Gradle invocation |

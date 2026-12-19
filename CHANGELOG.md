@@ -25,6 +25,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-drive`: `[app] description`, `[linux] maintainer` and `[linux] depends` are read. The
+  description goes to every installer format and is the `.deb` Description; the maintainer
+  (`Name <email>`, else `<display name> <noreply@localhost>` with a build note) is its Maintainer;
+  `depends` is its Depends, with no default dependencies added.
+
 - `frust-native-widgets` (Android): `show_native_sheet_view` and `show_native_sheet_view_into`
   present a native bottom sheet whose body is a frust view, drawn on a hosted surface of its own
   inside the Material sheet. The app places `native_sheet_host(child)` once above its navigator;
@@ -82,6 +87,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   signing block, and the playground's More menu scrolls.
 
 ### Fixed
+
+- `frust-drive`: a `.dmg` built with a non-Apple `[macos] signing-identity` now holds an ad-hoc
+  signed app that starts on the building Mac (Gatekeeper still blocks it elsewhere); the
+  executable's signature used to be stripped, so the app did not start on Apple silicon.
 
 - The terminal workbench's Android and iOS device runs add the one-time project hooks (the Gradle
   lines, the `Embed Frust bundle` phase) as the CLI lanes do; a project file it cannot parse is a
