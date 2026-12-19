@@ -178,6 +178,12 @@ pub const HOTPATCH_FEATURE: &str = "frust/hotpatch";
 /// variable.
 pub const DEV_NATIVE_LIBRARY_DIR_FEATURE: &str = "frust/dev-native-library-dir";
 
+/// The facade feature that compiles `frust::assets`' read of `FRUST_ASSET_DIR`
+/// in. Like [`DEV_NATIVE_LIBRARY_DIR_FEATURE`], no mode's own list selects it:
+/// a development run's plan (`desktop_run`) adds it exactly when its child
+/// environment sets that variable, so a built or installed app never reads it.
+pub const DEV_ASSET_DIR_FEATURE: &str = "frust/dev-asset-dir";
+
 /// Plain (clap-free) build flags shared by every command that produces a
 /// build. The `frust-cli` clap layer's `build_args::BuildArgs` mirrors this
 /// struct field-for-field and converts into it (`BuildArgs::into_drive`).
@@ -747,6 +753,24 @@ mod tests {
                     !mode
                         .session_cargo_features(hot)
                         .contains(&DEV_NATIVE_LIBRARY_DIR_FEATURE),
+                    "{mode:?} hot {hot}"
+                );
+            }
+        }
+    }
+
+    /// The development-run asset directory feature is in no mode's list
+    /// either, hot or cold.
+    #[test]
+    fn no_mode_selects_the_asset_dir_feature() {
+        assert_eq!(DEV_ASSET_DIR_FEATURE, "frust/dev-asset-dir");
+        for mode in [BuildMode::Debug, BuildMode::Profile, BuildMode::Release] {
+            assert!(!mode.cargo_features().contains(&DEV_ASSET_DIR_FEATURE));
+            for hot in [false, true] {
+                assert!(
+                    !mode
+                        .session_cargo_features(hot)
+                        .contains(&DEV_ASSET_DIR_FEATURE),
                     "{mode:?} hot {hot}"
                 );
             }

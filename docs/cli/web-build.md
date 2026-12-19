@@ -32,3 +32,6 @@ server.
   disagrees with the installed CLI, or the CLI is absent on `PATH` while the project declares a pin
   of its own (the row's fix then names that pin, which the host-tool validator has no project in
   hand to know); the heading's rows stay purely informational and never affect `doctor`'s exit code.
+- Declared `[assets]` are staged into `frust_assets/` beside `index.html` (`bundle::stage_assets`,
+  after the host page), with one note for skipped dot-names. The page reads them with
+  `frust::assets::load_async` only. See [assets.md](assets.md).

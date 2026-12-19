@@ -41,7 +41,8 @@ Every concrete shell depends on `frust-core` (`RenderRoot`, widget tree, input, 
 through layout), `frust-theme` (theme delivery, brightness/design-language state), `frust-render`
 (`SurfaceRenderer`, encode/present, pipeline cache) and `frust-reactive` (`ReactiveRuntime`,
 `deep_link`, `back`, `menu`, `task`). Desktop and Android also depend on `frust-paths` for cache-dir
-persistence, and Android on `frust-plugin` to install the JavaVM/Context handle plugins read — the
+persistence, and Android on `frust-plugin` to install the JavaVM/Context handle plugins read and on
+`frust-assets` to install the asset manager — the
 same `nativeInitPlatform` call first installs the app's files/cache directories into `frust-paths`
 (`install_android_dirs`), so `data_dir()`/`cache_dir()` resolve there.
 

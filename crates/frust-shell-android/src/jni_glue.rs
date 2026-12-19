@@ -194,6 +194,12 @@ static PLATFORM_INIT: Once = Once::new();
 /// it). Set exactly once, under [`PLATFORM_INIT`]; never taken out or dropped.
 static CONTEXT_GLOBAL: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 
+/// Holds the Java `AssetManager` (`Context.getAssets()`) for the whole process,
+/// so the native `AAssetManager*` handed to `frust_assets` at
+/// [`native_init_platform`] stays valid. Set at most once, under
+/// [`PLATFORM_INIT`]; never taken out or dropped.
+static ASSET_MANAGER_GLOBAL: OnceLock<Global<JObject<'static>>> = OnceLock::new();
+
 /// Process-wide "a surface has begun being created" flag: stored `true` at
 /// the top of [`create_handle`], read by
 /// [`native_set_surface_mode`] to warn on a too-late latch call. The
@@ -369,6 +375,58 @@ fn native_init_platform(mut env: EnvUnowned, context: JObject) {
                          will stay None on this device (frust-database open will fail)"
                     );
                 }
+            }
+
+            // Bundled assets: hand `frust_assets` the native AAssetManager behind
+            // Context.getAssets(), its Java object held globally (ASSET_MANAGER_GLOBAL)
+            // so the pointer stays valid. Nothing is read here. A failure is logged,
+            // leaves no pending exception, and leaves assets `NotBundled`.
+            let asset_manager = env
+                .with_env(|env| -> jni::errors::Result<Option<*mut c_void>> {
+                    let mut install = || -> jni::errors::Result<*mut c_void> {
+                        let java = env
+                            .call_method(
+                                &context,
+                                jni_str!("getAssets"),
+                                jni_sig!("()Landroid/content/res/AssetManager;"),
+                                &[],
+                            )?
+                            .l()?;
+                        if java.is_null() {
+                            return Err(jni::errors::Error::NullPtr("Context.getAssets()"));
+                        }
+                        let global = env.new_global_ref(&java)?;
+                        // SAFETY: `env.get_raw()` is this thread's live JNIEnv and
+                        // `global` a live global reference to a `android.content.res.
+                        // AssetManager`, the two arguments `AAssetManager_fromJava`
+                        // takes; the jni-sys 0.4 and 0.3 pointer types it is cast
+                        // between have the same layout.
+                        let native = unsafe {
+                            ndk_sys::AAssetManager_fromJava(
+                                env.get_raw().cast(),
+                                global.as_obj().as_raw().cast(),
+                            )
+                        };
+                        let _ = ASSET_MANAGER_GLOBAL.set(global);
+                        Ok(native.cast::<c_void>())
+                    };
+                    match install() {
+                        Ok(native) => Ok(Some(native)),
+                        Err(err) => {
+                            if env.exception_check() {
+                                env.exception_clear();
+                            }
+                            log::error!(
+                                "frust-shell-android: Context.getAssets() failed (Java exception \
+                                 cleared); bundled assets stay unavailable: {err}"
+                            );
+                            Ok(None)
+                        }
+                    }
+                })
+                .resolve::<LogErrorAndDefault>();
+            if let Some(native) = asset_manager.filter(|native| !native.is_null()) {
+                frust_assets::install_android_asset_manager(native);
             }
 
             let vm_ptr = JAVA_VM.load(Ordering::Acquire);

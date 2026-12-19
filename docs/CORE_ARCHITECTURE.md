@@ -2,11 +2,11 @@
 
 ## Overview
 
-CORE is the framework's declarative-to-retained spine and public API surface. It covers five crates:
+CORE is the framework's declarative-to-retained spine and public API surface. It covers six crates:
 `frust-core` defines the `View`/`Widget` lifecycle, layout, event routing, and the `Component` state
 boundary; `frust-scene` is the renderer-agnostic vector display-list seam; `frust-reactive` is the
 leaf signals/tasks/executor substrate; `frust-paths` is a tiny leaf resolving data/cache
-directories; and the `frust` facade curates all of the above into the one declarative
+directories; `frust-assets` is a leaf reading the asset files an app ships; and the `frust` facade curates all of the above into the one declarative
 `app!`/`Component`/`View` API that application code depends on.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how CORE relates to the other units.
@@ -25,18 +25,19 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [event-routing.md](core/event-routing.md) — `event`/`animation`/`semantics`. Read when changing event routing or semantics.
 - [shortcuts-and-traversal.md](core/shortcuts-and-traversal.md) — `shortcuts`. Read when changing shortcut, menu or Tab-traversal behaviour.
 - [reactive-runtime.md](core/reactive-runtime.md) — `frust-reactive` modules. Read when changing the reactive substrate or tasks.
-- [feedback-and-facade.md](core/feedback-and-facade.md) — `frust-paths`, `frust` facade. Read when changing the facade or the platform dirs.
+- [feedback-and-facade.md](core/feedback-and-facade.md) — `frust-paths`, `frust-assets`, `frust` facade. Read when changing the facade, the platform dirs or asset reads.
 
 ## Layer Dependencies
 
 Within CORE, dependencies form a strict internal chain: `frust-paths` and `frust-reactive` are
-leaves (no dependency on any other CORE crate); `frust-scene` depends only on `kurbo` and `peniko`;
+leaves (no dependency on any other CORE crate), and `frust-assets` is a leaf whose only `frust-*`
+dependency is `frust-paths`; `frust-scene` depends only on `kurbo` and `peniko`;
 `frust-core` depends on `frust-scene` plus `tree_arena`, `kurbo`, `peniko`, `accesskit`, `log` and
 `reactive_graph`, plus an optional edge to `frust-hotpatch` (feature `hotpatch`, opt-in and never
 default; the feature chain is in [SHELLS_ARCHITECTURE.md](SHELLS_ARCHITECTURE.md) § Layer
 Dependencies); the `frust` facade sits on top. It depends unconditionally on `frust-core`,
 `frust-widgets`, `frust-reactive`, `frust-render`, `frust-text`, `frust-theme`, `frust-scene`,
-`frust-paths`, `frust-shell-common`, `frust-shell-android` and `frust-shell-ios`, on the desktop and
+`frust-paths`, `frust-assets`, `frust-shell-common`, `frust-shell-android` and `frust-shell-ios`, on the desktop and
 web shell crates per target, and on `frust-gpu` only under its `gpu` feature.
 
 `frust-core`'s dependency on `reactive_graph` is direct rather than routed through `frust-reactive`

@@ -13,6 +13,9 @@
 pub mod android_build;
 pub mod android_id;
 pub mod android_run;
+/// Declared app asset files (`[assets]`): collecting them and staging them
+/// into the `frust_assets` layout every platform ships.
+pub mod assets;
 /// Single source of truth for where a Frust app's build output lives under
 /// `build/`, and the directories [`clean`] removes ([`build_dirs::CLEAN_DIRS`]
 /// plus the pre-migration [`build_dirs::LEGACY_CLEAN_DIRS`]).

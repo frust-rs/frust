@@ -26,14 +26,15 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use accesskit::{NodeId, Role};
 use frust_scene::{Scene, SceneBuilder};
 use kurbo::{Point, Size};
 
 use crate::event::{
-    EventCtx, EventResult, InputEvent, OverlayEvent, OverlayEventKind, PointerEvent, PointerPhase,
-    ScaleEvent,
+    EventCtx, EventResult, InputEvent, OverlayEvent, OverlayEventKind, PointerButton, PointerEvent,
+    PointerPhase, ScaleEvent,
 };
 use crate::layout::BoxConstraints;
 use crate::overlay::{NestedOverlayPaint, OverlayKey, OverlayPaintPass};
@@ -51,9 +52,9 @@ pub struct HostedSurfaceId(OverlayKey);
 impl HostedSurfaceId {
     /// Allocate an id unique on this thread. Call once when the owner is built.
     ///
-    /// The size and readiness a shell reported live on the marker, not on the id. A host must
-    /// therefore report again whenever a known id's command returns to no size and not drawable
-    /// (`ViewCommand::HostedSurface`), which is what a replaced marker with the same id causes.
+    /// A report lives on the marker, not the id: a marker replacing another under this id has a
+    /// new [`HostedSurfaceFrame::marker_instance`], so the shell re-sends the id's command (no
+    /// size, not drawable) and the host, which must report again on that, is always asked.
     pub fn next() -> Self {
         HostedSurfaceId(OverlayKey::next())
     }
@@ -98,9 +99,19 @@ pub struct HostedSurfaceFrame {
     /// The subtree's commands, origin at its top-left; `None` while it is not drawable.
     pub scene: Option<Scene>,
     report: Weak<HostReport>,
+    marker: u64,
 }
 
+/// The next marker instance number (process-wide, never reused).
+static NEXT_MARKER: AtomicU64 = AtomicU64::new(1);
+
 impl HostedSurfaceFrame {
+    /// The publishing marker's instance number: a rebuild replacing the marker under the same
+    /// id changes it, and a shell sends that as fresh state (`ViewCommand::HostedSurface`).
+    pub fn marker_instance(&self) -> u64 {
+        self.marker
+    }
+
     /// Whether this frame carries commands for the shell to draw.
     pub fn is_drawable(&self) -> bool {
         self.scene.is_some()
@@ -126,20 +137,24 @@ impl HostedSurfaceFrame {
 
 /// The marker: wraps the hosted subtree (see the module docs), takes no space in its parent.
 ///
-/// **Gesture end.** A pointer gesture the subtree captured always ends. The marker remembers it
-/// from its accepted `Down` to its `Up` or `Cancel`. A report that changes the size or the
-/// readiness under a gesture in flight interrupts it: its `Up` or `Cancel` is still forwarded
-/// while not drawable, and any other positional event first sends the subtree one synthesized
-/// `Cancel` at the last position, then follows the usual rules (a new `Down` stays refused until
-/// the surface is drawable again). A shell need not send an end for a gesture it abandons.
+/// **Gesture end.** A pointer capture the subtree takes always ends. One gesture is tracked,
+/// from the forwarded event that left the hosted pod captured (a `Down`, a `Move` that claims,
+/// a scroll or scale event) to its `Up` or `Cancel`, under the report generation in force when
+/// that capture appeared; a second contact is not tracked separately. A report that changes the
+/// size or the readiness under it interrupts it: its `Up` or `Cancel` is still forwarded while
+/// not drawable, and any other positional event first sends the subtree one synthesized `Cancel`
+/// at the last position, then follows the usual rules (a new `Down` stays refused until the
+/// surface is drawable again). A shell need not send an end for a gesture such a report
+/// interrupted; it must still deliver `Cancel` for a gesture it abandons without one.
 pub struct HostedSurface {
     id: HostedSurfaceId,
     child: ChildPod,
     report: Rc<HostReport>,
+    marker: u64,
     /// The size the last layout laid the child out to.
     laid_out: Option<Size>,
-    /// The pointer gesture the subtree captured and has not seen end: the report generation it
-    /// began under, and its last event.
+    /// Present exactly while the hosted pod holds a capture: the report generation in force when
+    /// the capture appeared, and the gesture's last position as a pointer event.
     gesture: Option<(u64, PointerEvent)>,
 }
 
@@ -150,6 +165,7 @@ impl HostedSurface {
             id,
             child: ChildPod::new(child),
             report: Rc::new(HostReport::default()),
+            marker: NEXT_MARKER.fetch_add(1, Ordering::Relaxed),
             laid_out: None,
             gesture: None,
         }
@@ -198,22 +214,33 @@ impl HostedSurface {
             .is_some_and(|(generation, _)| generation != self.report.generation.get())
     }
 
-    /// Keep the in-flight gesture in step with `local`, which was just forwarded.
-    fn track_gesture(&mut self, local: &InputEvent) {
-        let InputEvent::Pointer(pointer) = local else {
+    /// Keep the record in step with `local`, just forwarded: a pod left active keeps one (a fresh
+    /// capture or a `Down` restarts it at the current generation); an inactive pod drops it.
+    fn track_gesture(&mut self, local: &InputEvent, was_active: bool) {
+        if !self.child.is_active() {
+            self.gesture = None;
             return;
-        };
-        match pointer.phase {
-            PointerPhase::Down if self.child.is_active() => {
-                self.gesture = Some((self.report.generation.get(), *pointer));
-            }
-            PointerPhase::Up | PointerPhase::Cancel => self.gesture = None,
-            _ => {
-                if let Some((_, last)) = &mut self.gesture {
-                    *last = *pointer;
-                }
-            }
         }
+        let mut last = self.gesture.map_or(
+            PointerEvent {
+                phase: PointerPhase::Move,
+                position: Point::ZERO,
+                button: PointerButton::Primary,
+            },
+            |(_, last)| last,
+        );
+        match local {
+            InputEvent::Pointer(pointer) => last = *pointer,
+            InputEvent::Scroll { position, .. } => last.position = *position,
+            InputEvent::Scale(scale) => last.position = scale.focal,
+            _ => {}
+        }
+        let down = matches!(local, InputEvent::Pointer(p) if p.phase == PointerPhase::Down);
+        let generation = match self.gesture {
+            Some((generation, _)) if was_active && !down => generation,
+            _ => self.report.generation.get(),
+        };
+        self.gesture = Some((generation, last));
     }
 
     /// End the in-flight gesture with a `Cancel` the subtree sees once.
@@ -230,8 +257,10 @@ impl HostedSurface {
         }
     }
 
-    /// Dispatch `local` into the hosted pod, bubbling everything but the pointer capture.
+    /// Dispatch `local` into the hosted pod, bubbling everything but the pointer capture, which
+    /// the gesture record tracks instead whatever the event (synthesized ones included).
     fn forward(&mut self, ctx: &mut EventCtx, local: &InputEvent) -> EventResult {
+        let was_active = self.child.is_active();
         let has_focus = ctx.has_focus();
         let (result, mut fold, layout) = {
             let mut inner = ctx.child_ctx(Point::ZERO, self.child.size(), has_focus, false, false);
@@ -250,6 +279,7 @@ impl HostedSurface {
         {
             self.child.set_active(false);
         }
+        self.track_gesture(local, was_active);
         result
     }
 }
@@ -300,6 +330,7 @@ impl Widget for HostedSurface {
             size: self.laid_out,
             scene,
             report: Rc::downgrade(&self.report),
+            marker: self.marker,
         });
     }
 
@@ -328,7 +359,6 @@ impl Widget for HostedSurface {
                     return EventResult::Ignored;
                 }
                 let result = self.forward(ctx, &local);
-                self.track_gesture(&local);
                 if matches!(local, InputEvent::Key(_)) && result == EventResult::Handled {
                     ctx.consume_overlay_key();
                 }
@@ -488,10 +518,12 @@ mod tests {
     }
 
     /// A leaf logging pointer input into its own log; a `Down` captures, and opts into the
-    /// gesture's other contacts when `contacts` is set.
+    /// gesture's other contacts when `contacts` is set. With `late` set it arms on `Down` and
+    /// claims on a `Move` or a scroll instead, the way an edge pan does.
     struct Pad {
         log: Log,
         contacts: bool,
+        late: bool,
     }
 
     impl Widget for Pad {
@@ -500,13 +532,23 @@ mod tests {
         }
         fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
         fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-            let InputEvent::Pointer(pointer) = event else {
-                return EventResult::Ignored;
+            let pointer = match event {
+                InputEvent::Pointer(pointer) => pointer,
+                InputEvent::Scroll { .. } if self.late => {
+                    ctx.capture_pointer();
+                    return EventResult::Handled;
+                }
+                _ => return EventResult::Ignored,
             };
             self.log
                 .borrow_mut()
                 .push((pointer.phase, pointer.position));
-            if pointer.phase == PointerPhase::Down {
+            let claims = if self.late {
+                PointerPhase::Move
+            } else {
+                PointerPhase::Down
+            };
+            if pointer.phase == claims {
                 ctx.capture_pointer();
                 if self.contacts {
                     ctx.capture_contacts();
@@ -541,19 +583,21 @@ mod tests {
             }
         }
         fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-            let InputEvent::Pointer(pointer) = event else {
-                return EventResult::Ignored;
+            let (position, phase) = match event {
+                InputEvent::Pointer(pointer) => (pointer.position, Some(pointer.phase)),
+                InputEvent::Scroll { position, .. } => (*position, None),
+                _ => return EventResult::Ignored,
             };
             let index = match self.pads.iter().position(ChildPod::is_active) {
                 Some(active) => active,
-                None => usize::from(pointer.position.x >= self.width / 2.0),
+                None => usize::from(position.x >= self.width / 2.0),
             };
-            if self.takeover && pointer.phase == PointerPhase::Move {
+            if self.takeover && phase == Some(PointerPhase::Move) {
                 ctx.release_captured_child(&mut self.pads[index]);
                 return EventResult::Handled;
             }
             let result = self.pads[index].event_child(ctx, event);
-            if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) {
+            if matches!(phase, Some(PointerPhase::Up | PointerPhase::Cancel)) {
                 self.pads[index].set_active(false);
             }
             result
@@ -566,6 +610,8 @@ mod tests {
         Single,
         /// Two pads under a container.
         Pair { takeover: bool, contacts: bool },
+        /// Two pads that claim on a `Move` or a scroll, never on a `Down`.
+        LatePair,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -611,11 +657,16 @@ mod tests {
                         laid_out: Rc::clone(&fixture.laid_out),
                         popup: Rc::clone(&fixture.popup),
                     }),
-                    Shape::Pair { takeover, contacts } => {
+                    Shape::Pair { .. } | Shape::LatePair => {
+                        let (takeover, contacts, late) = match fixture.shape {
+                            Shape::Pair { takeover, contacts } => (takeover, contacts, false),
+                            _ => (false, false, true),
+                        };
                         let pad = |log: &Log| {
                             ChildPod::new(Box::new(Pad {
                                 log: Rc::clone(log),
                                 contacts,
+                                late,
                             }))
                         };
                         Box::new(Pair {
@@ -632,6 +683,7 @@ mod tests {
                 ChildPod::new(Box::new(Pad {
                     log: Log::default(),
                     contacts: true,
+                    late: false,
                 }))
             });
             self.marker = (fixture.mount == Mount::Main).then(marker);
@@ -1301,5 +1353,118 @@ mod tests {
         assert!(h.root.hosted_surface_frames().is_empty());
         h.root.event(&mut (), &hosted_up(&h, 5.0, 5.0));
         assert!(h.root.is_pointer_captured(), "the late Up freed nothing");
+    }
+
+    fn hosted(h: &Harness, phase: PointerPhase, x: f64, y: f64) -> InputEvent {
+        let pointer = PointerEvent {
+            phase,
+            ..down(x, y)
+        };
+        h.id().event(OverlayEventKind::Pointer(pointer))
+    }
+
+    /// A drawable late-claiming pair whose left pad was pressed, then claimed by a `Move`.
+    fn claimed_on_a_move() -> Harness {
+        let mut h = Harness::configured(Mount::Main, None, false, Shape::LatePair);
+        h.frame();
+        h.report(Some(SURFACE), true);
+        h.frame();
+        let press = hosted(&h, PointerPhase::Down, 10.0, 10.0);
+        assert!(h.root.event(&mut (), &press).handled);
+        let claim = hosted(&h, PointerPhase::Move, 12.0, 10.0);
+        h.root.event(&mut (), &claim);
+        h
+    }
+
+    #[test]
+    fn a_capture_taken_on_a_move_still_gets_its_up_during_a_resize() {
+        let mut h = claimed_on_a_move();
+        h.report(Some(Size::new(200.0, 150.0)), true);
+        h.root.event(&mut (), &hosted_up(&h, 12.0, 10.0));
+        h.frame();
+        let again = hosted(&h, PointerPhase::Down, 150.0, 10.0);
+        assert!(h.root.event(&mut (), &again).handled);
+
+        assert_eq!(
+            phases(&h.fixture.log),
+            [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up],
+            "the captor saw its own end while not drawable"
+        );
+        assert_eq!(
+            phases(&h.fixture.right_log),
+            [PointerPhase::Down],
+            "the container is free"
+        );
+    }
+
+    #[test]
+    fn a_capture_taken_on_a_move_is_cancelled_once_before_the_next_down() {
+        let mut h = claimed_on_a_move();
+        h.report(Some(SURFACE), false);
+        h.report(Some(SURFACE), true);
+        h.frame();
+        let again = hosted(&h, PointerPhase::Down, 100.0, 10.0);
+        assert!(h.root.event(&mut (), &again).handled);
+        h.root.event(&mut (), &hosted_up(&h, 100.0, 10.0));
+
+        assert_eq!(
+            *h.fixture.log.borrow(),
+            [
+                (PointerPhase::Down, Point::new(10.0, 10.0)),
+                (PointerPhase::Move, Point::new(12.0, 10.0)),
+                (PointerPhase::Cancel, Point::new(12.0, 10.0)),
+            ],
+            "cancelled exactly once at the last position, never handed the new Down"
+        );
+        assert_eq!(
+            phases(&h.fixture.right_log),
+            [PointerPhase::Down, PointerPhase::Up]
+        );
+    }
+
+    #[test]
+    fn a_capture_taken_on_a_move_flows_untouched_without_a_report() {
+        let mut h = claimed_on_a_move();
+        let moved = hosted(&h, PointerPhase::Move, 100.0, 10.0);
+        h.root.event(&mut (), &moved);
+        h.root.event(&mut (), &hosted_up(&h, 100.0, 10.0));
+        let again = hosted(&h, PointerPhase::Down, 100.0, 10.0);
+        assert!(h.root.event(&mut (), &again).handled);
+
+        assert_eq!(
+            phases(&h.fixture.log),
+            [
+                PointerPhase::Down,
+                PointerPhase::Move,
+                PointerPhase::Move,
+                PointerPhase::Up
+            ],
+            "the captor keeps its gesture across the container"
+        );
+        assert_eq!(phases(&h.fixture.right_log), [PointerPhase::Down]);
+    }
+
+    #[test]
+    fn a_capture_taken_on_a_scroll_is_cancelled_once_after_a_resize() {
+        let mut h = Harness::configured(Mount::Main, None, false, Shape::LatePair);
+        h.frame();
+        h.report(Some(SURFACE), true);
+        h.frame();
+        let scroll = h.id().event(OverlayEventKind::Scroll {
+            position: Point::new(10.0, 10.0),
+            delta: crate::event::ScrollDelta::Pixels(0.0, 4.0),
+        });
+        h.root.event(&mut (), &scroll);
+        h.report(Some(Size::new(200.0, 150.0)), true);
+        h.frame();
+        let again = hosted(&h, PointerPhase::Down, 150.0, 10.0);
+        assert!(h.root.event(&mut (), &again).handled);
+
+        assert_eq!(
+            *h.fixture.log.borrow(),
+            [(PointerPhase::Cancel, Point::new(10.0, 10.0))],
+            "the scroll's captor is cancelled at the scroll's position"
+        );
+        assert_eq!(phases(&h.fixture.right_log), [PointerPhase::Down]);
     }
 }

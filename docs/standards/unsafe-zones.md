@@ -3,7 +3,7 @@
 The register of platform-FFI boundaries where `unsafe` is allowed, with what each zone contains.
 
 Owning crates: every crate with an `unsafe` zone (`frust-gpu`, `frust-shell-*`, `frust-plugin`, the
-platform plugins, `frust-text`, `frust-hotpatch`)
+platform plugins, `frust-assets`, `frust-text`, `frust-hotpatch`)
 
 Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# Safety` note.
 
@@ -52,6 +52,10 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     muda's `Menu::init_for_hwnd`, and `post_close`'s `PostMessageW(WM_CLOSE)`.
   - `frust-plugin`'s `android` module — rebuilds the raw `JavaVM`/`jobject` handles from
     `ndk-context`, scoped `AttachGuard` per call.
+  - `frust-assets`'s `android` backend — one `AssetManager::from_ptr` in `install`, `SAFETY`-noted:
+    the pointer is the shell's `AAssetManager_fromJava` result over a global reference to the Java
+    `AssetManager` that the shell keeps for the life of the process (`jni_glue`'s
+    `nativeInitPlatform` makes that call inside its zone).
   - `frust-shared-preferences`'s `apple` backend — two `setObject:forKey:` calls;
     `frust-secure-storage`'s — a confined `as_cf` objc→`CFType` Keychain bridge.
   - `frust-clipboard`'s `apple` backend — `UIPasteboard` calls plus one `extern` static read, `#

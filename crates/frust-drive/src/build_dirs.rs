@@ -53,6 +53,10 @@ use crate::desktop_build::DesktopBundleTarget;
 /// The project-relative root every Frust build artifact lands under.
 pub const BUILD_ROOT: &str = "build";
 
+/// The directory name staged asset files live in, on every platform
+/// (`frust_assets/manifest.txt` plus `frust_assets/files/<key>`).
+pub const ASSETS_DIR_NAME: &str = "frust_assets";
+
 /// Project-relative accessors for each platform's build-output subdirectory
 /// under [`BUILD_ROOT`]. A namespace, not a value — every accessor is an
 /// associated function (`BuildLayout::rust_dir()`, not an instance method).
@@ -87,6 +91,18 @@ impl BuildLayout {
     /// Native libraries `cargo ndk` stages for Gradle to package.
     pub fn android_jni_libs() -> PathBuf {
         Self::android_root().join("jniLibs")
+    }
+
+    /// The Android assets source directory the staged asset directory is
+    /// placed in: `build/android/assets`.
+    pub fn android_assets() -> PathBuf {
+        Self::android_root().join("assets")
+    }
+
+    /// The directory name the browser build stages assets under, beside the
+    /// page: [`ASSETS_DIR_NAME`].
+    pub fn web_assets_dir_name() -> &'static str {
+        ASSETS_DIR_NAME
     }
 
     /// Where declared native libraries are staged for the iOS bundle embed

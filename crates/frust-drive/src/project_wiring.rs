@@ -7,6 +7,11 @@
 //! taken from the embedded template itself, so a wired project and a fresh
 //! one carry byte-identical phases. The project file is edited with the
 //! `plugin::apply` pbxproj scanner and written at most once.
+//!
+//! [`ensure_android_assets_dir`] adds the staged assets directory
+//! (`build/android/assets`) to the main source set of
+//! `android/app/build.gradle.kts`, with the lines copied from the embedded
+//! template, inserted after the `jniLibs` source-set line.
 
 use std::fs;
 use std::ops::Range;
@@ -41,9 +46,11 @@ pub enum WiringOutcome {
     Applied,
     /// The project has no `ios/Runner.xcodeproj/project.pbxproj`.
     NoIosProject,
+    /// The project has no `android/app/build.gradle.kts`.
+    NoAndroidProject,
 }
 
-/// Why the phase could not be added. The project file is unchanged.
+/// Why a project file could not be edited. The file is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WiringError {
     /// The project file does not have the shape the edit needs.
@@ -55,9 +62,20 @@ pub enum WiringError {
         /// What is missing or malformed.
         reason: String,
     },
+    /// The Gradle script does not have the shape the edit needs.
+    #[error(
+        "could not add the assets source directory to `{APP_BUILD_GRADLE_REL}`: {reason}. The \
+         file was not changed; add it by hand as {MIGRATION_DOC} describes"
+    )]
+    GradleUnrecognised {
+        /// What is missing.
+        reason: String,
+    },
     /// Reading or writing the project file failed.
-    #[error("{action} `{PBXPROJ_REL}`: {message}")]
+    #[error("{action} `{file}`: {message}")]
     Io {
+        /// The project-relative file.
+        file: &'static str,
         /// `reading` or `writing`.
         action: &'static str,
         /// The I/O error.
@@ -82,6 +100,7 @@ pub fn ensure_ios_embed_phase(project_dir: &Path) -> Result<WiringOutcome, Wirin
     }
     let io = |action| {
         move |err: std::io::Error| WiringError::Io {
+            file: PBXPROJ_REL,
             action,
             message: err.to_string(),
         }
@@ -98,6 +117,7 @@ pub fn ensure_ios_embed_phase(project_dir: &Path) -> Result<WiringOutcome, Wirin
     if written != out {
         let _ = fs::write(&path, &src);
         return Err(WiringError::Io {
+            file: PBXPROJ_REL,
             action: "confirming",
             message: "the file read back differs from what was written; restored it".into(),
         });
@@ -228,6 +248,125 @@ fn insert_runner_entry(src: &str, id: &str) -> Result<String, WiringError> {
     out.push_str(&embed_phase_entry(indent, id));
     out.push_str(&src[line_start..]);
     Ok(out)
+}
+
+/// The app module's Gradle script, relative to the project directory.
+pub const APP_BUILD_GRADLE_REL: &str = "android/app/build.gradle.kts";
+
+/// The statement that adds the staged assets directory to the main source
+/// set, as the template writes it.
+pub const ANDROID_ASSETS_STATEMENT: &str =
+    "sourceSets.getByName(\"main\").assets.srcDir(\"../../build/android/assets\")";
+
+/// The statement that makes AAPT package every asset name but those starting
+/// with `.`, as the template writes it. Without it a directory whose name
+/// starts with `_` is dropped from the APK.
+pub const ANDROID_ASSETS_PATTERN_STATEMENT: &str =
+    "androidResources.ignoreAssetsPatterns += \"!.*\"";
+
+/// The start of the `jniLibs` source-set line the assets lines follow.
+const JNI_LIBS_PREFIX: &str = "sourceSets.getByName(\"main\").jniLibs";
+
+/// The template the Gradle lines are read from.
+const GRADLE_TEMPLATE: &str = "android.tmpl/app/build.gradle.kts.tmpl";
+
+/// The statements [`ensure_android_assets_dir`] makes sure of, in template
+/// order.
+const ANDROID_ASSETS_STATEMENTS: [&str; 2] =
+    [ANDROID_ASSETS_STATEMENT, ANDROID_ASSETS_PATTERN_STATEMENT];
+
+/// The lines the template writes for `statement`: the comment lines directly
+/// above it, then its own line, each ending in `\n`.
+pub fn android_gradle_lines(statement: &str) -> String {
+    let template = crate::scaffold::embedded_app_template_text(GRADLE_TEMPLATE)
+        .expect("the app template embeds its Gradle script");
+    let lines: Vec<&str> = template.split_inclusive('\n').collect();
+    let at = lines
+        .iter()
+        .position(|line| line.trim() == statement)
+        .expect("the template carries the statement");
+    let start = lines[..at]
+        .iter()
+        .rposition(|line| !line.trim_start().starts_with("//"))
+        .map_or(0, |code| code + 1);
+    lines[start..=at].concat()
+}
+
+/// Whether `src` has `statement` on a line of its own, outside a comment.
+fn has_statement(src: &str, statement: &str) -> bool {
+    src.lines().any(|line| line.trim() == statement)
+}
+
+/// The byte offset just past the first line of `src` (at or after `from`)
+/// that `matches`, its trimmed text.
+fn line_end_after(src: &str, from: usize, matches: impl Fn(&str) -> bool) -> Option<usize> {
+    let mut offset = 0;
+    src.split_inclusive('\n').find_map(|line| {
+        offset += line.len();
+        (offset > from && matches(line.trim())).then_some(offset)
+    })
+}
+
+/// `src` with the assets lines it lacks inserted in template order: after
+/// the `jniLibs` source-set line, or after the assets statement before them
+/// when it is already there. `None` when it has them all.
+fn with_android_assets_dir(src: &str) -> Result<Option<String>, WiringError> {
+    if ANDROID_ASSETS_STATEMENTS
+        .iter()
+        .all(|statement| has_statement(src, statement))
+    {
+        return Ok(None);
+    }
+    let mut out = src.to_owned();
+    let mut at =
+        line_end_after(&out, 0, |line| line.starts_with(JNI_LIBS_PREFIX)).ok_or_else(|| {
+            WiringError::GradleUnrecognised {
+                reason: format!("it has no `{JNI_LIBS_PREFIX}` source-set line to add it after"),
+            }
+        })?;
+    for statement in ANDROID_ASSETS_STATEMENTS {
+        if has_statement(&out, statement) {
+            if let Some(end) = line_end_after(&out, at, |line| line == statement) {
+                at = end;
+            }
+            continue;
+        }
+        if !out[..at].ends_with('\n') {
+            out.insert(at, '\n');
+            at += 1;
+        }
+        let lines = android_gradle_lines(statement);
+        out.insert_str(at, &lines);
+        at += lines.len();
+    }
+    Ok(Some(out))
+}
+
+/// Makes sure the app at `project_dir` packages the staged assets directory:
+/// adds `build/android/assets` to the main source set of
+/// `android/app/build.gradle.kts`, beside the default `src/main/assets`, and
+/// the asset ignore pattern that keeps `_`-prefixed directories, with the
+/// lines a fresh `frust create` writes, after the `jniLibs` source-set line.
+/// Idempotent. A script without that `jniLibs` line is
+/// [`WiringError::GradleUnrecognised`] and stays unchanged.
+pub fn ensure_android_assets_dir(project_dir: &Path) -> Result<WiringOutcome, WiringError> {
+    let path = project_dir.join(APP_BUILD_GRADLE_REL);
+    if !path.is_file() {
+        return Ok(WiringOutcome::NoAndroidProject);
+    }
+    let io = |action| {
+        move |err: std::io::Error| WiringError::Io {
+            file: APP_BUILD_GRADLE_REL,
+            action,
+            message: err.to_string(),
+        }
+    };
+    let src = fs::read_to_string(&path).map_err(io("reading"))?;
+    let Some(out) = with_android_assets_dir(&src)? else {
+        return Ok(WiringOutcome::AlreadyPresent);
+    };
+    fs::write(&path, &out).map_err(io("writing"))?;
+    Ok(WiringOutcome::Applied)
 }
 
 #[cfg(test)]
@@ -803,4 +942,189 @@ mod tests {
 	rootObject = ABCDABCDABCDABCDABCD0001 /* Project object */;
 }
 "##;
+}
+
+#[cfg(test)]
+mod android_tests {
+    use super::*;
+    use crate::scaffold::{self, TemplateContext};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "frust-drive-android-wiring-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `android/app/build.gradle.kts` as `frust create` renders it today.
+    fn fresh_script() -> String {
+        let dest = temp_dir("fresh-scaffold").join("app");
+        let ctx = TemplateContext {
+            project_name: "my_app".into(),
+            title_case_name: "My App".into(),
+            org: "dev.f0x".into(),
+            description: "A new Frust application.".into(),
+            frust_version: "0.1.0".into(),
+            frust: scaffold::FrustDependency::Path("/nonexistent/frust".into()),
+            deeplink_scheme: None,
+            deeplink_host: None,
+        };
+        scaffold::generate(&dest, &ctx, None, false, None).unwrap();
+        let text = fs::read_to_string(dest.join(APP_BUILD_GRADLE_REL)).unwrap();
+        let _ = fs::remove_dir_all(dest.parent().unwrap());
+        text
+    }
+
+    /// The fresh script without the lines of `statements`: a script
+    /// scaffolded before they existed.
+    fn script_without(statements: &[&str]) -> String {
+        let mut text = fresh_script();
+        for statement in statements {
+            let lines = android_gradle_lines(statement);
+            assert!(text.contains(&lines), "{statement}");
+            text = text.replacen(&lines, "", 1);
+            assert!(!has_statement(&text, statement));
+        }
+        text
+    }
+
+    fn project_with(tag: &str, script: &str) -> PathBuf {
+        let dir = temp_dir(tag);
+        let path = dir.join(APP_BUILD_GRADLE_REL);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, script).unwrap();
+        dir
+    }
+
+    fn read_script(dir: &Path) -> String {
+        fs::read_to_string(dir.join(APP_BUILD_GRADLE_REL)).unwrap()
+    }
+
+    #[test]
+    fn a_new_project_has_the_assets_lines_after_the_jni_libs_line() {
+        let fresh = fresh_script();
+        for statement in ANDROID_ASSETS_STATEMENTS {
+            assert!(has_statement(&fresh, statement), "{statement}");
+        }
+        let jni_line = fresh
+            .lines()
+            .find(|line| line.trim_start().starts_with(JNI_LIBS_PREFIX))
+            .unwrap();
+        let block: String = ANDROID_ASSETS_STATEMENTS
+            .iter()
+            .map(|statement| android_gradle_lines(statement))
+            .collect();
+        assert!(fresh.contains(&format!("{jni_line}\n{block}")), "{fresh}");
+        let dir = project_with("fresh", &fresh);
+        assert_eq!(
+            ensure_android_assets_dir(&dir).unwrap(),
+            WiringOutcome::AlreadyPresent
+        );
+        assert_eq!(read_script(&dir), fresh);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_script_gains_the_template_lines_once() {
+        let old = script_without(&ANDROID_ASSETS_STATEMENTS);
+        let dir = project_with("old", &old);
+        assert_eq!(
+            ensure_android_assets_dir(&dir).unwrap(),
+            WiringOutcome::Applied
+        );
+        let wired = read_script(&dir);
+        assert_eq!(wired, fresh_script(), "only the template lines were added");
+        assert_eq!(
+            ensure_android_assets_dir(&dir).unwrap(),
+            WiringOutcome::AlreadyPresent
+        );
+        assert_eq!(read_script(&dir), wired);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A script holding one of the statements gains the other, in template
+    /// order: the result is the fresh script.
+    #[test]
+    fn a_script_with_one_statement_gains_the_other_in_template_order() {
+        for present in ANDROID_ASSETS_STATEMENTS {
+            let missing: Vec<&str> = ANDROID_ASSETS_STATEMENTS
+                .into_iter()
+                .filter(|statement| *statement != present)
+                .collect();
+            let partial = script_without(&missing);
+            let dir = project_with("partial", &partial);
+            assert_eq!(
+                ensure_android_assets_dir(&dir).unwrap(),
+                WiringOutcome::Applied
+            );
+            assert_eq!(read_script(&dir), fresh_script(), "{present}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn an_unrecognisable_script_is_refused_and_unchanged() {
+        let old = script_without(&ANDROID_ASSETS_STATEMENTS);
+        let cases = [
+            ("no-jni-line", old.replace(JNI_LIBS_PREFIX, "// moved")),
+            ("empty", String::new()),
+            (
+                "other",
+                "plugins { id(\"com.android.application\") }\n".into(),
+            ),
+        ];
+        for (tag, text) in cases {
+            let dir = project_with(tag, &text);
+            let err = ensure_android_assets_dir(&dir)
+                .err()
+                .unwrap_or_else(|| panic!("{tag} was accepted"));
+            assert!(
+                matches!(err, WiringError::GradleUnrecognised { .. }),
+                "{tag}: {err}"
+            );
+            let message = err.to_string();
+            assert!(message.contains(MIGRATION_DOC), "{message}");
+            assert!(message.contains(APP_BUILD_GRADLE_REL), "{message}");
+            assert_eq!(read_script(&dir), text, "{tag}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_commented_out_statement_does_not_count() {
+        let old = script_without(&ANDROID_ASSETS_STATEMENTS);
+        let commented = old.replacen(
+            "    sourceSets.getByName(\"main\").jniLibs",
+            &format!(
+                "    // {ANDROID_ASSETS_STATEMENT}\n    sourceSets.getByName(\"main\").jniLibs"
+            ),
+            1,
+        );
+        assert!(!has_statement(&commented, ANDROID_ASSETS_STATEMENT));
+        let dir = project_with("commented", &commented);
+        assert_eq!(
+            ensure_android_assets_dir(&dir).unwrap(),
+            WiringOutcome::Applied
+        );
+        assert!(has_statement(&read_script(&dir), ANDROID_ASSETS_STATEMENT));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_android_project_is_reported() {
+        let dir = temp_dir("no-android");
+        assert_eq!(
+            ensure_android_assets_dir(&dir).unwrap(),
+            WiringOutcome::NoAndroidProject
+        );
+        assert!(!dir.join("android").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
