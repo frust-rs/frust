@@ -730,7 +730,9 @@ fn is_unsupported(err: &io::Error) -> bool {
 mod tests {
     use super::*;
     use crate::packages::StubLocator;
-    use crate::plugin::{CatalogEntry, Contribution, DepSource, PluginSpec, known_plugins};
+    #[cfg(unix)]
+    use crate::plugin::known_plugins;
+    use crate::plugin::{CatalogEntry, Contribution, DepSource, PluginSpec};
     use std::borrow::Cow;
     use std::sync::atomic::{AtomicU32, Ordering};
 
