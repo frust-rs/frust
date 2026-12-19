@@ -9,7 +9,7 @@
 //! [`navigator`] observed by its own [`RouteObserver`], and the
 //! [`frust::app!`] entry. The tab bodies live in [`pages`]. The scaffold's
 //! body sits under [`native_sheet_host`], placed once above every navigator,
-//! where the Dialogs tab's frust-content sheet mounts its body.
+//! where the Dialogs tab's frust-content sheets mount their bodies.
 //!
 //! **Chrome.** At a navigator's root the bar shows the selected tab's title
 //! (the avatar leads on Home); above it, the pushed page's [`DetailRoute`]
