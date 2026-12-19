@@ -10,6 +10,7 @@ use crate::event::{
     EventOutcome, InputEvent, OverlayEvent, OverlayEventKind, PointerButton, PointerEvent,
     PointerPhase,
 };
+use crate::hosted_surface::{hosted_surface_of, is_hosted_container};
 use crate::overlay::OverlayKey;
 use crate::semantics::{
     ROOT_NODE_ID, SemanticsAction, SemanticsCtx, SemanticsProbe, SemanticsUpdate,
@@ -251,13 +252,27 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         if no_tap_fallback.contains(&node_id) {
             return carried;
         }
+        if is_hosted_container(node) {
+            return carried;
+        }
+        // Bounds in a hosted subtree are surface-local: the pair travels as that surface's own
+        // events, never as main-surface pointer input.
+        let surface = hosted_surface_of(
+            &update,
+            self.hosted_surface_frames.iter().map(|frame| frame.id),
+            node_id,
+        );
         let center = Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         let synth = |phase| {
-            InputEvent::Pointer(PointerEvent {
+            let pointer = PointerEvent {
                 phase,
                 position: center,
                 button: PointerButton::Primary,
-            })
+            };
+            match surface {
+                Some(id) => id.event(OverlayEventKind::Pointer(pointer)),
+                None => InputEvent::Pointer(pointer),
+            }
         };
         if action == accesskit::Action::Click {
             let down = self.event(state, &synth(PointerPhase::Down));
