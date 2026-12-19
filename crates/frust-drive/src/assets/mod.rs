@@ -292,6 +292,26 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+/// Removes any regular file or symlink occupying a directory slot between
+/// `root` and `parent` (inclusive of `parent`), so `create_dir_all` can
+/// succeed when a staged file becomes a directory. Only paths below `root`
+/// are ever removed; the caller has already validated every key.
+fn clear_file_ancestors(root: &Path, parent: &Path) -> Result<(), AssetError> {
+    let Ok(relative) = parent.strip_prefix(root) else {
+        return Ok(());
+    };
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => fs::remove_file(&path).map_err(io_err(&path))?,
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 /// Makes `dest` hold exactly `manifest.txt` and `files/<key>` for every
 /// entry of `set`. A file is copied only when its size or modification time
 /// differs from the staged copy; staged files no longer in the set are
@@ -323,6 +343,7 @@ pub fn stage(set: &AssetSet, dest: &Path) -> Result<StagedAssets, AssetError> {
             continue;
         }
         if let Some(parent) = target.parent() {
+            clear_file_ancestors(&files_dir, parent)?;
             fs::create_dir_all(parent).map_err(io_err(parent))?;
         }
         if target.is_dir() {
@@ -787,5 +808,70 @@ mod tests {
             .collect();
         top.sort();
         assert_eq!(top, ["sentinel.txt", "src.txt"]);
+    }
+
+    fn single(t: &Temp, key: &str, source: &str) -> AssetSet {
+        AssetSet {
+            entries: vec![AssetEntry {
+                key: key.into(),
+                source: t.0.join(source),
+                size: fs::metadata(t.0.join(source)).unwrap().len(),
+            }],
+            skipped_hidden: 0,
+        }
+    }
+
+    #[test]
+    fn a_staged_file_becomes_a_directory() {
+        let t = Temp::new("file-to-dir");
+        t.write("src.txt", "one");
+        t.write("deep.txt", "two");
+        let dest = t.0.join("out");
+        stage(&single(&t, "a", "src.txt"), &dest).unwrap();
+        assert!(dest.join("files/a").is_file());
+        stage(&single(&t, "a/b.txt", "src.txt"), &dest).unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("files/a/b.txt")).unwrap(),
+            "one"
+        );
+        // Two levels: `a/b` is a file, then `a/b/c.txt` is wanted.
+        stage(&single(&t, "a/b", "deep.txt"), &dest).unwrap();
+        assert!(dest.join("files/a/b").is_file());
+        stage(&single(&t, "a/b/c.txt", "deep.txt"), &dest).unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("files/a/b/c.txt")).unwrap(),
+            "two"
+        );
+    }
+
+    #[test]
+    fn a_refused_key_touches_nothing_already_staged() {
+        let t = Temp::new("refuse-keeps");
+        t.write("src.txt", "s");
+        let outside = t.0.join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
+        let dest = t.0.join("out");
+        stage(&single(&t, "a", "src.txt"), &dest).unwrap();
+        let set = AssetSet {
+            entries: vec![
+                AssetEntry {
+                    key: "a/b.txt".into(),
+                    source: t.0.join("src.txt"),
+                    size: 1,
+                },
+                AssetEntry {
+                    key: "../outside.txt".into(),
+                    source: t.0.join("src.txt"),
+                    size: 1,
+                },
+            ],
+            skipped_hidden: 0,
+        };
+        assert!(matches!(
+            stage(&set, &dest).unwrap_err(),
+            AssetError::InvalidKey(_)
+        ));
+        assert!(dest.join("files/a").is_file());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
     }
 }
