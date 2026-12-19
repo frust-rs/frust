@@ -52,6 +52,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- Android: in a native sheet with a frust body (`show_native_sheet_view`), dragging the body down
+  while its scroll rests at the top (or a body with nothing to scroll) moves or dismisses the
+  sheet, and dragging up below the large detent expands the sheet before the body scrolls. Before,
+  the body always kept the drag and the sheet moved only by its grabber and title.
 - `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
   (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
   Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.

@@ -805,7 +805,9 @@ class FrustSurfaceView(
 
     // One touch contact on a hosted view: `action` is [nativeOnTouch]'s 0..3
     // ABI, `x`/`y` physical px local to the hosted view (the Rust side divides
-    // by the density and never translates them).
+    // by the density and never translates them). Returns the scroll the pass
+    // consumed, physical px: `x` in the high 32 bits as `Float` bits, `y` in
+    // the low 32.
     private external fun nativeHostedTouch(
         handle: Long,
         surfaceId: Long,
@@ -813,7 +815,7 @@ class FrustSurfaceView(
         pointerId: Int,
         x: Float,
         y: Float,
-    )
+    ): Long
 
     // The registered-shortcut set the shell publishes after each paint: its
     // generation (moves only when the set changed) and the line-format
@@ -979,6 +981,7 @@ class FrustSurfaceView(
      * or blurred a field in the hosted subtree, which makes that surface's view
      * the editor ([pollImeAfterDispatch]). [tap] marks the final up of a tap,
      * which re-shows a keyboard Back dismissed, as [onTouchEvent]'s does.
+     * Returns [nativeHostedTouch]'s packed consumed scroll, `0` with no native side.
      */
     internal fun hostedTouch(
         surfaceId: Long,
@@ -987,10 +990,11 @@ class FrustSurfaceView(
         x: Float,
         y: Float,
         tap: Boolean = false,
-    ) {
-        if (handle == 0L) return
-        nativeHostedTouch(handle, surfaceId, action, pointerId, x, y)
+    ): Long {
+        if (handle == 0L) return 0L
+        val consumed = nativeHostedTouch(handle, surfaceId, action, pointerId, x, y)
         pollImeAfterDispatch(touchUp = tap)
+        return consumed
     }
 
     /** Whether the Choreographer frame loop should keep re-posting itself. */

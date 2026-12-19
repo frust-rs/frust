@@ -218,7 +218,11 @@ pub fn show_native_sheet_into(
 /// **Platform support:** Android only, for now. On Android the body is the
 /// Material `BottomSheetDialog`'s content below its grabber and title, filling
 /// the sheet's visible height at every detent and drawn on the shell's hosted
-/// surface; the sheet drags by its grabber and title, so the body can scroll.
+/// surface. The body scrolls; an upward drag expands the sheet first, and a
+/// drag the body cannot scroll moves the sheet. A scroll view at its edge
+/// hands the drag over under the default (clamping) physics with no opt-in;
+/// `yield_drag_at_edge()` also skips its edge stretch, and a bouncing physics
+/// holds the pull as overscroll, so the sheet stays.
 /// The app's frust Android shell must serve hosted surfaces, else the request
 /// resolves [`PresentError::Platform`] and nothing is shown; the same error
 /// arrives, with the sheet closed, if the body's surface is not ready within
