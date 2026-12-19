@@ -260,8 +260,8 @@ pub enum NativeLibraryError {
     },
     /// A `profile` that cannot name a cargo output directory.
     #[error(
-        "native library `{name}` has an invalid profile `{profile}`: use ASCII letters, digits, `-` and `_` \
-         (`test` and `bench` are not build profiles of a library)"
+        "native library `{name}` has an invalid profile `{profile}`: use ASCII letters, digits, `-` and `_`, \
+         not starting with `-` (`test` and `bench` are not build profiles of a library)"
     )]
     InvalidProfile {
         /// The library.
@@ -585,7 +585,8 @@ fn resolve_source(
                 let chars_ok = profile
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-                if !chars_ok || matches!(profile, "test" | "bench") {
+                // A leading `-` would reach cargo as a flag, not as the profile's name.
+                if !chars_ok || profile.starts_with('-') || matches!(profile, "test" | "bench") {
                     return Err(NativeLibraryError::InvalidProfile {
                         name: name.clone(),
                         profile: profile.to_string(),
@@ -1114,7 +1115,9 @@ mod tests {
                 "[[native-library]]\nname = \"probe\"\npackage = \"probe\"\nprofile = \"{profile}\"\n"
             ))
         };
-        for bad in ["a/b", "..", "../x", "a b", "test", "bench", "a.b"] {
+        for bad in [
+            "a/b", "..", "../x", "a b", "test", "bench", "a.b", "-x", "-",
+        ] {
             let err = decl(bad).unwrap_err().to_string();
             assert!(
                 err.contains("`probe`") && err.contains(&format!("`{bad}`")),
