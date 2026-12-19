@@ -12,10 +12,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventOutcome, EventResult,
-    FrameTime, HostedSurface, HostedSurfaceId, InputEvent, LayoutCtx, OverlayEventKind, PaintCtx,
-    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, ScrollAxis, ScrollDelta,
-    View, Widget, any,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, Component, EventCtx, EventOutcome,
+    EventResult, FrameTime, HostedSurface, HostedSurfaceId, InputEvent, LayoutCtx,
+    OverlayEventKind, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot,
+    ScrollAxis, ScrollDelta, View, Widget, any, component,
 };
 use frust_widgets::{
     Bouncing, Clamping, CustomScrollView, GestureDetector, ScrollController, ScrollInfo,
@@ -463,6 +463,32 @@ fn a_wheel_reports_the_step_it_applied() {
             "{what}: pinned"
         );
     }
+}
+
+/// A component whose build is one vertical list.
+struct Listed(ScrollController);
+
+impl Component for Listed {
+    type State = Log;
+
+    fn init(&self) -> Log {
+        Log::default()
+    }
+
+    fn build(&self, _state: &mut Log) -> impl View<Log> {
+        vertical(Surface::List, Feel::Clamping, false, &self.0)
+    }
+}
+
+#[test]
+fn a_surface_inside_a_component_reports_through_its_boundary() {
+    let s = Rc::new(Tracked::new());
+    let controller = s.controller.clone();
+    let mut h = Harness::new(move || any(component(Listed(controller.clone()))));
+    h.scroll_to(&s, MIDDLE);
+    let total = vertical_drag(&mut h, &s, -TRAVEL, "component");
+    assert!(total > 0.0, "the list inside the component moved");
+    assert_close(total, s.pixels() - MIDDLE, "component");
 }
 
 #[test]

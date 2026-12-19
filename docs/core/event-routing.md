@@ -46,8 +46,7 @@ or hit-testing.
   `EventCtx::report_scroll_consumed`: the change in each one's stored position, past-edge
   displacement included, for a drag `Move` or a wheel step. It folds child to parent with the other
   request flags (a hosted pod and a floated pod's ambient route included) and starts at zero each
-  pass; motion the paint pump advances is reported by no pass. A component boundary mirrors its
-  inner context flag by flag and does not yet carry it.
+  pass; motion the paint pump advances is reported by no pass. A component boundary carries it too.
 
 ## Key Types
 

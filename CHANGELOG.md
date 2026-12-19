@@ -28,8 +28,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
   `ScrollView`, `ListView`, `CustomScrollView` and every other surface on the shared scroll core
   call for a drag move or a wheel step. A shell forwarding a drag into the tree can tell a list
-  pinned at its edge (zero) from one that scrolled. A fling or settle reports nothing, and a
-  component boundary does not carry the amount yet.
+  pinned at its edge (zero) from one that scrolled. A fling or settle reports nothing.
 
 - Native libraries: an app (`[[native-library]]` in `frust.toml`) or a plugin
   (`[[package.metadata.frust.plugin.native-library]]`) can ship a separate dynamic library, built
