@@ -74,6 +74,13 @@ pub(super) struct DesktopConfig {
     /// `[linux] categories` for a generated desktop entry, defaulting to the
     /// same single `Utility` category the scaffolded entry carries.
     pub linux_categories: Vec<String>,
+    /// `[app] description`, when set and not blank — the installers' package
+    /// description.
+    pub description: Option<String>,
+    /// `[linux] maintainer`, when set — the `.deb`'s `Maintainer:`.
+    pub linux_maintainer: Option<String>,
+    /// `[linux] depends`, unchanged — the `.deb`'s `Depends:`.
+    pub linux_depends: Vec<String>,
     /// Whether `[windows]` carries any version override — reported, since the
     /// values a `.exe` ends up with are compiled in by the project's own
     /// `windows/build.rs`.
@@ -160,6 +167,17 @@ impl DesktopConfig {
             macos_signing_identity: macos.and_then(|m| m.signing_identity.clone()),
             macos_notarize: macos.is_some_and(|m| m.notarize_enabled()),
             linux_categories,
+            description: manifest
+                .app
+                .description
+                .clone()
+                .filter(|description| !description.trim().is_empty()),
+            linux_maintainer: manifest.linux.as_ref().and_then(|l| l.maintainer.clone()),
+            linux_depends: manifest
+                .linux
+                .as_ref()
+                .and_then(|l| l.depends.clone())
+                .unwrap_or_default(),
             windows_version_overrides,
         })
     }
@@ -596,6 +614,30 @@ mod tests {
         assert!(message.contains("[desktop] name"), "{message}");
         assert!(message.contains("../../../home/x"), "{message}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_description_maintainer_and_depends_resolve_from_the_manifest() {
+        let dir = temp_dir("deb-metadata");
+        let config = resolve(
+            &dir,
+            "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\ndescription = \"A thing\"\n\n\
+             [linux]\nmaintainer = \"Jane <j@example.com>\"\ndepends = [\"libssl3\"]\n",
+        );
+        assert_eq!(config.description.as_deref(), Some("A thing"));
+        assert_eq!(
+            config.linux_maintainer.as_deref(),
+            Some("Jane <j@example.com>")
+        );
+        assert_eq!(config.linux_depends, vec!["libssl3".to_string()]);
+
+        let bare = resolve(
+            &dir,
+            "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\ndescription = \" \"\n",
+        );
+        assert_eq!(bare.description, None);
+        assert_eq!(bare.linux_maintainer, None);
+        assert!(bare.linux_depends.is_empty());
     }
 
     #[test]

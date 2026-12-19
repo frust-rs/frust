@@ -432,11 +432,20 @@ pub enum InstallerNote {
     /// `[macos] notarize = true`: the credentials were passed through, so the
     /// packaging step may submit the signed `.app` to Apple.
     NotarizationEnabled,
+    /// `[linux] maintainer` is absent, so the `.deb`'s `Maintainer:` is the
+    /// placeholder `maintainer` — `dpkg` warns on every operation about a
+    /// package with none.
+    DebMaintainerDefaulted { maintainer: String },
 }
 
 impl fmt::Display for InstallerNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            InstallerNote::DebMaintainerDefaulted { maintainer } => write!(
+                f,
+                "the .deb's Maintainer is the placeholder '{maintainer}' — set `maintainer` \
+                 under `[linux]` in frust.toml (form: `Name <email>`) to name the real one"
+            ),
             InstallerNote::PackagerSigningSkipped { identity } => write!(
                 f,
                 "`[macos] signing-identity` '{identity}' is not Apple-issued, so \
@@ -854,6 +863,14 @@ struct PackagerConfig {
     /// is no such input.
     #[serde(skip_serializing_if = "Option::is_none")]
     icons: Option<Vec<String>>,
+    /// The package description, for every format; omitted when the manifest
+    /// has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// The package authors — `cargo-packager` writes them as the `.deb`'s
+    /// `Maintainer:`, so only that format carries them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authors: Option<Vec<String>>,
     formats: Vec<&'static str>,
     /// The macOS identity block — see this module's doc for why it exists.
     /// `Some` only for [`InstallerFormat::Dmg`] (the only arm that builds its
@@ -890,10 +907,15 @@ struct PackagerResource {
     target: String,
 }
 
-/// The `files` map `cargo-packager`'s `deb` and `appimage` blocks take.
-#[derive(Debug, Serialize)]
+/// The `deb` and `appimage` blocks: the `files` map both take, and the
+/// `.deb`-only `depends` list. An empty map or an absent list is left out of
+/// the JSON.
+#[derive(Debug, Default, Serialize)]
 struct PackagerFiles {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depends: Option<Vec<String>>,
 }
 
 /// `cargo-packager` 0.11.8's `MacOsConfig` fields this pipeline actually
@@ -1008,6 +1030,29 @@ impl PackagerConfig {
             frameworks: None,
         });
 
+        // A `.deb` always carries a Maintainer (the packager derives it from
+        // the authors) and, only when declared, Depends. Frust adds no
+        // dependency of its own.
+        let (authors, deb) = if format == InstallerFormat::Deb {
+            let maintainer = config.linux_maintainer.clone().unwrap_or_else(|| {
+                let maintainer = format!("{} <noreply@localhost>", config.display_name);
+                notes.push(InstallerNote::DebMaintainerDefaulted {
+                    maintainer: maintainer.clone(),
+                });
+                maintainer
+            });
+            (
+                Some(vec![maintainer]),
+                Some(PackagerFiles {
+                    files: BTreeMap::new(),
+                    depends: (!config.linux_depends.is_empty())
+                        .then(|| config.linux_depends.clone()),
+                }),
+            )
+        } else {
+            (None, None)
+        };
+
         PackagerConfig {
             name: config.binary_name.clone(),
             product_name: config.display_name.clone(),
@@ -1021,10 +1066,12 @@ impl PackagerConfig {
                 main: true,
             }],
             icons,
+            description: config.description.clone(),
+            authors,
             formats: vec![format.as_str()],
             macos,
             resources: None,
-            deb: None,
+            deb,
             appimage: None,
         }
     }
@@ -1042,6 +1089,7 @@ impl PackagerConfig {
                 .iter()
                 .map(|(file, path)| (src(path), format!("{dir}/{file}")))
                 .collect(),
+            depends: None,
         };
         let binary = self.binary_file_name();
         match format {
@@ -1068,7 +1116,7 @@ impl PackagerConfig {
                     Some(binary) => format!("usr/lib/{binary}"),
                     None => "usr/bin/lib".to_string(),
                 };
-                self.deb = Some(files_in(&dir));
+                self.deb.get_or_insert_with(PackagerFiles::default).files = files_in(&dir).files;
             }
             InstallerFormat::AppImage => self.appimage = Some(files_in("usr/bin/lib")),
         }
@@ -1106,9 +1154,7 @@ impl PackagerConfig {
         };
         let file = |files: &mut Option<PackagerFiles>, target: String| {
             files
-                .get_or_insert_with(|| PackagerFiles {
-                    files: BTreeMap::new(),
-                })
+                .get_or_insert_with(PackagerFiles::default)
                 .files
                 .insert(src.clone(), target);
         };
@@ -1776,8 +1822,16 @@ mod tests {
             );
             result.unwrap_or_else(|err| panic!("{format}: {err}"));
             let config = config.unwrap();
-            for key in ["resources", "deb", "appimage"] {
+            for key in ["resources", "appimage"] {
                 assert!(config.get(key).is_none(), "{format}: {config}");
+            }
+            // A `.deb` always has its metadata block, but nothing to carry.
+            match config.get("deb") {
+                Some(deb) => {
+                    assert_eq!(format, InstallerFormat::Deb, "{config}");
+                    assert!(deb.get("files").is_none(), "{config}");
+                }
+                None => assert_ne!(format, InstallerFormat::Deb, "{config}"),
             }
             if let Some(macos) = config.get("macos") {
                 assert!(macos.get("frameworks").is_none(), "{config}");
@@ -1958,6 +2012,150 @@ mod tests {
         }
     }
 
+    /// Runs `format` over a bundle for `manifest` and returns the result, the
+    /// config JSON and the streamed lines.
+    fn installer_metadata(
+        tag: &str,
+        manifest: &str,
+        (target, binary, format): (DesktopBundleTarget, &str, InstallerFormat),
+    ) -> (
+        Result<InstallerReport, InstallerError>,
+        serde_json::Value,
+        Vec<String>,
+    ) {
+        let fixture = Fixture::new(&format!("{tag}-{format}")).manifest(manifest);
+        let bundle = if target == DesktopBundleTarget::Macos {
+            fixture.macos_app(binary, false)
+        } else {
+            fixture.bundle(target, binary)
+        };
+        let out_dir = target
+            .output_dir(&fixture.dir)
+            .join("installer")
+            .join(format.as_str());
+        let config_path = out_dir.join("packager.json");
+        let runner = version_ok().with(
+            format!("cargo packager --config {}", config_path.to_string_lossy()),
+            ok_output(),
+        );
+        let mut lines = Vec::new();
+        let result = build_installer(&runner, &fixture.dir, &info(), &bundle, format, &mut |l| {
+            lines.push(l.to_string())
+        });
+        let config = serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        (result, config, lines)
+    }
+
+    const METADATA_MANIFEST: &str = "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\
+         description = \"A small app\"\n\n\
+         [desktop]\nname = \"My App\"\nidentifier = \"dev.f0x.my_app\"\n\n\
+         [linux]\nmaintainer = \"Jane Doe <jane@example.com>\"\n\
+         depends = [\"libssl3 (>= 3.0)\", \"libfoo | libbar\"]\n";
+
+    /// The `.deb` carries the description, the maintainer (as the packager's
+    /// `authors`) and the declared dependencies; nothing is defaulted.
+    #[test]
+    fn the_deb_config_carries_description_maintainer_and_depends() {
+        let case = FORMATS[3];
+        let (result, config, lines) = installer_metadata("meta", METADATA_MANIFEST, case);
+        let report = result.unwrap();
+        assert_eq!(config["description"], "A small app", "{config}");
+        assert_eq!(
+            config["authors"],
+            serde_json::json!(["Jane Doe <jane@example.com>"]),
+            "{config}"
+        );
+        assert_eq!(
+            config["deb"]["depends"],
+            serde_json::json!(["libssl3 (>= 3.0)", "libfoo | libbar"]),
+            "{config}"
+        );
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert!(!lines.iter().any(|l| l.contains("Maintainer")), "{lines:?}");
+    }
+
+    /// No `[linux] maintainer`: the placeholder is written and one note names
+    /// the key. No `depends`: no depends field at all.
+    #[test]
+    fn a_deb_without_a_maintainer_gets_the_placeholder_and_one_note() {
+        let manifest = "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\n\
+             [desktop]\nname = \"My App\"\nidentifier = \"dev.f0x.my_app\"\n";
+        let (result, config, lines) = installer_metadata("nomaint", manifest, FORMATS[3]);
+        let report = result.unwrap();
+        assert_eq!(
+            config["authors"],
+            serde_json::json!(["My App <noreply@localhost>"]),
+            "{config}"
+        );
+        assert!(config.get("description").is_none(), "{config}");
+        assert!(config["deb"].get("depends").is_none(), "{config}");
+        assert_eq!(
+            report.notes,
+            vec![InstallerNote::DebMaintainerDefaulted {
+                maintainer: "My App <noreply@localhost>".to_string()
+            }]
+        );
+        let notes: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("Maintainer") && l.contains("[linux]"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{lines:?}");
+        assert!(notes[0].starts_with("warning: "), "{notes:?}");
+    }
+
+    /// The other formats take the description only: no authors, no depends,
+    /// no deb block, and no maintainer note.
+    #[test]
+    fn the_other_formats_carry_only_the_description() {
+        for case in FORMATS {
+            let format = case.2;
+            if format == InstallerFormat::Deb {
+                continue;
+            }
+            let (result, config, _) = installer_metadata("othermeta", METADATA_MANIFEST, case);
+            let report = result.unwrap_or_else(|err| panic!("{format}: {err}"));
+            assert_eq!(config["description"], "A small app", "{format}: {config}");
+            assert!(config.get("authors").is_none(), "{format}: {config}");
+            assert!(config.get("deb").is_none(), "{format}: {config}");
+            assert!(
+                !report
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, InstallerNote::DebMaintainerDefaulted { .. })),
+                "{format}"
+            );
+            if format == InstallerFormat::AppImage {
+                assert!(config["appimage"].get("depends").is_none(), "{config}");
+            }
+        }
+    }
+
+    /// Native libraries and assets still land in `deb.files` next to the new
+    /// fields.
+    #[test]
+    fn the_deb_files_sit_beside_the_metadata() {
+        let manifest = format!(
+            "{LIBS_MANIFEST}\n[assets]\ninclude = [\"notes.txt\"]\n\n\
+             [linux]\nmaintainer = \"Jane <j@example.com>\"\ndepends = [\"libssl3\"]\n"
+        );
+        let (result, config, _dir) =
+            installer_with_assets("metafiles", &manifest, FORMATS[3], true);
+        result.unwrap();
+        let config = config.unwrap();
+        // Two libraries are only placed by `installer_with_libraries`; here the
+        // assets entry proves the map is kept beside the other fields.
+        let files = config["deb"]["files"].as_object().unwrap();
+        assert!(
+            files.values().any(|t| t == "usr/lib/my_app/frust_assets"),
+            "{config}"
+        );
+        assert_eq!(config["deb"]["depends"], serde_json::json!(["libssl3"]));
+        assert_eq!(
+            config["authors"],
+            serde_json::json!(["Jane <j@example.com>"])
+        );
+    }
+
     /// A bundle without the staged assets never becomes an installer without
     /// them: the build fails naming the format, before any config is written.
     #[test]
@@ -2011,7 +2209,7 @@ mod tests {
                 let unplaceable = matches!(err, InstallerError::AssetsUnplaceable { format: f, .. } if f == format);
                 assert!(unplaceable, "{err}");
                 assert!(err.to_string().contains("deb"), "{err}");
-                assert!(packager.deb.is_none());
+                assert!(packager.deb.as_ref().is_none_or(|deb| deb.files.is_empty()));
             } else {
                 result.unwrap_or_else(|err| panic!("{format}: {err}"));
             }
@@ -2026,7 +2224,13 @@ mod tests {
                 &mut Vec::new(),
             );
             untouched.carry_assets(format, None).unwrap();
-            assert!(untouched.resources.is_none() && untouched.deb.is_none());
+            assert!(untouched.resources.is_none());
+            assert!(
+                untouched
+                    .deb
+                    .as_ref()
+                    .is_none_or(|deb| deb.files.is_empty())
+            );
             assert!(untouched.appimage.is_none());
         }
     }
