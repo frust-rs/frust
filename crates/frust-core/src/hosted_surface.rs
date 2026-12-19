@@ -410,16 +410,14 @@ impl Widget for HostedSurface {
         let tag = self.id.author_id();
         // Published like a float, so a covered page's `floats_only` walk keeps it whole.
         ctx.publish_float(|ctx| {
-            ctx.without_tap_fallback(|ctx| {
-                ctx.push_container(
-                    Role::GenericContainer,
-                    |node| {
-                        node.set_author_id(tag);
-                        node.set_bounds(accesskit::Rect::new(0.0, 0.0, size.width, size.height));
-                    },
-                    |ctx| self.child.semantics_child_at(ctx, Point::ZERO),
-                );
-            });
+            ctx.push_container(
+                Role::GenericContainer,
+                |node| {
+                    node.set_author_id(tag);
+                    node.set_bounds(accesskit::Rect::new(0.0, 0.0, size.width, size.height));
+                },
+                |ctx| self.child.semantics_child_at(ctx, Point::ZERO),
+            );
         });
     }
 
@@ -436,8 +434,8 @@ impl Widget for HostedSurface {
 
 /// The nodes of `id`'s subtree in `update`, its tagged container first, then pre-order: what a
 /// shell serves from the surface's own accessibility host. The container carries
-/// [`HostedSurfaceId::author_id`] and every bound is surface-local; none of them takes a
-/// synthesized tap. Empty while the subtree is not drawable.
+/// [`HostedSurfaceId::author_id`] and every bound is surface-local, so a synthesized tap at one
+/// is delivered as the surface's own pointer events. Empty while the subtree is not drawable.
 pub fn hosted_surface_nodes(update: &SemanticsUpdate, id: HostedSurfaceId) -> Vec<NodeId> {
     let tag = id.author_id();
     let Some((root, _)) = update
@@ -458,6 +456,22 @@ pub fn hosted_surface_nodes(update: &SemanticsUpdate, id: HostedSurfaceId) -> Ve
         }
     }
     nodes
+}
+
+/// Whether `node` is a hosted subtree's tagged container, which takes no synthesized tap.
+pub(crate) fn is_hosted_container(node: &accesskit::Node) -> bool {
+    node.author_id()
+        .is_some_and(|tag| tag.starts_with(AUTHOR_PREFIX))
+}
+
+/// The id of the surface among `ids` whose subtree in `update` contains `node`.
+pub(crate) fn hosted_surface_of(
+    update: &SemanticsUpdate,
+    ids: impl IntoIterator<Item = HostedSurfaceId>,
+    node: NodeId,
+) -> Option<HostedSurfaceId> {
+    ids.into_iter()
+        .find(|id| hosted_surface_nodes(update, *id).contains(&node))
 }
 
 #[cfg(test)]
