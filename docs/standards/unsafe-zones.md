@@ -19,6 +19,11 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
   function/module with a `# Safety` doc comment:
   - `frust-gpu`'s `create_android_surface`/`create_metal_surface` (`lifecycle.rs`) — turn a raw
     `ANativeWindow*`/`CAMetalLayer*` into a `wgpu::Surface`; `frust-render` only forwards it.
+  - `frust-gpu`'s `configure_committed` (`surface.rs`, Apple targets only) — an explicit
+    `CATransaction` begin and commit around surface configure and reconfigure (two `msg_send!`
+    calls, each `SAFETY`-noted). Configuring on a thread with no run loop otherwise leaves the
+    `CAMetalLayer` enrolled in an implicit transaction that is never committed, so the layer is
+    never released.
   - `frust-shell-android`'s `jni_glue` and `frust-shell-ios`'s `ffi_glue` modules (iOS's exception:
     `IosA11yAdapter::new`'s block; the `ios_app!` wrappers forward into `ffi_glue` from one `unsafe`
     block each) — the FFI boundary (`extern "system"`/`extern "C"` exports,
