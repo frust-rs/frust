@@ -170,8 +170,9 @@ impl DesktopConfig {
             description: manifest
                 .app
                 .description
-                .clone()
-                .filter(|description| !description.trim().is_empty()),
+                .as_deref()
+                .map(single_line)
+                .filter(|description| !description.is_empty()),
             linux_maintainer: manifest.linux.as_ref().and_then(|l| l.maintainer.clone()),
             linux_depends: manifest
                 .linux
@@ -286,6 +287,16 @@ fn binary_name(project_dir: &Path, fallback: &str) -> (String, &'static str) {
         .and_then(|name| name.as_str())
         .map(|name| (name.to_string(), CARGO_PACKAGE_NAME_KEY))
         .unwrap_or_else(fallback)
+}
+
+/// `text` as one line: every run of control characters (line breaks
+/// included) becomes a single space, and the ends are trimmed.
+fn single_line(text: &str) -> String {
+    text.split(|c: char| c.is_control())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -614,6 +625,23 @@ mod tests {
         assert!(message.contains("[desktop] name"), "{message}");
         assert!(message.contains("../../../home/x"), "{message}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The packager writes the description raw into the `.deb` control file
+    /// and its desktop entry's `Comment=`, where a line break would start a
+    /// new field; only one line of it ever leaves here.
+    #[test]
+    fn a_multi_line_description_reaches_the_installers_as_one_line() {
+        let dir = temp_dir("deb-description-lines");
+        let config = resolve(
+            &dir,
+            "[app]\nname = \"my_app\"\norg = \"dev.f0x\"\n\
+             description = \"A small app\\nDepends: other\\r\\n\\tExec=x \"\n",
+        );
+        assert_eq!(
+            config.description.as_deref(),
+            Some("A small app Depends: other Exec=x")
+        );
     }
 
     #[test]

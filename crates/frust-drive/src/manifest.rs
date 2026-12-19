@@ -200,7 +200,8 @@ pub struct AppSection {
     pub build_number: Option<u32>,
     /// `description` — one line saying what the app is. The desktop
     /// installers carry it as the package description (the `.deb`'s
-    /// `Description:`). Absent or blank: the installer carries none.
+    /// `Description:`), with line breaks and other control characters turned
+    /// into spaces. Absent or blank: the installer carries none.
     #[serde(default)]
     pub description: Option<String>,
 }
@@ -422,9 +423,9 @@ where
              or remove the key to use the default)",
         ));
     }
-    if maintainer.contains(['\n', '\r']) {
+    if maintainer.chars().any(char::is_control) {
         return Err(serde::de::Error::custom(
-            "invalid `[linux] maintainer`: it must be a single line",
+            "invalid `[linux] maintainer`: it must be a single line with no control characters",
         ));
     }
     Ok(Some(maintainer))
@@ -443,9 +444,10 @@ where
                 "invalid `[linux] depends`: an entry must not be empty (remove it from the list)",
             ));
         }
-        if dependency.contains(['\n', '\r']) {
+        if dependency.chars().any(char::is_control) {
             return Err(serde::de::Error::custom(format!(
-                "invalid `[linux] depends` entry '{}': it must be a single line",
+                "invalid `[linux] depends` entry '{}': it must be a single line with no control \
+                 characters",
                 dependency.escape_debug()
             )));
         }
@@ -866,6 +868,8 @@ mod tests {
             ("depends = [\"\"]", "must not be empty"),
             ("depends = [\"libssl3\", \" \"]", "must not be empty"),
             ("depends = [\"libssl3\\nX: y\"]", "single line"),
+            ("maintainer = \"A\\u000b <a@b>\"", "control characters"),
+            ("depends = [\"lib\\tssl3\"]", "control characters"),
         ] {
             let err = parse(&format!(
                 "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\n[linux]\n{line}\n"
