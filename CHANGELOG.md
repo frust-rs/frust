@@ -18,8 +18,18 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-shell-common`: `ViewCommand` has two new variants, `HostedSurface` and
   `DisposeHostedSurface`. A shell outside this repository that matches the enum exhaustively must
   add arms for them; ignoring both is correct for a shell that hosts no surface.
+- `frust-core`: `EventOutcome` has a new public field, `scroll_consumed`, and no longer derives
+  `Eq` (a float field cannot). A struct literal must name the field or end in
+  `..EventOutcome::default()`; compare outcomes with `==` (`PartialEq` stays).
 
 ### Added
+
+- An event pass reports how far its scroll surfaces moved in answer to it:
+  `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
+  `ScrollView`, `ListView`, `CustomScrollView` and every other surface on the shared scroll core
+  call for a drag move or a wheel step. A shell forwarding a drag into the tree can tell a list
+  pinned at its edge (zero) from one that scrolled. A fling or settle reports nothing, and a
+  component boundary does not carry the amount yet.
 
 - Native libraries: an app (`[[native-library]]` in `frust.toml`) or a plugin
   (`[[package.metadata.frust.plugin.native-library]]`) can ship a separate dynamic library, built

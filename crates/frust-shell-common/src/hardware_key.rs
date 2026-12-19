@@ -630,7 +630,7 @@ mod tests {
             }
             EventOutcome {
                 handled: self.handled,
-                needs_redraw: false,
+                ..EventOutcome::default()
             }
         }
         fn ime_apply(&mut self, _state: EditingState) -> EventOutcome {

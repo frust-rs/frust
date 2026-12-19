@@ -41,6 +41,14 @@ or hit-testing.
   WIDGETS_ARCHITECTURE.md). A transform with no inverse (singular, non-finite) hits and paints
   nothing; a pod with no transform takes the exact pre-existing path.
 
+- **Scroll consumed.** `EventOutcome::scroll_consumed` (logical px, offset space, positive toward
+  the content's end) sums what the pass's scroll surfaces reported through
+  `EventCtx::report_scroll_consumed`: the change in each one's stored position, past-edge
+  displacement included, for a drag `Move` or a wheel step. It folds child to parent with the other
+  request flags (a hosted pod and a floated pod's ambient route included) and starts at zero each
+  pass; motion the paint pump advances is reported by no pass. A component boundary mirrors its
+  inner context flag by flag and does not yet carry it.
+
 ## Key Types
 
 | Type | Purpose |

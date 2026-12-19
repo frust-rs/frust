@@ -1579,3 +1579,181 @@ fn up_move_and_cancel_leave_the_press_sequence_alone() {
         assert_eq!(inner, outer, "an inner context built mid-pass agrees");
     }
 }
+
+#[test]
+fn absorb_child_sums_the_scroll_consumed_and_fold_drains_it() {
+    let mut count = 0u32;
+    let mut ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
+    ctx.report_scroll_consumed(Vec2::new(0.0, 4.0));
+    {
+        let mut child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
+        child.report_scroll_consumed(Vec2::new(3.0, -1.5));
+        let fold = child.fold();
+        assert_eq!(fold.scroll_consumed, Vec2::new(3.0, -1.5));
+        assert_eq!(
+            child.scroll_consumed(),
+            Vec2::ZERO,
+            "folding drains the child"
+        );
+        ctx.absorb_child(fold);
+    }
+    assert_eq!(ctx.scroll_consumed(), Vec2::new(3.0, 2.5));
+}
+
+/// A leaf that reports a pointer `Move`'s `x` as consumed vertical scroll.
+struct ScrollReporter;
+
+impl crate::widget::Widget for ScrollReporter {
+    fn layout(
+        &mut self,
+        _ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        bc.constrain(Size::new(40.0, 40.0))
+    }
+    fn paint(
+        &mut self,
+        _ctx: &mut crate::widget::PaintCtx,
+        _scene: &mut dyn crate::widget::PaintScene,
+    ) {
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Move => {
+                ctx.report_scroll_consumed(Vec2::new(0.0, p.position.x));
+                EventResult::Handled
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+}
+
+const SCROLL_FLOAT: Rect = Rect::new(60.0, 60.0, 100.0, 100.0);
+
+/// The root: a reporter two pods deep in the main tree, and one floated over [`SCROLL_FLOAT`]
+/// whose overlay input the root forwards in surface-local space.
+struct ScrollRoot {
+    nest: crate::widget::ChildPod,
+    key: crate::overlay::OverlayKey,
+    float: crate::overlay::OverlayPod,
+}
+
+impl crate::widget::Widget for ScrollRoot {
+    fn layout(
+        &mut self,
+        ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        self.nest.layout_child(ctx, &bc.loosen());
+        self.float.borrow_mut().layout_child(ctx, &bc.loosen());
+        bc.max()
+    }
+    fn paint(
+        &mut self,
+        ctx: &mut crate::widget::PaintCtx,
+        scene: &mut dyn crate::widget::PaintScene,
+    ) {
+        self.nest.paint_child(ctx, scene);
+        ctx.register_overlay(crate::overlay::OverlayEntry {
+            key: self.key,
+            band: crate::overlay::OverlayBand::Floating,
+            input: crate::overlay::OverlayInput::Interactive,
+            outside_tap: crate::overlay::OutsideTap::Ignore,
+            keys: crate::overlay::OverlayKeys::Pass,
+            window_rect: SCROLL_FLOAT,
+            pod: std::rc::Rc::clone(&self.float),
+            insets: ctx.window_insets(),
+        });
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Overlay(OverlayEvent {
+                key,
+                kind: OverlayEventKind::Pointer(p),
+            }) if *key == self.key => {
+                let local = InputEvent::Pointer(PointerEvent {
+                    position: p.position - SCROLL_FLOAT.origin().to_vec2(),
+                    ..*p
+                });
+                self.float.borrow_mut().event_child(ctx, &local)
+            }
+            InputEvent::Pointer(_) => self.nest.event_child(ctx, event),
+            _ => EventResult::Ignored,
+        }
+    }
+}
+
+/// A container forwarding pointer input to its one child.
+struct ScrollNest(crate::widget::ChildPod);
+
+impl crate::widget::Widget for ScrollNest {
+    fn layout(
+        &mut self,
+        ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        self.0.layout_child(ctx, bc)
+    }
+    fn paint(
+        &mut self,
+        ctx: &mut crate::widget::PaintCtx,
+        scene: &mut dyn crate::widget::PaintScene,
+    ) {
+        self.0.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        self.0.event_child(ctx, event)
+    }
+}
+
+#[derive(Clone)]
+struct ScrollRootView;
+
+impl crate::view::View<()> for ScrollRootView {
+    type Element = ScrollRoot;
+    fn build(&self, _ctx: &mut crate::view::BuildCtx<'_>) -> ScrollRoot {
+        let reporter = || crate::widget::ChildPod::new(Box::new(ScrollReporter));
+        ScrollRoot {
+            nest: crate::widget::ChildPod::new(Box::new(ScrollNest(reporter()))),
+            key: crate::overlay::OverlayKey::next(),
+            float: std::rc::Rc::new(std::cell::RefCell::new(reporter())),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut ScrollRoot,
+        _ctx: &mut crate::view::BuildCtx<'_>,
+    ) -> crate::view::ChangeFlags {
+        crate::view::ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_pass_reports_the_scroll_its_pods_consumed_and_the_next_pass_starts_from_zero() {
+    let mut root = crate::app::RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| ScrollRootView, &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    root.paint(
+        &mut crate::widget::DiscardScene,
+        crate::anim::FrameTime::ZERO,
+    );
+    let mut send = |phase, x, y| {
+        root.event(&mut (), &seq_pointer(phase, x, y, PointerButton::Primary))
+            .scroll_consumed
+    };
+
+    assert_eq!(send(PointerPhase::Move, 10.0, 10.0), Vec2::new(0.0, 10.0));
+    assert_eq!(
+        send(PointerPhase::Up, 10.0, 10.0),
+        Vec2::ZERO,
+        "nothing scrolled"
+    );
+    assert_eq!(send(PointerPhase::Move, 25.0, 10.0), Vec2::new(0.0, 25.0));
+    assert_eq!(
+        send(PointerPhase::Move, 65.0, 70.0),
+        Vec2::new(0.0, 5.0),
+        "a floated pod's report reaches the pass in its own local space"
+    );
+    assert_eq!(send(PointerPhase::Up, 65.0, 70.0), Vec2::ZERO);
+}

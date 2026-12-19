@@ -6,7 +6,7 @@ use std::any::Any;
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
 
-use kurbo::Point;
+use kurbo::{Point, Vec2};
 
 use super::{FocusRun, OverlayRoute, RenderRoot, advance_focus_epoch_past};
 use crate::anim::FrameTime;
@@ -85,6 +85,7 @@ struct RootDispatch {
     root_opted_in: bool,
     /// A `Key`/`KeyUp` a widget left to the platform (`EventCtx::leave_key_to_platform`).
     left_to_platform: bool,
+    scroll_consumed: Vec2,
 }
 
 /// The root widget's stop id: no `ChildPod::inspect_id` is `0`.
@@ -590,6 +591,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             ime_published: false,
             root_opted_in,
             left_to_platform,
+            scroll_consumed: ctx.scroll_consumed(),
         }
     }
 
@@ -1535,6 +1537,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let answered = probe.handled() || outcome.handled;
         carried.needs_redraw |= outcome.needs_redraw || answered;
         carried.handled |= answered;
+        carried.scroll_consumed += outcome.scroll_consumed;
         answered
     }
 
@@ -1551,6 +1554,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         EventOutcome {
             handled: root.handled || carried.handled,
             needs_redraw: needs_redraw || carried.needs_redraw,
+            scroll_consumed: root.scroll_consumed + carried.scroll_consumed,
         }
     }
 
@@ -1573,6 +1577,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             let follow_up = self.dispatch_pass(state, &ended, None).0;
             outcome.handled |= follow_up.handled;
             outcome.needs_redraw |= follow_up.needs_redraw;
+            outcome.scroll_consumed += follow_up.scroll_consumed;
         }
     }
 
@@ -1686,6 +1691,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             let outcome = self.dispatch_pass(state, &routed, None).0;
             carried.handled |= outcome.handled;
             carried.needs_redraw |= outcome.needs_redraw;
+            carried.scroll_consumed += outcome.scroll_consumed;
             // Tell every notified surface before consuming.
             consumed |= consume;
         }

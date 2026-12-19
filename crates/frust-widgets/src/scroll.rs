@@ -207,6 +207,16 @@
 //! only: these widgets scroll vertically and the claim carries no axis, so a
 //! detector's horizontal drag is not stood down for.
 //!
+//! ## Reporting the scroll an event consumed
+//!
+//! A drag `Move` or a wheel step that changes the stored position reports
+//! that change through [`EventCtx::report_scroll_consumed`], so the pass's
+//! `EventOutcome::scroll_consumed` tells a shell how far the tree's surfaces
+//! moved in answer to the event: overscroll displacement the surface holds
+//! counts, the boundary-rejected part of an edge pull does not, and a yielded
+//! drag or a pinned clamping surface reports zero. A fling, settle or tween
+//! runs on the paint pump, outside any event, and reports nothing.
+//!
 //! # Fling driver (v1)
 //!
 //! On release with sufficient velocity a fling begins, integrated

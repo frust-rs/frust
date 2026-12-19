@@ -65,7 +65,7 @@ use frust_core::{
     fling_displacement,
 };
 use frust_theme::{MotionScheme, Theme};
-use kurbo::{Affine, Point, Size};
+use kurbo::{Affine, Point, Size, Vec2};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
 use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
@@ -123,6 +123,18 @@ fn drag_axes_along(axis: ScrollAxis) -> DragAxes {
         ScrollAxis::Vertical => DragAxes::VERTICAL,
         ScrollAxis::Horizontal => DragAxes::HORIZONTAL,
     }
+}
+
+/// Report `moved` px of this pass's position change along `axis` as consumed
+/// scroll ([`EventCtx::report_scroll_consumed`]); nothing when it is zero.
+fn report_consumed(ctx: &mut EventCtx, axis: ScrollAxis, moved: f64) {
+    if moved == 0.0 {
+        return;
+    }
+    ctx.report_scroll_consumed(match axis {
+        ScrollAxis::Vertical => Vec2::new(0.0, moved),
+        ScrollAxis::Horizontal => Vec2::new(moved, 0.0),
+    });
 }
 
 /// A wheel `delta`'s travel along `axis` in logical px (a line is
@@ -1407,6 +1419,7 @@ pub(crate) trait ScrollSurface {
         let target = self.base_offset() + travel;
         self.settle_to_edge();
         self.set_base_offset(target);
+        report_consumed(ctx, self.core().axis, self.pixels() - position);
         self.sync_origins();
         self.notify_scroll(ctx);
         self.after_input_scroll(ctx);
@@ -1624,8 +1637,11 @@ pub(crate) trait ScrollSurface {
             core.last_drag = p.position;
             // Hand the physics this move's raw delta (the offset moves
             // opposite the finger) and let it decide what reaches the
-            // position past an edge.
+            // position past an edge. Only what the position took is
+            // reported consumed; the rejected part feeds `edge_pull` alone.
+            let before = self.pixels();
             self.apply_drag_offset(-delta);
+            report_consumed(ctx, self.core().axis, self.pixels() - before);
             self.sync_origins();
             self.notify_scroll(ctx);
             self.after_input_scroll(ctx);
