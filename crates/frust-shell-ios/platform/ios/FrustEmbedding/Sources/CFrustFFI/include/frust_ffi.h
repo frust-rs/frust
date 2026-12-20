@@ -419,7 +419,8 @@ void  frust_hosted_surface_changed(
 // queued for frust_hosted_take_released and not yet taken): a disposed view
 // waits for its layer there. Returns 0 once Rust holds nothing of the layer
 // (never attached, or its hand-back already taken): a disposed view may be
-// released at once. A uint8_t, by the no-<stdbool.h> convention.
+// released at once. A call that cannot finish answers 1, so the view waits
+// rather than being freed early. A uint8_t, by the no-<stdbool.h> convention.
 uint8_t frust_hosted_surface_destroyed(void *handle, uint64_t surface_id);
 // frust_hosted_take_released writes up to `capacity` hosted CAMetalLayer*s
 // whose surface is dropped into `layers`, oldest first, and returns how many.

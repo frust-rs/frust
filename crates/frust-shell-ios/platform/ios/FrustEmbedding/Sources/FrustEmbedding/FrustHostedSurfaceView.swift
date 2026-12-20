@@ -60,7 +60,7 @@ final class FrustHostedSurfaceView: UIView, UIGestureRecognizerDelegate {
     /// layer, whose delegate is the shared non-view action helper (as in
     /// `FrustView`). It lives as long as this view, which is what lets the host
     /// key a disposed view by this layer's pointer until Rust hands it back
-/// (only while Rust still holds it at the dispose).
+    /// (only while Rust still holds it at the dispose).
     let metalLayer = CAMetalLayer()
 
     /// Retained here because `CALayer.delegate` is weak.

@@ -3726,7 +3726,9 @@ fn withdraw_hosted(surface_id: u64) -> bool {
 /// pass a pointer returned by [`init`] not yet passed to [`destroy`]. Call on
 /// the main thread.
 pub unsafe fn hosted_surface_destroyed(handle: *mut c_void, surface_id: u64) -> u8 {
-    guard("frust_hosted_surface_destroyed", 0, || {
+    // A call that cannot finish answers "held": the view then waits for its
+    // layer instead of being freed under a surface that may still draw.
+    guard("frust_hosted_surface_destroyed", 1, || {
         if crate::ffi_support::handle_is_null(handle) {
             return 0;
         }
