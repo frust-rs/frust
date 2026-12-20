@@ -298,6 +298,26 @@ Pixel 5, Android 14, debug build of this demo from `4cf260816`; gesture navigati
 Not checked here: a window marked `FLAG_SECURE` (nothing in this demo sets it), a real TalkBack gesture with speech, and a second phone.
 
 
+### View sheet page (iPhone, 2026-12-20)
+
+iPhone 13 mini, iOS 27.2, debug build of this demo from `092b89c00`; Japanese romaji keyboard. Driven by an XCUITest driver from the Dialogs tab, Sheet section; the driver waits for the app to settle after each tap, so it cannot see the first frames of an open.
+
+| Row | Result | Evidence |
+|-----|--------|----------|
+| 1 Form sheet opens at medium | PASS | The body starts under the native title, over the system sheet material; both fields and Save are laid out at the sheet's width. |
+| 2 Typing in a field | PASS | A tap on a field raises the keyboard and the body shifts so the focused field sits just above it. Text lands once; "Form secret" shows three dots for three characters. A tap on the other field moves the focus there. |
+| 3 A composed entry | PASS | With the romaji keyboard, typed letters show as a composition with candidates and the return key commits them into the field. |
+| 4 Save | PASS | At medium with the keyboard up Save is covered; after dragging the grabber to large it is reachable. The sheet closes, the keyboard is gone, the page reads `Saved name "bobyz", secret "abc"` and `Dismissed(Programmatic)`. |
+| 5 List sheet | PASS | A tap on a row updates the readout in the sheet and on the page. A drag in the list scrolls it and the sheet stays at medium, both ways. With the list at its top, a downward drag moves the sheet with the finger; released slowly it springs back, flicked it closes with `Dismissed(User)`. |
+| 6 Plain body | PASS | With no scroll view, a drag on the body moves the sheet up to large and back down to medium. |
+| 7 Ways to close | PASS | A swipe down on the title, a flick down at the list's top and a tap outside the sheet read `Dismissed(User)`; Save and Close, which dismiss through the handle, read `Dismissed(Programmatic)`. |
+| 8 Ten open and close cycles | PASS | Nine plain sheets and a list sheet in a row: every open drew its body, no crash, the live native slot count reads 0 at rest. Memory was not measured. |
+| 9 Accessibility tree | PASS | With a sheet open the tree lists the body text, the fields with their values and the buttons at their on-screen frames, under the hosted surface's own element; the driver taps them by label. |
+| 10 No flash on open | NOT RUN | The settled screenshots show no misplaced body, but the first frames of an open were not captured. |
+
+Not checked here: VoiceOver with speech, rotation, an iPad, a cancelled swipe, memory over repeated opens, and a second iPhone.
+
+
 ### Frust parts page (iPhone, 2026-12-15)
 
 iPhone 13 mini, iOS 27.3, debug build of this demo from `676280b2b` (`frust run -d`), Mode B. This was the first Swift build of the embedding and of the plugin's Apple arm with these changes: both compile with no source change. Driven by an XCUITest runner, not a finger; opened with `native-widgets-demo://section/frust-parts` and by the Lab button. Japanese Romaji and English keyboards. Rows are numbered as in the Android table.
