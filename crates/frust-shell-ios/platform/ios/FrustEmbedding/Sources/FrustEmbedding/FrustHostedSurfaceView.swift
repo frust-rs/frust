@@ -59,7 +59,8 @@ final class FrustHostedSurfaceView: UIView, UIGestureRecognizerDelegate {
     /// The layer Frust renders into: a sublayer of this view's plain backing
     /// layer, whose delegate is the shared non-view action helper (as in
     /// `FrustView`). It lives as long as this view, which is what lets the host
-    /// key a disposed view by this layer's pointer until Rust hands it back.
+    /// key a disposed view by this layer's pointer until Rust hands it back
+/// (only while Rust still holds it at the dispose).
     let metalLayer = CAMetalLayer()
 
     /// Retained here because `CALayer.delegate` is weak.
@@ -226,13 +227,17 @@ final class FrustHostedSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     /// `FrustViewHost` drops this view: its gesture ends, it leaves its
     /// container, and its surface is withdrawn. It reports nothing again.
-    func dispose() {
+    /// Answers whether Rust still holds its layer: `true` keeps the view until
+    /// the layer is handed back, `false` lets it go now (nothing will come
+    /// back for it, and nothing draws on it).
+    @discardableResult
+    func dispose() -> Bool {
         withdrawScheduled = false
         cancelGesture()
         removeFromSuperview()
         disposed = true
         lastReport = nil
-        host?.hostedSurfaceDestroyed(surfaceId)
+        return host?.hostedSurfaceDestroyed(surfaceId) ?? false
     }
 
     // MARK: - Keyboard

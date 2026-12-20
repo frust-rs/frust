@@ -52,8 +52,10 @@ import CFrustFFI
 // a plugin crate that does not link this module reaches both through the
 // Objective-C runtime as `+[FrustViewHost acquireHostedSurface:]` and
 // `+[FrustViewHost releaseHostedSurface:]` (an `unsigned long long` id, main
-// thread). A disposed view is dropped from its container at once and kept
-// until Rust hands its layer back (`frust_hosted_take_released`).
+// thread). A disposed view is dropped from its container at once. It is let go
+// at its dispose when Rust holds nothing of its layer (the dispose's withdraw
+// answers so); otherwise it is kept until Rust hands the layer back
+// (`frust_hosted_take_released`).
 
 /// An overlay surface's view: a non-opaque `CAMetalLayer` sublayer Frust
 /// presents into, invisible to touches (`hitTest` answers nil and user
@@ -191,8 +193,9 @@ final class FrustViewHost: NSObject {
     /// The live hosted surfaces' views by hosted id, from their `hostedSurface`
     /// op to their `disposeHostedSurface` op.
     private var hostedSurfaces: [UInt64: FrustHostedSurfaceView] = [:]
-    /// Disposed hosted views, kept until Rust hands their layer back, keyed by
-    /// that layer's pointer.
+    /// Disposed hosted views whose layer Rust still held at their dispose,
+    /// kept until Rust hands that layer back, keyed by the layer's pointer. A
+    /// view whose layer Rust no longer held is never put here.
     private var disposedHostedSurfaces: [UnsafeMutableRawPointer: FrustHostedSurfaceView] = [:]
 
     /// Set by the controller: runs after each hosted contact reached frust, so
@@ -283,11 +286,17 @@ final class FrustViewHost: NSObject {
 
     /// The controller is going away, before `frust_destroy`: every hosted view
     /// ends its gesture, drops its adapter and is withdrawn, and the handle is
-    /// forgotten so a view still held elsewhere calls nothing.
+    /// forgotten so a view still held elsewhere calls nothing. A view whose
+    /// layer Rust still held is kept with this host, which outlives
+    /// `frust_destroy` (the controller's deinit calls it before the stored
+    /// properties go), so no layer goes while a surface on it may draw.
     func teardown() {
         for (surfaceId, view) in hostedSurfaces {
-            view.dispose()
+            let layerHeld = view.dispose()
             if let handle { frust_hosted_drop_accessibility(handle, surfaceId) }
+            if layerHeld {
+                disposedHostedSurfaces[Unmanaged.passUnretained(view.metalLayer).toOpaque()] = view
+            }
         }
         hostedSurfaces.removeAll()
         handle = nil
@@ -307,10 +316,13 @@ final class FrustViewHost: NSObject {
             Float(scale), Float(keyboardOverlap))
     }
 
-    /// A hosted view left its window, or was disposed.
-    func hostedSurfaceDestroyed(_ surfaceId: UInt64) {
-        guard let handle else { return }
-        frust_hosted_surface_destroyed(handle, surfaceId)
+    /// A hosted view left its window, or was disposed. Answers whether Rust
+    /// still holds its layer (a surface on it still drawing, or the layer
+    /// queued for `frust_hosted_take_released`); `false` with no handle.
+    @discardableResult
+    func hostedSurfaceDestroyed(_ surfaceId: UInt64) -> Bool {
+        guard let handle else { return false }
+        return frust_hosted_surface_destroyed(handle, surfaceId) != 0
     }
 
     /// Deliver one hosted contact and answer the scroll frust consumed for it,
@@ -512,20 +524,26 @@ final class FrustViewHost: NSObject {
     }
 
     /// Drop hosted surface `surface`'s view: its gesture ends, it leaves its
-    /// container, its surface is withdrawn and its adapter dropped, and it is
-    /// kept until Rust hands its layer back. An unknown id is a no-op.
+    /// container, its surface is withdrawn and its adapter dropped. It is let
+    /// go here when Rust holds nothing of its layer — the layer was never
+    /// attached, or it was already handed back after the view left its window
+    /// (a sheet's close) — and otherwise kept until Rust hands the layer back.
+    /// An unknown id is a no-op.
     private func applyDisposeHostedSurface(_ command: [String: Any]) {
         guard let surfaceId = (command["surface"] as? NSNumber)?.uint64Value,
             let view = hostedSurfaces.removeValue(forKey: surfaceId)
         else { return }
-        view.dispose()
+        let layerHeld = view.dispose()
         if let handle { frust_hosted_drop_accessibility(handle, surfaceId) }
+        guard layerHeld else { return }
         disposedHostedSurfaces[Unmanaged.passUnretained(view.metalLayer).toOpaque()] = view
     }
 
     /// Let go of every disposed hosted view whose layer Rust handed back. A
     /// layer of a view still registered (withdrawn when it left a window)
-    /// comes back too and is ignored. Free while no hosted view exists.
+    /// comes back too and is ignored; Rust then holds nothing of it, so that
+    /// view's dispose lets it go at once. Free while no hosted view exists:
+    /// a view released at its dispose left nothing queued.
     private func releaseDisposedHostedSurfaces(handle: UnsafeMutableRawPointer) {
         guard !hostedSurfaces.isEmpty || !disposedHostedSurfaces.isEmpty else { return }
         var released = [UnsafeMutableRawPointer?](repeating: nil, count: 8)
