@@ -13,7 +13,7 @@ use frust_render::overlay::SegmentedPresents;
 
 use super::IosAppHandle;
 use super::executor::FrameExecutor;
-use crate::ffi_support::PresentSlot;
+use crate::ffi_support::{ParkedPresents, PresentSlot};
 
 /// How long the render thread waits for the UI thread to present a parked
 /// frame before it acquires or reconfigures a swapchain, past which the
@@ -27,16 +27,17 @@ use crate::ffi_support::PresentSlot;
 const PRESENT_DRAIN_WAIT: Duration = Duration::from_millis(50);
 
 /// One submitted frame waiting for the UI thread: the id of the frust frame
-/// that painted it, and every present it owes — the main surface's and each
-/// overlay's, in cut order.
+/// that painted it, and every present it owes — the main surface's, each
+/// overlay's in cut order, then each hosted surface's.
 struct ParkedFrame {
     frame_id: u64,
-    presents: SegmentedPresents,
+    presents: ParkedPresents<DeferredPresent>,
 }
 
 /// The render→UI handoff for the **present-sync** path: at most one
 /// submitted-but-unpresented frame — the main surface's present plus every
-/// overlay's ([`SegmentedPresents`]) — parked for the UI thread.
+/// overlay's and every hosted surface's ([`ParkedPresents`]) — parked for the
+/// UI thread.
 ///
 /// # Why it exists
 ///
@@ -113,15 +114,31 @@ impl PresentHandoff {
         self.armed
     }
 
-    /// Park a freshly submitted frame's presents (and the id of the frust
-    /// frame that painted it) for the UI thread — render thread side. The slot
-    /// was drained before this frame acquired ([`Self::wait_drained`]), so
-    /// nothing is displaced in practice; anything that is gets dropped.
-    pub(super) fn store(&self, frame_id: u64, presents: SegmentedPresents) {
-        drop(self.slot.store(ParkedFrame { frame_id, presents }));
+    /// Park a freshly submitted frame's presents — the main surface's and the
+    /// overlays' in `presents`, the hosted surfaces' in `hosted` — and the id
+    /// of the frust frame that painted it, for the UI thread (render thread
+    /// side). The slot was drained before this frame acquired
+    /// ([`Self::wait_drained`]), so nothing is displaced in practice; anything
+    /// that is gets dropped.
+    pub(super) fn store(
+        &self,
+        frame_id: u64,
+        presents: SegmentedPresents,
+        hosted: Vec<(u64, DeferredPresent)>,
+    ) {
+        let SegmentedPresents { main, overlays } = presents;
+        drop(self.slot.store(ParkedFrame {
+            frame_id,
+            presents: ParkedPresents {
+                main,
+                overlays,
+                hosted,
+            },
+        }));
     }
 
-    /// Park a single-surface frame (no overlay drew this frame).
+    /// Park a single-surface frame (no overlay or hosted surface drew this
+    /// frame).
     pub(super) fn store_main(&self, frame_id: u64, frame: DeferredPresent) {
         self.store(
             frame_id,
@@ -129,6 +146,7 @@ impl PresentHandoff {
                 main: Some(frame),
                 overlays: Vec::new(),
             },
+            Vec::new(),
         );
     }
 
@@ -159,16 +177,33 @@ impl PresentHandoff {
     }
 
     /// Drop overlay `overlay_id`'s parked present, if any — its surface is
-    /// about to go with its layer. The main surface's and every other
-    /// overlay's stay parked.
+    /// about to go with its layer. The main surface's, every other overlay's
+    /// and every hosted surface's (whatever its number) stay parked.
     pub(crate) fn drop_overlay(&self, overlay_id: u64) {
-        self.slot.with_parked(|parked| {
-            parked.presents.overlays.retain(|(id, _)| *id != overlay_id);
-        });
+        self.slot
+            .with_parked(|parked| parked.presents.drop_overlay(overlay_id));
+    }
+
+    /// Drop hosted surface `surface_id`'s parked present, if any — its surface
+    /// is about to go with its layer. The main surface's, every overlay's
+    /// (whatever its number) and every other hosted surface's stay parked.
+    pub(crate) fn drop_hosted(&self, surface_id: u64) {
+        self.slot
+            .with_parked(|parked| parked.presents.drop_hosted(surface_id));
     }
 }
 
 impl IosAppHandle {
+    /// This handle's present handoff (on the inline path one that is never
+    /// armed). `frust_destroy` compares it with the hosted exports' handoff so
+    /// it clears only its own.
+    pub(crate) fn present_handoff(&self) -> &std::sync::Arc<PresentHandoff> {
+        match &self.executor {
+            FrameExecutor::Split(split) => &split.present,
+            FrameExecutor::Inline(inline) => &inline.present,
+        }
+    }
+
     /// Drop overlay `overlay_id`'s parked present, if any (see
     /// [`PresentHandoff::drop_overlay`]) — `frust_overlay_attach`/`_detach`,
     /// before the overlay's surface goes (the render thread's land does the
@@ -197,7 +232,11 @@ impl IosAppHandle {
         };
         let presented = split.present.slot.take_with(|parked| {
             let ParkedFrame { frame_id, presents } = parked;
-            let SegmentedPresents { main, overlays } = presents;
+            let ParkedPresents {
+                main,
+                overlays,
+                hosted,
+            } = presents;
             // The actual `[drawable present]`s: with each layer's
             // `presentsWithTransaction` set, wgpu-hal commits the present
             // command buffer, waits until it is scheduled, and hands the
@@ -207,8 +246,8 @@ impl IosAppHandle {
                 frame.present();
                 Instant::now()
             });
-            let count = overlays.len();
-            for (_, frame) in overlays {
+            let count = overlays.len() + hosted.len();
+            for (_, frame) in overlays.into_iter().chain(hosted) {
                 frame.present();
             }
             if let Some(main_at) = main_at
@@ -263,6 +302,7 @@ mod tests {
         handoff.clear();
         handoff.clear();
         handoff.drop_overlay(1);
+        handoff.drop_hosted(1);
         assert!(!handoff.slot.is_parked());
     }
 }

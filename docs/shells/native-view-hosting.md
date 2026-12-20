@@ -173,7 +173,7 @@ Android and iOS shells implement it** (hosts below); the macOS shell ignores bot
   `frust_hosted_surface_destroyed`, `frust_hosted_take_released`, `frust_dispatch_hosted_touch`,
   `frust_hosted_init_accessibility`, `frust_hosted_drop_accessibility`); the size and withdraw
   exports never touch the handle, and a layer returns through `frust_hosted_take_released`
-  once its surface is dropped.
+  once its surface is dropped; a view disposed after that goes at once.
   - *Draw.* Never on the main surface (a draw with no live surface is dropped). Under present-sync
     the hosted presents are parked with the main frame and presented together inside the tick's
     `CATransaction`, so the body moves with the sheet's detent drag; otherwise the render thread

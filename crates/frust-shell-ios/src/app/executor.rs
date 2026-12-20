@@ -443,6 +443,11 @@ pub(crate) struct InlineExecutor {
     /// shape matches the split's cross-thread counter so `FrameExecutor` reads
     /// both variants uniformly.
     presented: Arc<AtomicU64>,
+    /// This handle's present handoff. Never armed here (this tail presents
+    /// in-line, so nothing is parked); kept as the handle's identity for the
+    /// hosted exports' process-wide handoff, which `frust_destroy` clears only
+    /// while it is still this handle's.
+    pub(super) present: Arc<PresentHandoff>,
 }
 
 impl InlineExecutor {
@@ -454,6 +459,7 @@ impl InlineExecutor {
         render_cx: RenderContext,
         renderer: SurfaceRenderer,
         startup_spans: StartupSpans,
+        present: Arc<PresentHandoff>,
     ) -> Self {
         // The caller installed the surface before handing the context over, so
         // the device exists: publish it now.
@@ -466,6 +472,7 @@ impl InlineExecutor {
             frame_stats: FrameStats::new(),
             startup_spans: Some(startup_spans),
             presented: Arc::new(AtomicU64::new(0)),
+            present,
         }
     }
 
@@ -1062,7 +1069,7 @@ fn submit_with_overlays(
         Some(_) if hold => return Ok((outcome.frame, Some(presents))),
         Some((handoff, frame_id)) => {
             if !presents.is_empty() {
-                handoff.store(frame_id, presents);
+                handoff.store(frame_id, presents, Vec::new());
             }
         }
         None => {
@@ -1155,9 +1162,11 @@ fn submit_with_overlays(
 /// (and overlay) presents are held back until the hosted surfaces are drawn,
 /// then all of them are parked as one frame, so the UI thread presents the
 /// main surface, the overlays and the hosted surfaces in that order inside one
-/// `CATransaction` (hosted ids never collide with overlay ids, so the parked
-/// frame's per-id drop serves both). A frame whose main surface did not render
-/// parks its hosted presents under id `0`, which releases no geometry.
+/// `CATransaction`. The parked frame keeps the hosted presents apart from the
+/// overlays': the two kinds number their ids from separate counters that
+/// overlap, so each per-id drop addresses its own kind only. A frame whose
+/// main surface did not render parks its hosted presents under frame id `0`,
+/// which releases no geometry.
 /// Unarmed, each hosted surface presents here as soon as it is drawn.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_scene(
@@ -1332,16 +1341,16 @@ pub(crate) fn render_scene(
 
         // The hosted surfaces, after the main frame and outside its timed
         // spans: each is its own swapchain drawing its own record's scene.
-        if let Some((scenes, surfaces)) = hosted {
-            held.overlays
-                .extend(render_hosted_scenes(scenes, surfaces, armed.is_some()));
-        }
+        let held_hosted = match hosted {
+            Some((scenes, surfaces)) => render_hosted_scenes(scenes, surfaces, armed.is_some()),
+            None => Vec::new(),
+        };
         if hold
             && let Some((handoff, frame_id)) = armed
-            && !held.is_empty()
+            && !(held.is_empty() && held_hosted.is_empty())
         {
             let frame_id = if held.main.is_some() { frame_id } else { 0 };
-            handoff.store(frame_id, held);
+            handoff.store(frame_id, held, held_hosted);
         }
 
         (encode_time, startup_retired)

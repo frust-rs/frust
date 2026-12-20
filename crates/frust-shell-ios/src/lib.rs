@@ -1177,9 +1177,9 @@ macro_rules! ios_app {
         /// # Safety
         ///
         /// `handle` is only tested for null, never dereferenced. `layer` must be null
-        /// (ignored) or a live `CAMetalLayer*` the caller keeps alive until it is handed
-        /// back through `frust_hosted_take_released` or `frust_destroy` has returned.
-        /// Call on the main thread.
+        /// (a withdraw) or a live `CAMetalLayer*` the caller keeps alive until it is
+        /// handed back through `frust_hosted_take_released` or `frust_destroy` has
+        /// returned. Call on the main thread.
         #[cfg(target_os = "ios")]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn frust_hosted_surface_changed(
@@ -1207,7 +1207,9 @@ macro_rules! ios_app {
 
         /// `frust_hosted_surface_destroyed`: hosted surface `surface_id`'s view
         /// left its window or was disposed: its report is withdrawn and its
-        /// layer handed back once the surface on it is dropped (see
+        /// layer handed back once the surface on it is dropped. Answers `1`
+        /// while Rust still holds the layer (it comes back through
+        /// `frust_hosted_take_released`), `0` once it holds nothing of it (see
         /// `ffi_glue::hosted_surface_destroyed`).
         ///
         /// # Safety
@@ -1218,7 +1220,7 @@ macro_rules! ios_app {
         pub unsafe extern "C" fn frust_hosted_surface_destroyed(
             handle: *mut ::core::ffi::c_void,
             surface_id: u64,
-        ) {
+        ) -> u8 {
             // SAFETY: forwarded unchanged under this fn's documented contract.
             unsafe {
                 $crate::ffi_glue::hosted_surface_destroyed(handle, surface_id)

@@ -899,7 +899,7 @@ fn the_header_declares_the_hosted_ffi() {
     let header = squash(&read(HEADER));
     for decl in [
         "void frust_hosted_surface_changed( void *handle, uint64_t surface_id, void *layer, uint32_t width, uint32_t height, float scale, float keyboard_overlap );",
-        "void frust_hosted_surface_destroyed(void *handle, uint64_t surface_id);",
+        "uint8_t frust_hosted_surface_destroyed(void *handle, uint64_t surface_id);",
         "uint32_t frust_hosted_take_released(void *handle, void **layers, uint32_t capacity);",
         "void frust_dispatch_hosted_touch( void *handle, uint64_t surface_id, uint32_t phase, float x, float y, float *consumed_x, float *consumed_y );",
         "void frust_hosted_init_accessibility(void *handle, uint64_t surface_id, void *view);",
@@ -1086,4 +1086,91 @@ fn the_controller_tears_hosted_views_down_before_destroy() {
     let torn = position(deinit, "platformViewHost?.teardown()", "deinit");
     let destroyed = position(deinit, "frust_destroy(handle)", "deinit");
     assert!(torn < destroyed);
+}
+
+/// The Rust half of the dispose answer, read beside the Swift half.
+const GLUE: &str = "src/ffi_glue.rs";
+
+/// A disposed view whose layer Rust no longer holds is let go at its dispose:
+/// the dispose's withdraw answers whether Rust still holds the layer, and only
+/// a held one parks the view until the layer comes back.
+#[test]
+fn a_disposed_view_whose_layer_is_not_held_is_released_at_dispose() {
+    let host = code(&read(HOST));
+    let dispose = body(&host, "private func applyDisposeHostedSurface(");
+    let answered = position(dispose, "let layerHeld = view.dispose()", "dispose");
+    let released = position(dispose, "guard layerHeld else { return }", "dispose");
+    let kept = position(dispose, "disposedHostedSurfaces[", "dispose");
+    assert!(
+        answered < released && released < kept,
+        "a view parks only when Rust still holds its layer"
+    );
+    // Every place a disposed view is parked is behind that answer.
+    let teardown = body(&host, "func teardown()");
+    let held = position(teardown, "let layerHeld = view.dispose()", "teardown");
+    let parked_if = position(teardown, "if layerHeld {", "teardown");
+    let parked = position(teardown, "disposedHostedSurfaces[", "teardown");
+    assert!(held < parked_if && parked_if < parked);
+    assert_eq!(
+        host.matches("disposedHostedSurfaces[").count(),
+        2,
+        "the dispose and the teardown are the only parking places"
+    );
+    // The answer is the export's, and no handle means nothing is held.
+    let destroyed = body(
+        &host,
+        "func hostedSurfaceDestroyed(_ surfaceId: UInt64) -> Bool",
+    );
+    assert!(destroyed.contains("guard let handle else { return false }"));
+    assert!(destroyed.contains("return frust_hosted_surface_destroyed(handle, surfaceId) != 0"));
+    let view = code(&read(HOSTED_VIEW));
+    let view_dispose = body(&view, "func dispose() -> Bool");
+    assert!(view_dispose.contains("return host?.hostedSurfaceDestroyed(surfaceId) ?? false"));
+    // A parked view leaves when its layer comes back.
+    let drain = body(&host, "private func releaseDisposedHostedSurfaces(");
+    assert!(drain.contains("disposedHostedSurfaces.removeValue(forKey: layer)"));
+}
+
+/// A sheet's close: the view leaves its window, its withdraw hands the layer
+/// back while it is still registered (the drain ignores it there), then the
+/// dispose's withdraw finds nothing held, so the view is let go at once
+/// instead of waiting for a layer that will not come again.
+#[test]
+fn a_withdraw_on_leaving_the_window_then_a_dispose_ends_with_the_view_released() {
+    let view = code(&read(HOSTED_VIEW));
+    // Leaving the window withdraws through the same export, the view kept.
+    let withdraw = body(&view, "private func withdraw()");
+    assert!(withdraw.contains("host?.hostedSurfaceDestroyed(surfaceId)"));
+    assert!(!withdraw.contains("disposed = true"));
+    // The drain never touches a registered view: a layer handed back for one
+    // is dropped from Rust's queue and nothing else happens.
+    let host = code(&read(HOST));
+    let drain = body(&host, "private func releaseDisposedHostedSurfaces(");
+    assert!(!drain.contains("hostedSurfaces["));
+    assert!(!drain.contains("hostedSurfaces.removeValue"));
+    // Rust answers the dispose from the table under the withdraw's own lock:
+    // after the hand-back was taken it holds nothing of the layer (pinned by
+    // `ffi_support`'s `a_layer_handed_back_before_the_dispose_is_no_longer_held`).
+    let glue = code(&read(GLUE));
+    let withdraw_hosted = body(&glue, "fn withdraw_hosted(surface_id: u64) -> bool");
+    let detached = position(
+        withdraw_hosted,
+        "table.detach(surface_id)",
+        "withdraw_hosted",
+    );
+    let answered = position(
+        withdraw_hosted,
+        "table.holds_layer_of(surface_id)",
+        "withdraw_hosted",
+    );
+    assert!(detached < answered);
+    let export = body(
+        &glue,
+        "pub unsafe fn hosted_surface_destroyed(handle: *mut c_void, surface_id: u64) -> u8",
+    );
+    assert!(export.contains("let held = withdraw_hosted(surface_id);"));
+    assert!(export.contains("u8::from(held)"));
+    // So the dispose that follows lets the view go.
+    let dispose = body(&host, "private func applyDisposeHostedSurface(");
+    assert!(dispose.contains("guard layerHeld else { return }"));
 }

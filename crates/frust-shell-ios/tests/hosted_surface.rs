@@ -14,6 +14,8 @@ const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/ffi_glue.rs");
 const FRAME: &str = include_str!("../src/app/frame.rs");
 const EXECUTOR: &str = include_str!("../src/app/executor.rs");
+const PRESENT_SYNC: &str = include_str!("../src/app/present_sync.rs");
+const SUPPORT: &str = include_str!("../src/ffi_support.rs");
 const RENDER: &str = include_str!("../src/app/render.rs");
 const INPUT: &str = include_str!("../src/app/input.rs");
 const PLATFORM_VIEW: &str = include_str!("../src/app/platform_view.rs");
@@ -143,7 +145,7 @@ fn the_size_and_withdraw_exports_never_reborrow_the_handle() {
     let withdraw = block(&glue, "fn withdraw_hosted(");
     assert!(!withdraw.contains("handle_mut("));
     let parked = block(&glue, "fn drop_parked_hosted(");
-    assert!(parked.contains("present.drop_overlay(surface_id)"));
+    assert!(parked.contains("present.drop_hosted(surface_id)"));
 }
 
 #[test]
@@ -152,7 +154,7 @@ fn the_handshake_parks_reports_and_the_frame_forwards_them_before_the_gate() {
     let changed = glue_fn(&glue, "hosted_surface_changed");
     let report = position(
         changed,
-        "crate::ffi_support::hosted_report_from_view(",
+        "crate::ffi_support::hosted_report_for_layer(",
         "changed",
     );
     let attached = position(changed, "table.attach(surface_id, layer, size)", "changed");
@@ -164,6 +166,12 @@ fn the_handshake_parks_reports_and_the_frame_forwards_them_before_the_gate() {
         changed.contains("withdraw_hosted(surface_id)"),
         "no extent withdraws"
     );
+    // A null layer takes the same withdraw-and-not-ready path, never an early
+    // return, and a ready report already implies a non-zero size.
+    assert!(changed.contains("!layer.is_null(),"));
+    assert!(!changed.contains("layer.is_null() ||"));
+    assert!(changed.contains("let size = (width, height);"));
+    assert!(!changed.contains(".max(1)"));
     // A replaced layer's parked present goes before its surface.
     let dropped = position(changed, "drop_parked_hosted(surface_id)", "changed");
     assert!(dropped < attached);
@@ -328,7 +336,15 @@ fn both_executor_arms_draw_hosted_scenes_and_land_them() {
         render_loop.matches("drop_overlay_surfaces();").count(),
         render_loop.matches("drop_hosted_surfaces();").count(),
     );
-    assert!(block(&glue, "pub unsafe fn destroy(").contains("clear_hosted();"));
+    let destroy = block(&glue, "pub unsafe fn destroy(");
+    let own = position(
+        destroy,
+        "let own_present = Arc::clone(handle.present_handoff());",
+        "destroy",
+    );
+    let dropped = position(destroy, "drop(handle);", "destroy");
+    let cleared = position(destroy, "clear_hosted(&own_present);", "destroy");
+    assert!(own < dropped && dropped < cleared);
     for signature in [
         "pub(crate) fn take_frame_hosted(",
         "pub(crate) fn land_frame_hosted(",
@@ -345,8 +361,12 @@ fn present_sync_parks_hosted_presents_with_the_main_frame() {
     let executor = code(EXECUTOR);
     let tail = block(&executor, "pub(crate) fn render_scene(");
     assert!(tail.contains("let hold = armed.is_some() && hosted.is_some();"));
-    let drawn = position(tail, "held.overlays", "render_scene");
-    let parked = position(tail, "handoff.store(frame_id, held);", "render_scene");
+    let drawn = position(tail, "let held_hosted = match hosted {", "render_scene");
+    let parked = position(
+        tail,
+        "handoff.store(frame_id, held, held_hosted);",
+        "render_scene",
+    );
     assert!(
         drawn < parked,
         "hosted presents join the parked frame before it is parked"
@@ -356,7 +376,7 @@ fn present_sync_parks_hosted_presents_with_the_main_frame() {
     assert!(tail.contains("handoff.store_main(frame_id, frame);"));
     let glue = code(GLUE);
     let land = block(&glue, "pub(crate) fn land_frame_hosted(");
-    let retired = position(land, "present.drop_overlay(surface_id);", "land");
+    let retired = position(land, "present.drop_hosted(surface_id);", "land");
     let landed = position(land, "table.land(flying)", "land");
     assert!(
         retired < landed,
@@ -450,4 +470,70 @@ fn semantics_are_split_per_view_and_hosted_adapters_share_the_main_queue() {
         glue_fn(&glue, "hosted_drop_accessibility")
             .contains("app.detach_hosted_accessibility(surface_id)")
     );
+}
+
+/// Overlay ids and hosted ids are numbered from separate counters that both
+/// start at 1, so the parked frame keeps the two kinds apart: a hosted
+/// withdraw or land drops a hosted present only, an overlay detach or retire
+/// an overlay present only. The drops themselves are unit-tested on
+/// `ffi_support::ParkedPresents`.
+#[test]
+fn hosted_and_overlay_presents_never_share_a_drop() {
+    let glue = code(GLUE);
+    for signature in [
+        "fn drop_parked_hosted(",
+        "pub(crate) fn land_frame_hosted(",
+        "fn withdraw_hosted(",
+        "pub unsafe fn hosted_surface_changed(",
+    ] {
+        assert!(
+            !block(&glue, signature).contains("drop_overlay("),
+            "{signature} must not drop an overlay present"
+        );
+    }
+    let executor = code(EXECUTOR);
+    let tail = block(&executor, "pub(crate) fn render_scene(");
+    assert!(
+        !tail.contains("held.overlays"),
+        "hosted presents never join the overlay list"
+    );
+    let support = code(SUPPORT);
+    let parked = block(&support, "pub(crate) struct ParkedPresents<P> {");
+    assert!(parked.contains("overlays: Vec<(u64, P)>,"));
+    assert!(parked.contains("hosted: Vec<(u64, P)>,"));
+    let present_sync = code(PRESENT_SYNC);
+    assert!(present_sync.contains("presents: ParkedPresents<DeferredPresent>,"));
+    let drop_hosted = block(
+        &present_sync,
+        "pub(crate) fn drop_hosted(&self, surface_id: u64)",
+    );
+    assert!(drop_hosted.contains("parked.presents.drop_hosted(surface_id)"));
+    // Presented after the overlays, inside the same slot hold.
+    let present = block(
+        &present_sync,
+        "pub(crate) fn present_pending_frame(&mut self)",
+    );
+    assert!(present.contains("for (_, frame) in overlays.into_iter().chain(hosted) {"));
+}
+
+/// Destroying a handle empties the hosted state only while the hosted
+/// exports' handoff is still that handle's.
+#[test]
+fn an_older_handles_destroy_leaves_the_hosted_state_alone() {
+    let glue = code(GLUE);
+    let clear = block(&glue, "fn clear_hosted(own_present: &Arc<PresentHandoff>)");
+    let table = position(clear, "let mut table = hosted_table();", "clear_hosted");
+    let guarded = position(
+        clear,
+        "crate::ffi_support::take_if_own(&mut hosted_present(), own_present)",
+        "clear_hosted",
+    );
+    let cleared = position(clear, "table.clear();", "clear_hosted");
+    let reports = position(clear, "*hosted_reports() =", "clear_hosted");
+    assert!(table < guarded && guarded < cleared && cleared < reports);
+    assert!(!clear.contains("*hosted_present() = None"));
+    let present_sync = code(PRESENT_SYNC);
+    let own = block(&present_sync, "pub(crate) fn present_handoff(&self)");
+    assert!(own.contains("FrameExecutor::Split(split) => &split.present,"));
+    assert!(own.contains("FrameExecutor::Inline(inline) => &inline.present,"));
 }
