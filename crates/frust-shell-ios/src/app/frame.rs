@@ -176,6 +176,17 @@ impl IosAppHandle {
             self.reset_platform_views_for_surface_recreate();
         }
 
+        // Hosted-surface handshake: the size and readiness reports the hosted
+        // views parked since the last tick (their layout and window changes)
+        // reach the tree here, ahead of the gate, so a report's change flags
+        // run this frame and its paint lays the subtree out at the reported
+        // size. Not gated on the overlay switch; a report for a gone record is
+        // dropped. A hosted layer that arrived, resized or went (or a parked
+        // report) also asks for this frame below, taken past the ready/paused
+        // gate like every other drain here.
+        crate::ffi_glue::forward_hosted_reports(&mut *self.app);
+        let hosted_frame_request = crate::ffi_glue::take_hosted_frame_request();
+
         // Gather the OR-list of "something changed" signals and let
         // the frame gate decide whether this frame runs — mirrors the Android
         // shell's own frame-gate wiring. `signals_dirty` is
@@ -259,8 +270,12 @@ impl IosAppHandle {
             // signal: a surface to draw onto (or to land), owed a frame now
             // rather than on the next unrelated repaint — or an idle screen
             // keeps the over-paint on the main surface, under the native view.
+            // A hosted layer is the same kind of signal again, whatever the
+            // overlay switch says: the render side builds or resizes the
+            // hosted surface ahead of the frame that draws its scene.
             surface_changed_or_resized: surface_reinstalled
-                || crate::ffi_glue::OVERLAY_FRAME_REQUEST.take(),
+                || crate::ffi_glue::OVERLAY_FRAME_REQUEST.take()
+                || hosted_frame_request,
             a11y_action_performed,
             // Driven by the gate's own warmup countdown (`note_resumed`).
             resumed_recently: false,
@@ -563,6 +578,13 @@ impl IosAppHandle {
             self.publish_semantics();
         }
 
+        // The hosted surfaces first, independent of the overlay switch: diff
+        // this paint's hosted records into the backlog and copy the scenes
+        // they carry for the executor. Its batch is not paired with the frame
+        // (see `ingest_hosted_surfaces`), and running it before the
+        // platform-view ingest keeps it below any pairing recorded below.
+        let hosted = self.ingest_hosted_surfaces(scale);
+
         // Platform-view differ ingest: feed this RUN
         // frame's published frames into the command backlog
         // `frust_platform_view_commands_json` serves. Only ever called on a
@@ -669,6 +691,7 @@ impl IosAppHandle {
             paint_outcome.paint_serial,
             perf_on,
             overlay_cuts,
+            hosted,
         );
 
         // The frame has left the UI thread (either executor arm): release any `apply_patch`

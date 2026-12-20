@@ -15,9 +15,7 @@
 use std::ffi::c_void;
 use std::fmt::Write as _;
 
-use accesskit::{Node, NodeId, TreeUpdate};
-#[cfg(test)]
-use accesskit::{TreeId, TreeInfo};
+use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use frust_render::SurfacePhase;
 
 /// Assemble an `accesskit::TreeUpdate` from the flat pieces of a
@@ -664,6 +662,16 @@ pub(crate) enum PlatformViewCommand {
     },
     /// Tear overlay `overlay_id` down.
     DisposeOverlay { overlay_id: u64 },
+    /// Create hosted surface `surface_id`'s view on a new id, otherwise an
+    /// update: `size` is the size its subtree was laid out to, physical px
+    /// (`None` before the first report), `drawable` whether it has a scene.
+    HostedSurface {
+        surface_id: u64,
+        size: Option<(f64, f64)>,
+        drawable: bool,
+    },
+    /// Drop hosted surface `surface_id`'s view; an unknown id is a no-op.
+    DisposeHostedSurface { surface_id: u64 },
 }
 
 /// Serialize the platform-view command backlog into the wire JSON
@@ -686,6 +694,14 @@ pub(crate) enum PlatformViewCommand {
 /// ```text
 ///  {"op":"overlay","overlay":1,"aboveSlot":3,"rect":[x,y,w,h],"rangeStart":12,"rangeEnd":40}
 ///  {"op":"disposeOverlay","overlay":1}
+/// ```
+///
+/// Two hosted-surface ops extend it the same way, whatever the overlay switch
+/// says, again byte-identical to the Android shell's (`size` physical px):
+///
+/// ```text
+///  {"op":"hostedSurface","surface":5,"size":[w,h]|null,"drawable":bool}
+///  {"op":"disposeHostedSurface","surface":5}
 /// ```
 ///
 /// `rect`/`clip` are `[x,y,w,h]` arrays — origin then size, already physical
@@ -798,6 +814,33 @@ fn push_command_json(out: &mut String, cmd: &PlatformViewCommand) {
             let _ = write!(
                 out,
                 "{{\"op\":\"disposeOverlay\",\"overlay\":{overlay_id}}}"
+            );
+        }
+        PlatformViewCommand::HostedSurface {
+            surface_id,
+            size,
+            drawable,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"op\":\"hostedSurface\",\"surface\":{surface_id},\"size\":"
+            );
+            match size {
+                Some((w, h)) => {
+                    out.push('[');
+                    push_finite(out, *w);
+                    out.push(',');
+                    push_finite(out, *h);
+                    out.push(']');
+                }
+                None => out.push_str("null"),
+            }
+            let _ = write!(out, ",\"drawable\":{drawable}}}");
+        }
+        PlatformViewCommand::DisposeHostedSurface { surface_id } => {
+            let _ = write!(
+                out,
+                "{{\"op\":\"disposeHostedSurface\",\"surface\":{surface_id}}}"
             );
         }
     }
@@ -1209,6 +1252,153 @@ impl<T> PresentSlot<T> {
     pub(crate) fn is_parked(&self) -> bool {
         self.lock().is_some()
     }
+}
+
+// ---------------------------------------------------------------------
+// Hosted surfaces: the host-testable halves of `crate::ffi_glue`'s hosted
+// exports (`frust_hosted_*`, `frust_dispatch_hosted_touch`) and of the hosted
+// ops and IME key. Swift hands a hosted view's size over in physical px with
+// its display scale, and its touches and keyboard overlap in logical points;
+// everything handed to `frust_shell_common::hosted_surface` is logical px.
+// ---------------------------------------------------------------------
+
+/// One hosted-surface report, as `HostedSurfaceReports::record` takes it: the
+/// size the subtree is laid out to (logical px) and whether the surface is
+/// live and ready.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HostedReportWire {
+    /// Logical `(width, height)`; `None` while the surface has no extent.
+    pub(crate) size: Option<(f64, f64)>,
+    /// Whether the surface can be drawn on.
+    pub(crate) ready: bool,
+}
+
+/// The report a hosted view makes when it leaves its window or is disposed:
+/// no size, not ready, so its scene is withdrawn until it is placed again.
+pub(crate) const HOSTED_REPORT_WITHDRAWN: HostedReportWire = HostedReportWire {
+    size: None,
+    ready: false,
+};
+
+/// The report a hosted view makes from its layout: its bounds, `width` x
+/// `height` physical px, divided by `scale`, with `keyboard_overlap` logical
+/// points taken off the bottom (the keyboard's overlap with the view, measured
+/// in window coordinates), ready. The overlap only counts when it leaves some
+/// height, since a view the keyboard covers entirely has nothing to keep above
+/// it. No extent, or a scale that is not a positive finite number, reports
+/// withdrawn rather than a layout at zero.
+pub(crate) fn hosted_report_from_view(
+    width: u32,
+    height: u32,
+    scale: f64,
+    keyboard_overlap: f64,
+) -> HostedReportWire {
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return HOSTED_REPORT_WITHDRAWN;
+    }
+    let logical_width = f64::from(width) / scale;
+    let logical_height = f64::from(height) / scale;
+    let overlap = if keyboard_overlap.is_finite() {
+        keyboard_overlap.max(0.0)
+    } else {
+        0.0
+    };
+    let laid_out = if overlap < logical_height {
+        logical_height - overlap
+    } else {
+        logical_height
+    };
+    HostedReportWire {
+        size: Some((logical_width, laid_out)),
+        ready: true,
+    }
+}
+
+/// The wire form of `ViewCommand::HostedSurface`: the record's logical size
+/// multiplied by `scale` to physical px at this boundary, like every rect the
+/// platform-view JSON carries.
+pub(crate) fn hosted_surface_command(
+    surface_id: u64,
+    size: Option<(f64, f64)>,
+    drawable: bool,
+    scale: f64,
+) -> PlatformViewCommand {
+    PlatformViewCommand::HostedSurface {
+        surface_id,
+        size: size.map(|(w, h)| (w * scale, h * scale)),
+        drawable,
+    }
+}
+
+/// A hosted view's touch position, view-local logical points (UIKit's own
+/// unit), as the surface-local logical position `hosted_pointer_event` takes:
+/// passed through untranslated, since the subtree's origin is the view's. A
+/// non-finite coordinate answers `None` and the touch is dropped.
+#[inline]
+pub(crate) fn hosted_point(x: f32, y: f32) -> Option<(f64, f64)> {
+    (x.is_finite() && y.is_finite()).then_some((f64::from(x), f64::from(y)))
+}
+
+/// The scroll a hosted touch's pass consumed (`EventOutcome::scroll_consumed`,
+/// logical px, positive toward the content's end) as the two `f32`s
+/// `frust_dispatch_hosted_touch` writes back, in logical points; a non-finite
+/// component reads as zero, nothing consumed.
+#[inline]
+pub(crate) fn hosted_scroll_consumed(x: f64, y: f64) -> (f32, f32) {
+    let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+    (finite(x), finite(y))
+}
+
+/// Name the hosted surface the focused field is in, as a `"hostedSurface"`
+/// key appended to an [`ime_state_json`] object: the number its
+/// `hostedSurface` op carried. The Swift side converts the field's caret and
+/// edit-menu anchor, which are local to that surface, out of its view's space.
+/// `None` (the main surface, or no field) appends nothing, so that JSON stays
+/// byte-identical.
+pub(crate) fn ime_json_with_hosted_surface(
+    mut json: String,
+    hosted_surface: Option<u64>,
+) -> String {
+    if let Some(surface) = hosted_surface
+        && json.ends_with('}')
+    {
+        json.pop();
+        let _ = write!(json, ",\"hostedSurface\":{surface}}}");
+    }
+    json
+}
+
+/// The single node of a hosted tree whose subtree is not published (the
+/// surface is not drawable): an id the render root does not hand out in
+/// practice, so an action aimed at it finds no node.
+pub(crate) const EMPTY_HOSTED_ROOT: NodeId = NodeId(u64::MAX);
+
+/// A hosted subtree's `(nodes, root, focus)`, as [`hosted_tree_update`] takes it.
+pub(crate) type HostedTreeParts = (Vec<(NodeId, Node)>, NodeId, NodeId);
+
+/// A hosted view's accessibility tree from the `(nodes, root, focus)` of its
+/// split subtree (`frust_shell_common::hosted_surface::split_hosted_semantics`):
+/// rooted at the tagged container, which stands in for the window of that view
+/// (`Role::Window`, as the main tree's root), with the display scale on it like
+/// the main tree's ([`build_tree_update`]). While the subtree is not published
+/// the tree is one bare generic container, which `accesskit_ios` leaves out, so
+/// the view vends no element rather than an empty one. Bounds are the
+/// subtree's own, local to the hosted view, which is the space `accesskit_ios`
+/// converts from for that view.
+pub(crate) fn hosted_tree_update(parts: Option<HostedTreeParts>, scale: f64) -> TreeUpdate {
+    let Some((nodes, root, focus)) = parts else {
+        return TreeUpdate {
+            nodes: vec![(EMPTY_HOSTED_ROOT, Node::new(Role::GenericContainer))],
+            tree: Some(TreeInfo::new(EMPTY_HOSTED_ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: EMPTY_HOSTED_ROOT,
+        };
+    };
+    let mut tree = build_tree_update(nodes, root, focus, scale);
+    if let Some((_, node)) = tree.nodes.iter_mut().find(|(id, _)| *id == root) {
+        node.set_role(Role::Window);
+    }
+    tree
 }
 
 #[cfg(test)]
@@ -2314,5 +2504,231 @@ mod tests {
         slot.with_parked(|frame| *frame += 1);
         assert_eq!(slot.clear(), Some(6));
         assert_eq!(slot.clear(), None);
+    }
+
+    // -----------------------------------------------------------------
+    // Hosted surfaces
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn platform_view_json_hosted_surface_golden() {
+        let json = platform_view_commands_json(
+            11,
+            0,
+            &[hosted_surface_command(5, Some((390.0, 487.5)), true, 3.0)],
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":11,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":[1170,1462.5],\"drawable\":true}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_hosted_surface_without_size_golden() {
+        let json =
+            platform_view_commands_json(2, 0, &[hosted_surface_command(5, None, false, 3.0)])
+                .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":2,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":null,\"drawable\":false}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_dispose_hosted_surface_golden() {
+        let json = platform_view_commands_json(
+            12,
+            0,
+            &[PlatformViewCommand::DisposeHostedSurface { surface_id: 5 }],
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":12,\"commands\":[{\"op\":\"disposeHostedSurface\",\"surface\":5}]}"
+        );
+    }
+
+    /// Additive: mixed into a batch, the frozen ops around the hosted ones
+    /// serialise exactly as they did without them.
+    #[test]
+    fn platform_view_json_hosted_ops_leave_the_frozen_ops_unchanged() {
+        let frozen = vec![
+            PlatformViewCommand::Create {
+                slot_id: 3,
+                view_type: "FrustTestLabelFactory".into(),
+                params_json: "{}".into(),
+                interactive: false,
+            },
+            PlatformViewCommand::Dispose { slot_id: 3 },
+        ];
+        let plain = platform_view_commands_json(4, 0, &frozen).unwrap();
+        let mut mixed = vec![hosted_surface_command(9, None, false, 2.0)];
+        mixed.extend(frozen);
+        mixed.push(PlatformViewCommand::DisposeHostedSurface { surface_id: 9 });
+        let with_hosted = platform_view_commands_json(4, 0, &mixed).unwrap();
+        let hosted = "{\"op\":\"hostedSurface\",\"surface\":9,\"size\":null,\"drawable\":false},";
+        let dispose = ",{\"op\":\"disposeHostedSurface\",\"surface\":9}";
+        assert_eq!(
+            with_hosted.replacen(hosted, "", 1).replacen(dispose, "", 1),
+            plain
+        );
+    }
+
+    #[test]
+    fn a_hosted_size_that_is_not_finite_serialises_as_zero() {
+        let json = platform_view_commands_json(
+            1,
+            0,
+            &[hosted_surface_command(
+                4,
+                Some((f64::NAN, f64::INFINITY)),
+                false,
+                2.0,
+            )],
+        )
+        .unwrap();
+        assert!(json.contains("\"size\":[0,0]"), "{json}");
+    }
+
+    #[test]
+    fn a_hosted_report_is_the_view_size_in_logical_points() {
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 0.0),
+            HostedReportWire {
+                size: Some((390.0, 500.0)),
+                ready: true,
+            }
+        );
+        // An empty view or a broken scale is withdrawn, never laid out at zero.
+        for (w, h, scale) in [(0, 1500, 3.0), (1170, 0, 3.0), (1170, 1500, 0.0)] {
+            assert_eq!(
+                hosted_report_from_view(w, h, scale, 0.0),
+                HOSTED_REPORT_WITHDRAWN
+            );
+        }
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, f64::NAN, 0.0),
+            HOSTED_REPORT_WITHDRAWN
+        );
+        assert_eq!(
+            HOSTED_REPORT_WITHDRAWN,
+            HostedReportWire {
+                size: None,
+                ready: false,
+            }
+        );
+    }
+
+    /// The keyboard's overlap with the view comes off the bottom of the layout,
+    /// so the subtree keeps its content above the keyboard; the view itself
+    /// (and so the swapchain) keeps its whole size.
+    #[test]
+    fn the_keyboard_overlap_shortens_the_hosted_layout() {
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 300.0).size,
+            Some((390.0, 200.0))
+        );
+        // A negative or non-finite overlap counts as none.
+        for overlap in [-20.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                hosted_report_from_view(1170, 1500, 3.0, overlap).size,
+                Some((390.0, 500.0))
+            );
+        }
+        // A keyboard covering the whole view leaves its layout alone.
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 500.0).size,
+            Some((390.0, 500.0))
+        );
+    }
+
+    #[test]
+    fn a_hosted_touch_keeps_its_view_local_points() {
+        assert_eq!(hosted_point(12.5, 40.0), Some((12.5, 40.0)));
+        assert_eq!(hosted_point(f32::NAN, 4.0), None);
+        assert_eq!(hosted_point(4.0, f32::INFINITY), None);
+    }
+
+    #[test]
+    fn the_consumed_scroll_crosses_as_two_finite_floats() {
+        assert_eq!(hosted_scroll_consumed(0.0, 42.5), (0.0, 42.5));
+        assert_eq!(hosted_scroll_consumed(-3.0, -7.25), (-3.0, -7.25));
+        assert_eq!(hosted_scroll_consumed(f64::NAN, f64::INFINITY), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_hosted_surface_key_is_appended_only_for_a_hosted_field() {
+        let json = ime_state_json(
+            true,
+            "hi",
+            2,
+            2,
+            -1,
+            -1,
+            None,
+            ImeHintFlags::DEFAULT,
+            false,
+            "text",
+            7,
+        );
+        assert_eq!(ime_json_with_hosted_surface(json.clone(), None), json);
+        let hosted = ime_json_with_hosted_surface(json.clone(), Some(42));
+        assert_eq!(
+            hosted,
+            format!("{},\"hostedSurface\":42}}", &json[..json.len() - 1])
+        );
+        assert!(hosted.ends_with(",\"focusEpoch\":7,\"hostedSurface\":42}"));
+    }
+
+    #[test]
+    fn a_hosted_tree_is_rooted_at_its_container_as_a_window() {
+        let container = NodeId(10);
+        let button = NodeId(11);
+        let mut root = Node::new(Role::GenericContainer);
+        root.set_children(vec![button]);
+        let nodes = vec![(container, root), (button, Node::new(Role::Button))];
+        let tree = hosted_tree_update(Some((nodes, container, button)), 3.0);
+        assert_eq!(tree.tree.as_ref().map(|info| info.root), Some(container));
+        assert_eq!(tree.focus, button);
+        let (_, root) = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == container)
+            .expect("the container");
+        assert_eq!(root.role(), Role::Window);
+        assert_eq!(root.transform(), Some(&accesskit::Affine::scale(3.0)));
+
+        let empty = hosted_tree_update(None, 3.0);
+        assert_eq!(empty.nodes.len(), 1);
+        assert_eq!(empty.nodes[0].0, EMPTY_HOSTED_ROOT);
+        assert_eq!(empty.nodes[0].1.role(), Role::GenericContainer);
+        assert_eq!(empty.focus, EMPTY_HOSTED_ROOT);
+    }
+
+    /// The hosted table is an [`OverlayHost`] of its own: a view leaving its
+    /// window withdraws its layer (handed back once the surface is gone), and
+    /// the same layer placed again builds a fresh surface.
+    #[test]
+    fn a_hosted_layer_withdrawn_and_placed_again_gets_a_new_surface() {
+        let log = Log::default();
+        let mut host = Host::new();
+        assert!(host.attach(5, 0x50, (1170, 1500)));
+        let flying = take(&mut host, &log);
+        assert_eq!(host.land(flying), 0);
+        assert_eq!(host.detach(5), Withdraw::Released(0x50));
+        assert_eq!(drain(&mut host, 8), vec![0x50]);
+        assert!(
+            host.attach(5, 0x50, (1170, 1200)),
+            "placed again owes a frame"
+        );
+        let flying = take(&mut host, &log);
+        assert_eq!(flying.len(), 1);
+        assert_eq!(host.land(flying), 0);
+        assert_eq!(
+            log.borrow().as_slice(),
+            ["drop surface@0x50"],
+            "one surface per placement, the first dropped at the withdraw"
+        );
     }
 }
