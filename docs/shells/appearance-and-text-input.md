@@ -106,6 +106,10 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   [manual-tests-mobile-ui.md](manual-tests-mobile-ui.md)), and a hosted sibling
   control beside a field is `ime-ios-sibling-control-focus-retake` in
   [LIMITATIONS.md](../LIMITATIONS.md).
+- **iOS hosted field:** a focused field inside a hosted surface still drives `FrustView`, which
+  stays the one first responder; the IME JSON carries a `hostedSurface` id and the Swift side
+  converts the caret rect and the edit-menu anchor out of that surface's view into `FrustView`'s
+  space ([native-view-hosting.md](native-view-hosting.md) § Hosted surfaces).
 - **Android editor report:** `FrustSurfaceView.onCheckIsTextEditor()` returns whether a frust field
   is active (`imeActive`, set by the IME poll before the connection restarts), not `true`. The view
   keeps Android focus at all times for hardware keys, and an idle view reporting as an editor makes

@@ -286,20 +286,20 @@ has.
 **Evidence**: `plugins/native-widgets/src/android/chrome.rs`'s *Large title*; the OnePlus 9 (Android 15) chrome-additions row of `examples/native-widgets-demo/README.md` ("the bar
 collapses on scroll").
 
-### `native-sheet-view-ios-unsupported` — a native sheet with a frust view body exists on Android only
+### `native-sheet-view-macos-desktop-unsupported` — a native sheet with a frust view body exists on Android and iOS only
 
 **Observed**: `show_native_sheet_view` and `show_native_sheet_view_into` resolve
-`PresentError::Unsupported` on iOS, macOS, desktop and web once a `native_sheet_host` is placed;
+`PresentError::Unsupported` on macOS, desktop and web once a `native_sheet_host` is placed;
 nothing is mounted.
 
-**Applies to**: every platform but Android.
+**Applies to**: every platform but Android and iOS.
 
-**Why accepted**: only the Android shell implements hosted surfaces; the Apple shells ignore the
-hosted-surface commands.
+**Why accepted**: only the Android and iOS shells host hosted surfaces; the macOS shell ignores the
+hosted-surface commands, and the plugin's macOS sheet arm does not read the spec's hosted surface.
 
 **Workaround**: a native sheet with constrained content, or a frust-drawn sheet in the page body.
 
-**Evidence**: `plugins/native-widgets/src/api/present.rs` (`show_native_sheet_view`);
+**Evidence**: `plugins/native-widgets/src/present/view_sheet.rs` (`ViewSheetPlatformHost`);
 `docs/shells/native-view-hosting.md` § Hosted surfaces.
 
 ### `native-sheet-view-skip-collapsed-hides` — a downward drag released at a list's top hides a dismissible view sheet
@@ -339,10 +339,12 @@ which scroll surfaces report and other drag widgets do not.
 **Observed**: the hosted view forwards a single finger to the body. A second finger is not delivered,
 so a pinch, a two-finger rotate or any other multi-touch widget in the body sees one contact only.
 
-**Applies to**: the body of an Android view sheet.
+**Applies to**: the body of an Android view sheet. The iOS hosted view forwards its first contact
+the same way.
 
-**Why accepted**: the sheet's bottom-sheet behavior arbitrates one touch stream, and the body's
-events are replayed to frust as one pointer.
+**Why accepted**: on Android the sheet's bottom-sheet behavior arbitrates one touch stream, and the
+body's events are replayed to frust as one pointer; on iOS the hosted view forwards one contact
+per gesture.
 
 **Workaround**: keep multi-touch widgets out of a view sheet's body, or offer single-finger controls.
 
@@ -366,3 +368,50 @@ contracts only.
 `crates/frust-shell-android/tests/ime_editor_contract.rs`,
 `crates/frust-widgets/tests/hosted_semantics_actions.rs`.
 
+### `native-sheet-view-ios-keyboard-shortens-layout` — with the keyboard up in a small-detent iOS view sheet, controls below the focused field are covered
+
+**Observed**: the hosted view has no inset channel. The keyboard's overlap with the view is taken
+off the layout height reported to the body, so the body shortens and scrolls its focused field
+above the keyboard. At the medium detent with the keyboard up, a control below the focused field
+(the demo's Save button) is covered until the sheet is dragged to large.
+
+**Applies to**: iOS sheets from `show_native_sheet_view` whose body has a text field, at a detent
+the keyboard overlaps.
+
+**Why accepted**: the shell reports one size per hosted view and has no keyboard-inset report for
+a hosted body.
+
+**Workaround**: put the fields at the top of the body, or open the sheet at the large detent.
+
+**Evidence**: `FrustHostedSurfaceView.swift`'s *Size*; row 4 of the iPhone table in
+`examples/native-widgets-demo/README.md`.
+
+### `native-sheet-view-ios-touch-not-resampled` — touches in an iOS view sheet's body are delivered as they arrive, not resampled to the frame
+
+**Observed**: the main surface's touches are buffered and resampled to the display frame when the
+resampler is on. A touch on the hosted view is delivered at once, synchronously, because the
+caller needs the consumed scroll in the answer. A drag in the body therefore moves at the touch
+rate, not the frame-aligned rate.
+
+**Applies to**: the body of an iOS view sheet.
+
+**Why accepted**: the sheet's drag hand-off decides on each move from what frust consumed, which a
+buffered delivery cannot answer.
+
+**Evidence**: `crates/frust-shell-ios/src/ffi_glue.rs` (`dispatch_hosted_touch`);
+`FrustHostedSurfaceView.swift`'s *Drag hand-off*.
+
+### `native-sheet-view-ios-device-unchecked` — four iOS view-sheet paths are not checked on a device
+
+**Observed**: the view sheet page was checked on one iPhone 13 mini (iOS 27.2, 2026-12-20; see the
+"View sheet page (iPhone, 2026-12-20)" table in `examples/native-widgets-demo/README.md`). Not
+checked there: VoiceOver with speech (the accessibility row read the tree through a driver),
+rotation, an iPad, and memory over repeated opens (ten open and close cycles left no native
+slot, but memory was not measured). A cancelled swipe and a second iPhone were not run either.
+
+**Applies to**: iOS view sheets.
+
+**Why accepted**: the device checks are owed; this entry is deleted when they pass.
+
+**Evidence**: the dated table above; `crates/frust-shell-ios/tests/hosted_surface.rs`,
+`crates/frust-shell-ios/tests/swift_contract.rs`.

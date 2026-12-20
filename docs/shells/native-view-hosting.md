@@ -102,8 +102,8 @@ directly above its own slot's view, so interleaved content stays under a later n
 
 A hosted surface (`frust_core::hosted_surface`, see [overlay-portal.md](../core/overlay-portal.md))
 is a subtree a shell presents on a surface it places itself, such as a native sheet; its content is
-never drawn on the main surface. `frust-shell-common::hosted_surface` is the shell side. **Only the
-Android shell implements it** (Android host, below); the iOS and macOS shells ignore both commands.
+never drawn on the main surface. `frust-shell-common::hosted_surface` is the shell side. **The
+Android and iOS shells implement it** (hosts below); the macOS shell ignores both commands.
 
 - **Commands.** After each painted frame, `PlatformViewState::ingest_hosted_surfaces` diffs the
   records by id into the same backlog: `ViewCommand::HostedSurface` on a new id or a changed size or
@@ -165,6 +165,31 @@ Android shell implements it** (Android host, below); the iOS and macOS shells ig
     queue into the main adapter's path. The tap a platform `Focus` or an unhandled `Click` falls
     back to on a hosted node is delivered as that surface's own pointer events
     (`crates/frust-core/src/app/semantics.rs`), never as main-surface input.
+- **iOS host.** `FrustViewHost` builds one `FrustHostedSurfaceView` per hosted id, holding a
+  non-opaque `CAMetalLayer` sublayer, and keeps a registry reachable from Objective-C as
+  `+[FrustViewHost acquireHostedSurface:]` and `+[FrustViewHost releaseHostedSurface:]`; the
+  native-widgets sheet arm takes the view, places it in its own container and hands it back (a
+  release ends an open gesture). Six C exports serve it (`frust_hosted_surface_changed`,
+  `frust_hosted_surface_destroyed`, `frust_hosted_take_released`, `frust_dispatch_hosted_touch`,
+  `frust_hosted_init_accessibility`, `frust_hosted_drop_accessibility`); the size and withdraw
+  exports never touch the handle, and a layer returns through `frust_hosted_take_released`
+  once its surface is dropped.
+  - *Draw.* Never on the main surface (a draw with no live surface is dropped). Under present-sync
+    the hosted presents are parked with the main frame and presented together inside the tick's
+    `CATransaction`, so the body moves with the sheet's detent drag; otherwise the render thread
+    presents them after the main frame.
+  - *Size.* The subtree is laid out to the view's bounds, reported from layout and on every
+    window change, less the keyboard's overlap with the view (there is no inset channel). Leaving
+    the window withdraws the surface at the end of the main-queue turn unless it is back by then.
+  - *Touch.* One contact per gesture (the first) goes through `frust_dispatch_hosted_touch`: it is
+    synchronous, never resampled, and writes the pass's consumed scroll as two `f32` out-values
+    in points. `FrustHostedDragRecognizer` begins when frust consumed scroll past the slop and
+    fails otherwise, so the sheet's own pan takes the drag and UIKit cancels the view's touches.
+  - *Keyboard.* The hosted view is never first responder: `FrustView` stays the one text-input
+    responder, and the IME JSON carries `hostedSurface` for a focused field inside one (see
+    [appearance-and-text-input.md](appearance-and-text-input.md)).
+  - *Accessibility.* Each hosted view gets an AccessKit adapter fed its split subtree, frames in
+    the view's coordinates; the main view no longer vends those nodes.
 
 Apple limits (full-window overlay per cut, creation-order stacking, a transparent overlay above a
 hidden slot) are in [LIMITATIONS.md](../LIMITATIONS.md) § `apple-overlay-limits`.
