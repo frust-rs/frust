@@ -313,7 +313,7 @@ iPhone 13 mini, iOS 27.2, debug build of this demo from `092b89c00`; Japanese ro
 | 7 Ways to close | PASS | A swipe down on the title, a flick down at the list's top and a tap outside the sheet read `Dismissed(User)`; Save and Close, which dismiss through the handle, read `Dismissed(Programmatic)`. |
 | 8 Ten open and close cycles | PASS | Nine plain sheets and a list sheet in a row: every open drew its body, no crash, the live native slot count reads 0 at rest. Memory was not measured. |
 | 9 Accessibility tree | PASS | With a sheet open the tree lists the body text, the fields with their values and the buttons at their on-screen frames, under the hosted surface's own element; the driver taps them by label. |
-| 10 No flash on open | NOT RUN | The settled screenshots show no misplaced body, but the first frames of an open were not captured. |
+| 10 No flash on open | PASS | Watched by a person on the phone: the body does not appear outside the sheet or jump when a sheet opens. The driver cannot see the first frames of an open; its settled screenshots show no misplaced body. |
 
 Not checked here: VoiceOver with speech, rotation, an iPad, a cancelled swipe, memory over repeated opens, and a second iPhone.
 
