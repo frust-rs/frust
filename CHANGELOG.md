@@ -22,6 +22,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `Eq` (a float field cannot). It is also `#[non_exhaustive]` now, so a later field is not another
   break: outside `frust-core`, start from `EventOutcome::default()` and set the fields you need
   rather than writing a struct literal. Compare outcomes with `==` (`PartialEq` stays).
+- `frust-drive`: `[app] description`, `[linux] maintainer` and `[linux] depends` are typed keys now
+  that they are read. A `frust.toml` that already had one of them with another type (a
+  `description` or `maintainer` that is not a string, a `depends` that is not an array of strings)
+  was accepted before and is now a manifest error in every command that reads the manifest, not
+  only in an installer build. Fix the value's type, or remove the key.
 
 ### Added
 
