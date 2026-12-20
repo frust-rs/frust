@@ -94,8 +94,9 @@ pub(crate) type PresentingAnchor = UIViewController;
 pub(crate) type PresentingAnchor = NSWindow;
 
 /// Run `f` on the main thread once `delay` has passed — [`on_main`]'s hop,
-/// deferred (a toast's timeout). A delay too large for the dispatch clock
-/// waits forever, which no caller passes (toast durations are clamped).
+/// deferred (a toast's timeout, a sheet's retry for its frust body's view).
+/// A delay too large for the dispatch clock waits forever, which no caller
+/// passes (toast durations are clamped, the retry is one frame).
 #[cfg(target_os = "ios")]
 pub(crate) fn on_main_after(delay: Duration, f: impl FnOnce(MainThreadMarker) + Send + 'static) {
     let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::FOREVER);

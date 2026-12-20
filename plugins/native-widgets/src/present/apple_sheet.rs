@@ -29,8 +29,29 @@
 //! — at the bottom), so a medium detent shows the head of the content and a
 //! large one the rest. No `platform_view` slot is ever mounted inside the
 //! sheet (`docs/CODE_STANDARDS.md`'s Platform-View Conventions: a presented
-//! controller is not a slot), and no frust content either — frust has one
-//! render root.
+//! controller is not a slot); frust content arrives only as a frust body.
+//!
+//! # A frust body
+//!
+//! A spec from `show_native_sheet_view` carries the body's hosted-surface id
+//! (`super::view_sheet`) and a title at most. [`Host::show_sheet`] refuses it
+//! on the spot with [`wire::no_surface_error`]`(`[`wire::SURFACE_NO_SHELL`]`)`
+//! when the shell's `FrustViewHost` class (looked up by name: this crate links
+//! no Swift) does not answer `+acquireHostedSurface:` and
+//! `+releaseHostedSurface:`. The sheet keeps its grabber and native title;
+//! below the title an empty, clipping container fills the safe area at every
+//! detent over the system background. The shell builds the body's view only
+//! once a frame carried the id, so after presenting, the arm asks for it every
+//! [`hosted_body::RETRY_INTERVAL`] (a main-queue timer, never blocking) and
+//! closes the sheet with [`wire::SURFACE_TIMED_OUT`] after
+//! [`wire::HOSTED_SURFACE_WAIT_MS`]. The view is placed at the container's
+//! bounds with flexible width and height, hidden while those are empty, so it
+//! never shows outside the sheet or at a wrong size. It sizes, touches and
+//! scrolls by itself: its own drag recognizer keeps a drag frust scrolls and
+//! hands any other to the sheet's pan; `prefersScrollingExpandsWhenScrolledToEdge`
+//! has no scroll view to act on. Every terminal path hands the view back
+//! (`+releaseHostedSurface:`) before the outcome is sent ([`LiveSheet::finish`]);
+//! [`hosted_body::BodyLink`] holds the order.
 //!
 //! # Availability, checked at runtime
 //!
@@ -135,7 +156,8 @@
 //! # `unsafe`
 //!
 //! Each site carries its own `SAFETY` comment: the controller's `init` and
-//! its `viewDidDisappear:`/`viewDidAppear:` super calls; the sheet
+//! its `viewDidDisappear:`/`viewDidAppear:`/`viewDidLayoutSubviews` super
+//! calls; the two runtime-resolved `FrustViewHost` class messages; the sheet
 //! presentation controller's weak `setDelegate:`; each button's weak
 //! `addTarget:action:forControlEvents:`; `UIView.setTintColor:` (an
 //! unannotated-nullability setter); a custom detent resolver's borrow of its
@@ -147,15 +169,16 @@
 #[cfg(not(target_os = "ios"))]
 compile_error!("the UIKit sheet arm targets iOS only");
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
 };
@@ -171,16 +194,18 @@ use objc2_ui_kit::{
     UISheetPresentationControllerDetentIdentifierMedium,
     UISheetPresentationControllerDetentInactive,
     UISheetPresentationControllerDetentResolutionContext, UIStackView, UIStackViewAlignment,
-    UIUserInterfaceStyle, UIView, UIViewContentMode, UIViewController,
+    UIUserInterfaceStyle, UIView, UIViewAutoresizing, UIViewContentMode, UIViewController,
 };
 
 use super::apple_host::{
     AfterDismiss, DisplacedAction, LivePresentation, dismiss_all_then, dismiss_live,
-    displaced_action, install_live, on_main, presenting_anchor, take_live_as, take_stale,
+    displaced_action, install_live, on_main, on_main_after, presenting_anchor, take_live_as,
+    take_stale,
 };
+use super::hosted_body::{self, BodyLink, BodyTick};
 use super::{
     ActionRole, Detent, DismissReason, PresentError, RowListener, SheetHost, SheetOutcome,
-    SheetSender, SheetSpec,
+    SheetSender, SheetSpec, wire,
 };
 use crate::controls::platform::{set_label_font, set_label_text_color, ui_color};
 
@@ -196,6 +221,11 @@ const SIDE_INSET: CGFloat = 20.0;
 const BOTTOM_INSET: CGFloat = 20.0;
 /// An action row's minimum height — Apple's 44 pt hit target.
 const ACTION_MIN_HEIGHT: CGFloat = 44.0;
+/// The shell class serving hosted surfaces, resolved by name at runtime.
+const VIEW_HOST_CLASS: &std::ffi::CStr = c"FrustViewHost";
+/// Just below required: a sheet too short for the title gives the body a
+/// zero height instead of breaking a required constraint.
+const BODY_BOTTOM_PRIORITY: f32 = 999.0;
 
 /// A custom detent's resolver block — UIKit's
 /// `CGFloat (^)(id<UISheetPresentationControllerDetentResolutionContext>)`.
@@ -210,6 +240,15 @@ pub(crate) struct Host;
 
 impl SheetHost for Host {
     fn show_sheet(spec: SheetSpec, tx: SheetSender, generation: u64) -> Result<(), PresentError> {
+        hosted_body::admit(spec.hosted_surface.is_some(), || {
+            view_host_class().is_some()
+        })
+        .inspect_err(|_| {
+            log::warn!(
+                "frust-native-widgets: a sheet with a frust body was refused: the app's \
+                     FrustViewHost serves no hosted surfaces"
+            );
+        })?;
         on_main(move |mtm| start(mtm, spec, tx, generation));
         Ok(())
     }
@@ -226,6 +265,40 @@ impl SheetHost for Host {
             }
         });
     }
+}
+
+/// The shell's `FrustViewHost` class when it answers both hosted-surface
+/// class messages (module doc's *A frust body*); `None` for a shell without
+/// hosted surfaces. A runtime lookup, safe from any thread.
+fn view_host_class() -> Option<&'static AnyClass> {
+    let class = AnyClass::get(VIEW_HOST_CLASS)?;
+    let meta = class.metaclass();
+    (meta.responds_to(sel!(acquireHostedSurface:)) && meta.responds_to(sel!(releaseHostedSurface:)))
+        .then_some(class)
+}
+
+/// `+[FrustViewHost acquireHostedSurface:]`: the body's view, taken out of
+/// any container, or `None` until the shell built it (and after its dispose).
+fn acquire_hosted_surface(_mtm: MainThreadMarker, surface: u64) -> Option<Retained<UIView>> {
+    let class = view_host_class()?;
+    // SAFETY: `view_host_class` checked that the class answers this selector,
+    // which the shell declares as `@objc(acquireHostedSurface:) static func
+    // (UInt64) -> UIView?`: one `unsigned long long` argument, a nullable
+    // `UIView` returned at +0 (retained here), called on the main thread as
+    // the shell requires (`_mtm`).
+    unsafe { msg_send![class, acquireHostedSurface: surface] }
+}
+
+/// `+[FrustViewHost releaseHostedSurface:]`: hand the body's view back (it
+/// leaves its container and its gesture ends); a no-op for an unknown id.
+fn release_hosted_surface(_mtm: MainThreadMarker, surface: u64) {
+    let Some(class) = view_host_class() else {
+        return;
+    };
+    // SAFETY: as in `acquire_hosted_surface`: a checked selector declared as
+    // `@objc(releaseHostedSurface:) static func (UInt64)`, returning nothing,
+    // called on the main thread.
+    let _: () = unsafe { msg_send![class, releaseHostedSurface: surface] };
 }
 
 /// Whether this OS builds custom detents (iOS 16+) — see the module doc's
@@ -359,7 +432,57 @@ fn present_live(mtm: MainThreadMarker, generation: u64) {
              scene-disconnect HostLost is not observed"
         );
     }
+    let has_body = live.controller.body_presented(Instant::now());
     park(mtm, generation, live);
+    if has_body {
+        attach_step(mtm, generation);
+    }
+}
+
+/// One try at placing the live sheet's frust body (module doc's *A frust
+/// body*): attach the view once the shell has it, ask again a frame later
+/// while the wait lasts, close the sheet once it is spent. A no-op once the
+/// sheet resolved, so a retry still queued then attaches nothing.
+fn attach_step(mtm: MainThreadMarker, generation: u64) {
+    let Some(live) = take_live_as::<LiveSheet>(mtm, generation) else {
+        return;
+    };
+    match live.controller.body_tick(mtm, Instant::now()) {
+        BodyTick::Attach(view) => {
+            live.controller.attach_body(&view);
+            park(mtm, generation, live);
+        }
+        BodyTick::Retry => {
+            park(mtm, generation, live);
+            retry_attach(generation);
+        }
+        // Mid-swipe the swipe resolves it, or a cancelled one brings the
+        // sheet back for the next try to close.
+        BodyTick::TimedOut if live.controller.isBeingDismissed() => {
+            park(mtm, generation, live);
+            retry_attach(generation);
+        }
+        BodyTick::TimedOut => {
+            log::warn!(
+                "frust-native-widgets: the sheet's frust body got no hosted surface view within \
+                 {} ms; closing the sheet",
+                wire::HOSTED_SURFACE_WAIT_MS
+            );
+            live.close(
+                mtm,
+                Err(wire::no_surface_error(wire::SURFACE_TIMED_OUT)),
+                None,
+            );
+        }
+        BodyTick::Stop => park(mtm, generation, live),
+    }
+}
+
+/// Queue the next [`attach_step`] for `generation`.
+fn retry_attach(generation: u64) {
+    on_main_after(hosted_body::RETRY_INTERVAL, move |mtm| {
+        attach_step(mtm, generation);
+    });
 }
 
 /// Re-park `live` under `generation`, which nothing else can have claimed
@@ -432,9 +555,20 @@ impl LiveSheet {
                     .collect(),
                 on_detent: spec.detent_listener(),
                 pending_dismiss: Cell::new(false),
+                body: spec.hosted_surface.map(|surface| SheetBody {
+                    surface,
+                    container: OnceCell::new(),
+                    link: Cell::new(BodyLink::new()),
+                    view: RefCell::new(None),
+                }),
             },
         );
-        controller.setView(Some(&content_view(mtm, spec, &controller)));
+        let root = if controller.ivars().body.is_some() {
+            body_view(mtm, spec, &controller)
+        } else {
+            content_view(mtm, spec, &controller)
+        };
+        controller.setView(Some(&root));
         controller.setModalPresentationStyle(UIModalPresentationStyle::PageSheet);
         if let Some(dark) = spec.dark {
             controller.setOverrideUserInterfaceStyle(if dark {
@@ -501,9 +635,10 @@ impl LiveSheet {
         sheet.animateChanges(&change);
     }
 
-    /// The terminal step: stop observing, deliver `outcome`, and let the
-    /// controller go at the end of the current run-loop turn (module doc's
-    /// *One object per presentation*).
+    /// The terminal step: stop observing, hand a frust body's view back,
+    /// deliver `outcome`, and let the controller go at the end of the current
+    /// run-loop turn (module doc's *One object per presentation* and *A frust
+    /// body*).
     fn finish(self, outcome: Result<SheetOutcome, PresentError>) {
         let Self {
             tx,
@@ -512,6 +647,7 @@ impl LiveSheet {
             ..
         } = self;
         controller.stop_observing();
+        controller.release_body();
         tx.send(outcome);
         let _ = Retained::autorelease_ptr(controller);
     }
@@ -740,6 +876,87 @@ fn content_view(
     root
 }
 
+/// A frust-body sheet's root view: the system background, the native title
+/// (when set) and below it the clipping container the body's view is placed
+/// in, filling the safe area's remaining width and height at every detent
+/// (module doc's *A frust body*). The container is kept in the controller's
+/// [`SheetBody`].
+fn body_view(
+    mtm: MainThreadMarker,
+    spec: &SheetSpec,
+    controller: &FrustNativeSheetController,
+) -> Retained<UIView> {
+    let root = UIView::new(mtm);
+    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    if let Some(tint) = spec.tint {
+        // SAFETY: as in `content_view`: a non-nil colour for a nullable
+        // `tintColor`.
+        unsafe { root.setTintColor(Some(&ui_color(tint as i32))) };
+    }
+
+    let container = UIView::new(mtm);
+    container.setClipsToBounds(true);
+    container.setTranslatesAutoresizingMaskIntoConstraints(false);
+    root.addSubview(&container);
+
+    let guide = root.safeAreaLayoutGuide();
+    let mut constraints: Vec<Retained<NSLayoutConstraint>> = Vec::new();
+    let title = spec.content.title.as_deref().filter(|t| !t.is_empty());
+    if let Some(title) = title {
+        let label = wrapping_label(mtm, title);
+        set_label_font(&label, &UIFont::boldSystemFontOfSize(22.0));
+        label.setTranslatesAutoresizingMaskIntoConstraints(false);
+        root.addSubview(&label);
+        constraints.extend([
+            label
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&guide.topAnchor(), TOP_INSET),
+            label
+                .leadingAnchor()
+                .constraintEqualToAnchor_constant(&guide.leadingAnchor(), SIDE_INSET),
+            guide
+                .trailingAnchor()
+                .constraintEqualToAnchor_constant(&label.trailingAnchor(), SIDE_INSET),
+            container
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&label.bottomAnchor(), ROW_SPACING),
+        ]);
+    } else {
+        constraints.push(
+            container
+                .topAnchor()
+                .constraintEqualToAnchor_constant(&guide.topAnchor(), TOP_INSET),
+        );
+    }
+    let bottom = container
+        .bottomAnchor()
+        .constraintEqualToAnchor(&guide.bottomAnchor());
+    bottom.setPriority(BODY_BOTTOM_PRIORITY);
+    constraints.extend([
+        container
+            .leadingAnchor()
+            .constraintEqualToAnchor(&guide.leadingAnchor()),
+        container
+            .trailingAnchor()
+            .constraintEqualToAnchor(&guide.trailingAnchor()),
+        bottom,
+        container
+            .heightAnchor()
+            .constraintGreaterThanOrEqualToConstant(0.0),
+    ]);
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints), mtm);
+    if let Some(body) = controller.ivars().body.as_ref() {
+        let _ = body.container.set(container);
+    }
+    root
+}
+
+/// Whether `view`'s bounds have an area: a body view is shown only then.
+fn has_area(view: &UIView) -> bool {
+    let size = view.bounds().size;
+    size.width > 0.0 && size.height > 0.0
+}
+
 fn wrapping_label(mtm: MainThreadMarker, text: &str) -> Retained<UILabel> {
     let label = UILabel::new(mtm);
     label.setText(Some(&NSString::from_str(text)));
@@ -766,13 +983,29 @@ struct SheetIvars {
     /// from `viewDidAppear:`, which UIKit calls again if the swipe is
     /// cancelled (module doc's *Resolution*'s `SheetHandle::dismiss` entry).
     pending_dismiss: Cell<bool>,
+    /// The frust body, for a spec carrying a hosted surface.
+    body: Option<SheetBody>,
+}
+
+/// A frust body's link to the shell's hosted surface view (module doc's *A
+/// frust body*). Main thread only, like the controller holding it.
+struct SheetBody {
+    /// The hosted-surface id the shell knows the view by.
+    surface: u64,
+    /// The view the body is placed in, below the title; set once by
+    /// [`body_view`].
+    container: OnceCell<Retained<UIView>>,
+    /// Where the attach/release order stands.
+    link: Cell<BodyLink>,
+    /// The body's view while attached.
+    view: RefCell<Option<Retained<UIView>>>,
 }
 
 define_class!(
     // SAFETY:
     // - `UIViewController` may be subclassed (it is designed for it); this
-    //   subclass overrides `viewDidDisappear:` and `viewDidAppear:`, each
-    //   calling super first.
+    //   subclass overrides `viewDidDisappear:`, `viewDidAppear:` and
+    //   `viewDidLayoutSubviews`, each calling super first.
     // - The ivars are plain Rust values; the macro's generated `dealloc`
     //   drops them, and none of them touches the object being deallocated.
     #[unsafe(super(UIViewController, UIResponder, NSObject))]
@@ -894,6 +1127,16 @@ define_class!(
             });
         }
 
+        /// Show a frust body's view once its container has an area (module
+        /// doc's *A frust body*). A no-op for a plain sheet.
+        #[unsafe(method(viewDidLayoutSubviews))]
+        fn view_did_layout_subviews(&self) {
+            // SAFETY: forwarding the same argument-less selector to
+            // `UIViewController`'s implementation, as an override should.
+            let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
+            guarded("layout", || self.reveal_body());
+        }
+
         /// The sheet is back on screen — including a cancelled interactive
         /// swipe bringing it back. Retries a programmatic dismiss that lost
         /// its race against that swipe ([`LiveSheet::take_down`]); a no-op
@@ -956,5 +1199,83 @@ impl FrustNativeSheetController {
         // SAFETY: removing an observer, registered or not, has no
         // precondition beyond `self` being a live object.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(self) };
+    }
+
+    /// The sheet was presented at `now`: a frust body's wait starts. `false`
+    /// for a plain sheet.
+    fn body_presented(&self, now: Instant) -> bool {
+        let Some(body) = self.ivars().body.as_ref() else {
+            return false;
+        };
+        let mut link = body.link.get();
+        link.presented(now);
+        body.link.set(link);
+        true
+    }
+
+    /// One [`BodyLink::tick`] over the shell's `acquireHostedSurface:`.
+    fn body_tick(&self, mtm: MainThreadMarker, now: Instant) -> BodyTick<Retained<UIView>> {
+        let Some(body) = self.ivars().body.as_ref() else {
+            return BodyTick::Stop;
+        };
+        let mut link = body.link.get();
+        let tick = link.tick(now, || acquire_hosted_surface(mtm, body.surface));
+        body.link.set(link);
+        tick
+    }
+
+    /// Place the body's `view` in its container at the container's bounds,
+    /// following them by autoresizing, hidden until they have an area.
+    fn attach_body(&self, view: &UIView) {
+        let Some(body) = self.ivars().body.as_ref() else {
+            return;
+        };
+        let Some(container) = body.container.get() else {
+            return;
+        };
+        view.setHidden(!has_area(container));
+        view.setTranslatesAutoresizingMaskIntoConstraints(true);
+        view.setAutoresizingMask(
+            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+        );
+        view.setFrame(container.bounds());
+        container.addSubview(view);
+        body.view.replace(Some(view.retain()));
+    }
+
+    /// Show a hidden body view whose container now has an area, at the
+    /// container's bounds.
+    fn reveal_body(&self) {
+        let Some(body) = self.ivars().body.as_ref() else {
+            return;
+        };
+        let (Some(view), Some(container)) = (body.view.borrow().clone(), body.container.get())
+        else {
+            return;
+        };
+        if view.isHidden() && has_area(container) {
+            view.setFrame(container.bounds());
+            view.setHidden(false);
+        }
+    }
+
+    /// The sheet ended: hand an attached body view back to the shell, once,
+    /// before the outcome is sent. A no-op for a plain sheet and for a body
+    /// never attached; a retry still queued then attaches nothing.
+    fn release_body(&self) {
+        let Some(body) = self.ivars().body.as_ref() else {
+            return;
+        };
+        let mut link = body.link.get();
+        let attached = link.release();
+        body.link.set(link);
+        let view = body.view.take();
+        if attached {
+            release_hosted_surface(self.mtm(), body.surface);
+        }
+        // Handed back as it was acquired: a later acquire finds it shown.
+        if let Some(view) = view {
+            view.setHidden(false);
+        }
     }
 }
