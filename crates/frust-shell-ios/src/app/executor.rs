@@ -23,7 +23,11 @@ use frust_shell_common::{
 use objc2::rc::autoreleasepool;
 
 use super::present_sync::PresentHandoff;
-use crate::ffi_glue::{DevicePublisher, FrameOverlays, publish_gpu_handle};
+use super::render::{HostedScenes, render_hosted_scenes};
+use crate::ffi_glue::{
+    DevicePublisher, FrameHosted, FrameOverlays, land_frame_hosted, publish_gpu_handle,
+    take_frame_hosted,
+};
 use crate::ffi_support::OverlayCutSpec;
 
 /// The render thread's **pacing trace**: one diagnostic line per rendered
@@ -391,6 +395,9 @@ pub(crate) struct PaintedScene {
     /// so the render thread never pairs one frame's ranges with another
     /// frame's commands.
     pub(crate) overlay_cuts: Vec<OverlayCutSpec>,
+    /// The frame's hosted scenes, drawn on their own surfaces after this one
+    /// and never on it.
+    pub(crate) hosted: HostedScenes,
 }
 
 /// The render-path half of the iOS frame loop: either the
@@ -436,6 +443,11 @@ pub(crate) struct InlineExecutor {
     /// shape matches the split's cross-thread counter so `FrameExecutor` reads
     /// both variants uniformly.
     presented: Arc<AtomicU64>,
+    /// This handle's present handoff. Never armed here (this tail presents
+    /// in-line, so nothing is parked); kept as the handle's identity for the
+    /// hosted exports' process-wide handoff, which `frust_destroy` clears only
+    /// while it is still this handle's.
+    pub(super) present: Arc<PresentHandoff>,
 }
 
 impl InlineExecutor {
@@ -447,6 +459,7 @@ impl InlineExecutor {
         render_cx: RenderContext,
         renderer: SurfaceRenderer,
         startup_spans: StartupSpans,
+        present: Arc<PresentHandoff>,
     ) -> Self {
         // The caller installed the surface before handing the context over, so
         // the device exists: publish it now.
@@ -459,6 +472,7 @@ impl InlineExecutor {
             frame_stats: FrameStats::new(),
             startup_spans: Some(startup_spans),
             presented: Arc::new(AtomicU64::new(0)),
+            present,
         }
     }
 
@@ -472,6 +486,7 @@ impl InlineExecutor {
         ui: UiSpans,
         paint_serial: u64,
         perf_on: bool,
+        hosted: &HostedScenes,
     ) -> Duration {
         // A recreate (driven from the FFI layer) may have rebuilt the device
         // since the last frame; republish picks up a new generation.
@@ -479,6 +494,8 @@ impl InlineExecutor {
         // Named before the encode, so the ledger published once this scene is
         // committed carries it.
         self.renderer.note_scene_serial(paint_serial);
+        // The hosted surfaces live this frame, built on this thread's device.
+        let mut hosted_surfaces = take_frame_hosted(&self.renderer, &mut self.render_cx);
         // Owned directly (no lock involved): the inline path never shares
         // `startup_spans` with another thread, unlike the split's
         // `StartupRecorder::Shared` — see that type's docs.
@@ -500,7 +517,12 @@ impl InlineExecutor {
             None,
             // Overlays need the split (`frust_overlay_mode` answers 0 inline).
             None,
+            hosted_surfaces.as_mut().map(|surfaces| (hosted, surfaces)),
         );
+        // Presented on this thread already: land them with no handoff.
+        if let Some(surfaces) = hosted_surfaces {
+            land_frame_hosted(surfaces, None);
+        }
         encode_time
     }
 
@@ -864,6 +886,8 @@ impl FrameExecutor {
     /// renderer before it encodes the scene on either path. `overlay_cuts` are
     /// the overlays' ranges in this scene, carried to the split's render
     /// thread with it; the inline path has no overlay tail and drops them.
+    /// `hosted` is the frame's hosted scenes, drawn on both arms after the
+    /// main frame on their own surfaces.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_frame(
         &mut self,
@@ -875,10 +899,11 @@ impl FrameExecutor {
         paint_serial: u64,
         perf_on: bool,
         overlay_cuts: Vec<OverlayCutSpec>,
+        hosted: HostedScenes,
     ) -> Duration {
         match self {
             FrameExecutor::Inline(inline) => {
-                inline.submit_frame(scene, base_color, ui, paint_serial, perf_on)
+                inline.submit_frame(scene, base_color, ui, paint_serial, perf_on, &hosted)
             }
             FrameExecutor::Split(split) => {
                 let replacement = split.take_reusable_scene();
@@ -886,6 +911,7 @@ impl FrameExecutor {
                     scene: std::mem::replace(scene, replacement),
                     base_color,
                     overlay_cuts,
+                    hosted,
                 };
                 split.submit_frame(painted, ui, frame_time, size, paint_serial);
                 Duration::ZERO
@@ -1007,12 +1033,20 @@ fn gpu_passes(renderer: &SurfaceRenderer) -> Option<GpuPasses> {
 /// exactly what [`SurfaceRenderer::submit`] would have; an overlay the engine
 /// refused presents nothing (logged when the overlays land) while the rest of
 /// the frame does.
+///
+/// `hold` keeps an armed frame's presents back instead of parking them,
+/// returned for the caller to park once the hosted surfaces drawn after this
+/// frame have joined them (see [`render_scene`]'s Hosted surfaces).
 fn submit_with_overlays(
     renderer: &mut SurfaceRenderer,
     render_cx: &RenderContext,
     overlays: &mut FrameOverlays,
     armed: Option<(&PresentHandoff, u64)>,
-) -> anyhow::Result<FrameOutcome> {
+    hold: bool,
+) -> anyhow::Result<(
+    FrameOutcome,
+    Option<frust_render::overlay::SegmentedPresents>,
+)> {
     let (outcome, presents) = {
         let mut cuts = overlays.overlay_cuts();
         renderer.submit_segmented_deferred(render_cx, &mut cuts)?
@@ -1032,9 +1066,10 @@ fn submit_with_overlays(
         });
     }
     match armed {
+        Some(_) if hold => return Ok((outcome.frame, Some(presents))),
         Some((handoff, frame_id)) => {
             if !presents.is_empty() {
-                handoff.store(frame_id, presents);
+                handoff.store(frame_id, presents, Vec::new());
             }
         }
         None => {
@@ -1057,7 +1092,7 @@ fn submit_with_overlays(
             }
         }
     }
-    Ok(outcome.frame)
+    Ok((outcome.frame, None))
 }
 
 /// Run the encode→acquire→submit tail for one painted `scene`, timing each span
@@ -1116,6 +1151,23 @@ fn submit_with_overlays(
 /// once (`encode_segmented` → acquire → `submit_segmented_deferred`), then
 /// the presents — parked together under present-sync, otherwise issued here,
 /// main surface first and the overlays after it, bottom to top.
+///
+/// # Hosted surfaces
+///
+/// `hosted` is this frame's hosted scenes and the hosted surfaces taken out for
+/// it (`crate::ffi_glue::take_frame_hosted`; `None` while no hosted surface is
+/// live, which leaves this tail exactly as it was). They are drawn after the
+/// main frame and outside its timed spans ([`render_hosted_scenes`]), never
+/// into it. Under present-sync their presents join the main frame's: the main
+/// (and overlay) presents are held back until the hosted surfaces are drawn,
+/// then all of them are parked as one frame, so the UI thread presents the
+/// main surface, the overlays and the hosted surfaces in that order inside one
+/// `CATransaction`. The parked frame keeps the hosted presents apart from the
+/// overlays': the two kinds number their ids from separate counters that
+/// overlap, so each per-id drop addresses its own kind only. A frame whose
+/// main surface did not render parks its hosted presents under frame id `0`,
+/// which releases no geometry.
+/// Unarmed, each hosted surface presents here as soon as it is drawn.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_scene(
     renderer: &mut SurfaceRenderer,
@@ -1129,6 +1181,7 @@ pub(crate) fn render_scene(
     presented: &AtomicU64,
     present: Option<(&PresentHandoff, u64)>,
     mut overlays: Option<&mut FrameOverlays>,
+    hosted: Option<(&HostedScenes, &mut FrameHosted)>,
 ) -> (Duration, bool) {
     // Install the platform importers once the device exists; a no-op on every
     // later frame.
@@ -1170,24 +1223,36 @@ pub(crate) fn render_scene(
         // Submit span (blit + queue-submit + present — the present itself is
         // deferred to the UI thread under present-sync, see this fn's docs).
         let submit_start = perf_on.then(Instant::now);
+        let armed = present.filter(|(handoff, _)| handoff.is_armed());
+        // Hosted surfaces drawing this frame hold an armed frame's presents
+        // back until theirs join them (see this fn's Hosted surfaces).
+        let hold = armed.is_some() && hosted.is_some();
+        let mut held = frust_render::overlay::SegmentedPresents::default();
         let render_result = match acquire_result {
-            Ok(AcquireOutcome::Acquired) => {
-                let armed = present.filter(|(handoff, _)| handoff.is_armed());
-                match (overlays.as_mut(), armed) {
-                    (None, Some((handoff, frame_id))) => {
-                        renderer.submit_deferred(render_cx).map(|(outcome, frame)| {
-                            if let Some(frame) = frame {
+            Ok(AcquireOutcome::Acquired) => match (overlays.as_mut(), armed) {
+                (None, Some((handoff, frame_id))) => {
+                    renderer.submit_deferred(render_cx).map(|(outcome, frame)| {
+                        if let Some(frame) = frame {
+                            if hold {
+                                held.main = Some(frame);
+                            } else {
                                 handoff.store_main(frame_id, frame);
                             }
-                            outcome
-                        })
-                    }
-                    (None, None) => renderer.submit(render_cx),
-                    (Some(overlays), armed) => {
-                        submit_with_overlays(renderer, render_cx, overlays, armed)
-                    }
+                        }
+                        outcome
+                    })
                 }
-            }
+                (None, None) => renderer.submit(render_cx),
+                (Some(overlays), armed) => submit_with_overlays(
+                    renderer, render_cx, overlays, armed, hold,
+                )
+                .map(|(outcome, presents)| {
+                    if let Some(presents) = presents {
+                        held = presents;
+                    }
+                    outcome
+                }),
+            },
             Ok(AcquireOutcome::Reconfigured) => Ok(FrameOutcome::Redraw),
             Ok(AcquireOutcome::Lost) => Ok(FrameOutcome::SurfaceLost),
             Ok(AcquireOutcome::Skipped) => Ok(FrameOutcome::Skipped),
@@ -1272,6 +1337,20 @@ pub(crate) fn render_scene(
         frame_stats.record(passes);
         if frame_stats.should_emit() {
             frame_stats.emit_log();
+        }
+
+        // The hosted surfaces, after the main frame and outside its timed
+        // spans: each is its own swapchain drawing its own record's scene.
+        let held_hosted = match hosted {
+            Some((scenes, surfaces)) => render_hosted_scenes(scenes, surfaces, armed.is_some()),
+            None => Vec::new(),
+        };
+        if hold
+            && let Some((handoff, frame_id)) = armed
+            && !(held.is_empty() && held_hosted.is_empty())
+        {
+            let frame_id = if held.main.is_some() { frame_id } else { 0 };
+            handoff.store(frame_id, held, held_hosted);
         }
 
         (encode_time, startup_retired)

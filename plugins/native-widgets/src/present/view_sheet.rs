@@ -30,27 +30,31 @@ use frust_core::{
 };
 use kurbo::{Point, Size};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::UnsupportedSheet;
 use super::{
     Claim, Kind, PresentError, Presentation, SheetHost, SheetOutcome, SheetSender, SheetSpec,
     live_kind, next_generation, submit,
 };
 
-/// The sheet arm a view sheet presents through: on Android the sheet arm,
-/// which hosts the body's surface; every other target answers `Unsupported`
-/// until its arm reads the wire's `hostedSurface` key.
+/// The sheet arm a view sheet presents through: on Android and on iOS the
+/// sheet arm, which hosts the body's surface; macOS and every other target
+/// answer `Unsupported` until their arm reads the spec's hosted surface.
 #[cfg(target_os = "android")]
 pub(crate) type ViewSheetPlatformHost = super::android_sheet::Host;
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+pub(crate) type ViewSheetPlatformHost = super::apple_sheet::Host;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) type ViewSheetPlatformHost = UnsupportedSheet;
 
-// Pinned at compile time, so `cargo ndk check` proves the Android half that
-// no host test can run: these coercions only type-check when the alias names
-// exactly that arm.
+// Pinned at compile time, so `cargo ndk check` and an iOS `cargo check` prove
+// the halves no host test can run: these coercions only type-check when the
+// alias names exactly that arm.
 #[cfg(target_os = "android")]
 const _: fn(ViewSheetPlatformHost) -> super::android_sheet::Host = |host| host;
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+const _: fn(ViewSheetPlatformHost) -> super::apple_sheet::Host = |host| host;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const _: fn(ViewSheetPlatformHost) -> UnsupportedSheet = |host| host;
 
 /// Builds a view sheet's body. Called only by the host view's build, on the
@@ -259,8 +263,9 @@ pub struct NativeSheetHost<V> {
 /// without the host.
 ///
 /// **Platform support:** Android hosts the body in its native
-/// `BottomSheetDialog`. Other platforms do not yet: they resolve a view sheet
-/// `Unsupported`, and the host mounts nothing.
+/// `BottomSheetDialog`, iOS/iPadOS in its native page sheet. macOS and the
+/// other platforms do not yet: they resolve a view sheet `Unsupported`, and
+/// the host mounts nothing.
 ///
 /// ```ignore
 /// impl Component for Root {
@@ -652,12 +657,13 @@ mod tests {
         });
     }
 
-    /// Off Android the alias is still [`UnsupportedSheet`] (also pinned at
-    /// compile time above, where the Android half is the sheet arm — checked
-    /// by `cargo ndk check`, not runnable here).
-    #[cfg(not(target_os = "android"))]
+    /// Off Android and iOS (macOS included) the alias is still
+    /// [`UnsupportedSheet`] (also pinned at compile time above, where the
+    /// Android and iOS halves are their sheet arms — checked by
+    /// `cargo ndk check` and an iOS `cargo check`, not runnable here).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn off_android_a_view_sheet_presents_through_the_unsupported_arm() {
+    fn off_android_and_ios_a_view_sheet_presents_through_the_unsupported_arm() {
         use std::any::TypeId;
         assert_eq!(
             TypeId::of::<ViewSheetPlatformHost>(),
@@ -665,7 +671,19 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "android"))]
+    /// On iOS the alias is the UIKit sheet arm; compiled by an iOS
+    /// `clippy --all-targets`, run only by an on-device test binary.
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn on_ios_a_view_sheet_presents_through_the_uikit_arm() {
+        use std::any::TypeId;
+        assert_eq!(
+            TypeId::of::<ViewSheetPlatformHost>(),
+            TypeId::of::<crate::present::apple_sheet::Host>()
+        );
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_unsupported_arm_resolves_unsupported_and_mounts_nothing() {
         isolated_view(|| {

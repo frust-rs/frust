@@ -91,7 +91,7 @@ fn mirror_never_reaches_an_accessibility_property() {
 
 #[test]
 fn is_accessibility_element_is_not_overridden_in_swift() {
-    for rel in [VIEW, INPUT] {
+    for rel in [VIEW, INPUT, HOSTED_VIEW] {
         let src = code(&read(rel));
         assert!(
             !src.contains("isAccessibilityElement"),
@@ -754,4 +754,423 @@ fn same_epoch_keeps_the_composition_early_return() {
                 .find("applyReconciled(state)")
                 .expect("reconciles")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Hosted surfaces: the view a frust subtree draws on inside a native sheet, its
+// registry on `FrustViewHost` (reached from a plugin crate through the
+// Objective-C runtime), and the controller's wiring.
+// ---------------------------------------------------------------------------
+
+const HOSTED_VIEW: &str =
+    "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustHostedSurfaceView.swift";
+const HOST: &str = "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewHost.swift";
+
+/// `src` with every run of whitespace collapsed to one space.
+fn squash(src: &str) -> String {
+    src.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Byte offset of `needle` in `haystack`, failing with `what` when absent.
+fn position(haystack: &str, needle: &str, what: &str) -> usize {
+    haystack
+        .find(needle)
+        .unwrap_or_else(|| panic!("{what}: `{needle}` not found"))
+}
+
+#[test]
+fn the_registry_is_reachable_by_stable_objc_names() {
+    let host = squash(&code(&read(HOST)));
+    for needle in [
+        "@objc(FrustViewHost) final class FrustViewHost: NSObject {",
+        "@objc(acquireHostedSurface:) static func acquireHostedSurface(_ surfaceId: UInt64) -> UIView? {",
+        "@objc(releaseHostedSurface:) static func releaseHostedSurface(_ surfaceId: UInt64) {",
+        "private var hostedSurfaces: [UInt64: FrustHostedSurfaceView] = [:]",
+        "case \"hostedSurface\": applyHostedSurface(command)",
+        "case \"disposeHostedSurface\": applyDisposeHostedSurface(command)",
+    ] {
+        assert!(host.contains(needle), "FrustViewHost.swift: `{needle}`");
+    }
+    // The instance calls beside the class-level ones.
+    for signature in [
+        "func acquireHostedSurface(_ surfaceId: UInt64) -> UIView? {",
+        "func releaseHostedSurface(_ surfaceId: UInt64) {",
+    ] {
+        assert_eq!(host.matches(signature).count(), 2, "{signature}");
+    }
+    let view = squash(&code(&read(HOSTED_VIEW)));
+    assert!(view.contains(
+        "@objc(FrustHostedSurfaceView) final class FrustHostedSurfaceView: UIView, UIGestureRecognizerDelegate {"
+    ));
+    assert!(view.contains("@objc let surfaceId: UInt64"));
+}
+
+#[test]
+fn acquire_answers_nil_until_the_op_built_the_view_and_release_keeps_it() {
+    let host = code(&read(HOST));
+    let acquire = body(
+        &host,
+        "\n    func acquireHostedSurface(_ surfaceId: UInt64) -> UIView? {",
+    );
+    let looked_up = position(
+        acquire,
+        "guard let view = hostedSurfaces[surfaceId] else { return nil }",
+        "acquire",
+    );
+    let detached = position(acquire, "view.removeFromSuperview()", "acquire");
+    assert!(looked_up < detached, "an unknown id answers nil first");
+    assert!(acquire.contains("view.abandonGesture()"));
+    let release = body(
+        &host,
+        "\n    func releaseHostedSurface(_ surfaceId: UInt64) {",
+    );
+    assert!(release.contains("guard let view = hostedSurfaces[surfaceId] else { return }"));
+    assert!(release.contains("view.abandonGesture()"));
+    assert!(release.contains("view.removeFromSuperview()"));
+    assert!(
+        !release.contains("hostedSurfaces.removeValue"),
+        "a released view stays registered for a later acquire"
+    );
+    // The class-level calls go through every live host's instance calls.
+    let class_acquire = body(&host, "static func acquireHostedSurface(");
+    assert!(class_acquire.contains("entry.host?.acquireHostedSurface(surfaceId)"));
+    let class_release = body(&host, "static func releaseHostedSurface(");
+    assert!(class_release.contains("entry.host?.releaseHostedSurface(surfaceId)"));
+}
+
+#[test]
+fn the_hosted_op_builds_one_view_per_id_with_its_adapter_and_the_dispose_drops_it() {
+    let host = code(&read(HOST));
+    let create = body(&host, "private func applyHostedSurface(");
+    let known = position(
+        create,
+        "if let view = hostedSurfaces[surfaceId] {",
+        "create",
+    );
+    let built = position(create, "FrustHostedSurfaceView(", "create");
+    let adapter = position(create, "frust_hosted_init_accessibility(", "create");
+    assert!(
+        known < built && built < adapter,
+        "one view per id, adapter before any placement"
+    );
+    assert!(
+        create.contains("presentsWithTransaction: overlaysPresentWithTransaction"),
+        "the hosted layer presents like the overlay layers"
+    );
+    // A replaced marker asks the host to report again.
+    assert!(create.contains("if !drawable && !sized { view.reportAgain() }"));
+    let dispose = body(&host, "private func applyDisposeHostedSurface(");
+    let forgotten = position(
+        dispose,
+        "hostedSurfaces.removeValue(forKey: surfaceId)",
+        "dispose",
+    );
+    let disposed = position(dispose, "view.dispose()", "dispose");
+    let dropped = position(dispose, "frust_hosted_drop_accessibility(", "dispose");
+    let kept = position(dispose, "disposedHostedSurfaces[", "dispose");
+    assert!(forgotten < disposed && disposed < dropped && dropped < kept);
+    let drain = body(&host, "private func releaseDisposedHostedSurfaces(");
+    assert!(drain.contains("frust_hosted_take_released("));
+    let poll = body(&host, "func poll(handle: UnsafeMutableRawPointer)");
+    assert!(poll.contains("releaseDisposedHostedSurfaces(handle: handle)"));
+}
+
+#[test]
+fn the_host_calls_the_hosted_ffi() {
+    let host = squash(&code(&read(HOST)));
+    for needle in [
+        "frust_hosted_surface_changed( handle, surfaceId, Unmanaged.passUnretained(layer).toOpaque(), width, height, Float(scale), Float(keyboardOverlap))",
+        "frust_hosted_surface_destroyed(handle, surfaceId)",
+        "frust_dispatch_hosted_touch( handle, surfaceId, phase, Float(point.x), Float(point.y), &consumedX, &consumedY)",
+        "onHostedTouch?(phase)",
+    ] {
+        assert!(host.contains(needle), "FrustViewHost.swift: `{needle}`");
+    }
+    // Teardown forgets the handle once every hosted view is withdrawn.
+    let host = code(&read(HOST));
+    let teardown = body(&host, "func teardown()");
+    let disposed = position(teardown, "view.dispose()", "teardown");
+    let forgotten = position(teardown, "handle = nil", "teardown");
+    assert!(disposed < forgotten);
+}
+
+#[test]
+fn the_header_declares_the_hosted_ffi() {
+    let header = squash(&read(HEADER));
+    for decl in [
+        "void frust_hosted_surface_changed( void *handle, uint64_t surface_id, void *layer, uint32_t width, uint32_t height, float scale, float keyboard_overlap );",
+        "uint8_t frust_hosted_surface_destroyed(void *handle, uint64_t surface_id);",
+        "uint32_t frust_hosted_take_released(void *handle, void **layers, uint32_t capacity);",
+        "void frust_dispatch_hosted_touch( void *handle, uint64_t surface_id, uint32_t phase, float x, float y, float *consumed_x, float *consumed_y );",
+        "void frust_hosted_init_accessibility(void *handle, uint64_t surface_id, void *view);",
+        "void frust_hosted_drop_accessibility(void *handle, uint64_t surface_id);",
+    ] {
+        assert!(header.contains(decl), "frust_ffi.h: `{decl}`");
+    }
+}
+
+#[test]
+fn the_hosted_view_reports_its_own_size_from_layout_and_window_changes() {
+    let view = code(&read(HOSTED_VIEW));
+    let layout = body(&view, "override func layoutSubviews()");
+    let framed = position(layout, "metalLayer.frame = bounds", "layoutSubviews");
+    let scaled = position(layout, "metalLayer.contentsScale = scale", "layoutSubviews");
+    let reported = position(layout, "report()", "layoutSubviews");
+    assert!(framed < reported && scaled < reported);
+    let report = body(&view, "private func report(force: Bool = false)");
+    assert!(report.contains("(bounds.width * scale).rounded()"));
+    assert!(report.contains("(bounds.height * scale).rounded()"));
+    assert!(report.contains("keyboardOverlap: keyboardOverlap()"));
+    assert!(report.contains("host.hostedSurfaceChanged("));
+    let window = body(&view, "override func didMoveToWindow()");
+    assert!(window.contains("report()"));
+    assert!(window.contains("scheduleWithdraw()"));
+    // Leaving the window withdraws at the end of the turn, gesture first.
+    let withdraw = body(&view, "private func withdraw()");
+    let cancelled = position(withdraw, "cancelGesture()", "withdraw");
+    let destroyed = position(
+        withdraw,
+        "host?.hostedSurfaceDestroyed(surfaceId)",
+        "withdraw",
+    );
+    assert!(cancelled < destroyed);
+    assert!(body(&view, "private func scheduleWithdraw()").contains("DispatchQueue.main.async"));
+    // The layer is a non-opaque sublayer, never the backing layer.
+    let init = body(
+        &view,
+        "init(surfaceId: UInt64, host: FrustViewHost, presentsWithTransaction: Bool)",
+    );
+    assert!(init.contains("layer.addSublayer(metalLayer)"));
+    assert!(init.contains("metalLayer.isOpaque = false"));
+    assert!(init.contains("metalLayer.presentsWithTransaction = presentsWithTransaction"));
+    assert!(!view.contains("override class var layerClass"));
+}
+
+#[test]
+fn the_keyboard_overlap_is_measured_against_the_hosted_view() {
+    let view = code(&read(HOSTED_VIEW));
+    let overlap = body(&view, "private func keyboardOverlap() -> CGFloat");
+    assert!(overlap.contains("convert(frame, from: screen.coordinateSpace)"));
+    assert!(overlap.contains("local.intersection(bounds)"));
+    assert!(view.contains("UIResponder.keyboardWillChangeFrameNotification"));
+    assert!(view.contains("UIResponder.keyboardWillHideNotification"));
+    assert!(body(&view, "private func keyboardWillHide(").contains("keyboardScreenFrame = nil"));
+}
+
+#[test]
+fn hosted_touches_forward_one_contact_and_a_cancel_always_ends_the_gesture() {
+    let view = code(&read(HOSTED_VIEW));
+    let began = body(&view, "override func touchesBegan(");
+    let ended_first = position(began, "if gestureOpen { cancelGesture() }", "touchesBegan");
+    let forwarded = position(
+        began,
+        "forward(phase: 0, at: touch.location(in: self))",
+        "touchesBegan",
+    );
+    assert!(
+        ended_first < forwarded,
+        "a gesture left open ends before a new one"
+    );
+    assert!(body(&view, "override func touchesMoved(").contains("forwardMove(touch)"));
+    assert!(
+        body(&view, "override func touchesEnded(")
+            .contains("forward(phase: 2, at: touch.location(in: self))")
+    );
+    assert!(body(&view, "override func touchesCancelled(").contains("cancelGesture()"));
+    let cancel = body(&view, "func cancelGesture()");
+    assert!(cancel.contains("forward(phase: 3, at: lastPoint)"));
+    // A release from a caller inside a frust export cancels at the end of the turn.
+    let abandon = body(&view, "func abandonGesture()");
+    assert!(abandon.contains("DispatchQueue.main.async"));
+    assert!(abandon.contains("forward(phase: 3, at: point)"));
+    // Each move reaches frust once, whether the recognizer or the view sees it first.
+    let forward_move = body(
+        &view,
+        "private func forwardMove(_ touch: UITouch) -> CGPoint",
+    );
+    assert!(
+        forward_move
+            .contains("if touch.timestamp == lastMoveTimestamp { return lastMoveConsumed }")
+    );
+    let dispose = body(&view, "func dispose()");
+    let cancelled = position(dispose, "cancelGesture()", "dispose");
+    let destroyed = position(
+        dispose,
+        "host?.hostedSurfaceDestroyed(surfaceId)",
+        "dispose",
+    );
+    assert!(cancelled < destroyed);
+}
+
+#[test]
+fn the_drag_recognizer_hands_a_drag_frust_did_not_scroll_to_the_sheet() {
+    let view = code(&read(HOSTED_VIEW));
+    let init = body(
+        &view,
+        "init(surfaceId: UInt64, host: FrustViewHost, presentsWithTransaction: Bool)",
+    );
+    assert!(init.contains("dragRecognizer.cancelsTouchesInView = false"));
+    assert!(init.contains("dragRecognizer.delaysTouchesBegan = false"));
+    assert!(init.contains("dragRecognizer.delegate = self"));
+    assert!(init.contains("addGestureRecognizer(dragRecognizer)"));
+    let wait = squash(body(
+        &view,
+        "shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer",
+    ));
+    assert!(wait.contains(
+        "gestureRecognizer === dragRecognizer && otherGestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer.view !== self"
+    ));
+    assert!(view.contains("final class FrustHostedDragRecognizer: UIGestureRecognizer {"));
+    assert!(view.contains("static let frustTouchSlop: CGFloat = 18"));
+    let moved = body(
+        &view,
+        "override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {",
+    );
+    let asked = position(
+        moved,
+        "let consumed = forwardMove?(touch) ?? .zero",
+        "recognizer",
+    );
+    let decided = position(
+        moved,
+        "state = (consumed.x != 0 || consumed.y != 0) ? .began : .failed",
+        "recognizer",
+    );
+    assert!(
+        asked < decided,
+        "the decision reads frust's answer for that very move"
+    );
+    assert!(moved.contains("let slop = Self.frustTouchSlop + 1"));
+}
+
+#[test]
+fn the_hosted_view_never_takes_the_responder() {
+    let view = code(&read(HOSTED_VIEW));
+    assert!(view.contains("override var canBecomeFirstResponder: Bool { false }"));
+    assert!(!view.contains("becomeFirstResponder()"));
+    // A hosted contact reconciles the keyboard on `forgeView` like a surface touch.
+    let controller = code(&read(CONTROLLER));
+    let wiring = body(&controller, "platformViewHost?.onHostedTouch = {");
+    assert!(wiring.contains("self.syncImeFocus(userInitiated: true)"));
+    assert!(wiring.contains("if phase == 0 { self.claimKeyResponderIfIdle() }"));
+}
+
+#[test]
+fn a_hosted_field_converts_its_caret_and_anchor_out_of_its_surface() {
+    let controller = code(&read(CONTROLLER));
+    let sync = body(
+        &controller,
+        "private func syncImeFocus(userInitiated: Bool)",
+    );
+    assert!(sync.contains(r#"state["hostedSurface"] as? NSNumber"#));
+    assert!(sync.contains("forgeView.imeHostedSurface ="));
+    let toolbar = body(&controller, "private func syncSelectionToolbar()");
+    assert!(toolbar.contains("forgeView.editMenuAnchor = forgeView.frustSpaceRect("));
+    assert!(controller.contains("forgeView.hostedSurfaceView = {"));
+    let input = code(&read(INPUT));
+    let caret = body(
+        &input,
+        "private func caret(from state: [String: Any]) -> CGRect?",
+    );
+    assert!(caret.contains(r#"state["hostedSurface"] as? NSNumber"#));
+    assert!(caret.contains("return frustSpaceRect(CGRect(x: x, y: y, width: w, height: h))"));
+    let view = code(&read(VIEW));
+    let convert = body(&view, "func frustSpaceRect(_ rect: CGRect) -> CGRect");
+    assert!(convert.contains("hosted.convert(rect, to: self as UICoordinateSpace)"));
+}
+
+#[test]
+fn the_controller_tears_hosted_views_down_before_destroy() {
+    let controller = code(&read(CONTROLLER));
+    let deinit = body(&controller, "deinit");
+    let torn = position(deinit, "platformViewHost?.teardown()", "deinit");
+    let destroyed = position(deinit, "frust_destroy(handle)", "deinit");
+    assert!(torn < destroyed);
+}
+
+/// The Rust half of the dispose answer, read beside the Swift half.
+const GLUE: &str = "src/ffi_glue.rs";
+
+/// A disposed view whose layer Rust no longer holds is let go at its dispose:
+/// the dispose's withdraw answers whether Rust still holds the layer, and only
+/// a held one parks the view until the layer comes back.
+#[test]
+fn a_disposed_view_whose_layer_is_not_held_is_released_at_dispose() {
+    let host = code(&read(HOST));
+    let dispose = body(&host, "private func applyDisposeHostedSurface(");
+    let answered = position(dispose, "let layerHeld = view.dispose()", "dispose");
+    let released = position(dispose, "guard layerHeld else { return }", "dispose");
+    let kept = position(dispose, "disposedHostedSurfaces[", "dispose");
+    assert!(
+        answered < released && released < kept,
+        "a view parks only when Rust still holds its layer"
+    );
+    // Every place a disposed view is parked is behind that answer.
+    let teardown = body(&host, "func teardown()");
+    let held = position(teardown, "let layerHeld = view.dispose()", "teardown");
+    let parked_if = position(teardown, "if layerHeld {", "teardown");
+    let parked = position(teardown, "disposedHostedSurfaces[", "teardown");
+    assert!(held < parked_if && parked_if < parked);
+    assert_eq!(
+        host.matches("disposedHostedSurfaces[").count(),
+        2,
+        "the dispose and the teardown are the only parking places"
+    );
+    // The answer is the export's, and no handle means nothing is held.
+    let destroyed = body(
+        &host,
+        "func hostedSurfaceDestroyed(_ surfaceId: UInt64) -> Bool",
+    );
+    assert!(destroyed.contains("guard let handle else { return false }"));
+    assert!(destroyed.contains("return frust_hosted_surface_destroyed(handle, surfaceId) != 0"));
+    let view = code(&read(HOSTED_VIEW));
+    let view_dispose = body(&view, "func dispose() -> Bool");
+    assert!(view_dispose.contains("return host?.hostedSurfaceDestroyed(surfaceId) ?? false"));
+    // A parked view leaves when its layer comes back.
+    let drain = body(&host, "private func releaseDisposedHostedSurfaces(");
+    assert!(drain.contains("disposedHostedSurfaces.removeValue(forKey: layer)"));
+}
+
+/// A sheet's close: the view leaves its window, its withdraw hands the layer
+/// back while it is still registered (the drain ignores it there), then the
+/// dispose's withdraw finds nothing held, so the view is let go at once
+/// instead of waiting for a layer that will not come again.
+#[test]
+fn a_withdraw_on_leaving_the_window_then_a_dispose_ends_with_the_view_released() {
+    let view = code(&read(HOSTED_VIEW));
+    // Leaving the window withdraws through the same export, the view kept.
+    let withdraw = body(&view, "private func withdraw()");
+    assert!(withdraw.contains("host?.hostedSurfaceDestroyed(surfaceId)"));
+    assert!(!withdraw.contains("disposed = true"));
+    // The drain never touches a registered view: a layer handed back for one
+    // is dropped from Rust's queue and nothing else happens.
+    let host = code(&read(HOST));
+    let drain = body(&host, "private func releaseDisposedHostedSurfaces(");
+    assert!(!drain.contains("hostedSurfaces["));
+    assert!(!drain.contains("hostedSurfaces.removeValue"));
+    // Rust answers the dispose from the table under the withdraw's own lock:
+    // after the hand-back was taken it holds nothing of the layer (pinned by
+    // `ffi_support`'s `a_layer_handed_back_before_the_dispose_is_no_longer_held`).
+    let glue = code(&read(GLUE));
+    let withdraw_hosted = body(&glue, "fn withdraw_hosted(surface_id: u64) -> bool");
+    let detached = position(
+        withdraw_hosted,
+        "table.detach(surface_id)",
+        "withdraw_hosted",
+    );
+    let answered = position(
+        withdraw_hosted,
+        "table.holds_layer_of(surface_id)",
+        "withdraw_hosted",
+    );
+    assert!(detached < answered);
+    let export = body(
+        &glue,
+        "pub unsafe fn hosted_surface_destroyed(handle: *mut c_void, surface_id: u64) -> u8",
+    );
+    assert!(export.contains("let held = withdraw_hosted(surface_id);"));
+    assert!(export.contains("u8::from(held)"));
+    // So the dispose that follows lets the view go.
+    let dispose = body(&host, "private func applyDisposeHostedSurface(");
+    assert!(dispose.contains("guard layerHeld else { return }"));
 }

@@ -394,4 +394,56 @@ void  frust_overlay_detach(void *handle, uint64_t overlay_id);
 // `capacity`.
 uint32_t frust_overlay_take_released(void *handle, void **layers, uint32_t capacity);
 
+// Hosted surfaces ("hostedSurface" / "disposeHostedSurface" ops, whatever the
+// overlay switch says). FrustViewHost builds one FrustHostedSurfaceView per
+// hosted id; a caller such as a native sheet places it and frust draws that
+// subtree on its own CAMetalLayer, never on the main surface.
+//
+// frust_hosted_surface_changed hands hosted surface `surface_id`'s
+// CAMetalLayer* (unretained) over at width x height PHYSICAL px and the
+// view's display `scale`, with `keyboard_overlap` LOGICAL points of the view
+// under the keyboard (its frame's overlap with the keyboard frame, window
+// coordinates): the subtree is laid out to the view's size less that overlap.
+// A zero size or a NULL layer withdraws the surface instead and reports it not
+// ready. Never dereferences the handle, so
+// it is safe from layoutSubviews at any time. The layer must stay alive until
+// frust_hosted_take_released hands it back (or frust_destroy returns).
+void  frust_hosted_surface_changed(
+    void *handle, uint64_t surface_id, void *layer, uint32_t width, uint32_t height,
+    float scale, float keyboard_overlap
+);
+// frust_hosted_surface_destroyed: the view left its window or was disposed.
+// Withdraws its report and its surface; returns at once and never
+// dereferences the handle. End the view's open gesture first. Returns 1 while
+// Rust still holds the layer (a surface on it still drawing, or the layer
+// queued for frust_hosted_take_released and not yet taken): a disposed view
+// waits for its layer there. Returns 0 once Rust holds nothing of the layer
+// (never attached, or its hand-back already taken): a disposed view may be
+// released at once. A call that cannot finish answers 1, so the view waits
+// rather than being freed early. A uint8_t, by the no-<stdbool.h> convention.
+uint8_t frust_hosted_surface_destroyed(void *handle, uint64_t surface_id);
+// frust_hosted_take_released writes up to `capacity` hosted CAMetalLayer*s
+// whose surface is dropped into `layers`, oldest first, and returns how many.
+// A disposed view may be released once its layer comes back; a layer of a view
+// still in use (withdrawn on a window change) comes back too and is ignored.
+// A layer comes back once per withdraw, never while it is attached again.
+uint32_t frust_hosted_take_released(void *handle, void **layers, uint32_t capacity);
+// frust_dispatch_hosted_touch: one contact on hosted surface `surface_id`'s
+// view, delivered at once (never resampled). `phase` is frust_dispatch_touch's
+// ABI (0 began, 1 moved, 2 ended, 3 cancelled); `x`/`y` are LOGICAL points
+// local to the hosted view. The scroll that pass consumed (logical points,
+// positive toward the content's end) is written to `consumed_x`/`consumed_y`
+// (each may be NULL); initialise them, they are left untouched on failure.
+void  frust_dispatch_hosted_touch(
+    void *handle, uint64_t surface_id, uint32_t phase, float x, float y,
+    float *consumed_x, float *consumed_y
+);
+// frust_hosted_init_accessibility attaches an AccessKit adapter of its own to
+// the hosted view (pass the FrustHostedSurfaceView pointer as `view`) before it
+// is first shown; it vends exactly that surface's nodes, with frames in the
+// view's own coordinates. frust_hosted_drop_accessibility removes it before
+// the view is let go. A null handle or view is a no-op.
+void  frust_hosted_init_accessibility(void *handle, uint64_t surface_id, void *view);
+void  frust_hosted_drop_accessibility(void *handle, uint64_t surface_id);
+
 #endif /* FRUST_FFI_H */

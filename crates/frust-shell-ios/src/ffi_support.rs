@@ -15,9 +15,7 @@
 use std::ffi::c_void;
 use std::fmt::Write as _;
 
-use accesskit::{Node, NodeId, TreeUpdate};
-#[cfg(test)]
-use accesskit::{TreeId, TreeInfo};
+use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use frust_render::SurfacePhase;
 
 /// Assemble an `accesskit::TreeUpdate` from the flat pieces of a
@@ -664,6 +662,16 @@ pub(crate) enum PlatformViewCommand {
     },
     /// Tear overlay `overlay_id` down.
     DisposeOverlay { overlay_id: u64 },
+    /// Create hosted surface `surface_id`'s view on a new id, otherwise an
+    /// update: `size` is the size its subtree was laid out to, physical px
+    /// (`None` before the first report), `drawable` whether it has a scene.
+    HostedSurface {
+        surface_id: u64,
+        size: Option<(f64, f64)>,
+        drawable: bool,
+    },
+    /// Drop hosted surface `surface_id`'s view; an unknown id is a no-op.
+    DisposeHostedSurface { surface_id: u64 },
 }
 
 /// Serialize the platform-view command backlog into the wire JSON
@@ -686,6 +694,14 @@ pub(crate) enum PlatformViewCommand {
 /// ```text
 ///  {"op":"overlay","overlay":1,"aboveSlot":3,"rect":[x,y,w,h],"rangeStart":12,"rangeEnd":40}
 ///  {"op":"disposeOverlay","overlay":1}
+/// ```
+///
+/// Two hosted-surface ops extend it the same way, whatever the overlay switch
+/// says, again byte-identical to the Android shell's (`size` physical px):
+///
+/// ```text
+///  {"op":"hostedSurface","surface":5,"size":[w,h]|null,"drawable":bool}
+///  {"op":"disposeHostedSurface","surface":5}
 /// ```
 ///
 /// `rect`/`clip` are `[x,y,w,h]` arrays — origin then size, already physical
@@ -800,6 +816,33 @@ fn push_command_json(out: &mut String, cmd: &PlatformViewCommand) {
                 "{{\"op\":\"disposeOverlay\",\"overlay\":{overlay_id}}}"
             );
         }
+        PlatformViewCommand::HostedSurface {
+            surface_id,
+            size,
+            drawable,
+        } => {
+            let _ = write!(
+                out,
+                "{{\"op\":\"hostedSurface\",\"surface\":{surface_id},\"size\":"
+            );
+            match size {
+                Some((w, h)) => {
+                    out.push('[');
+                    push_finite(out, *w);
+                    out.push(',');
+                    push_finite(out, *h);
+                    out.push(']');
+                }
+                None => out.push_str("null"),
+            }
+            let _ = write!(out, ",\"drawable\":{drawable}}}");
+        }
+        PlatformViewCommand::DisposeHostedSurface { surface_id } => {
+            let _ = write!(
+                out,
+                "{{\"op\":\"disposeHostedSurface\",\"surface\":{surface_id}}}"
+            );
+        }
     }
 }
 
@@ -911,6 +954,12 @@ use frust_shell_common::overlay::{FrameTake, Landed, OverlayTable, Withdraw};
 /// (`frust_overlay_take_released`), and the flying overlays whose surface the
 /// next land drops. Their parked present must be dropped before that land: a
 /// `wgpu::SurfaceTexture` must not outlive its surface.
+///
+/// A queued layer is one the host holds nothing of: it is not attached and no
+/// surface on it remains. So a layer attached again leaves the queue, and a
+/// land never queues a layer its id holds again; each layer is queued at most
+/// once. A Swift view released when its layer comes back therefore never
+/// meets a later notice for the same pointer.
 #[derive(Debug)]
 pub(crate) struct OverlayHost<L, S> {
     table: OverlayTable<L, S>,
@@ -920,8 +969,9 @@ pub(crate) struct OverlayHost<L, S> {
     flying: std::collections::BTreeSet<u64>,
     /// Flying overlays withdrawn or given a new layer.
     retiring: std::collections::BTreeSet<u64>,
-    /// Layers handed back, oldest first.
-    released: std::collections::VecDeque<L>,
+    /// Layers handed back, oldest first, each with the id it was attached
+    /// under.
+    released: std::collections::VecDeque<(u64, L)>,
 }
 
 impl<L, S> Default for OverlayHost<L, S> {
@@ -988,9 +1038,13 @@ impl<L, S> OverlayHost<L, S> {
             .filter(|id| self.retiring.contains(id))
             .collect()
     }
+}
 
+impl<L: Copy + PartialEq, S> OverlayHost<L, S> {
     /// Hand the frame's surfaces back; the layers that frees are queued for
-    /// release. Answers how many surfaces came back for an unknown overlay.
+    /// release, except one its id holds again (attached anew while its old
+    /// surface flew, so the host still holds it). Answers how many surfaces
+    /// came back for an unknown overlay.
     pub(crate) fn land(&mut self, flying: Vec<(u64, S)>) -> usize {
         for (id, _) in &flying {
             self.flying.remove(id);
@@ -1000,8 +1054,11 @@ impl<L, S> OverlayHost<L, S> {
             released_layers,
             orphaned,
         } = self.table.land(flying);
-        self.released
-            .extend(released_layers.into_iter().map(|(_, layer)| layer));
+        for (id, layer) in released_layers {
+            if self.layers.get(&id) != Some(&layer) {
+                self.released.push_back((id, layer));
+            }
+        }
         orphaned
     }
 
@@ -1009,14 +1066,22 @@ impl<L, S> OverlayHost<L, S> {
     /// answers how many.
     pub(crate) fn take_released(&mut self, out: &mut [L]) -> usize {
         let count = out.len().min(self.released.len());
-        for (slot, layer) in out.iter_mut().zip(self.released.drain(..count)) {
+        for (slot, (_, layer)) in out.iter_mut().zip(self.released.drain(..count)) {
             *slot = layer;
         }
         count
     }
-}
 
-impl<L: Copy + PartialEq, S> OverlayHost<L, S> {
+    /// Whether the host still holds anything of `id`'s layer: attached, a
+    /// surface on it still flying (the land queues it), or queued and not yet
+    /// taken. `false` means its view may go now: no surface is on the layer
+    /// and no notice of it will come.
+    pub(crate) fn holds_layer_of(&self, id: u64) -> bool {
+        self.layers.contains_key(&id)
+            || self.retiring.contains(&id)
+            || self.released.iter().any(|(queued, _)| *queued == id)
+    }
+
     /// Overlay `id`'s attached layer, if any.
     pub(crate) fn layer(&self, id: u64) -> Option<L> {
         self.layers.get(&id).copied()
@@ -1026,11 +1091,13 @@ impl<L: Copy + PartialEq, S> OverlayHost<L, S> {
     /// whether a frame is owed. A replaced layer is queued for release once
     /// its surface is gone — at once, or by the land of the frame drawing it.
     pub(crate) fn attach(&mut self, id: u64, layer: L, size: (u32, u32)) -> bool {
+        // Attached again before Swift took it back: the host holds it once more.
+        self.released.retain(|(_, queued)| *queued != layer);
         if let Some(old) = self.layers.insert(id, layer).filter(|old| *old != layer) {
             // Only the first replacement mid-frame owns the flying surface;
             // a later one never got a surface and is free at once.
             if !(self.flying.contains(&id) && self.retiring.insert(id)) {
-                self.released.push_back(old);
+                self.released.push_back((id, old));
             }
         }
         self.table.publish(id, layer, size)
@@ -1042,7 +1109,7 @@ impl<L: Copy + PartialEq, S> OverlayHost<L, S> {
         self.layers.remove(&id);
         let outcome = self.table.withdraw(id);
         match outcome {
-            Withdraw::Released(layer) => self.released.push_back(layer),
+            Withdraw::Released(layer) => self.released.push_back((id, layer)),
             Withdraw::Deferred => {
                 self.retiring.insert(id);
             }
@@ -1209,6 +1276,224 @@ impl<T> PresentSlot<T> {
     pub(crate) fn is_parked(&self) -> bool {
         self.lock().is_some()
     }
+}
+
+/// The presents of a frame parked for present-sync (`app::present_sync`'s
+/// `PresentHandoff`), with the overlays' and the hosted surfaces' kept apart.
+/// Overlay ids (the platform-view differ's) and hosted ids (`HostedSurfaceId`)
+/// come from two counters that both start at 1, so the same number can name an
+/// overlay and a hosted surface in one frame: a per-id drop addresses one kind
+/// only. Generic over the present so the drops are host-tested without a GPU.
+#[derive(Debug)]
+pub(crate) struct ParkedPresents<P> {
+    /// The main surface's present, `None` when the main frame did not render.
+    pub(crate) main: Option<P>,
+    /// Each overlay's present under its overlay id, in cut order.
+    pub(crate) overlays: Vec<(u64, P)>,
+    /// Each hosted surface's present under its hosted id, in draw order.
+    pub(crate) hosted: Vec<(u64, P)>,
+}
+
+impl<P> ParkedPresents<P> {
+    /// Drop overlay `overlay_id`'s present; hosted presents are untouched.
+    pub(crate) fn drop_overlay(&mut self, overlay_id: u64) {
+        self.overlays.retain(|(id, _)| *id != overlay_id);
+    }
+
+    /// Drop hosted surface `surface_id`'s present; overlay presents are
+    /// untouched.
+    pub(crate) fn drop_hosted(&mut self, surface_id: u64) {
+        self.hosted.retain(|(id, _)| *id != surface_id);
+    }
+
+    /// How many presents are waiting.
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.main.is_some()) + self.overlays.len() + self.hosted.len()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Hosted surfaces: the host-testable halves of `crate::ffi_glue`'s hosted
+// exports (`frust_hosted_*`, `frust_dispatch_hosted_touch`) and of the hosted
+// ops and IME key. Swift hands a hosted view's size over in physical px with
+// its display scale, and its touches and keyboard overlap in logical points;
+// everything handed to `frust_shell_common::hosted_surface` is logical px.
+// ---------------------------------------------------------------------
+
+/// One hosted-surface report, as `HostedSurfaceReports::record` takes it: the
+/// size the subtree is laid out to (logical px) and whether the surface is
+/// live and ready.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HostedReportWire {
+    /// Logical `(width, height)`; `None` while the surface has no extent.
+    pub(crate) size: Option<(f64, f64)>,
+    /// Whether the surface can be drawn on.
+    pub(crate) ready: bool,
+}
+
+/// The report a hosted view makes when it leaves its window or is disposed:
+/// no size, not ready, so its scene is withdrawn until it is placed again.
+pub(crate) const HOSTED_REPORT_WITHDRAWN: HostedReportWire = HostedReportWire {
+    size: None,
+    ready: false,
+};
+
+/// The report a hosted view makes from its layout: its bounds, `width` x
+/// `height` physical px, divided by `scale`, with `keyboard_overlap` logical
+/// points taken off the bottom (the keyboard's overlap with the view, measured
+/// in window coordinates), ready. The overlap only counts when it leaves some
+/// height, since a view the keyboard covers entirely has nothing to keep above
+/// it. No extent, or a scale that is not a positive finite number, reports
+/// withdrawn rather than a layout at zero.
+pub(crate) fn hosted_report_from_view(
+    width: u32,
+    height: u32,
+    scale: f64,
+    keyboard_overlap: f64,
+) -> HostedReportWire {
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return HOSTED_REPORT_WITHDRAWN;
+    }
+    let logical_width = f64::from(width) / scale;
+    let logical_height = f64::from(height) / scale;
+    let overlap = if keyboard_overlap.is_finite() {
+        keyboard_overlap.max(0.0)
+    } else {
+        0.0
+    };
+    let laid_out = if overlap < logical_height {
+        logical_height - overlap
+    } else {
+        logical_height
+    };
+    HostedReportWire {
+        size: Some((logical_width, laid_out)),
+        ready: true,
+    }
+}
+
+/// The report a `frust_hosted_surface_changed` call makes: a view with no
+/// layer reports withdrawn, like one with no extent, so its surface is
+/// withdrawn and the subtree is told it is not ready; otherwise
+/// [`hosted_report_from_view`]. A ready report always carries a non-zero
+/// `width` and `height`, so the layer is attached at exactly that size.
+pub(crate) fn hosted_report_for_layer(
+    has_layer: bool,
+    width: u32,
+    height: u32,
+    scale: f64,
+    keyboard_overlap: f64,
+) -> HostedReportWire {
+    if !has_layer {
+        return HOSTED_REPORT_WITHDRAWN;
+    }
+    hosted_report_from_view(width, height, scale, keyboard_overlap)
+}
+
+/// Empty `current` when it still holds `own` (the same allocation, by
+/// [`std::sync::Arc::ptr_eq`]), answering whether it did. A process-wide slot
+/// the newest handle filled is emptied only by that handle's destroy, never by
+/// an older handle's that was still alive when the newer one was made.
+pub(crate) fn take_if_own<T>(
+    current: &mut Option<std::sync::Arc<T>>,
+    own: &std::sync::Arc<T>,
+) -> bool {
+    if current
+        .as_ref()
+        .is_some_and(|current| std::sync::Arc::ptr_eq(current, own))
+    {
+        *current = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// The wire form of `ViewCommand::HostedSurface`: the record's logical size
+/// multiplied by `scale` to physical px at this boundary, like every rect the
+/// platform-view JSON carries.
+pub(crate) fn hosted_surface_command(
+    surface_id: u64,
+    size: Option<(f64, f64)>,
+    drawable: bool,
+    scale: f64,
+) -> PlatformViewCommand {
+    PlatformViewCommand::HostedSurface {
+        surface_id,
+        size: size.map(|(w, h)| (w * scale, h * scale)),
+        drawable,
+    }
+}
+
+/// A hosted view's touch position, view-local logical points (UIKit's own
+/// unit), as the surface-local logical position `hosted_pointer_event` takes:
+/// passed through untranslated, since the subtree's origin is the view's. A
+/// non-finite coordinate answers `None` and the touch is dropped.
+#[inline]
+pub(crate) fn hosted_point(x: f32, y: f32) -> Option<(f64, f64)> {
+    (x.is_finite() && y.is_finite()).then_some((f64::from(x), f64::from(y)))
+}
+
+/// The scroll a hosted touch's pass consumed (`EventOutcome::scroll_consumed`,
+/// logical px, positive toward the content's end) as the two `f32`s
+/// `frust_dispatch_hosted_touch` writes back, in logical points; a non-finite
+/// component reads as zero, nothing consumed.
+#[inline]
+pub(crate) fn hosted_scroll_consumed(x: f64, y: f64) -> (f32, f32) {
+    let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+    (finite(x), finite(y))
+}
+
+/// Name the hosted surface the focused field is in, as a `"hostedSurface"`
+/// key appended to an [`ime_state_json`] object: the number its
+/// `hostedSurface` op carried. The Swift side converts the field's caret and
+/// edit-menu anchor, which are local to that surface, out of its view's space.
+/// `None` (the main surface, or no field) appends nothing, so that JSON stays
+/// byte-identical.
+pub(crate) fn ime_json_with_hosted_surface(
+    mut json: String,
+    hosted_surface: Option<u64>,
+) -> String {
+    if let Some(surface) = hosted_surface
+        && json.ends_with('}')
+    {
+        json.pop();
+        let _ = write!(json, ",\"hostedSurface\":{surface}}}");
+    }
+    json
+}
+
+/// The single node of a hosted tree whose subtree is not published (the
+/// surface is not drawable): an id the render root does not hand out in
+/// practice, so an action aimed at it finds no node.
+pub(crate) const EMPTY_HOSTED_ROOT: NodeId = NodeId(u64::MAX);
+
+/// A hosted subtree's `(nodes, root, focus)`, as [`hosted_tree_update`] takes it.
+pub(crate) type HostedTreeParts = (Vec<(NodeId, Node)>, NodeId, NodeId);
+
+/// A hosted view's accessibility tree from the `(nodes, root, focus)` of its
+/// split subtree (`frust_shell_common::hosted_surface::split_hosted_semantics`):
+/// rooted at the tagged container, which stands in for the window of that view
+/// (`Role::Window`, as the main tree's root), with the display scale on it like
+/// the main tree's ([`build_tree_update`]). While the subtree is not published
+/// the tree is one bare generic container, which `accesskit_ios` leaves out, so
+/// the view vends no element rather than an empty one. Bounds are the
+/// subtree's own, local to the hosted view, which is the space `accesskit_ios`
+/// converts from for that view.
+pub(crate) fn hosted_tree_update(parts: Option<HostedTreeParts>, scale: f64) -> TreeUpdate {
+    let Some((nodes, root, focus)) = parts else {
+        return TreeUpdate {
+            nodes: vec![(EMPTY_HOSTED_ROOT, Node::new(Role::GenericContainer))],
+            tree: Some(TreeInfo::new(EMPTY_HOSTED_ROOT)),
+            tree_id: TreeId::ROOT,
+            focus: EMPTY_HOSTED_ROOT,
+        };
+    };
+    let mut tree = build_tree_update(nodes, root, focus, scale);
+    if let Some((_, node)) = tree.nodes.iter_mut().find(|(id, _)| *id == root) {
+        node.set_role(Role::Window);
+    }
+    tree
 }
 
 #[cfg(test)]
@@ -2314,5 +2599,379 @@ mod tests {
         slot.with_parked(|frame| *frame += 1);
         assert_eq!(slot.clear(), Some(6));
         assert_eq!(slot.clear(), None);
+    }
+
+    // -----------------------------------------------------------------
+    // Hosted surfaces
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn platform_view_json_hosted_surface_golden() {
+        let json = platform_view_commands_json(
+            11,
+            0,
+            &[hosted_surface_command(5, Some((390.0, 487.5)), true, 3.0)],
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":11,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":[1170,1462.5],\"drawable\":true}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_hosted_surface_without_size_golden() {
+        let json =
+            platform_view_commands_json(2, 0, &[hosted_surface_command(5, None, false, 3.0)])
+                .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":2,\"commands\":[{\"op\":\"hostedSurface\",\"surface\":5,\"size\":null,\"drawable\":false}]}"
+        );
+    }
+
+    #[test]
+    fn platform_view_json_dispose_hosted_surface_golden() {
+        let json = platform_view_commands_json(
+            12,
+            0,
+            &[PlatformViewCommand::DisposeHostedSurface { surface_id: 5 }],
+        )
+        .unwrap();
+        assert_eq!(
+            json,
+            "{\"generation\":12,\"commands\":[{\"op\":\"disposeHostedSurface\",\"surface\":5}]}"
+        );
+    }
+
+    /// Additive: mixed into a batch, the frozen ops around the hosted ones
+    /// serialise exactly as they did without them.
+    #[test]
+    fn platform_view_json_hosted_ops_leave_the_frozen_ops_unchanged() {
+        let frozen = vec![
+            PlatformViewCommand::Create {
+                slot_id: 3,
+                view_type: "FrustTestLabelFactory".into(),
+                params_json: "{}".into(),
+                interactive: false,
+            },
+            PlatformViewCommand::Dispose { slot_id: 3 },
+        ];
+        let plain = platform_view_commands_json(4, 0, &frozen).unwrap();
+        let mut mixed = vec![hosted_surface_command(9, None, false, 2.0)];
+        mixed.extend(frozen);
+        mixed.push(PlatformViewCommand::DisposeHostedSurface { surface_id: 9 });
+        let with_hosted = platform_view_commands_json(4, 0, &mixed).unwrap();
+        let hosted = "{\"op\":\"hostedSurface\",\"surface\":9,\"size\":null,\"drawable\":false},";
+        let dispose = ",{\"op\":\"disposeHostedSurface\",\"surface\":9}";
+        assert_eq!(
+            with_hosted.replacen(hosted, "", 1).replacen(dispose, "", 1),
+            plain
+        );
+    }
+
+    #[test]
+    fn a_hosted_size_that_is_not_finite_serialises_as_zero() {
+        let json = platform_view_commands_json(
+            1,
+            0,
+            &[hosted_surface_command(
+                4,
+                Some((f64::NAN, f64::INFINITY)),
+                false,
+                2.0,
+            )],
+        )
+        .unwrap();
+        assert!(json.contains("\"size\":[0,0]"), "{json}");
+    }
+
+    #[test]
+    fn a_hosted_report_is_the_view_size_in_logical_points() {
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 0.0),
+            HostedReportWire {
+                size: Some((390.0, 500.0)),
+                ready: true,
+            }
+        );
+        // An empty view or a broken scale is withdrawn, never laid out at zero.
+        for (w, h, scale) in [(0, 1500, 3.0), (1170, 0, 3.0), (1170, 1500, 0.0)] {
+            assert_eq!(
+                hosted_report_from_view(w, h, scale, 0.0),
+                HOSTED_REPORT_WITHDRAWN
+            );
+        }
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, f64::NAN, 0.0),
+            HOSTED_REPORT_WITHDRAWN
+        );
+        assert_eq!(
+            HOSTED_REPORT_WITHDRAWN,
+            HostedReportWire {
+                size: None,
+                ready: false,
+            }
+        );
+    }
+
+    /// The keyboard's overlap with the view comes off the bottom of the layout,
+    /// so the subtree keeps its content above the keyboard; the view itself
+    /// (and so the swapchain) keeps its whole size.
+    #[test]
+    fn the_keyboard_overlap_shortens_the_hosted_layout() {
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 300.0).size,
+            Some((390.0, 200.0))
+        );
+        // A negative or non-finite overlap counts as none.
+        for overlap in [-20.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                hosted_report_from_view(1170, 1500, 3.0, overlap).size,
+                Some((390.0, 500.0))
+            );
+        }
+        // A keyboard covering the whole view leaves its layout alone.
+        assert_eq!(
+            hosted_report_from_view(1170, 1500, 3.0, 500.0).size,
+            Some((390.0, 500.0))
+        );
+    }
+
+    #[test]
+    fn a_hosted_touch_keeps_its_view_local_points() {
+        assert_eq!(hosted_point(12.5, 40.0), Some((12.5, 40.0)));
+        assert_eq!(hosted_point(f32::NAN, 4.0), None);
+        assert_eq!(hosted_point(4.0, f32::INFINITY), None);
+    }
+
+    #[test]
+    fn the_consumed_scroll_crosses_as_two_finite_floats() {
+        assert_eq!(hosted_scroll_consumed(0.0, 42.5), (0.0, 42.5));
+        assert_eq!(hosted_scroll_consumed(-3.0, -7.25), (-3.0, -7.25));
+        assert_eq!(hosted_scroll_consumed(f64::NAN, f64::INFINITY), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_hosted_surface_key_is_appended_only_for_a_hosted_field() {
+        let json = ime_state_json(
+            true,
+            "hi",
+            2,
+            2,
+            -1,
+            -1,
+            None,
+            ImeHintFlags::DEFAULT,
+            false,
+            "text",
+            7,
+        );
+        assert_eq!(ime_json_with_hosted_surface(json.clone(), None), json);
+        let hosted = ime_json_with_hosted_surface(json.clone(), Some(42));
+        assert_eq!(
+            hosted,
+            format!("{},\"hostedSurface\":42}}", &json[..json.len() - 1])
+        );
+        assert!(hosted.ends_with(",\"focusEpoch\":7,\"hostedSurface\":42}"));
+    }
+
+    #[test]
+    fn a_hosted_tree_is_rooted_at_its_container_as_a_window() {
+        let container = NodeId(10);
+        let button = NodeId(11);
+        let mut root = Node::new(Role::GenericContainer);
+        root.set_children(vec![button]);
+        let nodes = vec![(container, root), (button, Node::new(Role::Button))];
+        let tree = hosted_tree_update(Some((nodes, container, button)), 3.0);
+        assert_eq!(tree.tree.as_ref().map(|info| info.root), Some(container));
+        assert_eq!(tree.focus, button);
+        let (_, root) = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == container)
+            .expect("the container");
+        assert_eq!(root.role(), Role::Window);
+        assert_eq!(root.transform(), Some(&accesskit::Affine::scale(3.0)));
+
+        let empty = hosted_tree_update(None, 3.0);
+        assert_eq!(empty.nodes.len(), 1);
+        assert_eq!(empty.nodes[0].0, EMPTY_HOSTED_ROOT);
+        assert_eq!(empty.nodes[0].1.role(), Role::GenericContainer);
+        assert_eq!(empty.focus, EMPTY_HOSTED_ROOT);
+    }
+
+    /// The hosted table is an [`OverlayHost`] of its own: a view leaving its
+    /// window withdraws its layer (handed back once the surface is gone), and
+    /// the same layer placed again builds a fresh surface.
+    #[test]
+    fn a_hosted_layer_withdrawn_and_placed_again_gets_a_new_surface() {
+        let log = Log::default();
+        let mut host = Host::new();
+        assert!(host.attach(5, 0x50, (1170, 1500)));
+        let flying = take(&mut host, &log);
+        assert_eq!(host.land(flying), 0);
+        assert_eq!(host.detach(5), Withdraw::Released(0x50));
+        assert_eq!(drain(&mut host, 8), vec![0x50]);
+        assert!(
+            host.attach(5, 0x50, (1170, 1200)),
+            "placed again owes a frame"
+        );
+        let flying = take(&mut host, &log);
+        assert_eq!(flying.len(), 1);
+        assert_eq!(host.land(flying), 0);
+        assert_eq!(
+            log.borrow().as_slice(),
+            ["drop surface@0x50"],
+            "one surface per placement, the first dropped at the withdraw"
+        );
+    }
+
+    /// The sheet's close: the view leaves its window (its layer is withdrawn
+    /// and handed back while the view is still registered), then its dispose
+    /// withdraws again. Once that hand-back was taken the host holds nothing
+    /// of the layer, so the view can go at its dispose; before it was taken,
+    /// the layer is still queued and the view waits for it.
+    #[test]
+    fn a_layer_handed_back_before_the_dispose_is_no_longer_held() {
+        let log = Log::default();
+        let mut host = Host::new();
+        assert!(!host.holds_layer_of(5), "never attached");
+        host.attach(5, 0x50, (1170, 1500));
+        assert!(host.holds_layer_of(5), "attached");
+        let flying = take(&mut host, &log);
+        host.land(flying);
+
+        // Left the window: withdrawn and queued, not yet taken.
+        assert_eq!(host.detach(5), Withdraw::Released(0x50));
+        assert!(host.holds_layer_of(5), "queued and not yet taken");
+        // The dispose's own withdraw finds nothing new, and the queue still
+        // holds the notice.
+        assert_eq!(host.detach(5), Withdraw::Unknown);
+        assert!(host.holds_layer_of(5));
+        assert_eq!(drain(&mut host, 8), [0x50]);
+        assert!(!host.holds_layer_of(5), "taken: nothing left");
+
+        // The other order: the hand-back taken while the view is registered,
+        // then the dispose.
+        host.attach(6, 0x60, (1, 1));
+        host.detach(6);
+        assert_eq!(drain(&mut host, 8), [0x60]);
+        assert_eq!(host.detach(6), Withdraw::Unknown);
+        assert!(!host.holds_layer_of(6));
+    }
+
+    /// A withdraw while the surface flies holds the layer until the land
+    /// drops that surface and Swift takes the layer.
+    #[test]
+    fn a_layer_whose_surface_flies_is_held_until_its_land_is_taken() {
+        let log = Log::default();
+        let mut host = Host::new();
+        host.attach(5, 0x50, (1, 1));
+        let flying = take(&mut host, &log);
+        assert_eq!(host.detach(5), Withdraw::Deferred);
+        assert!(host.holds_layer_of(5), "its surface is still drawing");
+        assert_eq!(host.detach(5), Withdraw::Unknown, "the dispose's withdraw");
+        assert!(host.holds_layer_of(5), "still drawing");
+        host.land(flying);
+        assert!(host.holds_layer_of(5), "queued by the land");
+        assert_eq!(drain(&mut host, 8), [0x50]);
+        assert!(!host.holds_layer_of(5));
+    }
+
+    /// A layer placed again before Swift took its hand-back leaves the queue,
+    /// and a land never queues a layer its id holds again: every pointer
+    /// Swift takes is one the host holds nothing of, and only once.
+    #[test]
+    fn a_layer_attached_again_is_never_handed_back_while_held() {
+        let log = Log::default();
+        let mut host = Host::new();
+        host.attach(5, 0x50, (1, 1));
+        let flying = take(&mut host, &log);
+        host.land(flying);
+        assert_eq!(host.detach(5), Withdraw::Released(0x50));
+        host.attach(5, 0x50, (1, 1));
+        assert!(drain(&mut host, 8).is_empty(), "attached again, not queued");
+
+        // Withdrawn mid-frame, placed again before the land.
+        let flying = take(&mut host, &log);
+        assert_eq!(host.detach(5), Withdraw::Deferred);
+        host.attach(5, 0x50, (1, 1));
+        host.land(flying);
+        assert!(drain(&mut host, 8).is_empty(), "held again at the land");
+        assert!(host.holds_layer_of(5));
+
+        // The final withdraw hands it back exactly once.
+        let flying = take(&mut host, &log);
+        host.land(flying);
+        assert_eq!(host.detach(5), Withdraw::Released(0x50));
+        assert_eq!(drain(&mut host, 8), [0x50]);
+        assert!(!host.holds_layer_of(5));
+    }
+
+    #[test]
+    fn a_null_layer_reports_withdrawn_like_no_extent() {
+        assert_eq!(
+            hosted_report_for_layer(false, 1170, 1500, 3.0, 0.0),
+            HOSTED_REPORT_WITHDRAWN
+        );
+        assert_eq!(
+            hosted_report_for_layer(true, 1170, 1500, 3.0, 0.0),
+            hosted_report_from_view(1170, 1500, 3.0, 0.0)
+        );
+        // Ready implies an extent on both axes, so the attach size needs no
+        // clamp.
+        for (w, h) in [(0, 0), (0, 9), (9, 0), (1, 1), (1170, 1500)] {
+            for scale in [0.0, 1.0, 3.0, f64::NAN] {
+                let report = hosted_report_for_layer(true, w, h, scale, 0.0);
+                assert!(!report.ready || (w > 0 && h > 0), "{w}x{h} at {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_handle_that_filled_the_slot_empties_it() {
+        let older = std::sync::Arc::new(1);
+        let newer = std::sync::Arc::new(1);
+        let mut slot = Some(std::sync::Arc::clone(&newer));
+        assert!(!take_if_own(&mut slot, &older), "an older handle's destroy");
+        assert!(
+            slot.as_ref()
+                .is_some_and(|s| std::sync::Arc::ptr_eq(s, &newer))
+        );
+        assert!(take_if_own(&mut slot, &newer));
+        assert!(slot.is_none());
+        assert!(!take_if_own(&mut slot, &newer), "already empty");
+    }
+
+    fn parked_presents() -> ParkedPresents<&'static str> {
+        ParkedPresents {
+            main: Some("main"),
+            overlays: vec![(1, "overlay 1"), (2, "overlay 2")],
+            hosted: vec![(1, "hosted 1"), (2, "hosted 2")],
+        }
+    }
+
+    /// Overlay 1 and hosted surface 1 share a number in one parked frame: a
+    /// hosted withdraw drops the hosted present alone.
+    #[test]
+    fn a_hosted_drop_keeps_the_overlay_present_with_the_same_number() {
+        let mut presents = parked_presents();
+        presents.drop_hosted(1);
+        assert_eq!(presents.main, Some("main"));
+        assert_eq!(presents.overlays, [(1, "overlay 1"), (2, "overlay 2")]);
+        assert_eq!(presents.hosted, [(2, "hosted 2")]);
+        assert_eq!(presents.len(), 4);
+    }
+
+    /// The reverse: an overlay retire drops the overlay present alone.
+    #[test]
+    fn an_overlay_drop_keeps_the_hosted_present_with_the_same_number() {
+        let mut presents = parked_presents();
+        presents.drop_overlay(2);
+        assert_eq!(presents.main, Some("main"));
+        assert_eq!(presents.overlays, [(1, "overlay 1")]);
+        assert_eq!(presents.hosted, [(1, "hosted 1"), (2, "hosted 2")]);
+        assert_eq!(presents.len(), 4);
     }
 }

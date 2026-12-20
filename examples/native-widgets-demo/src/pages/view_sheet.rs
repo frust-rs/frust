@@ -111,7 +111,7 @@ fn outcome_line(result: &Result<SheetOutcome, PresentError>) -> String {
     match result {
         Ok(outcome) => format!("Last outcome: {outcome:?}"),
         Err(PresentError::Unsupported) => "Last outcome: Unsupported \u{2014} a frust body is \
-                                           Android-only for now (designed)"
+                                           Android and iOS only (designed)"
             .to_string(),
         Err(err) => format!("Last outcome: refused: {err}"),
     }
@@ -343,8 +343,8 @@ pub fn section() -> Vec<FlexChild<S>> {
         trigger(
             active,
             Kind::Plain,
-            "A text block and a Close button, no scroll view. Android only for now; other \
-             targets report Unsupported.",
+            "A text block and a Close button, no scroll view. Android and iOS; other targets \
+             report Unsupported.",
             Vec::new(),
         ),
     ]
@@ -661,6 +661,6 @@ mod tests {
         assert_eq!(result.as_ref().err(), Some(&PresentError::Unsupported));
         let line = outcome_line(&result);
         assert!(line.contains("Unsupported"), "{line}");
-        assert!(line.contains("Android-only"), "{line}");
+        assert!(line.contains("Android and iOS only"), "{line}");
     }
 }

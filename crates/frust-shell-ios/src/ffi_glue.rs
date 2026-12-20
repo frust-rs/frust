@@ -35,7 +35,10 @@
 //! it hands the layer back for Swift to release) and the write of those
 //! handed-back layers into Swift's buffer ([`overlay_take_released`]); the
 //! overlay exports (`frust_overlay_mode`/`_attach`/`_detach`/`_take_released`)
-//! are [`crate::ios_app!`]'s, like every other.
+//! are [`crate::ios_app!`]'s, like every other. The hosted-surface path holds
+//! the same pair ungated — [`take_frame_hosted`]'s `OverlaySurface::new` over a
+//! hosted view's layer and [`hosted_take_released`]'s write — plus
+//! [`dispatch_hosted_touch`]'s two out-float writes.
 //!
 //! # Render-thread split
 //!
@@ -473,7 +476,7 @@ pub unsafe fn init_accessibility(handle: *mut c_void, view: *mut c_void) {
             // SAFETY: `view` is the app's live, unreleased `FrustView` (UIView)
             // pointer, delivered on the main thread on first layout before the view
             // is shown — the contract `IosA11yAdapter::new`/accesskit_ios require.
-            let adapter = unsafe { IosA11yAdapter::new(view) };
+            let adapter = unsafe { IosA11yAdapter::new(view, None) };
             app.attach_accessibility(adapter);
         }
     });
@@ -807,9 +810,11 @@ pub(crate) fn render_loop(
                         // rather than let the next tick present a frame from a dead
                         // surface.
                         present.clear();
-                        // The overlays share the main surface's device: rebuilt
-                        // on the next frame, against the installed surface.
+                        // The overlays and hosted surfaces share the main
+                        // surface's device: rebuilt on the next frame, against
+                        // the installed surface.
                         drop_overlay_surfaces();
+                        drop_hosted_surfaces();
                         match install_surface(
                             &mut renderer,
                             &mut render_cx,
@@ -872,6 +877,7 @@ pub(crate) fn render_loop(
                         // thread. Its empty ledger still goes out before the ack.
                         present.clear();
                         drop_overlay_surfaces();
+                        drop_hosted_surfaces();
                         renderer.on_surface_destroyed();
                         publish_ledger(&mut renderer);
                         ack.acknowledge();
@@ -947,6 +953,11 @@ pub(crate) fn render_loop(
                         &frame.scene.overlay_cuts,
                         frame.scene.scene.commands().len(),
                     );
+                    // Hosted surfaces, whatever the overlay switch says: built
+                    // or resized and taken out for this frame, which draws each
+                    // record's own scene on its own surface after the main one.
+                    // `None` while none is live.
+                    let mut hosted = take_frame_hosted(&renderer, &mut render_cx);
                     let (_, just_retired) = render_scene(
                         &mut renderer,
                         &render_cx,
@@ -962,11 +973,18 @@ pub(crate) fn render_loop(
                         // frame it just put on screen.
                         Some((&present, frame.meta.frame_id)),
                         overlays.as_mut(),
+                        hosted
+                            .as_mut()
+                            .map(|surfaces| (&frame.scene.hosted, surfaces)),
                     );
                     // The frame's presents are issued or parked: hand the overlay
-                    // surfaces back, releasing any layer detached meanwhile.
+                    // and hosted surfaces back, releasing any layer withdrawn
+                    // meanwhile.
                     if let Some(overlays) = overlays {
                         land_frame_overlays(overlays, &present);
+                    }
+                    if let Some(hosted) = hosted {
+                        land_frame_hosted(hosted, Some(&present));
                     }
                     if just_retired {
                         startup_retired = true;
@@ -984,6 +1002,7 @@ pub(crate) fn render_loop(
                         // new one.
                         present.clear();
                         drop_overlay_surfaces();
+                        drop_hosted_surfaces();
                         // Tell the UI thread a self-heal happened
                         // — set for the ATTEMPT, not just a success: either way
                         // the frame that was in flight never presented, and the next
@@ -1138,6 +1157,10 @@ fn create_handle(
     // today's. Never armed on the inline path: that tail already presents on
     // the UI thread.
     let present = Arc::new(PresentHandoff::new(present_sync_enabled()));
+    // The hosted exports reach the handoff without the handle (see
+    // `HOSTED_PRESENT`); the newest handle's is the one in use, and only its
+    // own destroy clears it.
+    *hosted_present() = Some(Arc::clone(&present));
 
     let (executor, text_ctx) = if render_thread_enabled() {
         spawn_split_executor(
@@ -1159,6 +1182,7 @@ fn create_handle(
             font_preinit,
             alpha,
             &translucent_resolved,
+            present,
         )?
     };
 
@@ -1227,7 +1251,9 @@ fn create_handle(
 /// Build the **inline** (`FRUST_NO_RENDER_THREAD`) executor: create the renderer +
 /// surface on this UI thread and record the full startup line, exactly as the
 /// pre-split shell did (kill-switch path). Returns the executor
-/// plus the joined [`TextContext`] the handle needs for layout.
+/// plus the joined [`TextContext`] the handle needs for layout. `present` is the
+/// handle's (never armed) handoff, kept as its identity for [`clear_hosted`].
+#[allow(clippy::too_many_arguments)]
 fn build_inline_executor(
     mut startup: StartupSpans,
     metal_layer: *mut c_void,
@@ -1236,6 +1262,7 @@ fn build_inline_executor(
     font_preinit: std::thread::JoinHandle<(TextContext, std::time::Duration, std::time::Duration)>,
     alpha: SurfaceAlphaRequest,
     translucent_resolved: &AtomicBool,
+    present: Arc<PresentHandoff>,
 ) -> Result<(FrameExecutor, TextContext)> {
     let mut render_cx = RenderContext::new();
     let mut renderer = SurfaceRenderer::new();
@@ -1290,8 +1317,9 @@ fn build_inline_executor(
     startup.record(SPAN_FONT_PREINIT_JOINED);
     startup.record_font_steps(font_system, font_app_sync);
 
-    let executor =
-        FrameExecutor::Inline(Box::new(InlineExecutor::new(render_cx, renderer, startup)));
+    let executor = FrameExecutor::Inline(Box::new(InlineExecutor::new(
+        render_cx, renderer, startup, present,
+    )));
     Ok((executor, text_ctx))
 }
 
@@ -1458,6 +1486,9 @@ fn recover_surface(app: &mut IosAppHandle, physical: (u32, u32), scale: f32) {
     // the `&mut` borrow of the renderer below.
     let metal_layer = app.metal_layer();
     let alpha = app.surface_alpha();
+    // The hosted surfaces share the device the recreate may rebuild: dropped
+    // here, rebuilt by the next frame against the recreated surface.
+    drop_hosted_surfaces();
     let result = {
         // Inline-only: the render-thread split self-heals render-side (see
         // `render_loop`), so its `inline_renderer_mut()` is `None` and this is
@@ -1811,7 +1842,12 @@ pub unsafe fn ime_state_json(handle: *mut c_void) -> *mut c_char {
         pump_reactive();
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         let json = match unsafe { handle_mut(handle) } {
-            Some(app) => ime_state_to_json(app.ime_state(), app.focus_holder_epoch()),
+            // A field inside a hosted surface names it, so Swift converts the
+            // caret out of that surface's view; JSON byte-identical otherwise.
+            Some(app) => crate::ffi_support::ime_json_with_hosted_surface(
+                ime_state_to_json(app.ime_state(), app.focus_holder_epoch()),
+                app.ime_hosted_surface(),
+            ),
             None => ime_state_to_json(None, 0),
         };
         match CString::new(json) {
@@ -3482,6 +3518,516 @@ pub(crate) fn land_frame_overlays(overlays: FrameOverlays, present: &PresentHand
     }
 }
 
+// ---------------------------------------------------------------------
+// Hosted surfaces
+// ---------------------------------------------------------------------
+//
+// A hosted surface is a `FrustHostedSurfaceView` (a touchable view with a
+// non-opaque `CAMetalLayer` sublayer) that `FrustViewHost` lends to whoever
+// places it, such as a native sheet. The render side draws the hosted record's
+// own scene on it, never a cut of the main frame, and nothing here reads the
+// overlay switch. `frust_shell_common::hosted_surface` is the contract.
+//
+// The size and withdraw exports never reborrow the handle: UIKit runs layout
+// and window callbacks whenever it likes, another export possibly on the stack,
+// so they touch only process-wide state (the table, the parked reports and
+// `HOSTED_PRESENT`), one render surface per process like the overlay table.
+
+/// Engine refusals logged per hosted surface before its log goes quiet.
+const HOSTED_ERRORS_LOGGED: u32 = 3;
+
+type HostedLayers =
+    crate::ffi_support::OverlayHost<SendableMetalLayer, frust_render::overlay::OverlaySurface>;
+
+/// Every hosted surface's layer and surface, process-wide, by
+/// `HostedSurfaceId::value`. The overlays' table is another instance: overlay
+/// ids come from a counter of their own that also starts at 1, so the same
+/// number can name an overlay and a hosted surface, and nothing keyed by id is
+/// shared between the two (the parked present-sync frame keeps them apart, see
+/// [`PresentHandoff::drop_hosted`]). The UI thread attaches and withdraws
+/// layers from the hosted views' layout and window callbacks; the render side
+/// takes the surfaces out for one frame ([`take_frame_hosted`]) and lands them
+/// when that frame's presents are issued or parked ([`land_frame_hosted`]).
+/// Neither side holds the lock across an acquire or a present.
+///
+/// Lock order: this lock before [`HOSTED_PRESENT`] and the present handoff's
+/// slot, never the reverse (a withdraw, and a land that drops a surface, each
+/// drop the surface's parked present under both).
+static HOSTED_TABLE: Mutex<HostedLayers> = Mutex::new(crate::ffi_support::OverlayHost::new());
+
+/// Size and readiness reports the hosted views parked for the UI thread's next
+/// frame to forward before its gate ([`forward_hosted_reports`]).
+static HOSTED_REPORTS: Mutex<frust_shell_common::hosted_surface::HostedSurfaceReports> =
+    Mutex::new(frust_shell_common::hosted_surface::HostedSurfaceReports::new());
+
+/// Raised when a hosted layer arrives, changes size or is withdrawn, or a report
+/// is parked; taken by the next display-link tick's frame gate.
+static HOSTED_FRAME_REQUEST: frust_shell_common::overlay::FrameRequest =
+    frust_shell_common::overlay::FrameRequest::new();
+
+/// The present handoff of the newest handle, for the hosted exports to drop a
+/// surface's parked present-sync frame before its surface goes, without
+/// reborrowing the handle. Set in [`create_handle`]; cleared in [`destroy`]
+/// only by the handle that set it (see [`clear_hosted`]).
+static HOSTED_PRESENT: Mutex<Option<Arc<PresentHandoff>>> = Mutex::new(None);
+
+fn hosted_table() -> std::sync::MutexGuard<'static, HostedLayers> {
+    HOSTED_TABLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn hosted_reports()
+-> std::sync::MutexGuard<'static, frust_shell_common::hosted_surface::HostedSurfaceReports> {
+    HOSTED_REPORTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn hosted_present() -> std::sync::MutexGuard<'static, Option<Arc<PresentHandoff>>> {
+    HOSTED_PRESENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Drop hosted surface `surface_id`'s parked present-sync frame, if any: its
+/// surface (and the drawable the frame holds) is about to go. An overlay's
+/// parked present under the same number stays.
+fn drop_parked_hosted(surface_id: u64) {
+    let present = hosted_present().clone();
+    if let Some(present) = present {
+        present.drop_hosted(surface_id);
+    }
+}
+
+/// Whether a hosted layer arrived, changed or was withdrawn, or a report was
+/// parked, since the last call (clears the request). Not gated on anything.
+pub(crate) fn take_hosted_frame_request() -> bool {
+    HOSTED_FRAME_REQUEST.take()
+}
+
+/// Hand every parked hosted report to `app` (latest per id wins; one for an id
+/// with no live record is dropped). Called by the UI thread ahead of its frame
+/// gate, so a report's change flags run the frame that lays the subtree out at
+/// its size. The reports are taken out before they are applied, so the lock is
+/// never held across the tree.
+pub(crate) fn forward_hosted_reports(app: &mut (dyn AppTree + 'static)) -> usize {
+    let mut parked = std::mem::take(&mut *hosted_reports());
+    parked.forward(app)
+}
+
+/// `frust_hosted_surface_changed`: hosted surface `surface_id`'s view laid out
+/// (or moved into a window) at `width` x `height` physical px and display
+/// `scale`, with `keyboard_overlap` logical points of it under the keyboard.
+/// Its `layer` goes into the hosted table (the same layer again is a resize; a
+/// new one replaces the old, whose surface drops first) and the report the
+/// subtree is laid out to — the view's size less the keyboard overlap
+/// ([`crate::ffi_support::hosted_report_from_view`]) — is parked for the UI
+/// thread. A null layer, or a view with no extent, is withdrawn instead and
+/// reports not ready ([`crate::ffi_support::hosted_report_for_layer`]). A frame
+/// is requested either way. Never reborrows the handle and never waits on the
+/// render thread.
+///
+/// # Safety
+///
+/// `handle` is only tested for null (the call is ignored), never dereferenced;
+/// pass a pointer returned by [`init`] not yet passed to [`destroy`]. `layer`
+/// must be null (a withdraw) or a live `CAMetalLayer*` that the caller keeps
+/// alive until it is handed back through `frust_hosted_take_released` or
+/// [`destroy`] has returned. Call on the main thread.
+pub unsafe fn hosted_surface_changed(
+    handle: *mut c_void,
+    surface_id: u64,
+    layer: *mut c_void,
+    width: u32,
+    height: u32,
+    scale: f32,
+    keyboard_overlap: f32,
+) {
+    guard("frust_hosted_surface_changed", (), || {
+        if crate::ffi_support::handle_is_null(handle) {
+            return;
+        }
+        let report = crate::ffi_support::hosted_report_for_layer(
+            !layer.is_null(),
+            width,
+            height,
+            sanitize_scale(scale),
+            f64::from(keyboard_overlap),
+        );
+        if report.ready {
+            // Ready: the layer is non-null and both extents are non-zero.
+            let layer = SendableMetalLayer::new(layer);
+            let size = (width, height);
+            let mut table = hosted_table();
+            let current = table.layer(surface_id);
+            if current.is_some_and(|current| current != layer) {
+                // A surface replaced at rest drops now: its parked present first.
+                drop_parked_hosted(surface_id);
+            }
+            if table.attach(surface_id, layer, size) && current != Some(layer) {
+                log::debug!(
+                    "frust-hosted: hosted surface {surface_id} attached (CAMetalLayer {:p}, \
+                     {}x{} px)",
+                    layer.as_ptr(),
+                    size.0,
+                    size.1
+                );
+            }
+        } else {
+            let _ = withdraw_hosted(surface_id);
+        }
+        hosted_reports().record(
+            surface_id,
+            report.size.map(|(w, h)| kurbo::Size::new(w, h)),
+            report.ready,
+        );
+        HOSTED_FRAME_REQUEST.request();
+    });
+}
+
+/// Withdraw hosted surface `surface_id`'s layer: its parked present is dropped,
+/// then its surface — now, or by the land of the frame drawing it — and only
+/// then is the layer queued for `frust_hosted_take_released`. Answers whether
+/// the table still holds anything of the layer afterwards (a surface on it
+/// still flying, or the layer queued and not yet taken), read under the same
+/// lock: `false` means the layer will never come back. Never waits.
+fn withdraw_hosted(surface_id: u64) -> bool {
+    let mut table = hosted_table();
+    drop_parked_hosted(surface_id);
+    match table.detach(surface_id) {
+        frust_shell_common::overlay::Withdraw::Released(_) => {
+            log::debug!("frust-hosted: hosted surface {surface_id} withdrawn");
+        }
+        frust_shell_common::overlay::Withdraw::Deferred => log::debug!(
+            "frust-hosted: hosted surface {surface_id} withdrawn mid-frame; its layer is \
+             released once that frame lands"
+        ),
+        frust_shell_common::overlay::Withdraw::Unknown => {}
+    }
+    table.holds_layer_of(surface_id)
+}
+
+/// `frust_hosted_surface_destroyed`: hosted surface `surface_id`'s view left its
+/// window, or was disposed. The view has already ended its open gesture
+/// (hosted input is ignored once the surface is not drawable). Parks a
+/// not-ready report, then withdraws the layer ([`withdraw_hosted`]) and requests
+/// a frame. Never reborrows the handle and never waits; idempotent.
+///
+/// Answers `1` while Rust still holds the layer — a surface on it still
+/// drawing, or the layer queued for `frust_hosted_take_released` and not yet
+/// taken — so a disposed view waits for it there; `0` once Rust holds nothing
+/// of it (it was never attached, or its hand-back was already taken), so a
+/// disposed view can be let go at once. `0` for a null handle.
+///
+/// # Safety
+///
+/// `handle` is only tested for null (the call is ignored), never dereferenced;
+/// pass a pointer returned by [`init`] not yet passed to [`destroy`]. Call on
+/// the main thread.
+pub unsafe fn hosted_surface_destroyed(handle: *mut c_void, surface_id: u64) -> u8 {
+    // A call that cannot finish answers "held": the view then waits for its
+    // layer instead of being freed under a surface that may still draw.
+    guard("frust_hosted_surface_destroyed", 1, || {
+        if crate::ffi_support::handle_is_null(handle) {
+            return 0;
+        }
+        let withdrawn = crate::ffi_support::HOSTED_REPORT_WITHDRAWN;
+        hosted_reports().record(
+            surface_id,
+            withdrawn.size.map(|(w, h)| kurbo::Size::new(w, h)),
+            withdrawn.ready,
+        );
+        let held = withdraw_hosted(surface_id);
+        HOSTED_FRAME_REQUEST.request();
+        u8::from(held)
+    })
+}
+
+/// `frust_hosted_take_released`: write up to `capacity` hosted layers whose
+/// surface is gone into `layers`, oldest first, and answer how many. Each is a
+/// `CAMetalLayer*` Swift handed to `frust_hosted_surface_changed`, now Swift's
+/// to release with its view (a layer of a view still in use comes back too
+/// after a withdraw; Swift keeps such a view). A layer comes back once per
+/// withdraw, and never while it is attached again. `0` for a null buffer or
+/// handle, or nothing pending.
+///
+/// # Safety
+///
+/// `layers` must be null (answered with `0`) or point to a buffer, writable for
+/// the duration of the call, with room for `capacity` pointers (at most 64 are
+/// written). `handle` is only tested for null (answered with `0`), not
+/// dereferenced. Call on the main thread.
+pub unsafe fn hosted_take_released(
+    handle: *mut c_void,
+    layers: *mut *mut c_void,
+    capacity: u32,
+) -> u32 {
+    guard("frust_hosted_take_released", 0, || {
+        if layers.is_null() || crate::ffi_support::handle_is_null(handle) {
+            return 0;
+        }
+        let capacity = (capacity as usize).min(RELEASED_PER_CALL);
+        let mut taken = [SendableMetalLayer::new(std::ptr::null_mut()); RELEASED_PER_CALL];
+        let count = hosted_table().take_released(&mut taken[..capacity]);
+        // SAFETY: the caller's contract gives `layers` room for `capacity`
+        // pointers, writable for this call, and `count <= capacity`.
+        let out = unsafe { std::slice::from_raw_parts_mut(layers, count) };
+        for (slot, layer) in out.iter_mut().zip(&taken[..count]) {
+            *slot = layer.as_ptr();
+        }
+        count as u32
+    })
+}
+
+/// `frust_dispatch_hosted_touch`: one touch contact on hosted surface
+/// `surface_id`'s view. `phase` is [`dispatch_touch`]'s code (`0` began, `1`
+/// moved, `2` ended, `3` cancelled); `x`/`y` are logical points local to the
+/// hosted view. Delivered at once under the render root's owner
+/// ([`IosAppHandle::dispatch_hosted_touch`]); the scroll that pass consumed —
+/// logical points, positive toward the content's end, zero for a dropped event
+/// — is written to `consumed_x`/`consumed_y`, which is how the view's drag
+/// recognizer decides between frust and the sheet on the move past its slop.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle; zeros are written) or a
+/// pointer returned by [`init`] that has not been passed to [`destroy`]. The
+/// call must be made on the main thread, with no other export active for the
+/// same `handle`, on the stack or concurrently (it is reborrowed as a `&mut
+/// IosAppHandle`). `consumed_x` and `consumed_y` must each be null (skipped) or
+/// valid for one `f32` write; on a caught panic they are left as they were.
+pub unsafe fn dispatch_hosted_touch(
+    handle: *mut c_void,
+    surface_id: u64,
+    phase: u32,
+    x: f32,
+    y: f32,
+    consumed_x: *mut f32,
+    consumed_y: *mut f32,
+) {
+    guard("frust_dispatch_hosted_touch", (), || {
+        pump_reactive();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let (cx, cy) = match unsafe { handle_mut(handle) } {
+            Some(app) => {
+                let phase = crate::ffi_support::touch_phase_from_code(phase);
+                let (cx, cy) = app.dispatch_hosted_touch(surface_id, phase, x, y);
+                crate::ffi_support::hosted_scroll_consumed(cx, cy)
+            }
+            None => (0.0, 0.0),
+        };
+        // SAFETY: each out pointer is null or valid for one `f32` write (this
+        // fn's contract); the null ones are skipped.
+        unsafe {
+            if !consumed_x.is_null() {
+                consumed_x.write(cx);
+            }
+            if !consumed_y.is_null() {
+                consumed_y.write(cy);
+            }
+        }
+    });
+}
+
+/// `frust_hosted_init_accessibility`: attach an accesskit adapter of its own to
+/// hosted surface `surface_id`'s view, built over the main adapter's action
+/// queue; the next semantics publish serves it the surface's subtree. A no-op
+/// before `frust_init_accessibility`, for a null view, or for a dead handle.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+/// `view` must be null (ignored) or the live, unreleased `FrustHostedSurfaceView`
+/// pointer, passed before the view is first shown or focused.
+pub unsafe fn hosted_init_accessibility(handle: *mut c_void, surface_id: u64, view: *mut c_void) {
+    guard("frust_hosted_init_accessibility", (), || {
+        if crate::ffi_support::handle_is_null(view) {
+            return;
+        }
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        let Some(app) = (unsafe { handle_mut(handle) }) else {
+            return;
+        };
+        let Some(main) = app.main_accessibility() else {
+            return;
+        };
+        // SAFETY: `view` is the live, unreleased hosted view, delivered on the
+        // main thread as `FrustViewHost` builds it, before anyone can show or
+        // focus it — the contract `IosA11yAdapter::new`/accesskit_ios require.
+        let adapter = unsafe { IosA11yAdapter::new(view, Some(main)) };
+        app.attach_hosted_accessibility(surface_id, adapter);
+    });
+}
+
+/// `frust_hosted_drop_accessibility`: drop hosted surface `surface_id`'s
+/// accesskit adapter, restoring its view's class, before `FrustViewHost` lets
+/// the view go. A no-op for a surface with none.
+///
+/// # Safety
+///
+/// `handle` must be null (treated as no live handle and ignored) or a pointer
+/// returned by [`init`] that has not been passed to [`destroy`]. The call must be
+/// made on the main thread, with no other export active for the same `handle`,
+/// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+pub unsafe fn hosted_drop_accessibility(handle: *mut c_void, surface_id: u64) {
+    guard("frust_hosted_drop_accessibility", (), || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.detach_hosted_accessibility(surface_id);
+        }
+    });
+}
+
+/// One frame's hosted surfaces, taken out of the hosted table for the length of
+/// the frame ([`take_frame_hosted`]), drawn by [`crate::app::render_scene`]
+/// (each with its own record's scene) and handed back by [`land_frame_hosted`].
+pub(crate) struct FrameHosted {
+    flying: Vec<(u64, frust_render::overlay::OverlaySurface)>,
+    /// Engine refusals this frame, folded into the table's latched log on land.
+    refusals: Vec<(u64, String)>,
+}
+
+impl FrameHosted {
+    /// The ids of the surfaces taken out for this frame, ascending.
+    pub(crate) fn live_ids(&self) -> Vec<u64> {
+        self.flying.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Hosted surface `surface_id`'s surface, when it was taken out.
+    pub(crate) fn surface_mut(
+        &mut self,
+        surface_id: u64,
+    ) -> Option<&mut frust_render::overlay::OverlaySurface> {
+        self.flying
+            .iter_mut()
+            .find(|(id, _)| *id == surface_id)
+            .map(|(_, surface)| surface)
+    }
+
+    /// Note a hosted surface's engine refusal, logged on land (latched).
+    pub(crate) fn note_refusal(
+        &mut self,
+        surface_id: u64,
+        error: &frust_render::overlay::OverlayError,
+    ) {
+        self.refusals.push((surface_id, error.to_string()));
+    }
+}
+
+/// The render step ahead of a frame, on either executor arm: build a surface on
+/// every hosted layer that has none, resize the rest, and take them all out of
+/// the hosted table for the frame. `None` when no hosted surface is live; a
+/// refused surface is logged and draws nothing, never falling back to the main
+/// surface. Needs the main surface installed (a hosted surface shares its
+/// device); under the split it runs after the present handoff drained, so no
+/// hosted frame is parked while its swapchain is resized or acquired here.
+pub(crate) fn take_frame_hosted(
+    renderer: &SurfaceRenderer,
+    render_cx: &mut RenderContext,
+) -> Option<FrameHosted> {
+    let mut table = hosted_table();
+    if table.is_empty() {
+        return None;
+    }
+    let (flying, refusals) = table.take_for_frame(
+        |layer, (width, height)| {
+            // SAFETY: `layer` is the `CAMetalLayer*` of a hosted view that
+            // `FrustViewHost` keeps until the table hands the layer back
+            // (`frust_hosted_take_released`), which it does only after every
+            // surface built on it has dropped — at a withdraw, or at the land of
+            // the frame drawing it — and destroy forgets it only after the
+            // thread drawing it is joined. wgpu-hal also retains the layer for
+            // the surface's life. So the layer outlives the surface and every
+            // frame acquired from it. The main surface (and its device) is
+            // installed: this runs only for a renderable frame.
+            unsafe {
+                frust_render::overlay::OverlaySurface::new(
+                    render_cx,
+                    Some(renderer),
+                    frust_render::overlay::OverlayTarget::CoreAnimationLayer(layer.as_ptr()),
+                    width,
+                    height,
+                )
+            }
+        },
+        |surface, (width, height)| surface.resize(width, height),
+    );
+    drop(table);
+    for (surface_id, error) in refusals {
+        log::warn!(
+            "frust-hosted: hosted surface {surface_id} refused ({error}); its subtree draws \
+             nowhere"
+        );
+    }
+    (!flying.is_empty()).then(|| FrameHosted {
+        flying,
+        refusals: Vec::new(),
+    })
+}
+
+/// Hand a frame's hosted surfaces back once its presents are issued or parked,
+/// and log its refusals (latched per surface). A surface withdrawn or replaced
+/// meanwhile is dropped here — its parked present in `present` first (`None` on
+/// the inline path, which parks nothing) — and its layer queued for Swift.
+pub(crate) fn land_frame_hosted(hosted: FrameHosted, present: Option<&PresentHandoff>) {
+    let FrameHosted { flying, refusals } = hosted;
+    let mut table = hosted_table();
+    if let Some(present) = present {
+        for surface_id in table.retiring_among(&flying) {
+            present.drop_hosted(surface_id);
+        }
+    }
+    let orphaned = table.land(flying);
+    if orphaned > 0 {
+        log::debug!("frust-hosted: {orphaned} surface(s) landed for a forgotten hosted surface");
+    }
+    for (surface_id, error) in refusals {
+        if let Some(count) = table.note_error(surface_id, HOSTED_ERRORS_LOGGED) {
+            log::warn!(
+                "frust-hosted: hosted surface {surface_id} frame refused ({count}): {error}"
+            );
+        }
+    }
+}
+
+/// Drop every hosted surface, keeping the layers: the main surface is being
+/// (re)installed or destroyed and the hosted surfaces share its device. Rebuilt
+/// by the next frame's [`take_frame_hosted`]. Under the split the caller has
+/// cleared the present handoff first.
+pub(crate) fn drop_hosted_surfaces() {
+    let dropped = hosted_table().drop_surfaces();
+    if dropped > 0 {
+        log::debug!("frust-hosted: dropped {dropped} hosted surface(s) with the main surface");
+    }
+}
+
+/// Forget every hosted surface, parked report and the present handoff —
+/// `frust_destroy` of the handle whose handoff `own_present` is, after the
+/// thread that drew them was joined, so nothing of its is in flight. Swift
+/// drops every hosted view with its host.
+///
+/// Handles can overlap: nothing stops a second view controller from calling
+/// `frust_init` while an older controller's handle is still alive, and
+/// `create_handle` points the hosted exports at the newest handle's handoff. The hosted state is process-wide and serves that newest
+/// handle, so an older handle's destroy leaves the table, the parked reports
+/// and the handoff alone; only the destroy of the handle that set the handoff
+/// (compared by `Arc::ptr_eq`) clears them.
+fn clear_hosted(own_present: &Arc<PresentHandoff>) {
+    // Table before the handoff: the documented lock order.
+    let mut table = hosted_table();
+    if !crate::ffi_support::take_if_own(&mut hosted_present(), own_present) {
+        log::debug!("frust-hosted: an older handle destroyed; the hosted state stays");
+        return;
+    }
+    table.clear();
+    drop(table);
+    *hosted_reports() = frust_shell_common::hosted_surface::HostedSurfaceReports::new();
+}
+
 /// `frust_platform_view_commands_json`: the platform-view command backlog
 /// as a heap-allocated, caller-freed JSON C string — the iOS counterpart to
 /// `frust-shell-android`'s
@@ -3544,10 +4090,14 @@ pub unsafe fn destroy(handle: *mut c_void) {
         // SAFETY: by this fn's contract `handle` is non-null here, was produced by
         // `Box::into_raw` in `create_handle`, and has not been passed here before,
         // so it is reclaimed exactly once; the caller does not use it afterwards.
-        drop(unsafe { Box::from_raw(handle as *mut IosAppHandle) });
+        let handle = unsafe { Box::from_raw(handle as *mut IosAppHandle) };
+        let own_present = Arc::clone(handle.present_handoff());
+        drop(handle);
         // The render thread that drew the overlays is joined: forget their
-        // surfaces and layers before Swift releases the overlay views.
+        // surfaces and layers before Swift releases the overlay views. The
+        // hosted surfaces likewise, when they are this handle's.
         clear_overlays();
+        clear_hosted(&own_present);
         // The renderer is gone with the handle (the split's render thread was
         // joined by the drop), so nothing can publish after this: leave the
         // process-wide slot EMPTY, or a handle created later in this process

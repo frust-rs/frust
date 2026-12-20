@@ -647,18 +647,22 @@ fixed size — no medium height, no detent changes; only an edge-attached sheet
 detents. Design the content to read well at both sizes; never rely on detent
 parity across idioms.
 
-**A sheet whose body is a frust view (Android only, for now).**
+**A sheet whose body is a frust view (Android and iOS).**
 `show_native_sheet_view(spec, builder)` and `show_native_sheet_view_into(spec,
 builder, signal)` take a `SheetSpec` (title, detents, grabber) and a builder for
 a `View<()>`; the app places `native_sheet_host(child)` once above its
-navigator, else the request is `PresentError::NoViewHost`. Other platforms
-answer `Unsupported`; without hosted-surface support in the Android shell, or if
-the body's surface is not ready in two seconds, `PresentError::Platform`.
+navigator, else the request is `PresentError::NoViewHost`. macOS and other
+platforms answer `Unsupported`; without hosted-surface support in the app's
+shell (on iOS, a `FrustViewHost` that does not serve hosted surfaces), or if the
+body's surface is not ready in two seconds, `PresentError::Platform`. On iOS the
+body sits below the native title of the page sheet; with the keyboard up at a
+small detent, controls below the focused field stay covered until the sheet is
+enlarged.
 
 *Scrolling.* A scroll view at its edge hands the drag to the sheet under the
 default (clamping) physics with no opt-in; `yield_drag_at_edge()` also skips its
 edge stretch, and a bouncing physics keeps the pull as overscroll, so the sheet
-stays still. The full contract is in `docs/native-widgets/presentations.md`.
+stays still. On iOS a drag frust cannot take goes to the sheet's own pan. The full contract is in `docs/native-widgets/presentations.md`.
 
 ### Native toasts (Android / iOS / iPadOS)
 

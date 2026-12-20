@@ -42,6 +42,20 @@ import CFrustFFI
 // (`frust_overlay_take_released`, once the surface on it is gone); only then
 // is it removed. Mode B ignores the ops: the translucent surface already
 // composites above its native views.
+//
+// Hosted surfaces (`hostedSurface` / `disposeHostedSurface` ops, whatever the
+// overlay switch or the surface mode says): one `FrustHostedSurfaceView` per
+// hosted id, built on the op for a new id (its AccessKit adapter attached
+// before anyone can show it) and kept in a registry until the dispose. A
+// caller such as a native sheet takes it with `acquireHostedSurface`, places
+// it in its own view controller and hands it back with `releaseHostedSurface`;
+// a plugin crate that does not link this module reaches both through the
+// Objective-C runtime as `+[FrustViewHost acquireHostedSurface:]` and
+// `+[FrustViewHost releaseHostedSurface:]` (an `unsigned long long` id, main
+// thread). A disposed view is dropped from its container at once. It is let go
+// at its dispose when Rust holds nothing of its layer (the dispose's withdraw
+// answers so); otherwise it is kept until Rust hands the layer back
+// (`frust_hosted_take_released`).
 
 /// An overlay surface's view: a non-opaque `CAMetalLayer` sublayer Frust
 /// presents into, invisible to touches (`hitTest` answers nil and user
@@ -87,7 +101,8 @@ final class FrustOverlayView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 }
 
-final class FrustViewHost {
+@objc(FrustViewHost)
+final class FrustViewHost: NSObject {
     /// A live slot: the `wrapper` is the sibling added to the hierarchy (it
     /// carries position + clip), `content` is the factory-produced view
     /// inside it, and `factory` is retained for its `updateParams`/
@@ -170,8 +185,30 @@ final class FrustViewHost {
     /// Overlays whose slot had no wrapper (a dead slot), remembered so the
     /// skip is logged once.
     private var orphanOverlays: Set<UInt64> = []
-    /// The handle of the poll in progress — the overlay calls need it.
+    /// The handle of the poll in progress — the overlay and hosted calls need
+    /// it. Cleared by [teardown], so a hosted view a sheet still holds once the
+    /// handle is gone calls nothing.
     private var handle: UnsafeMutableRawPointer?
+
+    /// The live hosted surfaces' views by hosted id, from their `hostedSurface`
+    /// op to their `disposeHostedSurface` op.
+    private var hostedSurfaces: [UInt64: FrustHostedSurfaceView] = [:]
+    /// Disposed hosted views whose layer Rust still held at their dispose,
+    /// kept until Rust hands that layer back, keyed by the layer's pointer. A
+    /// view whose layer Rust no longer held is never put here.
+    private var disposedHostedSurfaces: [UnsafeMutableRawPointer: FrustHostedSurfaceView] = [:]
+
+    /// Set by the controller: runs after each hosted contact reached frust, so
+    /// a touch on a sheet's field takes the keyboard like one on the surface.
+    var onHostedTouch: ((_ phase: UInt32) -> Void)?
+
+    /// Every live host, for the class-level registry calls a plugin makes.
+    /// Main thread only.
+    private static var liveHosts: [WeakHost] = []
+
+    private struct WeakHost {
+        weak var host: FrustViewHost?
+    }
 
     init(
         containerView: UIView, translucent: Bool, handle: UnsafeMutableRawPointer? = nil,
@@ -186,9 +223,118 @@ final class FrustViewHost {
             NSLog("frust-overlay: overlays are Mode A only; a translucent surface ignores them")
         }
         self.overlaysEnabled = requested && !translucent
+        super.init()
         if self.overlaysEnabled {
             NSLog("frust-overlay: overlay views on (Mode A)")
         }
+        FrustViewHost.liveHosts.removeAll { $0.host == nil }
+        FrustViewHost.liveHosts.append(WeakHost(host: self))
+    }
+
+    // MARK: - Hosted-surface registry
+
+    /// Hosted surface `surfaceId`'s view, for an Objective-C caller (a plugin
+    /// presenting a native sheet), from whichever live host built it; `nil`
+    /// until a `hostedSurface` op has created that id, and after its dispose.
+    /// See [acquireHostedSurface(_:)].
+    @objc(acquireHostedSurface:)
+    static func acquireHostedSurface(_ surfaceId: UInt64) -> UIView? {
+        for entry in liveHosts {
+            if let view = entry.host?.acquireHostedSurface(surfaceId) { return view }
+        }
+        return nil
+    }
+
+    /// Hand hosted surface `surfaceId`'s view back, for an Objective-C caller.
+    /// See [releaseHostedSurface(_:)]; a no-op for an unknown id.
+    @objc(releaseHostedSurface:)
+    static func releaseHostedSurface(_ surfaceId: UInt64) {
+        for entry in liveHosts {
+            entry.host?.releaseHostedSurface(surfaceId)
+        }
+    }
+
+    /// The view hosted surface `surfaceId` draws on, taken out of any container
+    /// it sits in (its gesture let go), for the caller to place in its own;
+    /// `nil` before the `hostedSurface` op for that id was applied. Survives
+    /// moving between view controllers and windows: its surface is withdrawn
+    /// only if it is still out of a window at the end of the main-queue turn.
+    func acquireHostedSurface(_ surfaceId: UInt64) -> UIView? {
+        guard let view = hostedSurfaces[surfaceId] else { return nil }
+        if view.superview != nil {
+            view.abandonGesture()
+            view.removeFromSuperview()
+        }
+        return view
+    }
+
+    /// Take hosted surface `surfaceId`'s view back from whoever placed it: its
+    /// open gesture is let go and it leaves its container, so its surface is
+    /// withdrawn; the view stays registered for a later acquire. A no-op for an
+    /// unknown id.
+    func releaseHostedSurface(_ surfaceId: UInt64) {
+        guard let view = hostedSurfaces[surfaceId] else { return }
+        view.abandonGesture()
+        view.removeFromSuperview()
+    }
+
+    /// Hosted surface `surfaceId`'s view wherever it is placed, without taking
+    /// it out (the IME caret conversion).
+    func hostedSurfaceView(_ surfaceId: UInt64) -> FrustHostedSurfaceView? {
+        hostedSurfaces[surfaceId]
+    }
+
+    /// The controller is going away, before `frust_destroy`: every hosted view
+    /// ends its gesture, drops its adapter and is withdrawn, and the handle is
+    /// forgotten so a view still held elsewhere calls nothing. A view whose
+    /// layer Rust still held is kept with this host, which outlives
+    /// `frust_destroy` (the controller's deinit calls it before the stored
+    /// properties go), so no layer goes while a surface on it may draw.
+    func teardown() {
+        for (surfaceId, view) in hostedSurfaces {
+            let layerHeld = view.dispose()
+            if let handle { frust_hosted_drop_accessibility(handle, surfaceId) }
+            if layerHeld {
+                disposedHostedSurfaces[Unmanaged.passUnretained(view.metalLayer).toOpaque()] = view
+            }
+        }
+        hostedSurfaces.removeAll()
+        handle = nil
+    }
+
+    // MARK: - Hosted-surface calls from the views
+
+    /// A hosted view's layout: its layer at `width` x `height` physical px and
+    /// `scale`, with `keyboardOverlap` points of it under the keyboard.
+    func hostedSurfaceChanged(
+        _ surfaceId: UInt64, layer: CAMetalLayer, width: UInt32, height: UInt32,
+        scale: CGFloat, keyboardOverlap: CGFloat
+    ) {
+        guard let handle else { return }
+        frust_hosted_surface_changed(
+            handle, surfaceId, Unmanaged.passUnretained(layer).toOpaque(), width, height,
+            Float(scale), Float(keyboardOverlap))
+    }
+
+    /// A hosted view left its window, or was disposed. Answers whether Rust
+    /// still holds its layer (a surface on it still drawing, or the layer
+    /// queued for `frust_hosted_take_released`); `false` with no handle.
+    @discardableResult
+    func hostedSurfaceDestroyed(_ surfaceId: UInt64) -> Bool {
+        guard let handle else { return false }
+        return frust_hosted_surface_destroyed(handle, surfaceId) != 0
+    }
+
+    /// Deliver one hosted contact and answer the scroll frust consumed for it,
+    /// then let the controller reconcile the keyboard.
+    func dispatchHostedTouch(_ surfaceId: UInt64, phase: UInt32, at point: CGPoint) -> CGPoint {
+        guard let handle else { return .zero }
+        var consumedX: Float = 0
+        var consumedY: Float = 0
+        frust_dispatch_hosted_touch(
+            handle, surfaceId, phase, Float(point.x), Float(point.y), &consumedX, &consumedY)
+        onHostedTouch?(phase)
+        return CGPoint(x: CGFloat(consumedX), y: CGFloat(consumedY))
     }
 
     /// Pull and apply this frame's platform-view command batch. Cheap when
@@ -199,6 +345,7 @@ final class FrustViewHost {
         self.handle = handle
         applyCommands(handle: handle)
         releaseDetachedOverlays(handle: handle)
+        releaseDisposedHostedSurfaces(handle: handle)
     }
 
     /// Apply the command batch accumulated since [ackedGeneration], if any.
@@ -234,6 +381,12 @@ final class FrustViewHost {
             return
         case "disposeOverlay":
             applyDisposeOverlay(command)
+            return
+        case "hostedSurface":
+            applyHostedSurface(command)
+            return
+        case "disposeHostedSurface":
+            applyDisposeHostedSurface(command)
             return
         default:
             break
@@ -340,6 +493,64 @@ final class FrustViewHost {
                 guard let detached = detachedOverlays.removeValue(forKey: layer) else { continue }
                 detached.view.removeFromSuperview()
                 NSLog("frust-overlay: overlay \(detached.id) view removed")
+            }
+            if count < released.count { return }
+        }
+    }
+
+    // MARK: - Hosted surfaces
+
+    /// Build hosted surface `surface`'s view on a new id and attach its
+    /// AccessKit adapter before anyone can show it. A known id whose op comes
+    /// back with no size and not drawable reports again: a marker replaced
+    /// under that id lost the report the old one held.
+    private func applyHostedSurface(_ command: [String: Any]) {
+        guard let handle, let surfaceId = (command["surface"] as? NSNumber)?.uint64Value else {
+            return
+        }
+        if let view = hostedSurfaces[surfaceId] {
+            let drawable = (command["drawable"] as? Bool) ?? false
+            let sized = command["size"] is [Any]
+            if !drawable && !sized { view.reportAgain() }
+            return
+        }
+        let view = FrustHostedSurfaceView(
+            surfaceId: surfaceId, host: self,
+            presentsWithTransaction: overlaysPresentWithTransaction)
+        view.contentScaleFactor = containerView.contentScaleFactor
+        hostedSurfaces[surfaceId] = view
+        frust_hosted_init_accessibility(
+            handle, surfaceId, Unmanaged.passUnretained(view).toOpaque())
+    }
+
+    /// Drop hosted surface `surface`'s view: its gesture ends, it leaves its
+    /// container, its surface is withdrawn and its adapter dropped. It is let
+    /// go here when Rust holds nothing of its layer — the layer was never
+    /// attached, or it was already handed back after the view left its window
+    /// (a sheet's close) — and otherwise kept until Rust hands the layer back.
+    /// An unknown id is a no-op.
+    private func applyDisposeHostedSurface(_ command: [String: Any]) {
+        guard let surfaceId = (command["surface"] as? NSNumber)?.uint64Value,
+            let view = hostedSurfaces.removeValue(forKey: surfaceId)
+        else { return }
+        let layerHeld = view.dispose()
+        if let handle { frust_hosted_drop_accessibility(handle, surfaceId) }
+        guard layerHeld else { return }
+        disposedHostedSurfaces[Unmanaged.passUnretained(view.metalLayer).toOpaque()] = view
+    }
+
+    /// Let go of every disposed hosted view whose layer Rust handed back. A
+    /// layer of a view still registered (withdrawn when it left a window)
+    /// comes back too and is ignored; Rust then holds nothing of it, so that
+    /// view's dispose lets it go at once. Free while no hosted view exists:
+    /// a view released at its dispose left nothing queued.
+    private func releaseDisposedHostedSurfaces(handle: UnsafeMutableRawPointer) {
+        guard !hostedSurfaces.isEmpty || !disposedHostedSurfaces.isEmpty else { return }
+        var released = [UnsafeMutableRawPointer?](repeating: nil, count: 8)
+        while true {
+            let count = Int(frust_hosted_take_released(handle, &released, UInt32(released.count)))
+            for case let layer? in released.prefix(count) {
+                disposedHostedSurfaces.removeValue(forKey: layer)
             }
             if count < released.count { return }
         }

@@ -84,8 +84,11 @@
 //! body's hosted-surface id ([`wire::sheet_json`]'s `hostedSurface` key) and
 //! the app-placed host view mounts the body while the sheet is live. Android
 //! reads that key (`android_sheet`'s *A frust body*): the `BottomSheetDialog`
-//! parents the shell's hosted surface view below its grabber and title. Every
-//! other target presents a view sheet through `UnsupportedSheet`.
+//! parents the shell's hosted surface view below its grabber and title. iOS
+//! reads it too (`apple_sheet`'s *A frust body*): the page sheet places the
+//! shell's hosted surface view below its title, following [`hosted_body`]'s
+//! attach and release order. macOS and every other target present a view
+//! sheet through `UnsupportedSheet`.
 //!
 //! # Toasts
 //!
@@ -1541,8 +1544,9 @@ pub fn show_sheet(spec: SheetSpec) -> Presentation<SheetOutcome> {
 /// `ROLE_*` constants and pinned against drift by this module's tests — plus
 /// the pure halves of the Android sheet arm (outcome decoding, the detent
 /// mapping, the `showSheet` payload). Consumed by `android_alert`,
-/// `android_sheet` and `android_host`; on every other target this module's
-/// own tests are the only reader.
+/// `android_sheet` and `android_host`; the iOS sheet arm reads only the
+/// hosted-surface wait budget and the no-surface errors; on every other
+/// target this module's own tests are the only reader.
 #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
 pub(crate) mod wire {
     use std::fmt::Write as _;
@@ -1580,27 +1584,30 @@ pub(crate) mod wire {
     /// decoded as [`no_surface_error`].
     pub(crate) const OUTCOME_NO_SURFACE: i32 = 9;
 
-    /// [`OUTCOME_NO_SURFACE`]'s reason: the Activity's frust shell serves no
-    /// hosted surfaces (no `dev.frust.FrustViewHost` for it, or an embedding
-    /// that predates hosted surfaces). Nothing was shown.
+    /// [`OUTCOME_NO_SURFACE`]'s reason: the app's frust shell serves no
+    /// hosted surfaces (on Android no `dev.frust.FrustViewHost` for the
+    /// Activity, on iOS no `FrustViewHost` class answering
+    /// `acquireHostedSurface:`, or an embedding that predates hosted
+    /// surfaces). Nothing was shown.
     pub(crate) const SURFACE_NO_SHELL: i32 = 0;
     /// [`OUTCOME_NO_SURFACE`]'s reason: the shell had not created the body's
     /// hosted surface view [`HOSTED_SURFACE_WAIT_MS`] after the sheet was
     /// shown. The sheet was closed.
     pub(crate) const SURFACE_TIMED_OUT: i32 = 1;
-    /// How long the presenter waits for the body's hosted surface view to
-    /// exist, retrying once per display frame — mirrored by the Kotlin
-    /// `HOSTED_SURFACE_WAIT_MS`.
+    /// How long a sheet arm waits for the body's hosted surface view to
+    /// exist, retrying about once per display frame — mirrored by the Kotlin
+    /// `HOSTED_SURFACE_WAIT_MS`, and the iOS arm's bound too.
     pub(crate) const HOSTED_SURFACE_WAIT_MS: u32 = 2000;
 
     /// The error an [`OUTCOME_NO_SURFACE`] report with `reason` resolves a
-    /// sheet with; also what the Android arm refuses a view sheet with when
-    /// its shell serves no hosted surfaces ([`SURFACE_NO_SHELL`]).
+    /// sheet with; also what the Android and iOS arms refuse a view sheet
+    /// with when the shell serves no hosted surfaces ([`SURFACE_NO_SHELL`]).
+    /// Names no platform: both arms resolve through it.
     pub(crate) fn no_surface_error(reason: i32) -> PresentError {
         PresentError::Platform(match reason {
-            SURFACE_NO_SHELL => "the sheet's frust body has no surface: this app's frust Android \
-                                 shell serves no hosted surfaces (dev.frust.FrustViewHost missing \
-                                 or predating them)"
+            SURFACE_NO_SHELL => "the sheet's frust body has no surface: this app's frust shell \
+                                 serves no hosted surfaces (its FrustViewHost is missing or \
+                                 predates them)"
                 .to_string(),
             SURFACE_TIMED_OUT => format!(
                 "the sheet's frust body has no surface: the shell did not create its hosted \
@@ -1805,6 +1812,265 @@ pub(crate) mod wire {
         }
         out.push('}');
         out
+    }
+}
+
+/// The attach and release order of a sheet body drawn on the shell's hosted
+/// surface view, as the iOS sheet arm drives it (`apple_sheet`'s *A frust
+/// body*): admitted only when the shell serves hosted surfaces, attached once
+/// the view exists, closed once [`wire::HOSTED_SURFACE_WAIT_MS`] passes
+/// without one, and handed back exactly once, before the outcome. Pure, so
+/// its rules run under `cargo test` on any host; the UIKit half cannot.
+#[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+pub(crate) mod hosted_body {
+    use std::time::{Duration, Instant};
+
+    use super::{PresentError, wire};
+
+    /// How often the arm asks the shell for the body's view while waiting:
+    /// about one display frame.
+    pub(crate) const RETRY_INTERVAL: Duration = Duration::from_millis(16);
+
+    /// How long the arm waits for the body's view before it closes the sheet.
+    pub(crate) fn wait_budget() -> Duration {
+        Duration::from_millis(u64::from(wire::HOSTED_SURFACE_WAIT_MS))
+    }
+
+    /// Whether a sheet may be presented: a plain sheet always (the shell is
+    /// never asked), a sheet with a frust body only when
+    /// `shell_hosts_surfaces` says the shell serves hosted surfaces.
+    pub(crate) fn admit(
+        has_body: bool,
+        shell_hosts_surfaces: impl FnOnce() -> bool,
+    ) -> Result<(), PresentError> {
+        if has_body && !shell_hosts_surfaces() {
+            return Err(wire::no_surface_error(wire::SURFACE_NO_SHELL));
+        }
+        Ok(())
+    }
+
+    /// Where a body's view stands.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum BodyState {
+        /// Not attached yet; the arm keeps asking.
+        Waiting,
+        /// Placed in the sheet; owed one release.
+        Attached,
+        /// The sheet ended: nothing more is attached or released.
+        Released,
+    }
+
+    /// What one [`BodyLink::tick`] asks the arm to do.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum BodyTick<V> {
+        /// Place this view in the sheet.
+        Attach(V),
+        /// Ask again after [`RETRY_INTERVAL`].
+        Retry,
+        /// The wait budget is spent: close the sheet with
+        /// [`wire::SURFACE_TIMED_OUT`]. The link stays waiting, so an arm
+        /// that must defer the close (the sheet is mid-swipe) asks again.
+        TimedOut,
+        /// Nothing to do: attached, ended, or never presented.
+        Stop,
+    }
+
+    /// One sheet's body link: its state and when its sheet was presented.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct BodyLink {
+        state: BodyState,
+        presented: Option<Instant>,
+    }
+
+    impl BodyLink {
+        /// A link waiting for a sheet not presented yet.
+        pub(crate) const fn new() -> Self {
+            Self {
+                state: BodyState::Waiting,
+                presented: None,
+            }
+        }
+
+        #[cfg(test)]
+        fn state(&self) -> BodyState {
+            self.state
+        }
+
+        /// The sheet was presented at `now`: the wait budget runs from here.
+        /// Only the first call counts.
+        pub(crate) fn presented(&mut self, now: Instant) {
+            self.presented.get_or_insert(now);
+        }
+
+        /// One retry at `now`. `acquire` asks the shell for the view and is
+        /// called only while waiting on a presented sheet, so an attached or
+        /// ended body never takes the view out of wherever it is.
+        pub(crate) fn tick<V>(
+            &mut self,
+            now: Instant,
+            acquire: impl FnOnce() -> Option<V>,
+        ) -> BodyTick<V> {
+            let (BodyState::Waiting, Some(since)) = (self.state, self.presented) else {
+                return BodyTick::Stop;
+            };
+            if let Some(view) = acquire() {
+                self.state = BodyState::Attached;
+                return BodyTick::Attach(view);
+            }
+            if now.saturating_duration_since(since) >= wait_budget() {
+                BodyTick::TimedOut
+            } else {
+                BodyTick::Retry
+            }
+        }
+
+        /// The sheet ended: `true` when the view is attached and must be
+        /// handed back now, before the outcome. Every later call, and every
+        /// later [`Self::tick`], does nothing.
+        pub(crate) fn release(&mut self) -> bool {
+            let attached = self.state == BodyState::Attached;
+            self.state = BodyState::Released;
+            attached
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::cell::Cell;
+
+        use super::*;
+
+        /// An `acquire` that counts its calls and answers `view`.
+        fn counted(calls: &Cell<u32>, view: Option<u8>) -> impl FnOnce() -> Option<u8> + '_ {
+            move || {
+                calls.set(calls.get() + 1);
+                view
+            }
+        }
+
+        #[test]
+        fn a_plain_sheet_never_asks_the_shell() {
+            let asked = Cell::new(false);
+            let probe = || {
+                asked.set(true);
+                false
+            };
+            assert_eq!(admit(false, probe), Ok(()));
+            assert!(!asked.get(), "no behaviour change for a plain sheet");
+        }
+
+        #[test]
+        fn a_body_needs_a_shell_serving_hosted_surfaces() {
+            assert_eq!(admit(true, || true), Ok(()));
+            assert_eq!(
+                admit(true, || false),
+                Err(wire::no_surface_error(wire::SURFACE_NO_SHELL))
+            );
+        }
+
+        #[test]
+        fn the_no_surface_errors_name_no_platform() {
+            let Err(PresentError::Platform(no_shell)) = admit(true, || false) else {
+                panic!("a platform error");
+            };
+            assert!(no_shell.contains("serves no hosted surfaces"), "{no_shell}");
+            assert!(no_shell.contains("FrustViewHost"), "{no_shell}");
+            let PresentError::Platform(timed_out) = wire::no_surface_error(wire::SURFACE_TIMED_OUT)
+            else {
+                panic!("a platform error");
+            };
+            assert!(timed_out.contains("2000 ms"), "{timed_out}");
+            for message in [&no_shell, &timed_out] {
+                assert!(!message.contains("Android"), "{message}");
+                assert!(!message.contains("iOS"), "{message}");
+            }
+        }
+
+        #[test]
+        fn the_wait_budget_is_the_wire_bound_and_spans_many_retries() {
+            assert_eq!(wait_budget(), Duration::from_millis(2000));
+            assert!(wait_budget() >= RETRY_INTERVAL * 100);
+        }
+
+        #[test]
+        fn nothing_is_acquired_before_the_sheet_is_presented() {
+            let calls = Cell::new(0);
+            let mut link = BodyLink::new();
+            assert_eq!(
+                link.tick(Instant::now(), counted(&calls, Some(1))),
+                BodyTick::Stop
+            );
+            assert_eq!(calls.get(), 0);
+            assert_eq!(link.state(), BodyState::Waiting);
+        }
+
+        #[test]
+        fn a_presented_sheet_retries_until_the_view_exists_then_stops_asking() {
+            let start = Instant::now();
+            let calls = Cell::new(0);
+            let mut link = BodyLink::new();
+            link.presented(start);
+            let early = start + RETRY_INTERVAL;
+            assert_eq!(link.tick(early, counted(&calls, None)), BodyTick::Retry);
+            assert_eq!(
+                link.tick(early + RETRY_INTERVAL, counted(&calls, Some(7))),
+                BodyTick::Attach(7)
+            );
+            assert_eq!(link.state(), BodyState::Attached);
+            assert_eq!(
+                link.tick(early + RETRY_INTERVAL * 2, counted(&calls, Some(8))),
+                BodyTick::Stop,
+                "an attached view is never acquired again"
+            );
+            assert_eq!(calls.get(), 2);
+        }
+
+        #[test]
+        fn the_wait_runs_from_the_first_presentation_and_times_out_at_the_budget() {
+            let start = Instant::now();
+            let mut link = BodyLink::new();
+            link.presented(start);
+            link.presented(start + wait_budget());
+            let just_before = start + wait_budget() - Duration::from_millis(1);
+            assert_eq!(link.tick(just_before, || None::<u8>), BodyTick::Retry);
+            assert_eq!(
+                link.tick(start + wait_budget(), || None::<u8>),
+                BodyTick::TimedOut
+            );
+            assert_eq!(
+                link.state(),
+                BodyState::Waiting,
+                "a deferred close asks again"
+            );
+            assert_eq!(
+                link.tick(start + wait_budget() * 2, || Some(3u8)),
+                BodyTick::Attach(3),
+                "a view found while the close is deferred is still placed"
+            );
+        }
+
+        #[test]
+        fn an_attached_view_is_released_exactly_once() {
+            let mut link = BodyLink::new();
+            link.presented(Instant::now());
+            assert_eq!(link.tick(Instant::now(), || Some(())), BodyTick::Attach(()));
+            assert!(link.release(), "handed back before the outcome");
+            assert!(!link.release(), "only once");
+            assert_eq!(link.state(), BodyState::Released);
+        }
+
+        #[test]
+        fn a_sheet_ending_while_waiting_releases_nothing_and_stops_the_retries() {
+            let calls = Cell::new(0);
+            let mut link = BodyLink::new();
+            link.presented(Instant::now());
+            assert!(!link.release(), "nothing was attached");
+            assert_eq!(
+                link.tick(Instant::now(), counted(&calls, Some(1))),
+                BodyTick::Stop
+            );
+            assert_eq!(calls.get(), 0, "a pending retry attaches nothing");
+        }
     }
 }
 

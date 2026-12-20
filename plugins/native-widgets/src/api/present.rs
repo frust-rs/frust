@@ -215,7 +215,7 @@ pub fn show_native_sheet_into(
 /// presented), `Busy` while a sheet or an alert is live, and otherwise
 /// whatever the platform arm answers.
 ///
-/// **Platform support:** Android only, for now. On Android the body is the
+/// **Platform support:** Android and iOS/iPadOS. On Android the body is the
 /// Material `BottomSheetDialog`'s content below its grabber and title, filling
 /// the sheet's visible height at every detent and drawn on the shell's hosted
 /// surface. The body scrolls; an upward drag expands the sheet first, and a
@@ -230,9 +230,21 @@ pub fn show_native_sheet_into(
 /// resolves [`PresentError::Platform`] and nothing is shown; the same error
 /// arrives, with the sheet closed, if the body's surface is not ready within
 /// two seconds. As for a plain sheet, the Activity theme must derive from
-/// `Theme.Material3.*`. Other platforms (iOS, macOS, desktop, web) do not host
-/// a view body yet: they resolve `Unsupported` once a host is placed, and
-/// nothing is mounted.
+/// `Theme.Material3.*`.
+///
+/// On iOS/iPadOS the body fills the UIKit page sheet below its grabber and
+/// title, inside the safe area, at every detent, over the sheet's own
+/// background, drawn on the shell's hosted surface view. A drag that frust
+/// scrolls stays with the body; a drag it consumes nothing for (no scroll
+/// surface under it, or a clamping scroll at its edge) moves the sheet after
+/// frust's touch slop, and a bouncing physics keeps it as overscroll. One
+/// finger is forwarded. The same two `Platform` errors apply: the app's
+/// `FrustEmbedding` must serve hosted surfaces, and a surface not ready within
+/// two seconds closes the sheet. A regular-width iPad window shows a centered
+/// form sheet that ignores the detents, as for a plain sheet.
+///
+/// macOS, desktop and web do not host a view body yet: they resolve
+/// `Unsupported` once a host is placed, and nothing is mounted.
 ///
 /// Must be called on the UI thread: the body's hosted-surface id is unique
 /// per UI thread.
@@ -269,14 +281,15 @@ where
 /// Returns the [`SheetHandle`] that moves or dismisses the sheet. Must be
 /// called on the UI thread.
 ///
-/// **Platform support:** Android only, for now (see
-/// [`show_native_sheet_view`]); other platforms answer `Err(Unsupported)`
-/// once a host is placed.
+/// **Platform support:** Android and iOS/iPadOS (see
+/// [`show_native_sheet_view`]); macOS and the other platforms answer
+/// `Err(Unsupported)` once a host is placed.
 ///
 /// # Errors
 /// `InvalidSpec`, [`PresentError::NoViewHost`], `Busy`, or a platform
 /// refusal decided on the spot: `NoHost` or `Platform` on Android (no resumed
-/// Activity, a shell without hosted surfaces), `Unsupported` everywhere else.
+/// Activity, a shell without hosted surfaces), `Platform` on iOS (a shell
+/// without hosted surfaces), `Unsupported` everywhere else.
 pub fn show_native_sheet_view_into<V, F>(
     spec: SheetSpec,
     builder: F,
@@ -668,12 +681,12 @@ mod tests {
         assert_eq!(signal.get_untracked(), None);
     }
 
-    /// Off Android no arm hosts a view body: with a host placed, both forms
-    /// answer `Unsupported` on the spot, and a body beside native rows is
-    /// refused.
-    #[cfg(not(target_os = "android"))]
+    /// Off Android and iOS no arm hosts a view body: with a host placed, both
+    /// forms answer `Unsupported` on the spot, and a body beside native rows
+    /// is refused.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn the_view_sheet_forms_are_unsupported_off_android() {
+    fn the_view_sheet_forms_are_unsupported_off_android_and_ios() {
         let _guard = crate::present::test_support::serialize();
         view_sheet::test_support::reset();
         view_sheet::test_support::place_host();

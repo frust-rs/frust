@@ -1446,6 +1446,19 @@ open class FrustViewController: UIViewController {
             forgeView.interactiveSlotHitTest = { [weak self] point in
                 self?.platformViewHost?.interactiveSlotContains(point) ?? false
             }
+            // Hosted surfaces: a contact on a hosted view (a frust body in a
+            // native sheet) reconciles the keyboard exactly as one on the
+            // surface does — `forgeView` stays the one text-input responder,
+            // whichever surface the focused field is in — and a hosted
+            // field's surface-local caret converts out of its view.
+            platformViewHost?.onHostedTouch = { [weak self] phase in
+                guard let self else { return }
+                if phase == 0 { self.claimKeyResponderIfIdle() }
+                self.syncImeFocus(userInitiated: true)
+            }
+            forgeView.hostedSurfaceView = { [weak self] surfaceId in
+                self?.platformViewHost?.hostedSurfaceView(surfaceId)
+            }
             startDisplayLink()
             // Flush a deep link that arrived before this handle existed
             // (see `pendingDeepLink`'s doc comment) — a cold-start link
@@ -1633,6 +1646,11 @@ open class FrustViewController: UIViewController {
         // Which focus holder the state belongs to. Absent or malformed reads
         // as `nil`, which never counts as a move.
         let focusEpoch = (state["focusEpoch"] as? NSNumber)?.uint64Value
+        // The hosted surface the focused field is in (a frust body in a native
+        // sheet), whose view its caret and edit-menu anchor are local to.
+        // Absent on the main surface, and cleared with the field.
+        forgeView.imeHostedSurface =
+            active ? (state["hostedSurface"] as? NSNumber)?.uint64Value : nil
 
         if userInitiated && !forgeView.isFirstResponder {
             // An explicit user touch on the Frust surface is a legitimate
@@ -2021,7 +2039,9 @@ open class FrustViewController: UIViewController {
             paste: (json["paste"] as? Bool) ?? false,
             selectAll: (json["selectAll"] as? Bool) ?? false
         )
-        forgeView.editMenuAnchor = CGRect(x: x, y: y, width: w, height: h)
+        // A field inside a hosted surface publishes its anchor local to that
+        // surface's view; `frustSpaceRect` converts it into this view's space.
+        forgeView.editMenuAnchor = forgeView.frustSpaceRect(CGRect(x: x, y: y, width: w, height: h))
 
         // `NSNumber` rather than a direct `as? UInt64` cast: `JSONSerialization`
         // hands back `NSNumber`s, and the generation is the one field here
@@ -2364,6 +2384,9 @@ open class FrustViewController: UIViewController {
         displayLink?.invalidate()
         displayLink = nil
         NotificationCenter.default.removeObserver(self)
+        // Hosted views may outlive this controller inside a sheet: end their
+        // gestures and withdraw them while the handle is live, then forget it.
+        platformViewHost?.teardown()
         if let handle {
             frust_destroy(handle)
         }

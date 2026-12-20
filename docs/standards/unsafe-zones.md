@@ -33,11 +33,17 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     (`FRUST_NO_THREAD_TUNING` arm) and the `sysctlbyname("hw.memsize")`/`task_info(TASK_VM_INFO)`
     reads. Android's zone also holds `prepare_overlays`'s one `OverlaySurface::new` call; iOS's
     holds `take_frame_overlays`'s plus the `ios_app!`-emitted `frust_overlay_*` exports
-    (`frust_overlay_take_released` writes `count <= capacity` layer pointers). Each overlay
-    `OverlaySurface::new` site argues SAFETY from the `OverlayTable` order: a surface drops before
-    its layer or window is handed back. That is ordering and leak-freedom, not memory safety —
-    wgpu-hal retains the `CAMetalLayer` on Apple; on Android the table's `ANativeWindow` reference
-    keeps it valid past `surfaceDestroyed` (a late present fails, it does not touch freed memory).
+    (`frust_overlay_take_released` writes `count <= capacity` layer pointers), and the hosted set:
+    `take_frame_hosted`'s `OverlaySurface::new` (the same table-order argument, for a hosted view's
+    layer), `hosted_take_released`'s `count <= capacity` pointer writes, and
+    `dispatch_hosted_touch`'s two out-float writes (each pointer null or valid for one `f32`).
+    `IosA11yAdapter::new(view, actions_into)` also serves a hosted view (`actions_into` shares the
+    main adapter's action queue; the view must be live, the call made before it is first shown).
+    Each overlay `OverlaySurface::new` site argues SAFETY from the `OverlayTable` order: a surface
+    drops before its layer or window is handed back. That is ordering and leak-freedom, not memory
+    safety — wgpu-hal retains the `CAMetalLayer` on Apple; on Android the table's `ANativeWindow`
+    reference keeps it valid past `surfaceDestroyed` (a late present fails, it does not touch freed
+    memory).
     Android's `adpf::platform` holds the opt-in performance-hint `dlsym` binding (`libandroid.so`),
     and its debug-only `tls_keys` the `pthread_getspecific`/`pthread_setspecific` key-count scan.
   - `frust-shell-desktop`'s `render.rs` (macOS only) — `build_overlay_surface`, one
@@ -130,7 +136,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     `unsafe` behind **safe** property wrappers, plus the `define_class!`/`extern_protocol!`
     registrations, `addTarget:action:` attach/detach, `apple_host::on_main`'s
     `MainThreadMarker::new_unchecked()`, and the alert/sheet controllers and `block2` handlers —
-    each site `SAFETY`-noted.
+    each site `SAFETY`-noted. The sheet arm also resolves the shell's `FrustViewHost` class by
+    name at runtime and sends it the untyped `acquireHostedSurface:` / `releaseHostedSurface:`
+    class messages (selectors checked first, main thread).
   - `frust-iap`'s `apple` backend — one untyped `msg_send![class, shared]` resolving the Swift
     glue's singleton by runtime-only class name, plus two `RcBlock` completion blocks receiving raw
     `NSString` pointers whose validity only the glue's contract establishes; each site is

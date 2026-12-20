@@ -48,7 +48,8 @@
 //! `Box::into_raw`/`from_raw` for the opaque handle, reconstituting it as a
 //! `&mut`, and — under the default-off `FRUST_OVERLAYS` switch — the one
 //! `OverlaySurface::new` over an overlay view's `CAMetalLayer*` and the write
-//! of released overlay layers into Swift's buffer — each with a
+//! of released overlay layers into Swift's buffer, with their hosted-surface
+//! twins (ungated) and the hosted touch's consumed-scroll writes — each with a
 //! safety comment, plus what the [`ios_app!`] macro emits on its generated
 //! exports: the `#[unsafe(no_mangle)]` attributes (edition 2024 spells `no_mangle`
 //! as an unsafe attribute), `unsafe extern "C" fn` on every export that dereferences
@@ -1164,6 +1165,161 @@ macro_rules! ios_app {
             // SAFETY: forwarded unchanged under this fn's documented contract.
             unsafe {
                 $crate::ffi_glue::overlay_take_released(handle, layers, capacity)
+            }
+        }
+
+        /// `frust_hosted_surface_changed`: hosted surface `surface_id`'s view
+        /// hands over its `CAMetalLayer*` at `width` x `height` physical px and
+        /// `scale`, with `keyboard_overlap` logical points of it under the
+        /// keyboard. Never reborrows the handle (see
+        /// `ffi_glue::hosted_surface_changed`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` is only tested for null, never dereferenced. `layer` must be null
+        /// (a withdraw) or a live `CAMetalLayer*` the caller keeps alive until it is
+        /// handed back through `frust_hosted_take_released` or `frust_destroy` has
+        /// returned. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_hosted_surface_changed(
+            handle: *mut ::core::ffi::c_void,
+            surface_id: u64,
+            layer: *mut ::core::ffi::c_void,
+            width: u32,
+            height: u32,
+            scale: f32,
+            keyboard_overlap: f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::hosted_surface_changed(
+                    handle,
+                    surface_id,
+                    layer,
+                    width,
+                    height,
+                    scale,
+                    keyboard_overlap,
+                )
+            }
+        }
+
+        /// `frust_hosted_surface_destroyed`: hosted surface `surface_id`'s view
+        /// left its window or was disposed: its report is withdrawn and its
+        /// layer handed back once the surface on it is dropped. Answers `1`
+        /// while Rust still holds the layer (it comes back through
+        /// `frust_hosted_take_released`), `0` once it holds nothing of it (see
+        /// `ffi_glue::hosted_surface_destroyed`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` is only tested for null, never dereferenced. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_hosted_surface_destroyed(
+            handle: *mut ::core::ffi::c_void,
+            surface_id: u64,
+        ) -> u8 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::hosted_surface_destroyed(handle, surface_id)
+            }
+        }
+
+        /// `frust_hosted_take_released`: write up to `capacity` hosted layers
+        /// whose surface is gone into `layers`, oldest first, and answer how
+        /// many (see `ffi_glue::hosted_take_released`).
+        ///
+        /// # Safety
+        ///
+        /// `layers` must be null (answered with `0`) or point to a buffer, writable for the
+        /// duration of the call, with room for `capacity` pointers (at most 64 are written).
+        /// `handle` is only tested for null. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_hosted_take_released(
+            handle: *mut ::core::ffi::c_void,
+            layers: *mut *mut ::core::ffi::c_void,
+            capacity: u32,
+        ) -> u32 {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::hosted_take_released(handle, layers, capacity)
+            }
+        }
+
+        /// `frust_dispatch_hosted_touch`: one touch contact on hosted surface
+        /// `surface_id`'s view, view-local logical points, delivered at once;
+        /// the scroll its pass consumed is written to `consumed_x`/`consumed_y`
+        /// (see `ffi_glue::dispatch_hosted_touch`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle) or a pointer returned by
+        /// `frust_init` that has not been passed to `frust_destroy`. The call must be made on
+        /// the main thread, with no other export active for the same `handle`, on the stack or
+        /// concurrently. `consumed_x`/`consumed_y` must each be null or valid for one `f32`
+        /// write.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_dispatch_hosted_touch(
+            handle: *mut ::core::ffi::c_void,
+            surface_id: u64,
+            phase: u32,
+            x: f32,
+            y: f32,
+            consumed_x: *mut f32,
+            consumed_y: *mut f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::dispatch_hosted_touch(
+                    handle, surface_id, phase, x, y, consumed_x, consumed_y,
+                )
+            }
+        }
+
+        /// `frust_hosted_init_accessibility`: attach an accesskit adapter to
+        /// hosted surface `surface_id`'s view (see
+        /// `ffi_glue::hosted_init_accessibility`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (ignored) or a pointer returned by `frust_init` that has not
+        /// been passed to `frust_destroy`, on the main thread, with no other export active for
+        /// it. `view` must be null (ignored) or the live hosted view, before it is first shown.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_hosted_init_accessibility(
+            handle: *mut ::core::ffi::c_void,
+            surface_id: u64,
+            view: *mut ::core::ffi::c_void,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::hosted_init_accessibility(handle, surface_id, view)
+            }
+        }
+
+        /// `frust_hosted_drop_accessibility`: drop hosted surface
+        /// `surface_id`'s accesskit adapter (see
+        /// `ffi_glue::hosted_drop_accessibility`).
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (ignored) or a pointer returned by `frust_init` that has not
+        /// been passed to `frust_destroy`, on the main thread, with no other export active for
+        /// it.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_hosted_drop_accessibility(
+            handle: *mut ::core::ffi::c_void,
+            surface_id: u64,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::hosted_drop_accessibility(handle, surface_id)
             }
         }
     };

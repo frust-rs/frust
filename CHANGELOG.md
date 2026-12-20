@@ -44,8 +44,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   down while its scroll rests at the top (or a body with nothing to scroll) moves or dismisses the
   sheet, and dragging up below the large detent expands the sheet before the body scrolls. A sheet
   and the alert over it carry the Activity's `FLAG_SECURE`, and a frust body's surface is secure
-  with it, so a secured app does not expose them to screenshots or recording. Other platforms
-  answer `Unsupported`.
+  with it, so a secured app does not expose them to screenshots or recording. macOS and the
+  desktop targets answer `Unsupported`.
+
+- `frust-native-widgets` (iOS) and `frust-shell-ios`: `show_native_sheet_view` and
+  `show_native_sheet_view_into` now present a page sheet on iOS whose body is a frust view. The
+  sheet keeps its grabber and native title, and the body is drawn below the title on a hosted
+  surface of its own. The iOS shell's `FrustViewHost` serves hosted surfaces: it builds one view
+  per hosted id and lends it through `+[FrustViewHost acquireHostedSurface:]` and
+  `+[FrustViewHost releaseHostedSurface:]`, backed by six new hosted-surface C exports in the
+  embedding's header. The body's text fields take the keyboard, its accessibility nodes get an
+  adapter of their own, and a drag frust cannot take (a list at its edge, a body with nothing to
+  scroll) moves the sheet. With the keyboard up at a small detent, controls below the focused
+  field stay covered until the sheet is enlarged. A shell whose `FrustViewHost` does not serve
+  hosted surfaces refuses the request with `PresentError::Platform`.
 
 - An event pass reports how far its scroll surfaces moved in answer to it:
   `EventOutcome::scroll_consumed`, summed from `EventCtx::report_scroll_consumed`, which
