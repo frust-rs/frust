@@ -206,8 +206,29 @@ final class FrustView: UIView {
     /// Styling for marked text (unused; kept to satisfy the protocol).
     var markedTextStyle: [NSAttributedString.Key: Any]?
     /// The last caret rectangle Rust published (logical px == view points on iOS),
-    /// used to approximate `caretRect(for:)` / `firstRect(for:)` geometry.
+    /// used to approximate `caretRect(for:)` / `firstRect(for:)` geometry. In
+    /// this view's space: a hosted field's caret is converted on the way in.
     var lastCaretRect: CGRect?
+
+    /// The hosted surface the focused field is in (the IME state's
+    /// `"hostedSurface"`), or `nil` on the main surface. This view stays the one
+    /// text-input responder either way; only the field's geometry, local to that
+    /// surface's view, needs converting.
+    var imeHostedSurface: UInt64?
+
+    /// Set by the controller: the view hosted surface `surfaceId` draws on.
+    var hostedSurfaceView: ((_ surfaceId: UInt64) -> UIView?)?
+
+    /// `rect`, published by the focused field, in this view's space: as is on
+    /// the main surface, converted out of the hosted surface's view (wherever it
+    /// sits, another window included) when the field is inside one that is in
+    /// a window.
+    func frustSpaceRect(_ rect: CGRect) -> CGRect {
+        guard let surfaceId = imeHostedSurface, let hosted = hostedSurfaceView?(surfaceId),
+            hosted.window != nil
+        else { return rect }
+        return hosted.convert(rect, to: self as UICoordinateSpace)
+    }
 
     // UITextInputTraits: `autocorrectionType = .yes` is required for the system to
     // actually offer autocorrect — adopting the protocol alone is insufficient.

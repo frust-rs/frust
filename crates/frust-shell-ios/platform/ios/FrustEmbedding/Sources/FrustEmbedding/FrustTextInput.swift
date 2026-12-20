@@ -193,12 +193,15 @@ extension FrustView {
         return NSRange(location: lo, length: hi - lo)
     }
 
-    /// The caret rect from a Rust editing state (logical px == view points).
+    /// The caret rect from a Rust editing state (logical px == view points), in
+    /// this view's space: a field inside a hosted surface (the state's
+    /// `"hostedSurface"`) publishes it local to that surface's view.
     private func caret(from state: [String: Any]) -> CGRect? {
+        imeHostedSurface = (state["hostedSurface"] as? NSNumber)?.uint64Value
         guard let x = state["caretX"] as? Double, let y = state["caretY"] as? Double,
             let w = state["caretW"] as? Double, let h = state["caretH"] as? Double
         else { return nil }
-        return CGRect(x: x, y: y, width: w, height: h)
+        return frustSpaceRect(CGRect(x: x, y: y, width: w, height: h))
     }
 
     /// Clamp an arbitrary range to the mirror's bounds.

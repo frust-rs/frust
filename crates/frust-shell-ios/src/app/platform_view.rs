@@ -1,15 +1,18 @@
 //! Platform-view command publication: the differ's backlog mapped into the
 //! FFI-boundary shape ([`to_pv_command`]) and served as wire JSON, plus the
-//! live-slot replay a surface recreate needs and the overlay range fold each
-//! painted frame snapshots (`FRUST_OVERLAYS`).
+//! live-slot replay a surface recreate needs, the overlay range fold each
+//! painted frame snapshots (`FRUST_OVERLAYS`) and the hosted-surface ingest
+//! each painted frame runs whatever that switch says.
 //!
 //! The present-sync release gate this consults lives in
 //! [`super::present_sync`]; the differ itself is `frust_shell_common`'s.
 
+use frust_shell_common::hosted_surface::hosted_draws;
 use frust_shell_common::platform_view::ViewCommand;
 use frust_shell_common::sanitize_scale;
 
 use super::IosAppHandle;
+use super::render::HostedScenes;
 
 /// Map one differ [`ViewCommand`] onto the host-testable
 /// [`crate::ffi_support::PlatformViewCommand`] shape, converting its logical,
@@ -18,7 +21,7 @@ use super::IosAppHandle;
 /// vocabulary into the FFI-boundary-safe plain-`f64` one (see
 /// [`crate::ffi_support::PvRect`]'s doc comment for why `kurbo` can't appear
 /// in `ffi_support` itself).
-fn to_pv_command(cmd: &ViewCommand, scale: f64) -> Option<crate::ffi_support::PlatformViewCommand> {
+fn to_pv_command(cmd: &ViewCommand, scale: f64) -> crate::ffi_support::PlatformViewCommand {
     fn to_pv_rect(rect: kurbo::Rect, scale: f64) -> crate::ffi_support::PvRect {
         crate::ffi_support::PvRect {
             x: rect.x0 * scale,
@@ -27,7 +30,7 @@ fn to_pv_command(cmd: &ViewCommand, scale: f64) -> Option<crate::ffi_support::Pl
             h: rect.height() * scale,
         }
     }
-    Some(match cmd {
+    match cmd {
         ViewCommand::Create {
             slot_id,
             view_type,
@@ -85,14 +88,50 @@ fn to_pv_command(cmd: &ViewCommand, scale: f64) -> Option<crate::ffi_support::Pl
                 overlay_id: *overlay_id,
             }
         }
-        // The iOS wire form for hosted surfaces comes with the iOS hosted-surface work.
-        ViewCommand::HostedSurface { .. } | ViewCommand::DisposeHostedSurface { .. } => {
-            return None;
+        // The hosted ops: `FrustViewHost` builds one `FrustHostedSurfaceView`
+        // per id and drops it on the dispose, whatever the overlay switch says.
+        // The size is the record's logical one, physical px on the wire.
+        ViewCommand::HostedSurface {
+            surface_id,
+            size,
+            drawable,
+        } => crate::ffi_support::hosted_surface_command(
+            *surface_id,
+            size.map(|size| (size.width, size.height)),
+            *drawable,
+            scale,
+        ),
+        ViewCommand::DisposeHostedSurface { surface_id } => {
+            crate::ffi_support::PlatformViewCommand::DisposeHostedSurface {
+                surface_id: *surface_id,
+            }
         }
-    })
+    }
 }
 
 impl IosAppHandle {
+    /// The hosted-surface half of a painted frame, right after paint and
+    /// whatever the overlay switch says: diff this paint's hosted records into
+    /// the command backlog `FrustViewHost` polls (`hostedSurface` /
+    /// `disposeHostedSurface`), then copy the scenes the records carry for the
+    /// executor, drawn at `scale` (the frame's sanitised device scale).
+    ///
+    /// **Not paired with the frame.** The batch this produces is a lifecycle
+    /// batch (create, size and readiness echo, dispose): it places no geometry
+    /// over the main frame's content, so the present-sync release gate has
+    /// nothing to hold it for, and holding it would only delay the view a
+    /// sheet needs before its surface, and so its first hosted frame, can
+    /// exist. The caller runs this before the platform-view ingest, so the
+    /// generation a pairing recorded there never covers it.
+    pub(crate) fn ingest_hosted_surfaces(&mut self, scale: f64) -> HostedScenes {
+        let frames = self.app.hosted_surface_frames();
+        self.platform_views.ingest_hosted_surfaces(frames);
+        HostedScenes {
+            draws: hosted_draws(frames),
+            scale,
+        }
+    }
+
     /// Re-emit `Create`+`Update` for every currently-live platform-view slot,
     /// for the inline path's successful surface
     /// recreate ([`crate::ffi_glue::recover_surface`]) to call. Delegates to
@@ -181,7 +220,7 @@ impl IosAppHandle {
         let scale = sanitize_scale(self.scale) as f64;
         let mapped: Vec<crate::ffi_support::PlatformViewCommand> = commands
             .iter()
-            .filter_map(|cmd| to_pv_command(cmd, scale))
+            .map(|cmd| to_pv_command(cmd, scale))
             .collect();
         crate::ffi_support::platform_view_commands_json(generation, ack_generation, &mapped)
     }

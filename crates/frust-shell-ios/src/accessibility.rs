@@ -33,9 +33,17 @@
 //! `accesskit_ios` treats the tree's space as the host view's physical pixels, while
 //! frust's semantics bounds are logical px (= points on iOS), so the tree is
 //! published in physical px via a root transform equal to the display scale.
+//!
+//! # Hosted surfaces
+//!
+//! Each hosted surface's view (`FrustHostedSurfaceView`) gets an adapter of its
+//! own, held by the main one ([`IosA11yAdapter::attach_hosted`]) and fed its
+//! split subtree, whose bounds are already local to that view. Its actions go
+//! into the main adapter's queue, so an action on a hosted node takes the main
+//! surface's path; node ids are shared, never offered by two adapters at once.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -135,21 +143,35 @@ pub(crate) struct IosA11yAdapter {
     /// gate — see `docs/CODE_STANDARDS.md`'s Semantics Conventions). Mirrors the
     /// Android adapter's `last_pushed_gen`.
     last_pushed_gen: u64,
+    /// Each hosted surface view's adapter, by `HostedSurfaceId::value`; empty
+    /// on a hosted adapter itself.
+    hosted: BTreeMap<u64, IosA11yAdapter>,
+    /// Whether a hosted adapter attached since the last push and has no tree
+    /// yet, so the next publish walks the whole tree whatever the generation.
+    owes_push: bool,
 }
 
 impl IosA11yAdapter {
-    /// Create the adapter for the app's `FrustView`.
+    /// Create the adapter for the app's `FrustView`, or, with `actions_into`,
+    /// for a hosted surface's view: its actions then go into that (the main)
+    /// adapter's queue.
     ///
     /// # Safety
     ///
     /// `view` must be a valid, unreleased pointer to the `UIView` (the app's
-    /// `FrustView`), and this must be called on the UIKit main thread and
-    /// **before** the view is first shown or focused (accesskit_ios
-    /// `SubclassingAdapter::new` contract). The generated `FrustViewController`
-    /// satisfies this: it calls `frust_init_accessibility(handle, self.view)`
-    /// on the first layout, right after `frust_init` succeeds.
-    pub(crate) unsafe fn new(view: *mut c_void) -> Self {
-        let queue: ActionQueue = Rc::new(RefCell::new(VecDeque::new()));
+    /// `FrustView`, or a `FrustHostedSurfaceView`), and this must be called on
+    /// the UIKit main thread and **before** the view is first shown or focused
+    /// (accesskit_ios `SubclassingAdapter::new` contract). The generated
+    /// `FrustViewController` satisfies this: it calls
+    /// `frust_init_accessibility(handle, self.view)` on the first layout, right
+    /// after `frust_init` succeeds; `FrustViewHost` calls
+    /// `frust_hosted_init_accessibility` as it builds a hosted view, before
+    /// anyone can place it.
+    pub(crate) unsafe fn new(view: *mut c_void, actions_into: Option<&IosA11yAdapter>) -> Self {
+        let queue: ActionQueue = match actions_into {
+            Some(main) => main.queue.clone(),
+            None => Rc::new(RefCell::new(VecDeque::new())),
+        };
         let tree_snapshot: Rc<RefCell<Option<TreeUpdate>>> = Rc::new(RefCell::new(None));
         // SAFETY: forwarded from this fn's contract — `view` is a live `UIView*`
         // and we are on the main thread. Both handlers hold only plain `Rc`
@@ -173,6 +195,58 @@ impl IosA11yAdapter {
             queue,
             tree_snapshot,
             last_pushed_gen: 0,
+            hosted: BTreeMap::new(),
+            owes_push: false,
+        }
+    }
+
+    /// Hold hosted surface `surface_id`'s adapter (built over this adapter's
+    /// queue), owing every adapter a tree at the next publish so the new one is
+    /// served at once. A second adapter for a surface that already has one
+    /// replaces it (the old one restores its view's class as it drops).
+    pub(crate) fn attach_hosted(&mut self, surface_id: u64, adapter: IosA11yAdapter) {
+        self.hosted.insert(surface_id, adapter);
+        self.owes_push = true;
+    }
+
+    /// Drop hosted surface `surface_id`'s adapter, restoring its view's class;
+    /// a no-op for a surface with none.
+    pub(crate) fn detach_hosted(&mut self, surface_id: u64) {
+        self.hosted.remove(&surface_id);
+    }
+
+    /// Whether any hosted surface's adapter is held.
+    pub(crate) fn has_hosted(&self) -> bool {
+        !self.hosted.is_empty()
+    }
+
+    /// Whether the next publish must walk the whole tree (a hosted adapter
+    /// attached since the last one).
+    pub(crate) fn owes_push(&self) -> bool {
+        self.owes_push
+    }
+
+    /// The hosted adapters, by surface id, for the split publish.
+    pub(crate) fn hosted_mut(&mut self) -> impl Iterator<Item = (u64, &mut IosA11yAdapter)> {
+        self.hosted
+            .iter_mut()
+            .map(|(surface_id, adapter)| (*surface_id, adapter))
+    }
+
+    /// Record that the tree of `generation` went out to every adapter.
+    pub(crate) fn mark_pushed(&mut self, generation: u64) {
+        self.last_pushed_gen = generation;
+        self.owes_push = false;
+    }
+
+    /// Hand one assembled tree to this adapter: snapshot it for a
+    /// late-activating AT ([`SnapshotActivationHandler`]), then push it while
+    /// one is active and raise the events that returns (main thread, no
+    /// app-tree borrow held — see the module docs' threading model).
+    pub(crate) fn publish_tree(&mut self, tree_update: TreeUpdate) {
+        *self.tree_snapshot.borrow_mut() = Some(tree_update.clone());
+        if let Some(events) = self.adapter.update_if_active(move || tree_update) {
+            events.raise();
         }
     }
 
@@ -208,11 +282,8 @@ impl IosA11yAdapter {
         // Snapshot the full tree so a late-activating AT (one that connects on a
         // static screen the generation gate would otherwise skip) is served real
         // content immediately. Cloned once here, not per idle frame.
-        *self.tree_snapshot.borrow_mut() = Some(tree_update.clone());
-        if let Some(events) = self.adapter.update_if_active(move || tree_update) {
-            events.raise();
-        }
-        self.last_pushed_gen = generation;
+        self.publish_tree(tree_update);
+        self.mark_pushed(generation);
     }
 
     /// Drain all queued action requests in FIFO order, transferring ownership to

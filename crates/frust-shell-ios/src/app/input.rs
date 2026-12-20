@@ -13,10 +13,13 @@ use frust_shell_common::hardware_key::{
     KeyAction, KeyVerdict, MobilePlatform, modifiers_from_uikit_flags, named_from_hid_usage,
     resolve_key,
 };
+use frust_shell_common::hosted_surface::{
+    focused_hosted_surface, hosted_pointer_event, hosted_surface_id,
+};
 use frust_shell_common::resample::RawPointerSample;
 use kurbo::Point;
 
-use crate::ffi_support::TouchPhase;
+use crate::ffi_support::{TouchPhase, hosted_point};
 
 use super::IosAppHandle;
 
@@ -139,6 +142,60 @@ impl IosAppHandle {
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Deliver one touch on hosted surface `surface_id`'s view
+    /// (`frust_dispatch_hosted_touch`): `(x, y)` are logical points local to
+    /// that view (`touch.location(in:)`), passed through untranslated, since
+    /// the hosted subtree's origin is its view's. The id resolves against the
+    /// last paint's records; one with no live record is dropped. Delivered at
+    /// once through `hosted_pointer_event` under [`under_root_owner`],
+    /// latching the frame gate like every other input entry.
+    ///
+    /// Synchronous on purpose: the answer is the pass's `scroll_consumed`
+    /// (logical px, positive toward the content's end; zero for a dropped
+    /// event), which the hosted view's drag recognizer reads on the move that
+    /// crosses its slop to decide whether frust or the native sheet owns the
+    /// drag. So the contact is not resampled (the resampler's lanes carry
+    /// window-space contacts, and a buffered move would answer nothing), and a
+    /// hosted move lands at its own event time rather than the frame boundary.
+    /// The view forwards one contact per gesture (`hosted_pointer_event` names
+    /// no pointer), so there is no hosted multi-touch. Cancel behaves as on the
+    /// main surface, and the view sends its own before it lets a gesture go.
+    pub(crate) fn dispatch_hosted_touch(
+        &mut self,
+        surface_id: u64,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    ) -> (f64, f64) {
+        // Frame-gate latch, set even for a dropped event (see `dispatch_touch`).
+        self.events_since_last_frame = true;
+        let Some(id) = hosted_surface_id(self.app.hosted_surface_frames(), surface_id) else {
+            log::debug!("frust-hosted: touch on hosted surface {surface_id} has no live record");
+            return (0.0, 0.0);
+        };
+        let Some((lx, ly)) = hosted_point(x, y) else {
+            return (0.0, 0.0);
+        };
+        let event =
+            hosted_pointer_event(id, core_phase_from_touch_phase(phase), Point::new(lx, ly));
+        let app = &mut self.app;
+        let consumed = under_root_owner(|| app.event(&event)).scroll_consumed;
+        (consumed.x, consumed.y)
+    }
+
+    /// The hosted surface whose subtree holds the focus session, as the number
+    /// its `hostedSurface` op carried (`HostedSurfaceId::value`), or `None`
+    /// while the session is on the main surface or there is none. Read live
+    /// after a dispatch (`focused_hosted_surface`), so the IME poll that
+    /// follows the tap focusing a sheet's field already names its surface. It
+    /// rides the IME JSON as `"hostedSurface"`: `FrustView` stays the one
+    /// text-input responder, and converts the field's surface-local caret and
+    /// edit-menu anchor out of that surface's view.
+    pub(crate) fn ime_hosted_surface(&self) -> Option<u64> {
+        focused_hosted_surface(self.app.hosted_surface_frames(), self.app.focus_epoch())
+            .map(|id| id.value())
     }
 
     /// The mouse or trackpad pointer moved to logical `(x, y)`

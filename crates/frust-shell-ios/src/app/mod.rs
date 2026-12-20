@@ -26,7 +26,8 @@
 //! | [`a11y`] | The accesskit adapter attach and the generation-gated semantics push |
 //! | [`surface`] | Surface + pause/resume lifecycle, resolved-translucency sync, insets/window metrics |
 //! | [`present_sync`] | iOS-only: the render→UI present handoff for `presentsWithTransaction` hosts |
-//! | [`platform_view`] | The differ's command backlog mapped to the FFI wire shape |
+//! | [`platform_view`] | The differ's command backlog mapped to the FFI wire shape, and the hosted-surface ingest |
+//! | [`render`] | The hosted scenes a frame carries and the pass drawing them on their own surfaces |
 //!
 //! # Layer lifetime contract
 //!
@@ -52,6 +53,7 @@ mod frame;
 mod input;
 mod platform_view;
 mod present_sync;
+mod render;
 mod surface;
 mod theme;
 
