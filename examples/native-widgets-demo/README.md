@@ -315,6 +315,8 @@ iPhone 13 mini, iOS 27.2, debug build of this demo from `092b89c00`; Japanese ro
 | 9 Accessibility tree | PASS | With a sheet open the tree lists the body text, the fields with their values and the buttons at their on-screen frames, under the hosted surface's own element; the driver taps them by label. |
 | 10 No flash on open | PASS | Watched by a person on the phone: the body does not appear outside the sheet or jump when a sheet opens. The driver cannot see the first frames of an open; its settled screenshots show no misplaced body. |
 
+A shorter run on a later build (`06a3becef`, the same day) repeated the list, form and plain sheets and ten open and close cycles with the same results.
+
 Not checked here: VoiceOver with speech, rotation, an iPad, a cancelled swipe, memory over repeated opens, and a second iPhone.
 
 
