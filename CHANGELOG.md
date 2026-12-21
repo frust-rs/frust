@@ -7,11 +7,13 @@ from the section for the tag (see [docs/RELEASING.md](docs/RELEASING.md)).
 **Versioning.** Frust is pre-1.0 and in alpha. A 0.x.y patch may contain source-breaking and
 behaviour-changing entries. Every such entry is listed under Breaking in that release's section,
 with its migration, and named in the release summary. To avoid surprises, pin an exact version
-(`version = "=0.6.9"`, the version you tested) on the facade and on every frust plugin crate, which
+(`version = "=0.6.10"`, the version you tested) on the facade and on every frust plugin crate, which
 share one version. Or commit `Cargo.lock` and read the Breaking block before running
 `cargo update`. The full rule is in [docs/RELEASING.md](docs/RELEASING.md) § Versioning.
 
 ## Unreleased
+
+## 0.6.10 — 2026-12-21
 
 ### Breaking
 
@@ -137,8 +139,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the body, that a secured Android app's sheet is absent from a screenshot, rotation with the
   sheet open, an iPad, a swipe to dismiss that is cancelled on iOS, and a second phone of either
   kind.
-- Each open sheet with a frust body draws on a surface of its own; on the Pixel 5 that cost about
-  54 MB of graphics memory while the sheet was open.
+- Each open sheet with a frust body on Android has a surface and a renderer of its own, and they
+  take memory while the sheet is open (`android-hosted-surface-memory` in
+  [docs/limitations/android-platform.md](docs/limitations/android-platform.md)).
 - The four phone checks listed under 0.6.9 are still not run: on an iPhone, that a touch shows no
   focus ring on the beUI controls and that the Material filled text field looks right; on an
   Android phone, Back during a held edge swipe and a double tap on the camera's capture button.
