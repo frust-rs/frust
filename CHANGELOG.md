@@ -139,8 +139,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the body, that a secured Android app's sheet is absent from a screenshot, rotation with the
   sheet open, an iPad, a swipe to dismiss that is cancelled on iOS, and a second phone of either
   kind.
-- Each open sheet with a frust body draws on a surface of its own; on the Pixel 5 that cost about
-  54 MB of graphics memory while the sheet was open.
+- Each open sheet with a frust body on Android has a surface and a renderer of its own, and they
+  take memory while the sheet is open (`android-hosted-surface-memory` in
+  [docs/limitations/android-platform.md](docs/limitations/android-platform.md)).
 - The four phone checks listed under 0.6.9 are still not run: on an iPhone, that a touch shows no
   focus ring on the beUI controls and that the Material filled text field looks right; on an
   Android phone, Back during a held edge swipe and a double tap on the camera's capture button.
