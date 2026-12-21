@@ -1110,11 +1110,8 @@ fn create_handle(
     // executor paths' surface-creation call sites plus the handle's recreate
     // logic — this is the REQUEST only; the base color and the hole-punch
     // contract follow the RESOLVED outcome (`translucent_resolved` below).
-    // `TranslucentPreferred` resolves to `PostMultiplied` on Metal — the
-    // shipping mode (see `SurfaceAlphaRequest`'s doc comment
-    // for the alpha-semantics caveat: vello outputs premultiplied, and
-    // whether wgpu's Metal backend converts under `PostMultiplied` awaits
-    // on-device verification — nothing speculative is built here).
+    // `TranslucentPreferred` resolves to `PreMultiplied` on Metal, which is
+    // the mode the engine's premultiplied output is presented in as-is.
     let alpha = match SurfaceModeWatcher::current() {
         SurfaceMode::Translucent => SurfaceAlphaRequest::TranslucentPreferred,
         SurfaceMode::Opaque => SurfaceAlphaRequest::Opaque,
@@ -1139,7 +1136,7 @@ fn create_handle(
     // The resolved-translucency seam. SEEDED FROM THE
     // REQUEST: the surface is created asynchronously on the render thread in
     // the default split, and an all-but-certain grant (Metal resolves
-    // `PostMultiplied`) should not cost a Mode-A flash on frame 1 — so the
+    // `PreMultiplied`) should not cost a Mode-A flash on frame 1 — so the
     // optimistic value stands until the render thread reports a real
     // resolution, which can only ever downgrade it. One clone per surface
     // owner (render thread or inline renderer), one in the handle for the UI

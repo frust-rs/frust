@@ -281,8 +281,7 @@ impl HeadlessRenderer {
         let required_features = adapter.features()
             & (crate::context::optional_device_features()
                 | frust_gpu::requested_optional_features());
-        let required_limits =
-            crate::context::effective_limits(adapter.limits(), crate::context::is_ios_simulator());
+        let required_limits = adapter.limits();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("frust-render headless device"),

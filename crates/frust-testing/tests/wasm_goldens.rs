@@ -519,7 +519,7 @@ impl WebGl2Harness {
                 required_features: wgpu::Features::empty(),
                 // The production-shared derivation, not a hand-written limit
                 // set: `test_device_limits` runs the probed profile through
-                // the very same `base_device_limits` + `effective_limits` pair
+                // the very same `base_device_limits` derivation
                 // `frust_gpu::create_device` uses, which for a `WebGl2`
                 // profile is `Limits::downlevel_webgl2_defaults()
                 // .using_resolution(adapter.limits())`. A fixture that

@@ -83,8 +83,8 @@ pub enum SurfaceAlphaRequest {
 ///
 /// `Opaque` resolves to `Auto` without consulting the surface at all.
 /// `TranslucentPreferred` tries, in order, `Inherit` (Android's only reported
-/// translucent mode), `PostMultiplied` (iOS's translucent mode), then
-/// `PreMultiplied` — falling back to `Auto` with a `log::warn!` when none of the
+/// translucent mode), `PreMultiplied` (what Metal reports, with `Opaque`),
+/// then `PostMultiplied` — falling back to `Auto` with a `log::warn!` when none of the
 /// three is in `capabilities.alpha_modes` (translucency is simply unavailable
 /// on that surface).
 pub fn resolve_alpha_mode(
@@ -96,8 +96,8 @@ pub fn resolve_alpha_mode(
         SurfaceAlphaRequest::TranslucentPreferred => {
             const PREFERRED: [wgpu::CompositeAlphaMode; 3] = [
                 wgpu::CompositeAlphaMode::Inherit,
-                wgpu::CompositeAlphaMode::PostMultiplied,
                 wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::PostMultiplied,
             ];
             PREFERRED
                 .into_iter()
@@ -126,7 +126,7 @@ pub fn resolve_alpha_mode(
 /// native-view slots against an OPAQUE swapchain — presenting black rectangles.
 ///
 /// The three translucent modes are exactly [`resolve_alpha_mode`]'s preference
-/// list — `Inherit` (Android), `PostMultiplied` (iOS), `PreMultiplied`;
+/// list — `Inherit` (Android), `PreMultiplied` (Metal), `PostMultiplied`;
 /// `Opaque`/`Auto` ignore the surface's alpha entirely and are therefore *not*
 /// translucent (`Auto` is what every opaque caller and every fallback resolves
 /// to).
@@ -152,10 +152,10 @@ pub fn alpha_mode_is_translucent(mode: wgpu::CompositeAlphaMode) -> bool {
 /// 50%-alpha `#FFF176` reaching SurfaceFlinger stored straight `#FFF176@128`
 /// instead of premultiplied `#807B3B@128`).
 ///
-/// The cost has therefore moved to the *other* side. `PostMultiplied` — iOS's
-/// translucent mode, and the one mode this returns `false` for while still
-/// being translucent ([`alpha_mode_is_straight_translucent`]) — expects
-/// STRAIGHT alpha, so a translucent iOS surface is the case that needs an
+/// The cost has therefore moved to the *other* side. `PostMultiplied` — the
+/// one mode this returns `false` for while still being translucent
+/// ([`alpha_mode_is_straight_translucent`]) — expects STRAIGHT alpha, so a
+/// translucent `PostMultiplied` surface is the case that needs an
 /// un-premultiply pass over the engine's output before present.
 /// `Opaque`/`Auto` ignore alpha entirely and need nothing either way.
 pub fn alpha_mode_needs_premultiply(mode: wgpu::CompositeAlphaMode) -> bool {
@@ -181,53 +181,6 @@ pub fn alpha_mode_needs_premultiply(mode: wgpu::CompositeAlphaMode) -> bool {
 /// translucency the surface never actually got.
 pub fn alpha_mode_is_straight_translucent(mode: wgpu::CompositeAlphaMode) -> bool {
     alpha_mode_is_translucent(mode) && !alpha_mode_needs_premultiply(mode)
-}
-
-/// Whether `backend`'s compositor actually composites `mode` premultiplied,
-/// **despite** [`alpha_mode_is_straight_translucent`] answering true for it —
-/// an upstream wgpu-hal truth bug specific to one backend/mode pair, not a
-/// property of the mode alone.
-///
-/// True for `wgpu::Backend::Metal` with `CompositeAlphaMode::PostMultiplied`
-/// alone. wgpu-hal's Metal adapter advertises `PostMultiplied`
-/// (`wgpu-hal-30.0.1/src/metal/adapter.rs:468-471`,
-/// `composite_alpha_modes: [Opaque, PostMultiplied]`) but its surface
-/// configuration implements the mode as nothing beyond
-/// `render_layer.setOpaque(false)` (`wgpu-hal-30.0.1/src/metal/surface.rs:269-273`)
-/// — it never asks Core Animation to treat the layer's content as straight
-/// alpha, and Core Animation has no such mode: a `CAMetalLayer` ONLY
-/// composites premultiplied (MoltenVK's own equivalent exposes
-/// `OPAQUE | PRE_MULTIPLIED` for the identical layer, never a straight
-/// option). So a Metal `PostMultiplied` swapchain reads back exactly like a
-/// premultiplied one — `display = C·a + BG·(1−a)` — even though the mode's
-/// name and wgpu's advertised contract say straight. Handing it the
-/// spec-correct straight-alpha conversion therefore double-corrects: the
-/// frame is un-premultiplied for a compositor that was going to
-/// premultiply-composite it anyway, over-brightening every partial-alpha
-/// pixel — device-visible only at fractional alpha (an indigo/navy wash,
-/// black frames near a translucent split). See `docs/LIMITATIONS.md`'s
-/// `engine-metal-postmultiplied-truth-bug`. Re-checked at the wgpu 30.0.1
-/// pin: unchanged. Upstream trunk PR gfx-rs/wgpu#9922 (merged 2026-08-18,
-/// unreleased as of 30.0.1) makes Metal advertise `PreMultiplied` instead, so
-/// this predicate retires at the pin bump that carries it.
-///
-/// Every other backend keeps the ordinary reading: a genuinely-straight
-/// `PostMultiplied` compositor exists on at least one other backend (e.g.
-/// Vulkan's own `POST_MULTIPLIED` composite-alpha flag), so this predicate is
-/// Metal-specific rather than blanket-disbelieving the mode everywhere.
-///
-/// A **platform** fact rather than a renderer policy, which is why it sits
-/// beside [`resolve_alpha_mode`] here: which render path a renderer picks in
-/// response is the renderer's own business (see
-/// `frust_render::context::choose_engine_render_path`, the one caller).
-///
-/// Pure and (backend, mode)-only, so the decision is host-testable without a
-/// live adapter.
-pub fn compositor_expects_premultiplied(
-    backend: wgpu::Backend,
-    mode: wgpu::CompositeAlphaMode,
-) -> bool {
-    backend == wgpu::Backend::Metal && mode == wgpu::CompositeAlphaMode::PostMultiplied
 }
 
 /// Picks the swapchain format to configure with: the first format **the
@@ -495,7 +448,7 @@ impl ConfiguredSurface {
     }
 
     /// Whether this surface really came up translucent with a swapchain that
-    /// stores STRAIGHT alpha — iOS's `PostMultiplied` translucent mode, the one
+    /// stores STRAIGHT alpha — the `PostMultiplied` translucent mode, the one
     /// configuration whose present needs the engine's premultiplied output
     /// converted back.
     ///
@@ -561,22 +514,8 @@ mod tests {
     }
 
     #[test]
-    fn translucent_preferred_picks_post_multiplied_when_inherit_absent() {
-        // iOS's observed shape: `[Opaque, PostMultiplied]` — no `Inherit`.
-        let caps = caps_with_alpha_modes(&[
-            wgpu::CompositeAlphaMode::Opaque,
-            wgpu::CompositeAlphaMode::PostMultiplied,
-        ]);
-        assert_eq!(
-            resolve_alpha_mode(SurfaceAlphaRequest::TranslucentPreferred, &caps),
-            wgpu::CompositeAlphaMode::PostMultiplied
-        );
-    }
-
-    #[test]
-    fn translucent_preferred_falls_back_to_pre_multiplied_last() {
-        // Neither `Inherit` nor `PostMultiplied` present, but `PreMultiplied`
-        // is — the third preference in the resolution order.
+    fn translucent_preferred_picks_pre_multiplied_when_inherit_absent() {
+        // Metal's observed shape: `[Opaque, PreMultiplied]` — no `Inherit`.
         let caps = caps_with_alpha_modes(&[
             wgpu::CompositeAlphaMode::Opaque,
             wgpu::CompositeAlphaMode::PreMultiplied,
@@ -584,6 +523,43 @@ mod tests {
         assert_eq!(
             resolve_alpha_mode(SurfaceAlphaRequest::TranslucentPreferred, &caps),
             wgpu::CompositeAlphaMode::PreMultiplied
+        );
+    }
+
+    #[test]
+    fn translucent_preferred_prefers_pre_multiplied_over_post_multiplied() {
+        // A surface offering both takes the one the engine's output already
+        // matches, whichever order the platform lists them in.
+        for modes in [
+            [
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                wgpu::CompositeAlphaMode::PreMultiplied,
+            ],
+            [
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+            ],
+        ] {
+            let caps = caps_with_alpha_modes(&modes);
+            assert_eq!(
+                resolve_alpha_mode(SurfaceAlphaRequest::TranslucentPreferred, &caps),
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                "{modes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn translucent_preferred_falls_back_to_post_multiplied_last() {
+        // Neither `Inherit` nor `PreMultiplied` present, but `PostMultiplied`
+        // is — the third preference in the resolution order.
+        let caps = caps_with_alpha_modes(&[
+            wgpu::CompositeAlphaMode::Opaque,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ]);
+        assert_eq!(
+            resolve_alpha_mode(SurfaceAlphaRequest::TranslucentPreferred, &caps),
+            wgpu::CompositeAlphaMode::PostMultiplied
         );
     }
 
@@ -773,14 +749,14 @@ mod tests {
 
     #[test]
     fn happy_path_translucent_request_resolves_translucent() {
-        // The shipped configs stay unchanged: Android (`Inherit`-only) and iOS
-        // (`[Opaque, PostMultiplied]`) both resolve to a translucent mode, so
-        // the punch + transparent base keep running exactly as today.
+        // The shipped configs: Android (`Inherit`-only) and iOS
+        // (`[Opaque, PreMultiplied]`) both resolve to a translucent mode, so
+        // the punch + transparent base keep running.
         for modes in [
             [wgpu::CompositeAlphaMode::Inherit].as_slice(),
             &[
                 wgpu::CompositeAlphaMode::Opaque,
-                wgpu::CompositeAlphaMode::PostMultiplied,
+                wgpu::CompositeAlphaMode::PreMultiplied,
             ],
         ] {
             let resolved = resolve_alpha_mode(
@@ -795,52 +771,5 @@ mod tests {
             SurfaceAlphaRequest::Opaque,
             &caps_with_alpha_modes(&[wgpu::CompositeAlphaMode::Inherit]),
         )));
-    }
-
-    /// Every composite alpha mode a surface can resolve to, so a claim about
-    /// the truth bug is made across the whole space rather than the modes it
-    /// was written for.
-    const EVERY_ALPHA_MODE: [wgpu::CompositeAlphaMode; 5] = [
-        wgpu::CompositeAlphaMode::Auto,
-        wgpu::CompositeAlphaMode::Opaque,
-        wgpu::CompositeAlphaMode::Inherit,
-        wgpu::CompositeAlphaMode::PreMultiplied,
-        wgpu::CompositeAlphaMode::PostMultiplied,
-    ];
-
-    #[test]
-    fn compositor_expects_premultiplied_is_metal_post_multiplied_only() {
-        // Direct guard on the predicate itself, across the whole (backend,
-        // mode) space: the upstream wgpu-hal truth bug is one backend/mode
-        // pair, and must never spread to another backend or another mode.
-        for backend in wgpu::Backend::ALL {
-            for mode in EVERY_ALPHA_MODE {
-                let expected = backend == wgpu::Backend::Metal
-                    && mode == wgpu::CompositeAlphaMode::PostMultiplied;
-                assert_eq!(
-                    compositor_expects_premultiplied(backend, mode),
-                    expected,
-                    "compositor_expects_premultiplied({backend:?}, {mode:?})"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_truth_bug_only_ever_contradicts_a_straight_translucent_mode() {
-        // The predicate exists to override `alpha_mode_is_straight_translucent`
-        // for one pair; anywhere it answers true, that predicate must have
-        // answered true too, or it would be silently redirecting a mode that
-        // never needed conversion in the first place.
-        for backend in wgpu::Backend::ALL {
-            for mode in EVERY_ALPHA_MODE {
-                if compositor_expects_premultiplied(backend, mode) {
-                    assert!(
-                        alpha_mode_is_straight_translucent(mode),
-                        "{backend:?}/{mode:?} is contradicted without being straight-translucent"
-                    );
-                }
-            }
-        }
     }
 }

@@ -10,7 +10,7 @@
 //! no shell file has to know where any of it moved to.
 //!
 //! What stays here is what only a *renderer* can answer: given a swapchain
-//! whose alpha mode and backend are now known, does the engine draw straight
+//! whose alpha mode is now known, does the engine draw straight
 //! into it ([`RenderPathKind::EngineDirect`]) or into an intermediate one
 //! fragment pass un-premultiplies from
 //! ([`RenderPathKind::EngineDirectUnpremultiply`])? [`choose_engine_render_path`]
@@ -45,12 +45,11 @@ use frust_gpu::{ConfiguredSurface, DeviceHandle, RenderContext, SurfaceAlphaRequ
 // so the call sites here and in `crate::headless` keep naming
 // `crate::context::…`, and so a reader of this module still finds the policy
 // beside the surface setup that applies it.
-pub(crate) use frust_gpu::context::{effective_limits, is_ios_simulator, optional_device_features};
-// Two platform facts about a resolved alpha mode, likewise `frust-gpu`'s: what
-// the mode says the swapchain stores, and the one backend/mode pair where that
-// claim is untrue. The *routing* they feed ([`choose_engine_render_path`]) is
-// this crate's.
-use frust_gpu::surface::{alpha_mode_is_straight_translucent, compositor_expects_premultiplied};
+pub(crate) use frust_gpu::context::optional_device_features;
+// The platform fact about a resolved alpha mode, likewise `frust-gpu`'s: what
+// the mode says the swapchain stores. The *routing* it feeds
+// ([`choose_engine_render_path`]) is this crate's.
+use frust_gpu::surface::alpha_mode_is_straight_translucent;
 
 /// Whether a `FRUST_*` boolean env flag is set to a non-zero value, checking
 /// both the compile-time (`option_env!`) and runtime (`std::env::var`) halves —
@@ -108,14 +107,8 @@ pub(crate) enum RenderPathKind {
     /// full-screen fragment pass un-premultiplies it into the acquired
     /// swapchain texture ([`RenderPath::EngineDirectUnpremultiply`]) — the
     /// engine arm for a swapchain that stores STRAIGHT alpha and whose
-    /// compositor genuinely reads it that way, which the engine's
-    /// premultiplied output cannot be handed directly. `PostMultiplied` on
-    /// `wgpu::Backend::Metal` (iOS's translucent mode included) is the one
-    /// exception: [`compositor_expects_premultiplied`] answers true for it —
-    /// an upstream wgpu-hal truth bug — so it takes [`EngineDirect`] instead,
-    /// skipping this conversion entirely.
-    ///
-    /// [`EngineDirect`]: RenderPathKind::EngineDirect
+    /// compositor reads it that way, which the engine's
+    /// premultiplied output cannot be handed directly (`PostMultiplied`).
     ///
     /// Still the engine family and still `RENDER_ATTACHMENT`-only on both
     /// textures: the conversion is an ordinary render pass into the swapchain
@@ -124,49 +117,33 @@ pub(crate) enum RenderPathKind {
     EngineDirectUnpremultiply,
 }
 
-/// The engine tier's render path for a surface on `backend` whose resolved
-/// alpha mode is `alpha_mode` — one of the two engine arms.
+/// The engine tier's render path for a surface whose resolved alpha mode is
+/// `alpha_mode` — one of the two engine arms.
 ///
 /// The engine targets an ordinary render attachment in the surface's own
 /// format, so no format/usage probe participates; what splits the two arms
 /// apart is the engine's output convention against the swapchain's:
 ///
 /// - `Opaque`/`Auto` ignore alpha entirely — [`RenderPathKind::EngineDirect`].
-/// - `Inherit` (Android's translucent mode) and `PreMultiplied` expect
-///   PREMULTIPLIED alpha, which is what the engine's strip pipelines already
-///   write (the premultiplied convention every frust GPU path uses). Served
-///   as-is on the same arm: no conversion, which would darken every
+/// - `Inherit` (Android's translucent mode) and `PreMultiplied` (Metal's)
+///   expect PREMULTIPLIED alpha, which is what the engine's strip pipelines
+///   already write (the premultiplied convention every frust GPU path uses).
+///   Served as-is on the same arm: no conversion, which would darken every
 ///   partial-alpha pixel by a second factor of `a`.
 /// - `PostMultiplied` expects STRAIGHT alpha and would read `(C·a, a)` as
 ///   `(C, a)` — every partial-alpha pixel too dark. It takes
 ///   [`RenderPathKind::EngineDirectUnpremultiply`], where the frame lands in
 ///   an intermediate first and one fragment pass converts it on the way to
-///   the swapchain — **except** on `wgpu::Backend::Metal`, where
-///   [`compositor_expects_premultiplied`] answers true: the backend's own
-///   `PostMultiplied` swapchain composites premultiplied regardless of its
-///   name (an upstream wgpu-hal truth bug, documented on that predicate), so
-///   handing it the straight-alpha conversion would double-correct. That
-///   combination alone takes [`RenderPathKind::EngineDirect`] too — the same
-///   arm `Inherit`/`PreMultiplied` take, and for the identical reason: the
-///   engine's premultiplied output already matches what the compositor reads.
-///   This also answers iOS, whose sole translucent mode is a Metal
-///   `PostMultiplied` surface, removing the conversion pass's per-frame cost
-///   there entirely.
+///   the swapchain.
 ///
-/// Every resolved (backend, alpha mode) pair therefore has an engine arm:
-/// there is no unserveable answer here and no translucency for this tier to
-/// refuse.
+/// Every resolved alpha mode therefore has an engine arm: there is no
+/// unserveable answer here and no translucency for this tier to refuse.
 ///
-/// Pure and (backend, mode)-only, so it is host-testable without a surface.
-/// The two predicates it reads are platform facts owned by `frust-gpu`
-/// ([`frust_gpu::surface`]); the *routing* they feed is this crate's.
-pub(crate) fn choose_engine_render_path(
-    backend: wgpu::Backend,
-    alpha_mode: wgpu::CompositeAlphaMode,
-) -> RenderPathKind {
-    if alpha_mode_is_straight_translucent(alpha_mode)
-        && !compositor_expects_premultiplied(backend, alpha_mode)
-    {
+/// Pure and mode-only, so it is host-testable without a surface. The
+/// predicate it reads is a platform fact owned by `frust-gpu`
+/// ([`frust_gpu::surface`]); the *routing* it feeds is this crate's.
+pub(crate) fn choose_engine_render_path(alpha_mode: wgpu::CompositeAlphaMode) -> RenderPathKind {
+    if alpha_mode_is_straight_translucent(alpha_mode) {
         RenderPathKind::EngineDirectUnpremultiply
     } else {
         RenderPathKind::EngineDirect
@@ -395,8 +372,8 @@ fn log_surface_alpha_caps(_surface: &ConfiguredSurface, _handle: &DeviceHandle) 
 /// intermediate of that extent as well — so an over-ceiling surface would be
 /// two or three texture creations wgpu refuses, a validation error
 /// mid-configure rather than a diagnosis. Asked once, up front, against the
-/// limits the device was actually requested with ([`effective_limits`], which
-/// is what `wgpu::Device::limits` reports back), so the surface is refused with
+/// limits the device was actually requested with (what
+/// `wgpu::Device::limits` reports back), so the surface is refused with
 /// a message naming the ceiling instead.
 ///
 /// Pure and host-testable.
@@ -434,7 +411,7 @@ pub(crate) enum RenderPath {
         backdrop: BackdropRoot,
     },
     /// The engine tier's arm for a **straight-alpha translucent** swapchain
-    /// (`PostMultiplied`, iOS's translucent mode —
+    /// (`PostMultiplied` —
     /// [`alpha_mode_is_straight_translucent`]): the engine renders the frame
     /// into `intermediate_view` and `present` un-premultiplies it into the
     /// acquired swapchain texture, `(rgb / max(a, ε), a)` in one full-screen
@@ -664,12 +641,8 @@ pub(crate) async fn create_engine_surface(
         .await?;
 
     let handle = ctx.device_handle();
-    // The engine reads the adapter's backend here rather than inside
-    // `choose_engine_render_path` itself, so that function stays a pure
-    // value decision, host-testable with no live adapter
-    // ([`compositor_expects_premultiplied`]).
     let alpha_mode = configured.config().alpha_mode;
-    let path_kind = choose_engine_render_path(handle.adapter.get_info().backend, alpha_mode);
+    let path_kind = choose_engine_render_path(alpha_mode);
     log_render_path(path_kind);
     log_surface_alpha_caps(&configured, handle);
 
@@ -682,29 +655,20 @@ pub(crate) async fn create_engine_surface(
         // above).
         //
         // `Inherit`/`PreMultiplied` land here correct and untouched, since
-        // `frust-engine` already writes premultiplied. A Metal
-        // `PostMultiplied` swapchain (iOS included) lands here too, for the
-        // identical reason: `compositor_expects_premultiplied` answers true
-        // for it, since Metal's own compositor reads that mode's swapchain
-        // premultiplied regardless of its name (upstream wgpu-hal truth bug
-        // — see that predicate's doc).
+        // `frust-engine` already writes premultiplied.
         RenderPathKind::EngineDirect => RenderPath::EngineDirect {
             depth: frust_engine::DepthTexture::new(&handle.device, width, height),
             backdrop: BackdropRoot::default(),
         },
         // The opposite combination — a swapchain that stores STRAIGHT
-        // alpha AND whose compositor genuinely reads it that way (every
-        // `PostMultiplied` backend except Metal, `choose_engine_render_path`'s
-        // one exception) — takes the same depth attachment plus the two
+        // alpha (`PostMultiplied`) — takes the same depth attachment plus the two
         // resources the conversion needs: the intermediate the frame is
         // rendered into, and the pass that un-premultiplies it into the
         // swapchain, built for the swapchain's own format.
         //
         // No persisted driver cache is threaded into that build: a
-        // `wgpu::PipelineCache` exists on Vulkan alone, and this arm never
-        // serves a Metal surface (Metal's `PostMultiplied` takes the arm
-        // above instead) — the one pipeline it compiles is paid once per
-        // surface configure either way.
+        // `wgpu::PipelineCache` exists on Vulkan alone — the one pipeline it
+        // compiles is paid once per surface configure either way.
         RenderPathKind::EngineDirectUnpremultiply => RenderPath::EngineDirectUnpremultiply {
             depth: frust_engine::DepthTexture::new(&handle.device, width, height),
             intermediate_view: create_engine_intermediate(width, height, &handle.device),
@@ -795,21 +759,18 @@ mod tests {
     #[test]
     fn every_alpha_mode_routes_to_an_engine_arm() {
         // The completeness claim: this tier serves the whole space, with no
-        // (backend, mode) pair left unserveable and no translucency refused.
-        // A mode added to `wgpu` later would land on one of the two arms
-        // rather than on a refusal, and this is where a wrong answer for it
-        // shows up.
-        for backend in wgpu::Backend::ALL {
-            for mode in EVERY_ALPHA_MODE {
-                let kind = choose_engine_render_path(backend, mode);
-                assert!(
-                    matches!(
-                        kind,
-                        RenderPathKind::EngineDirect | RenderPathKind::EngineDirectUnpremultiply
-                    ),
-                    "{backend:?}/{mode:?} routed to {kind:?}, which is not an engine arm"
-                );
-            }
+        // mode left unserveable and no translucency refused. A mode added to
+        // `wgpu` later would land on one of the two arms rather than on a
+        // refusal, and this is where a wrong answer for it shows up.
+        for mode in EVERY_ALPHA_MODE {
+            let kind = choose_engine_render_path(mode);
+            assert!(
+                matches!(
+                    kind,
+                    RenderPathKind::EngineDirect | RenderPathKind::EngineDirectUnpremultiply
+                ),
+                "{mode:?} routed to {kind:?}, which is not an engine arm"
+            );
         }
     }
 
@@ -817,66 +778,7 @@ mod tests {
     fn engine_serves_opaque_and_premultiplied_modes_directly() {
         // Premultiplied output meets a premultiplied-expecting swapchain, and
         // an opaque one ignores alpha entirely: all four are served straight
-        // into the swapchain, with no conversion pass in between — on every
-        // backend, since `compositor_expects_premultiplied` only ever fires
-        // for `PostMultiplied`.
-        for backend in wgpu::Backend::ALL {
-            for mode in [
-                wgpu::CompositeAlphaMode::Auto,
-                wgpu::CompositeAlphaMode::Opaque,
-                wgpu::CompositeAlphaMode::Inherit,
-                wgpu::CompositeAlphaMode::PreMultiplied,
-            ] {
-                assert_eq!(
-                    choose_engine_render_path(backend, mode),
-                    RenderPathKind::EngineDirect,
-                    "{mode:?} on {backend:?} took a conversion it does not need"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn straight_alpha_translucency_routes_through_the_unpremultiply_arm() {
-        // Off Metal, a straight-alpha translucent mode (`PostMultiplied`
-        // alone) disagrees with the engine's output convention exactly as
-        // advertised, and is the only mode that does.
-        for backend in wgpu::Backend::ALL {
-            if backend == wgpu::Backend::Metal {
-                continue;
-            }
-            for mode in EVERY_ALPHA_MODE {
-                assert_eq!(
-                    choose_engine_render_path(backend, mode)
-                        == RenderPathKind::EngineDirectUnpremultiply,
-                    alpha_mode_is_straight_translucent(mode),
-                    "the conversion arm must be exactly the straight-alpha translucent modes on \
-                     {backend:?}, not {mode:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn metal_post_multiplied_skips_the_unpremultiply_arm() {
-        // The upstream wgpu-hal truth bug this predicate corrects for: Metal's
-        // `PostMultiplied` composites premultiplied despite advertising
-        // straight alpha (wgpu-hal-30.0.1's metal/adapter.rs advertises the
-        // mode, metal/surface.rs implements it as nothing beyond
-        // `setOpaque(false)`, and `CAMetalLayer` only ever composites
-        // premultiplied), so handing it the straight-alpha conversion would
-        // double-correct. It must take the same arm as `Inherit`/
-        // `PreMultiplied` instead — this also answers iOS, whose sole
-        // translucent mode is Metal `PostMultiplied`.
-        assert_eq!(
-            choose_engine_render_path(
-                wgpu::Backend::Metal,
-                wgpu::CompositeAlphaMode::PostMultiplied
-            ),
-            RenderPathKind::EngineDirect,
-        );
-        // Every other Metal mode is unaffected by the exception — same answer
-        // as any other backend.
+        // into the swapchain, with no conversion pass in between.
         for mode in [
             wgpu::CompositeAlphaMode::Auto,
             wgpu::CompositeAlphaMode::Opaque,
@@ -884,28 +786,30 @@ mod tests {
             wgpu::CompositeAlphaMode::PreMultiplied,
         ] {
             assert_eq!(
-                choose_engine_render_path(wgpu::Backend::Metal, mode),
+                choose_engine_render_path(mode),
                 RenderPathKind::EngineDirect,
-                "{mode:?} on Metal took a conversion it does not need"
+                "{mode:?} took a conversion it does not need"
             );
         }
     }
 
     #[test]
-    fn non_metal_post_multiplied_keeps_the_unpremultiply_arm() {
-        // Genuinely-straight `PostMultiplied` compositors exist off Metal
-        // (e.g. Vulkan's own `POST_MULTIPLIED` composite-alpha flag), so the
-        // Metal exception above must not spread to any other backend.
-        for backend in wgpu::Backend::ALL {
-            if backend == wgpu::Backend::Metal {
-                continue;
-            }
+    fn straight_alpha_translucency_routes_through_the_unpremultiply_arm() {
+        // A straight-alpha translucent mode (`PostMultiplied` alone)
+        // disagrees with the engine's output convention exactly as
+        // advertised, and is the only mode that does.
+        for mode in EVERY_ALPHA_MODE {
             assert_eq!(
-                choose_engine_render_path(backend, wgpu::CompositeAlphaMode::PostMultiplied),
-                RenderPathKind::EngineDirectUnpremultiply,
-                "{backend:?} PostMultiplied must keep the unpremultiply conversion"
+                choose_engine_render_path(mode) == RenderPathKind::EngineDirectUnpremultiply,
+                alpha_mode_is_straight_translucent(mode),
+                "the conversion arm must be exactly the straight-alpha translucent modes, \
+                 not {mode:?}"
             );
         }
+        assert_eq!(
+            choose_engine_render_path(wgpu::CompositeAlphaMode::PostMultiplied),
+            RenderPathKind::EngineDirectUnpremultiply,
+        );
     }
 
     #[test]
