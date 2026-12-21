@@ -2226,6 +2226,7 @@ fn page(device: &wgpu::Device, label: &str) -> Page {
         format: INTERMEDIATE_FORMAT,
         usage: INTERMEDIATE_USAGE | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Page { texture, view }
@@ -4019,6 +4020,7 @@ mod backdrop {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor::default())
     }
@@ -4297,6 +4299,7 @@ mod backdrop {
                         format: wgpu::TextureFormat::Bgra8Unorm,
                         usage,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&wgpu::TextureViewDescriptor::default())
             };

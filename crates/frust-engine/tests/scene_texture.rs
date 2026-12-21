@@ -200,6 +200,7 @@ fn upload_sized(device: &wgpu::Device, queue: &wgpu::Queue, side: u32, pixels: &
         format: desc.format,
         usage: desc.usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         texture.as_image_copy(),

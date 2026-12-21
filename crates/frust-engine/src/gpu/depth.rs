@@ -93,6 +93,7 @@ pub fn depth_texture_descriptor(width: u32, height: u32) -> wgpu::TextureDescrip
         format: DEPTH_FORMAT,
         usage: DEPTH_USAGE,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 

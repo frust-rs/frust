@@ -1412,6 +1412,7 @@ fn filter_page(device: &wgpu::Device, label: &str) -> FilterPage {
         format: INTERMEDIATE_FORMAT,
         usage: INTERMEDIATE_USAGE | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     FilterPage { texture, view }

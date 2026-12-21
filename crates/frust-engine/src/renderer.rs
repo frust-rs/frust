@@ -7264,6 +7264,7 @@ fn gradient_texture_descriptor(width: u32, height: u32) -> wgpu::TextureDescript
         format: GradientTextureLayout::FORMAT,
         usage: gpu::RESOURCE_TEXTURE_USAGES,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
@@ -7309,6 +7310,7 @@ fn placeholder_view(device: &wgpu::Device, label: &str, array: bool) -> wgpu::Te
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some(label),
@@ -7715,6 +7717,7 @@ impl RegionCopyResources {
                 format: INTERMEDIATE_FORMAT,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         ));
     }

@@ -213,6 +213,7 @@ fn depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textur
         format: DEPTH,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

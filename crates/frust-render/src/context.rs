@@ -288,6 +288,7 @@ fn create_readable_root(
             | wgpu::TextureUsages::COPY_SRC,
         format,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
@@ -611,6 +612,7 @@ fn create_engine_intermediate(width: u32, height: u32, device: &wgpu::Device) ->
             | wgpu::TextureUsages::COPY_SRC,
         format: frust_engine::gpu::pipelines::INTERMEDIATE_FORMAT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

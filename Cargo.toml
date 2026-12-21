@@ -19,12 +19,11 @@ keywords = ["gui", "ui", "mobile", "declarative", "wgpu"]
 categories = ["gui"]
 
 [workspace.dependencies]
-# wgpu 30.0.1 is LAW (Version-Pin Policy; row owned by docs/RENDER_DEVELOPMENT.md). Per-OS backends are
+# wgpu 31.0.1 is LAW (Version-Pin Policy; row owned by docs/RENDER_DEVELOPMENT.md). Per-OS backends are
 # added per target in crates/frust-gpu/Cargo.toml: never re-add vulkan/metal/dx12 here (re-unions them
 # on every target). gles/webgpu/webgl are deliberately absent from native graphs (RENDER_DEVELOPMENT.md).
-wgpu = { version = "30.0.1", default-features = false, features = [
+wgpu = { version = "31.0.1", default-features = false, features = [
     "std",
-    "parking_lot",
     "wgsl",
 ] }
 winit = "0.30.13"
@@ -98,7 +97,7 @@ jni = "0.22"
 ndk = "0.9"
 ndk-sys = "0.6"
 # Vulkan bindings for the Android zero-copy texture import (frust-gpu `import::android`, target-gated):
-# 0.38 is exactly what wgpu-hal 30.0.1 pins, so the lock holds one `ash`.
+# 0.38 is exactly what wgpu-hal 31.0.1 pins, so the lock holds one `ash`.
 ash = "0.38"
 # Default `regex` feature dropped: frust-shell-android never parses a filter spec.
 android_logger = { version = "0.15", default-features = false }
@@ -115,7 +114,7 @@ ndk-context = "0.1"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 # Metal + CoreFoundation bindings for the Apple zero-copy texture import (frust-gpu `import::apple`,
-# target-gated): 0.3 is wgpu-hal 30.0.1's objc2-metal line; the 0.2.2 objc2-metal duplicate reached
+# target-gated): 0.3 is wgpu-hal 31.0.1's objc2-metal line; the 0.2.2 objc2-metal duplicate reached
 # through objc2-core-image is pre-existing and unrelated.
 objc2-metal = "0.3"
 objc2-core-foundation = "0.3"

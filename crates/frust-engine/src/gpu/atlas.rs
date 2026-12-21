@@ -177,6 +177,7 @@ pub fn atlas_texture_descriptor(
         format: ATLAS_FORMAT,
         usage: ATLAS_USAGES,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
@@ -193,6 +194,7 @@ pub fn atlas_view_descriptor() -> wgpu::TextureViewDescriptor<'static> {
         base_array_layer: 0,
         array_layer_count: None,
         usage: None,
+        swizzle: wgpu::TextureComponentSwizzle::default(),
     }
 }
 
@@ -217,6 +219,7 @@ pub fn atlas_layer_view_descriptor(layer: u32) -> wgpu::TextureViewDescriptor<'s
         base_array_layer: layer,
         array_layer_count: Some(1),
         usage: None,
+        swizzle: wgpu::TextureComponentSwizzle::default(),
     }
 }
 
@@ -849,6 +852,7 @@ fn placeholder(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some(label),

@@ -3875,6 +3875,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             format: intermediate_format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let intermediate_view = intermediate.create_view(&wgpu::TextureViewDescriptor::default());
         let present = frust_engine::gpu::present::UnpremultiplyPass::new(&device, format, None);
@@ -4018,6 +4019,7 @@ mod tests {
             usage: swapchain_usage,
             format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let swapchain_view = swapchain.create_view(&wgpu::TextureViewDescriptor::default());
         let target = plan_target(&mut path, &device, format, swapchain_usage, extent, &plain);
@@ -4096,6 +4098,7 @@ mod tests {
                 | wgpu::TextureUsages::COPY_SRC,
             format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut path = RenderPath::EngineDirectUnpremultiply {
             depth: frust_engine::DepthTexture::new(&device, SIZE, SIZE),
