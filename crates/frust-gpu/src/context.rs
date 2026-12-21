@@ -455,7 +455,7 @@ impl RenderContext {
 
     /// Lazily create the logical device compatible with `surface`, requesting
     /// the adapter's own limits (never `Limits::default()`, which the iOS
-    /// Simulator cannot satisfy) plus the #7057 alignment mitigation. Reuses
+    /// Simulator cannot satisfy). Reuses
     /// an already-created device when it is compatible with `surface`, so
     /// surface loss/recreation (rotation, backgrounding) never rebuilds it — and
     /// so a device the [`ensure_device_headless`](Self::ensure_device_headless)

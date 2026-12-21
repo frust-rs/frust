@@ -171,8 +171,9 @@ pub fn alpha_mode_needs_premultiply(mode: wgpu::CompositeAlphaMode) -> bool {
 ///
 /// True for `PostMultiplied` alone: it is translucent
 /// ([`alpha_mode_is_translucent`]) and does not expect premultiplied pixels
-/// ([`alpha_mode_needs_premultiply`] is false), which is iOS's translucent
-/// mode. `Inherit`/`PreMultiplied` are translucent *and* premultiplied, so they
+/// ([`alpha_mode_needs_premultiply`] is false). Metal reports `PreMultiplied`,
+/// so this is only met on surfaces that offer `PostMultiplied` (such as
+/// Vulkan ones). `Inherit`/`PreMultiplied` are translucent *and* premultiplied, so they
 /// take the frame as it is written; `Opaque`/`Auto` ignore alpha entirely.
 ///
 /// Pure and mode-only, so the decision is host-testable without a surface; the
@@ -491,7 +492,7 @@ mod tests {
             [wgpu::CompositeAlphaMode::Inherit].as_slice(),
             &[
                 wgpu::CompositeAlphaMode::Opaque,
-                wgpu::CompositeAlphaMode::PostMultiplied,
+                wgpu::CompositeAlphaMode::PreMultiplied,
             ],
             &[wgpu::CompositeAlphaMode::Opaque],
         ] {

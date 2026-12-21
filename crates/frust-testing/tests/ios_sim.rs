@@ -45,7 +45,7 @@
 //! card. That constructor lives in `crates/frust-testing/src/oracle_engine.rs`
 //! (outside this file's write scope), so rather than route around it with an
 //! out-of-scope edit, this file builds its OWN device the way
-//! [`ios_simulator_metal_context_forces_the_256_byte_uniform_alignment`]
+//! [`ios_simulator_metal_adapter_reports_the_256_byte_uniform_alignment`]
 //! already does — through [`frust_gpu::RenderContext`], whose device request is
 //! built from the ADAPTER's own reported limits
 //! (`frust_gpu::context::create_device`) rather than a hard-coded default, so
