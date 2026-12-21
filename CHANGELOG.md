@@ -22,11 +22,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `Eq` (a float field cannot). It is also `#[non_exhaustive]` now, so a later field is not another
   break: outside `frust-core`, start from `EventOutcome::default()` and set the fields you need
   rather than writing a struct literal. Compare outcomes with `==` (`PartialEq` stays).
-- `frust-drive`: `[app] description`, `[linux] maintainer` and `[linux] depends` are typed keys now
-  that they are read. A `frust.toml` that already had one of them with another type (a
-  `description` or `maintainer` that is not a string, a `depends` that is not an array of strings)
-  was accepted before and is now a manifest error in every command that reads the manifest, not
-  only in an installer build. Fix the value's type, or remove the key.
+- `frust-drive`: `[app] description` is a typed key now that it is read. A `frust.toml` that
+  already had a `description` that is not a string was accepted before and is now a manifest error
+  in every command that reads the manifest, not only in an installer build. Fix the value's type,
+  or remove the key.
+- `frust-drive` as a library: `InstallerError::StripSignature` is renamed `AdHocSign`, and these
+  public enums gain variants, so an exhaustive `match` on one needs a new arm or a wildcard:
+  `InstallerError` (`NativeLibraryDeclaration`, `NativeLibraryNotInBundle`, `Assets`,
+  `AssetsNotInBundle`, `AssetsUnplaceable`), `InstallerNote` (`DebMaintainerDefaulted`),
+  `DesktopBuildError` (`NativeLibraryDeclaration`, `NativeLibrary`, `Assets`, `InstallNameSpawn`,
+  `InstallNameFailed`), `BundleNote` and `WebBuildNote` (`AssetsHiddenSkipped`) and `WebBuildError`
+  (`Assets`). These public structs gain fields, so a struct literal or a pattern without `..`
+  needs them: `Manifest` (`native_library`, `assets`), `AppSection` (`description`),
+  `LinuxSection` (`maintainer`, `depends`), `BundleReport` (`assets`) and `WebBuildReport`
+  (`assets_dir`). The `frust` command itself is not affected.
 
 ### Added
 
@@ -87,11 +96,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
-- `frust run`, `--watch` and the workbench stop a desktop run with the parse error when
-  `frust.toml` cannot be parsed, instead of treating it as declaring nothing. A `[[native-library]]`
-  `profile` is limited to letters, digits, `-` and `_`, may not start with `-` and may not be `test`
-  or `bench`, and `frust::paths::native_library` returns `None` for a name that breaks the
-  declaration rule. Input accepted before is now refused.
+- `frust run`, `--watch` and the workbench now read `frust.toml` for a desktop run and stop with the
+  parse error when it cannot be parsed; before, a desktop run did not read the file. A
+  `[[native-library]]` `profile` is limited to letters, digits, `-` and `_`, may not start with `-`
+  and may not be `test` or `bench`, and `frust::paths::native_library` returns `None` for a name
+  that breaks the declaration rule. Input accepted before is now refused.
 - `frust-video-player`: a `VideoSource::Asset` name is now looked up first as a declared asset key
   (`[assets]` in `frust.toml`) and then as a file placed by hand in the platform project, on
   Android and Apple, so an app no longer has to copy a video into `android/` or the Xcode project.
@@ -120,6 +129,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - iOS: the render loop drains an autorelease pool on every iteration. Before, each native overlay
   that was opened and closed left its layer and drawable memory behind, about 44 MB a time on an
   iPhone 13 mini.
+
+### Known issues
+
+- The native sheet with a frust body has automated tests and was run on one Pixel 5 and one
+  iPhone 13 mini. Not checked on a device for this release: what TalkBack and VoiceOver speak for
+  the body, that a secured Android app's sheet is absent from a screenshot, rotation with the
+  sheet open, an iPad, a swipe to dismiss that is cancelled on iOS, and a second phone of either
+  kind.
+- Each open sheet with a frust body draws on a surface of its own; on the Pixel 5 that cost about
+  54 MB of graphics memory while the sheet was open.
+- The four phone checks listed under 0.6.9 are still not run: on an iPhone, that a touch shows no
+  focus ring on the beUI controls and that the Material filled text field looks right; on an
+  Android phone, Back during a held edge swipe and a double tap on the camera's capture button.
 
 ## 0.6.9 — 2026-12-17
 
