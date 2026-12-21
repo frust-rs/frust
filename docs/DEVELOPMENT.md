@@ -79,7 +79,7 @@ Recipe: [migrating-scaffolded-apps.md](development/migrating-scaffolded-apps.md)
 
 ## Known Issues
 
-- [known-issues.md](development/known-issues.md) — emulator GPU, Simulator alignment clamp, `--define` drop, `DYLD_LIBRARY_PATH`, Windows Smart App Control blocking unsigned binaries, bitmap emoji. Read when chasing a host-specific failure.
+- [known-issues.md](development/known-issues.md) — emulator GPU, `--define` drop, `DYLD_LIBRARY_PATH`, Windows Smart App Control blocking unsigned binaries, bitmap emoji. Read when chasing a host-specific failure.
 
 ## Website
 

@@ -17,7 +17,7 @@ wasm32-only probe never resolves into the native workspace's lockfile, the same 
 | Does `frust-engine` render correctly in a real browser, on WebGPU and on WebGL2? | WebGPU: yes, shapes and shaped text. WebGL2: shapes yes, text no, as first measured: every glyph painted as a solid opaque box (see below). | § 1 to § 11 |
 | Does a `frust_reactive` signal write wake exactly one repaint through a real `wasm32` `ReactiveRuntime`, with zero input events involved? | Yes, proven with the continuous redraw loop gated off so the signal path is the only possible cause. | § 15 |
 | `.wasm` size (debug, release, `wasm-opt`), first-frame time and single-threaded strip and warm-up cost, per backend. Evidence only, no verdict. | Release + `wasm-opt`: 5.44 MiB raw, 1.93 MiB gzipped. First frame: WebGPU 113 ms median, WebGL2 2236 ms median, mostly this probe's own `Debug` logging (see below). Steady-state strip and submit cost: 0.6 to 1.4 ms on both backends. | § 16 |
-| Why does WebGL2 paint every glyph as a solid box, and where does its bring-up time go? | `wgpu-hal` 30.0.1's GLES backend picks a texture's GL target from the texture descriptor alone, so a one-layer atlas array binds as `GL_TEXTURE_2D` under a `sampler2DArray` and reads GLES' incomplete-texture value `(0,0,0,1)`: a solid box for a glyph, an opaque black rect for an image. About 1.5 to 1.8 s of the 2.1 s bring-up was this probe's own `Debug` console sink printing naga's trace. | § 17 |
+| Why does WebGL2 paint every glyph as a solid box, and where does its bring-up time go? | `wgpu-hal` 30.0.1's GLES backend picks a texture's GL target from the texture descriptor alone, so a one-layer atlas array binds as `GL_TEXTURE_2D` under a `sampler2DArray` and reads GLES' incomplete-texture value `(0,0,0,1)`: a solid box for a glyph, an opaque black rect for an image (from wgpu 31 the engine states the view dimension, so the one-layer case is correct). About 1.5 to 1.8 s of the 2.1 s bring-up was this probe's own `Debug` console sink printing naga's trace. | § 17 |
 
 **The WebGL2 text defect, and where it stands.** The first browser run named the wrong suspect, the
 strip shader's `alphas_texture` `textureLoad`. The follow-up diagnosis (RESULTS.md § 17)
@@ -26,10 +26,10 @@ exonerates that read (naga's GLSL-ES lowering of it is correct) and finds the re
 with one array layer, is bound as `GL_TEXTURE_2D` while the shader samples a `sampler2DArray`, so
 the sampler's texture is incomplete. A floor of two array layers makes wgpu-hal choose
 `GL_TEXTURE_2D_ARRAY`, and WebGL2 then rendered text, images, gradients, blur and layers like WebGPU
-(`screenshots/w0-07-webgl-paints-fixed.png`). That floor is now in the engine
-(`atlas_texture_descriptor` in `crates/frust-engine/src/gpu/atlas.rs` raises the layer count to at
-least two), as a workaround until wgpu-hal honours the view dimension. RESULTS.md records the state
-as measured before it landed.
+(`screenshots/w0-07-webgl-paints-fixed.png`). That floor was the engine's
+workaround until wgpu-hal honoured the view dimension; from wgpu 31 `atlas_texture_descriptor` in
+`crates/frust-engine/src/gpu/atlas.rs` states `D2Array` itself and the floor is gone. RESULTS.md
+records the state as measured before it landed.
 
 **A correction to the bring-up headline.** The WebGL2 arm's roughly 2.1 s bring-up is mostly this
 probe's own doing: at the default `Debug` log level, `console_log` prints naga's roughly 8,900-line

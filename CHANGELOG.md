@@ -20,7 +20,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `wgpu::TextureDescriptor` literal needs the `texture_binding_view_dimension` field,
   `create_texture_from_hal` takes a new `cleared` argument, and the rest of the wgpu 31 changes
   apply to every call you make through `frust::gpu`. Migration: set your own
-  `wgpu` requirement to `31.0.1` so the lockfile holds one wgpu, then fix what the compiler flags
+  `wgpu` requirement to `31` (frust's own row is a caret requirement) so the lockfile holds one wgpu, then fix what the compiler flags
   against the wgpu 31 release notes.
 - `frust-gpu`: `effective_limits`, `is_ios_simulator` and `compositor_expects_premultiplied` are
   removed (wgpu 31 reports the Simulator's 256-byte uniform alignment itself, and Metal advertises
@@ -37,7 +37,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 - On a Vulkan surface that offers both `PreMultiplied` and `PostMultiplied` without `Inherit`,
   frust now picks `PreMultiplied`, skips the straight-alpha conversion pass, and serves native
-  overlays there instead of refusing them for straight alpha.
+  overlays there instead of refusing them for straight alpha. No frust shell requests a translucent
+  surface on such a compositor today: only the phone shells request translucency, and Android
+  resolves `Inherit`.
+- `frust_engine`: `atlas_texture_descriptor` now states
+  `texture_binding_view_dimension: Some(D2Array)` and floors the layer count at one, not two.
+- Translucent iOS and macOS surfaces now resolve to `PreMultiplied` where they resolved to
+  `PostMultiplied`, with no change in output.
+- On WebGL2, wgpu 31 rejects a bind group whose view dimension differs from the texture's stated or
+  inferred binding dimension, so an app's own textures bound as arrays must state
+  `texture_binding_view_dimension`.
 
 ## 0.6.10 — 2026-12-21
 

@@ -320,8 +320,9 @@ failed on all 8 attempts, Chrome 151.0.7922.108). The page-level switch did: wit
 On that build the GL arm drew shapes, layout and colours identically to WebGPU but every glyph as a
 solid opaque box, with the console warning that `wgpu-hal` 30.0.1 "assumed that the view dimension
 will be equal to `D2` rather than `D2Array`" (diagnosed in `examples/web-spike/RESULTS.md` § 17).
-That no longer holds at this revision: the engine allocates its atlas array with at least two layers
-as a workaround (`crates/frust-engine/src/gpu/atlas.rs`, `atlas_texture_descriptor`), and
+That no longer holds at this revision: the engine first allocated its atlas array with at least two
+layers as a workaround, and from wgpu 31 it states the view dimension instead
+(`crates/frust-engine/src/gpu/atlas.rs`, `atlas_texture_descriptor`), so the floor is gone;
 `docs/render/engine-knobs.md` records WebGL2 text as pixel-correct. The fix landed on 2026-09-08 and
 `frust build web` exists only in builds that contain it, so the macOS run above (recorded later the
 same day, from `frust build web` output) is a run after the fix: case labels render legibly on the

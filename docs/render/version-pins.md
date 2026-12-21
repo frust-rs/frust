@@ -24,7 +24,15 @@ LAW; re-run the row's tripwire after touching it, and never run a blind `cargo u
 | `parley_engine =0.12.0` exact (feature `std`; `complex-scripts` is `frust-text`'s default-on, opt-out feature, forwarded by `frust-ui`: dictionary segmentation, size cost in the PERFORMANCE_BASELINES.md 2026-11-05 row) + `fontique =0.12.0` exact (`default-features = false`: font-data types only, no `system` feature, the oracle owns the OS backends) + `parlance =0.1.1` exact (`FontVariation`/`Tag`) — `frust-text`'s shaping engine and type vocabulary; no `parley` crate anywhere. `read-fonts 0.41` (`default-features = false`, `std`) unifies with the locked 0.41.0. `harfrust`, `skrifa`, `read-fonts` and the `icu_*` crates arrive only through `parley_engine`/`glifo`; never a direct runtime row (the dev-only `skrifa` row above is the one exception). Per-OS oracle backends: `yeslogic-fontconfig-sys =6.0.1` exact (`dlopen`; Linux/FreeBSD), `ndk` with `api-level-29` (Android; the NDK font matcher, shared with the shell's row), `windows-link 0.2` + `windows-sys` (Windows), `objc2-core-foundation`/`objc2-core-text` 0.3 with minimal features (Apple; `CFLocale`/`CFArray` read the preferred languages) | Bumping a shaping-engine pin moves glyph advances and clusters, so the text goldens are the gate. Both engines share one ICU4X 2.4 line (see [pins-i18n.md](../plugins/pins-i18n.md)) | `cargo test -p frust-text`; text goldens (`cargo test -p frust-testing` cpu/metal/vulkan and `scripts/widget-snapshots.sh --check`); `cargo test -p frust-widgets` text tests; `cargo tree -d` showing one `fontique`, one `skrifa`, one `read-fonts` (any duplicate beyond the workspace-wide `syn`/`synstructure` proc-macro pairs is drift); the `hvgl_provider` tests on macOS; `cargo tree -d --target aarch64-linux-android --no-default-features --features lean` in `benchmarks/frust_bench` showing a single `skrifa` and a single `read-fonts`; `cargo build --locked` in the root and every standalone workspace (listed in [build-and-environment.md](../development/build-and-environment.md)). A change to `frust-text` layout, shape or oracle also needs a Linux (Dell WSL, DejaVu) run before merge: ubuntu CI catches font-dependent failures the Mac gate hides |
 
 `frust-gpu::context` requests a device with the limits it is given; the iOS Simulator's adapter
-reports its own 256-byte uniform alignment, and no clamp is applied.
+reports its own 256-byte uniform alignment, and no clamp is applied. That statement is read from
+`wgpu-hal` source and is proven only when `cargo test --target aarch64-apple-ios-sim -p
+frust-testing --test ios_sim` reports 2 tests run and passed, without `--ignored`.
+
+wgpu 31.0.1 aborts at device creation on the iOS Simulator. The pin must move to the first 31.x
+release whose `wgpu-hal` Metal adapter skips indirect command buffers on the Simulator before this
+pin ships; check that release's source, not its changelog. Going back to wgpu 30 means reverting
+the migration, the removal of the alignment clamp and the Metal alpha exception, and the atlas
+view-dimension change together: they are only correct on 31.x.
 
 **The wgpu pin's per-target backend routing is not a size lever — do not re-open it as one.**
 [DEVELOPMENT.md](../DEVELOPMENT.md)'s Version-Pin Policy documents the routing itself (backend
