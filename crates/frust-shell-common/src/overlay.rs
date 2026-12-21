@@ -12,7 +12,7 @@
 //! layer is handed back by the [`OverlayTable::land`] that drops the surface.
 //!
 //! What the table buys is ordering and leak-freedom, not memory safety:
-//! wgpu-hal 30.0.1 retains a `CAMetalLayer` itself (`Surface::new` takes a
+//! wgpu-hal 31.0.1 retains a `CAMetalLayer` itself (`Surface::new` takes a
 //! `Retained<CAMetalLayer>`), and on Android the window dies when
 //! `surfaceDestroyed` returns whatever the table does. See
 //! `docs/SHELLS_ARCHITECTURE.md` (Native-view hosting).

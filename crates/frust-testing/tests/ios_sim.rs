@@ -1,20 +1,17 @@
-//! The iOS Simulator engine gate (`engine-p6-ios-simulator-renders`): the one
-//! automated test proving the engine tier draws correct, non-black pixels on
-//! the Simulator's own Metal adapter.
+//! The iOS Simulator engine gate (`engine-p6-ios-simulator-renders`): the
+//! automated tests proving the Simulator's own Metal adapter reports the
+//! 256-byte uniform-buffer offset alignment and that the engine tier draws
+//! correct, non-black pixels on it.
 //!
 //! # Why this exists
 //!
 //! The iOS Simulator's Metal feature set is `Apple2` only, a constrained
-//! profile the engine has to draw correctly on. The now-removed vello-classic
-//! renderer required [`wgpu::DownlevelFlags::INDIRECT_EXECUTION`]
-//! unconditionally and rendered black on the Simulator BY CONSTRUCTION
-//! (`docs/TESTING.md`'s iOS section — "do not classify a black Simulator
-//! surface as a golden result"). The engine needs no indirect execution,
-//! whether or not the adapter reports it: `frust-engine`'s sparse-strip
-//! pipeline needs none of those downlevel flags at all (`tier.rs`'s
-//! `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — deliberately empty). This file is the
-//! proof, run for real against the Simulator's own Metal device rather than
-//! argued from adapter flags alone.
+//! profile the engine has to draw correctly on. Two tests cover it, run for
+//! real against the Simulator's own Metal device rather than argued from
+//! adapter flags: the adapter reports the 256-byte uniform alignment, and the
+//! engine renders the unit corpus matching the CPU goldens. The engine's
+//! sparse-strip pipeline needs no downlevel flags (`tier.rs`'s
+//! `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — deliberately empty).
 //!
 //! # Why this is a separate, `target_os`-gated integration test
 //!
@@ -136,7 +133,7 @@ use image::RgbaImage;
 use kurbo::Affine;
 
 /// The uniform-buffer offset alignment the Simulator's Metal validation
-/// enforces, which the adapter itself must now report.
+/// enforces, which the adapter itself reports.
 const EXPECTED_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32 = 256;
 
 /// The target format every frame in this file is rendered into — the same

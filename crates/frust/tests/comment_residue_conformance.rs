@@ -189,9 +189,8 @@
 //!
 //! - **Internal PR numbers** (`docs/CODE_STANDARDS.md` bans them; a bare `#N`
 //!   is not detected here). The real tree carries legitimate external issue
-//!   citations in that exact shape (`crates/frust-render/src/context.rs`'s
-//!   `` `#7057` ``, `crates/frust-shell-desktop/src/logger.rs`'s ``
-//!   `vello#1031` ``) that a precise-enough PR-number pattern has no cheap
+//!   citations in that exact shape (`crates/frust-drive/src/scaffold/mod.rs`'s
+//!   `` `frunk/issues/258` ``) that a precise-enough PR-number pattern has no cheap
 //!   way to distinguish from an internal one without a maintained allowlist
 //!   of this repo's own PR range.
 //! - **Bare plan/workbook tags with no `PLAN`/`Plan` lead-in** — shapes like

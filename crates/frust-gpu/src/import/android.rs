@@ -442,7 +442,7 @@ pub unsafe fn import_hardware_buffer(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
-        texture_binding_view_dimension: None,
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
     };
     // SAFETY: the hal texture came from this device and matches `descriptor`;
     // its contents are the buffer's (initialised), and step 4 left it in the
