@@ -38,7 +38,7 @@ manifest comment.
   references (`re-review round 1`, `cfix-2`), plan requirement numbers (`req 4`), and internal PR
   numbers; a ledger number dangles for readers without that repo.
 - **Sanctioned citations** stay fine: `docs/LIMITATIONS.md` stable ids (e.g. ``
-  `engine-metal-postmultiplied-truth-bug` ``), named semantic rules (`R23`, `R44-back`), doc-section
+  `wgpu-vulkan-discard-texture-noop` ``), named semantic rules (`R23`, `R44-back`), doc-section
   pointers, and commit SHAs/version pins of *external* repos. Keep a ledger entry's meaning, drop
   its number (`// re-created finding #44` → `// re-created the root-modal double-claim bug`). Domain
   vocabulary (render phases, numbered steps) is not residue.

@@ -40,8 +40,7 @@ Windows and Linux have no recorded run.
 Linux can only run host logic and Android target gates. macOS must run iOS compile/scaffold gates.
 The Simulator's Metal feature set (`Apple2`) renders correctly under `frust-engine`, which needs
 neither `COMPUTE_SHADERS` nor `INDIRECT_EXECUTION` — the pair the deleted vello-classic tier
-required and this GPU lacks ([known-issues.md](../development/known-issues.md)'s iOS Simulator
-entry). `frust-testing`'s `#[cfg(target_os = "ios")]` suite
+required and this GPU lacks. `frust-testing`'s `#[cfg(target_os = "ios")]` suite
 (`crates/frust-testing/tests/ios_sim.rs`, gate `engine-p6-ios-simulator-renders`, re-verified on
 wgpu 30.0.1 by `engine-p8-wgpu30-ios-simulator-renders`; recipe in
 [compile-and-manual-gates.md](../development/compile-and-manual-gates.md)) drives `EngineRenderer`

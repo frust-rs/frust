@@ -13,6 +13,32 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- `wgpu` is 31.0.1 (was 30.0.1). An app that names wgpu types through `frust::gpu::wgpu`, or that
+  adds its own `wgpu` dependency to pass them to frust, now meets wgpu 31's API: a
+  `wgpu::TextureDescriptor` literal needs the `texture_binding_view_dimension` field,
+  `create_texture_from_hal` takes a new `cleared` argument, and the rest of the wgpu 31 changes
+  apply to every call you make through `frust::gpu`. Migration: set your own
+  `wgpu` requirement to `31.0.1` so the lockfile holds one wgpu, then fix what the compiler flags
+  against the wgpu 31 release notes.
+- `frust-gpu`: `effective_limits`, `is_ios_simulator` and `compositor_expects_premultiplied` are
+  removed (wgpu 31 reports the Simulator's 256-byte uniform alignment itself, and Metal advertises
+  `PreMultiplied`). Migration: pass the limits you want straight to the device request in place of
+  `effective_limits(base, ..)`, delete any `is_ios_simulator()` branch, and route on the composite
+  alpha mode alone (`alpha_mode_is_straight_translucent`) instead of on the backend and mode.
+- `frust-gpu`: the translucent alpha preference is now `Inherit`, `PreMultiplied`,
+  `PostMultiplied` (was `Inherit`, `PostMultiplied`, `PreMultiplied`), so
+  `resolve_alpha_mode` returns a different mode on a surface that offers both of the last two.
+  Migration: code that expected `PostMultiplied` from a surface offering both must now handle
+  `PreMultiplied`, which needs no conversion pass.
+
+### Changed
+
+- On a Vulkan surface that offers both `PreMultiplied` and `PostMultiplied` without `Inherit`,
+  frust now picks `PreMultiplied`, skips the straight-alpha conversion pass, and serves native
+  overlays there instead of refusing them for straight alpha.
+
 ## 0.6.10 — 2026-12-21
 
 ### Breaking

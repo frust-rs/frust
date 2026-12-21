@@ -19,31 +19,29 @@ Read when: changing `SurfaceRenderer`, `choose_engine_render_path`, the present 
 
 ## Data Flow
 
-- `context::choose_engine_render_path` resolves every (backend, alpha mode) pair to one of two arms
-  — the engine refuses no surface's translucency. `RenderPathKind::EngineDirect` serves
-  `Opaque`/`Auto`, Android's `Inherit`/`PreMultiplied` (the engine's strip pipelines already write
-  premultiplied alpha, so these need no conversion pass), and `PostMultiplied` on
-  `wgpu::Backend::Metal` alone: Core Animation's `CAMetalLayer` composites premultiplied regardless
-  of the mode's advertised name, an upstream wgpu-hal truth bug (`compositor_expects_premultiplied`,
-  now `frust-gpu::surface`'s; `engine-metal-postmultiplied-truth-bug` in LIMITATIONS.md), so handing
-  Metal's `PostMultiplied` swapchain (iOS's sole translucent mode) the spec-correct straight-alpha
-  conversion would double-correct it. Every other backend's genuinely-straight `PostMultiplied`
-  (e.g. Vulkan's own flag) takes `RenderPathKind::EngineDirectUnpremultiply` instead: the frame
+- `context::choose_engine_render_path` resolves every alpha mode to one of two arms — the engine
+  refuses no surface's translucency. `RenderPathKind::EngineDirect` serves `Opaque`/`Auto` and the
+  modes that composite premultiplied alpha, `Inherit` and `PreMultiplied` (the engine's strip
+  pipelines already write premultiplied alpha, so these need no conversion pass). `PostMultiplied`,
+  the one straight-alpha mode, takes `RenderPathKind::EngineDirectUnpremultiply` instead: the frame
   renders into a surface-owned intermediate and `gpu::present::UnpremultiplyPass` converts it into
-  the swapchain on the way out. One decision is per frame: `context::frame_renders_via_intermediate`
-  sends a direct-arm frame whose scene carries a `BackdropBlur` through a surface-owned
-  `BackdropRoot` (an intermediate in the swapchain's format, dropped on resize) presented by
-  `gpu::present::CopyPresentPass`, because the swapchain stays `RENDER_ATTACHMENT`-only and cannot
-  be read back; the unpremultiply arm's intermediate gained `COPY_SRC` instead. The extra present
-  copy measured ≈0.239 ms/frame at 1080x2400 and ≈0.189 ms at 1920x1080 (T400) and is paid only by
-  direct-arm frames carrying a backdrop. `EngineDirect` renders straight into the acquired swapchain
-  view, `RENDER_ATTACHMENT` only in whatever format the surface reports — no intermediate, no blit,
-  plus a `Depth24Plus` attachment configured alongside the swapchain (both attachments are recreated
-  on resize, matched to the new extent). A refusal at the plan stage acquires nothing; one found
-  while recording still submits and presents the acquired texture with its backstop (a base-colour
-  clear on the direct arm, the last frame re-converted on the straight-alpha arm). Either way the
-  frame is `FrameOutcome::Skipped` and the surface's `refused_frames` counter increments. There is
-  no fallback renderer — a refused frame is never retried through anything else; the arm a surface
+  the swapchain on the way out. No backend is an exception: the mode alone decides. The alpha
+  preference (`frust-gpu::surface::resolve_alpha_mode`) is `Inherit`, `PreMultiplied`, then
+  `PostMultiplied`, so a surface that offers `PreMultiplied` never takes the conversion arm. One
+  decision is per frame: `context::frame_renders_via_intermediate` sends a direct-arm frame whose
+  scene carries a `BackdropBlur` through a surface-owned `BackdropRoot` (an intermediate in the
+  swapchain's format, dropped on resize) presented by `gpu::present::CopyPresentPass`, because the
+  swapchain stays `RENDER_ATTACHMENT`-only and cannot be read back; the unpremultiply arm's
+  intermediate gained `COPY_SRC` instead. The extra present copy measured ≈0.239 ms/frame at
+  1080x2400 and ≈0.189 ms at 1920x1080 (T400) and is paid only by direct-arm frames carrying a
+  backdrop. `EngineDirect` renders straight into the acquired swapchain view, `RENDER_ATTACHMENT`
+  only in whatever format the surface reports — no intermediate, no blit, plus a `Depth24Plus`
+  attachment configured alongside the swapchain (both attachments are recreated on resize, matched
+  to the new extent). A refusal at the plan stage acquires nothing; one found while recording still
+  submits and presents the acquired texture with its backstop (a base-colour clear on the direct
+  arm, the last frame re-converted on the straight-alpha arm). Either way the frame is
+  `FrameOutcome::Skipped` and the surface's `refused_frames` counter increments. There is no
+  fallback renderer — a refused frame is never retried through anything else; the arm a surface
   takes is decided once at configure time (only the backdrop root above is per frame).
 
 - `SurfaceAlphaRequest` resolves the platform's compositing/alpha mode to pick the presentation

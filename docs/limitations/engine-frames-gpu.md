@@ -140,7 +140,7 @@ recorded widget tree reaches any of those shapes. The general algorithm is a stu
 
 ### `wgpu-vulkan-discard-texture-noop` — a dropped un-presented swapchain texture leaks its image on Vulkan
 
-**Observed** (evidence: wgpu-hal 30.0.1's Vulkan `discard_texture`, a no-op; upstream
+**Observed** (evidence: wgpu-hal 31.0.1's Vulkan `discard_texture`, still a no-op; upstream
 [gfx-rs/wgpu#5723](https://github.com/gfx-rs/wgpu/issues/5723); the frust-side backstops in
 `crates/frust-render/src/renderer.rs` and `crates/frust-gpu/src/lifecycle.rs`): dropping an acquired
 `wgpu::SurfaceTexture` without presenting it never returns the swapchain image to the
@@ -168,40 +168,6 @@ acquire attempt.
 
 **Trigger for removal**: a wgpu release whose Vulkan discard returns the image (for example via
 `VK_EXT_swapchain_maintenance1`); then the present-anyway backstop can be revisited.
-
-### `engine-metal-postmultiplied-truth-bug` — wgpu-hal's Metal `PostMultiplied` composites premultiplied regardless of its name
-
-**Observed** (evidence: `crates/frust-gpu/src/surface.rs`'s
-`compositor_expects_premultiplied` doc comment, citing
-`wgpu-hal-30.0.1/src/metal/adapter.rs:468-471` and
-`.../metal/surface.rs:269-273`, checked against the 30.0.1 pin):
-wgpu-hal's Metal adapter still advertises `CompositeAlphaMode::PostMultiplied`
-but implements it as nothing beyond `render_layer.setOpaque(false)` — it never
-asks Core Animation for straight alpha, and a `CAMetalLayer` has no such mode;
-Core Animation only ever composites premultiplied. A Metal `PostMultiplied`
-swapchain therefore reads back exactly like a premultiplied one even though
-the mode's name and wgpu's advertised contract say straight: a real
-capability wgpu-hal misreports, not a Frust defect. `frust-render::context`'s
-`choose_engine_render_path` corrects for it: Metal + `PostMultiplied` (iOS's
-sole translucent mode) routes to `RenderPathKind::EngineDirect` — the
-engine's already-premultiplied output served as-is — rather than the
-spec-correct straight-alpha conversion, which would double-correct
-(over-brighten every partial-alpha pixel; an indigo/navy wash near a
-translucent split). Every other `PostMultiplied` backend (e.g. Vulkan's
-genuinely-straight `POST_MULTIPLIED` flag) keeps the ordinary conversion.
-
-**Accepted because**: fixing the misreport belongs to wgpu-hal, not this
-workspace; the workaround is a pure `(backend, mode)` predicate with no
-per-frame cost and no user-visible caveat.
-
-**Trigger for removal**: upstream trunk PR [gfx-rs/wgpu#9922](https://github.com/gfx-rs/wgpu/pull/9922)
-(merged 2026-08-18) already fixes this — Metal will
-advertise `PreMultiplied` and reject `PostMultiplied` with `UnsupportedAlphaMode`
-— but it is not in the 30.0.1 pin. The next wgpu bump that carries it is the
-trigger: `compositor_expects_premultiplied` collapses to nothing (and, being a
-BREAKING wgpu-hal change, needs its own re-scrub of every backend/mode
-combination this predicate routes on). No upstream issue is filed by this
-workspace.
 
 ### `engine-punch-straddles-layer-composite` — an isolated layer whose content straddles a `ClearRect` composites whole after the punch
 

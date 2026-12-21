@@ -23,8 +23,8 @@ change to either crate:
   `RENDER_ATTACHMENT` fragment write, never a compute dispatch.
 - **Every draw pipeline blends and writes premultiplied alpha; convert only at present, never in a
   draw pass.** A pass emitting straight alpha belongs in `gpu::present` alone — converting anywhere
-  else double-corrects a Metal `PostMultiplied` swapchain (`docs/LIMITATIONS.md`'s
-  `engine-metal-postmultiplied-truth-bug`).
+  else double-corrects a `PreMultiplied` or `Inherit` swapchain, whose compositor already reads
+  premultiplied alpha.
 - **A render-path error returns `EngineError`; it never panics (E17).** Every module on the frame
   path — compile, schedule, cache, filters, the renderer itself — treats a refused frame as a value
   the caller skips cleanly, never an `unwrap`/`expect`/`panic!` (a source-scan test greps `cache/`,

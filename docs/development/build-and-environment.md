@@ -28,7 +28,7 @@ output.
   auto-detects `DEVELOPMENT_TEAM`, or set `FRUST_IOS_TEAM`/`[ios] team`), and a physical iPhone run
   needs iOS 17+, unlocked/paired/trusted with Developer Mode on.
 - **Web** (only needed for browser output): `rustup target add wasm32-unknown-unknown` (no RUSTFLAGS
-  needed on the `wgpu` 30.0.1 pin). Packaging needs host `wasm-bindgen-cli` 0.2.128 (must equal the
+  needed on the `wgpu` 31.0.1 pin). Packaging needs host `wasm-bindgen-cli` 0.2.128 (must equal the
   `wasm-bindgen` pin) and `wasm-opt` — see `examples/web-gallery/README.md` § Build. The browser
   smoke below also needs Chrome/Chromium on `PATH` (or `CHROME=`).
 - **clean-signals-rs**: not required to build — `clean-signals` is a crates.io dependency
