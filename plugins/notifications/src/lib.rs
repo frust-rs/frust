@@ -44,8 +44,9 @@
 //!
 //! # Platforms
 //!
-//! No platform is implemented yet: [`is_supported`] is `false` and calls that
-//! need a backend return [`NotificationError::Unsupported`].
+//! Android and iOS are implemented. Elsewhere [`is_supported`] is `false` and
+//! calls return [`NotificationError::Unsupported`], except [`create_channel`]
+//! and [`set_foreground_presentation`], which return `Ok`.
 
 mod event;
 mod types;
@@ -82,6 +83,10 @@ pub fn is_supported() -> bool {
 
 /// Show `notification` now and return its id.
 ///
+/// iOS: off the main thread this waits up to 5 seconds for the system's answer;
+/// on it, it returns `Ok` at once and a later error is only logged. After a
+/// timeout error the notification may still appear: retry with an explicit id.
+///
 /// # Errors
 ///
 /// [`NotificationError`], `Unsupported` on a platform without a backend.
@@ -92,6 +97,10 @@ pub fn show(notification: Notification) -> Result<NotificationId, NotificationEr
 }
 
 /// Show `notification` later and return its id.
+///
+/// iOS: off the main thread this waits up to 5 seconds for the system's answer;
+/// on it, it returns `Ok` at once and a later error is only logged. After a
+/// timeout error the notification may still appear: retry with an explicit id.
 ///
 /// # Errors
 ///
@@ -124,6 +133,10 @@ pub fn cancel_all() -> Result<(), NotificationError> {
 }
 
 /// Set the app icon's badge count; `None` clears it.
+///
+/// iOS: off the main thread this waits up to 5 seconds for the system's answer;
+/// on it, it returns `Ok` at once and a later error is only logged. After a
+/// timeout error the count may still change.
 ///
 /// # Errors
 ///

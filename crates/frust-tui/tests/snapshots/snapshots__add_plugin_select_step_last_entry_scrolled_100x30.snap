@@ -7,25 +7,25 @@ expression: rendered
                                                                                                     
  PROJECTS         ╭ Add plugin ───────────────────────────────────── [Esc] Close ╮                  
   ▸ huddle        │                                                              │▓▓                
-                  │  Choose a plugin to add to this project  (24-32 of 32)       │▓▓                
- DEVICES ↻ R      │    ( ) file-dialogs                                          │▓▓                
-   none found     │        Native file open/save dialogs on Linux, macOS and     │▓▓                
-                  │    ( ) material-i18n                                         │▓▓                
- SESSIONS         │        Localized Material widget strings that follow the     │▓▓                
-   none running   │    ( ) device-info                                           │▓▓                
-                  │        Device memory query (total RAM, low-RAM flag,         │▓▓                
- ACTIONS          │    ( ) permissions                                           │▓▓                
-   New project · n│        Permission status, request and open_settings;         │▓▓                
-   Add plugin · a │    ( ) photo-library                                         │▓▓                
-   Doctor · i     │        Pick photos and videos with the system picker         │▓▓                
-   Build · b      │    ( ) background-task                                       │▓▓                
-   Clean · c      │        Keeps a short write alive after the app leaves the    │▓▓                
-   MCP off · M    │    ( ) charts                                                │▓▓                
-   DAP off · D    │        Live charts over shared Series and Samples handles    │▓▓                
-                  │    ( ) models                                                │▓▓                
-                  │        On-device model store and resumable verified          │▓▓                
-                  │  ▸ (o) onnx                                                  │▓▓                
+                  │  Choose a plugin to add to this project  (25-33 of 33)       │▓▓                
+ DEVICES ↻ R      │    ( ) material-i18n                                         │▓▓                
+   none found     │        Localized Material widget strings that follow the     │▓▓                
+                  │    ( ) device-info                                           │▓▓                
+ SESSIONS         │        Device memory query (total RAM, low-RAM flag,         │▓▓                
+   none running   │    ( ) permissions                                           │▓▓                
+                  │        Permission status, request and open_settings;         │▓▓                
+ ACTIONS          │    ( ) photo-library                                         │▓▓                
+   New project · n│        Pick photos and videos with the system picker         │▓▓                
+   Add plugin · a │    ( ) background-task                                       │▓▓                
+   Doctor · i     │        Keeps a short write alive after the app leaves the    │▓▓                
+   Build · b      │    ( ) charts                                                │▓▓                
+   Clean · c      │        Live charts over shared Series and Samples handles    │▓▓                
+   MCP off · M    │    ( ) models                                                │▓▓                
+   DAP off · D    │        On-device model store and resumable verified          │▓▓                
+                  │    ( ) onnx                                                  │▓▓                
                   │        On-device ONNX model inference over ONNX Runtime:     │▓▓                
+                  │  ▸ (o) notifications                                         │▓▓                
+                  │        Local notifications: show, schedule, cancel, badge    │▓▓                
                   │                                                              │▓▓                
                   │   Back    Next    Cancel                                     │▓▓                
                   │  ↑/↓ choose · Enter next · Esc close                         │▓▓                

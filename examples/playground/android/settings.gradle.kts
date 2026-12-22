@@ -219,3 +219,17 @@ gradle.lifecycle.beforeProject {
         layout.buildDirectory.set(rootDir.resolve("../build/android/frust-file-dialogs"))
     }
 }
+
+// frust-notifications: the same include/projectDir/build-dir-redirect trio as
+// `:frust-share` above. The module supplies the notification host
+// (`FrustNotificationsHost`), its alarm receiver and its process-start init
+// provider, and declares no permission (this app's manifest does).
+include(":frust-notifications")
+project(":frust-notifications").projectDir =
+    file("../../../plugins/notifications/platform/android")
+
+gradle.lifecycle.beforeProject {
+    if (path == ":frust-notifications") {
+        layout.buildDirectory.set(rootDir.resolve("../build/android/frust-notifications"))
+    }
+}

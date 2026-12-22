@@ -85,6 +85,11 @@ pub mod pages;
 // page's FTL messages need `NUMBER`/`DATETIME` (see [`setup_i18n`]).
 frust_i18n::locales!("locales");
 
+// Installs the notification delegate while the app launches, so a tap that
+// started the app reaches the Notifications page. Must be in the root module.
+#[cfg(target_os = "ios")]
+frust_notifications::ios_exports!();
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -1100,15 +1105,12 @@ mod deep_link_tests {
     #[test]
     fn assets_deep_link_resolves_to_its_section() {
         let label = parse_section_deep_link("frustplay://section/Assets").unwrap();
-        assert_eq!(
-            pages::section_index_for(label),
-            Some(pages::SECTION_LABELS.len() - 1)
-        );
+        assert_eq!(pages::section_index_for(label), Some(32));
         let action = plan_deep_link(&link("frustplay://section/Assets", 1), None);
         assert_eq!(
             action,
             Some(DeepLinkAction::GoToSection {
-                index: pages::SECTION_LABELS.len() - 1,
+                index: 32,
                 auto_run_db_smoke: false,
             })
         );

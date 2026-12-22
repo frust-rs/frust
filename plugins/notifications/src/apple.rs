@@ -14,9 +14,10 @@
 //! the main thread a call waits for it, briefly, and returns the error. On the
 //! main thread it never waits: it returns `Ok` and logs a later error.
 //!
-//! The center's class is looked up at run time, and nothing here references a
-//! `UserNotifications.framework` symbol, so an app that did not link the
-//! framework gets [`NotificationError::Platform`], never a panic.
+//! The `objc2-user-notifications` binding links `UserNotifications.framework`
+//! whenever this crate is built for iOS. The run-time lookup of the center's
+//! class is a defensive check: without the class a call returns
+//! [`NotificationError::Platform`] instead of panicking.
 //!
 //! [`ios_exports!`]: crate::ios_exports
 
