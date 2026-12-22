@@ -100,6 +100,19 @@ a desktop-lane plugin contribution.
   `key.properties` + the four `ANDROID_*` variables remain as a fallback for a hand-run `./gradlew`
   (e.g. from Android Studio) — that path carries no Frust promise.
 
+- `--debug-signed` (`run --release` on an Android device, `build apk --release`) signs that release
+  build with the Android debug key, for your own device. The artifact carries the debug certificate
+  and must not be distributed. It waives the gate and the backstop, writes no generated file and
+  warns (saying so too when release signing material is configured and passed over). It pins the
+  debug keystore with the Android Gradle plugin's `android.injected.signing.*` properties, which
+  override the project's `signingConfig`s. The keystore is the first `debug.keystore` found under
+  `ANDROID_USER_HOME`, `ANDROID_SDK_HOME/.android`, then `~/.android`. With none, Gradle's debug
+  fallback creates one, except that the build is refused when `[signing] external = true`, a
+  generated file is left over, or `android/key.properties` or the `ANDROID_*` variables would
+  release-sign; run `frust build apk --debug` once first. The flag is refused without `--release`
+  (`build apk` needs it spelled out), with `--watch`, on the desktop preview, iOS and web targets
+  of `run`, and by every other `build` target, app bundles included.
+
 ## Key Types
 
 | Type | Purpose |

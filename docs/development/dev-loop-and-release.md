@@ -50,6 +50,11 @@ build → install → launch and watch is refused there (mechanism and refusals:
 # existence — the `[signing]` gate in docs/CLI_ARCHITECTURE.md)
 frust build apk --release
 
+# For your own device only: release build signed with the Android debug key, never distribute it
+# (rules: docs/cli/signing-and-desktop-bundles.md)
+frust build apk --release --debug-signed
+frust run --release --debug-signed
+
 # Other Android artifact shapes
 frust build apk --debug
 frust build apk --profile

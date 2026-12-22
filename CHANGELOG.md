@@ -13,6 +13,41 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Added
+
+- `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
+  family from a theme type-scale role at layout; a value set on the view wins for its own field.
+- `frust-widgets`: `label_style` on `button`, `checkbox` and `radio`, `corner_radius` on `button`,
+  `box_size` on `checkbox` and `indicator_size` on `radio`.
+- `frust-glyph`: `glyph_list_row` takes `fill`, `corner_radius` and `selected_style` (with the
+  `GlyphRowFill` and `GlyphRowSelected` enums); `segmented_control` takes `container_radius`,
+  `segment_radius`, `height` and `stretch`; `glyph_stepper` takes `button_radius` and `value_size`;
+  `glyph_card` takes `radius`; `glyph_table` takes `border` and `corner_radius`;
+  `glyph_status_bar` takes `fill`; `glyph_two_pane` takes `list_footer`, `row_fill`,
+  `row_corner_radius` and `row_selected_style`.
+- `frust` CLI: `--debug-signed` for `frust run --release` and `frust build apk --release` on
+  Android signs the release build with the Android debug key, for your own device. The artifact
+  carries the debug certificate and must not be distributed. It is refused without `--release`, for
+  app bundles, for non-Android targets and with `--watch`
+  ([signing](docs/cli/signing-and-desktop-bundles.md)).
+
+### Changed
+
+- `frust-widgets`: under a theme, `button`, `checkbox` and `radio` labels take family, size, weight,
+  tracking and line height from the theme type scale (`label_large` for a button, `label_medium` for
+  a `.small()` button, `body_medium` for a checkbox or radio). Themed apps that use these core
+  widgets are affected: labels, and so the controls around them, can change size. Unthemed output is
+  unchanged. To shape a label in your own style instead, pass `label_style`;
+  `TextStyle::default()` gives the previous type at a text scale of 1.
+
+### Fixed
+
+- `frust` (desktop): the stderr logger is now installed before the root component's `init` and the
+  `setup` closure for `run`, `run_with_setup`, `run_desktop_config` and `app!`, so records logged
+  there are no longer lost. State built by the caller for `App::new` is still created before it. An
+  app that installs its own logger must now do so before those calls (with `app!`, in `main` before
+  `__frust_main`): one installed from `setup` or `init` is refused by `log`.
+
 ## 0.6.10 — 2026-12-21
 
 ### Breaking
