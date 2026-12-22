@@ -65,7 +65,7 @@
 //! comment for the full accounting). `device-info` is dependency only: a
 //! device-memory query needing no permission, Gradle module or plist key.
 //! `permissions` (dependency, the plugin's own Android library module, and
-//! five optional features carrying the app-side manifest permissions, usage
+//! optional features carrying the app-side manifest permissions, usage
 //! strings, framework links and macOS entitlements each permission needs) is
 //! described at `PERMISSIONS`. `photo-library`
 //! (dependency, the plugin's own Android library module and the `PhotosUI`
@@ -1231,6 +1231,20 @@ const PERMISSIONS_MEDIA_LOCATION: &[Contribution] = &[
     },
 ];
 
+const PERMISSIONS_NOTIFICATIONS: &[Contribution] = &[
+    Contribution::CargoFeature {
+        name: Cow::Borrowed("frust-permissions"),
+        feature: Cow::Borrowed("notifications"),
+    },
+    Contribution::ManifestPermission {
+        permission: Cow::Borrowed("android.permission.POST_NOTIFICATIONS"),
+    },
+    // No Info.plist usage string exists for notifications.
+    Contribution::IosFramework {
+        name: Cow::Borrowed("UserNotifications"),
+    },
+];
+
 const PERMISSIONS_FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Cow::Borrowed("photos"),
@@ -1296,6 +1310,15 @@ const PERMISSIONS_FEATURES: &[FeatureSpec] = &[
         contributions: Cow::Borrowed(PERMISSIONS_MEDIA_LOCATION),
         ..FeatureSpec::DEFAULT
     },
+    FeatureSpec {
+        id: Cow::Borrowed("notifications"),
+        summary: Cow::Borrowed(
+            "Notification permission (POST_NOTIFICATIONS on Android 13+, \
+                  UserNotifications framework).",
+        ),
+        contributions: Cow::Borrowed(PERMISSIONS_NOTIFICATIONS),
+        ..FeatureSpec::DEFAULT
+    },
 ];
 
 /// `permissions`' base: the Cargo dependency and the plugin's own Android
@@ -1306,7 +1329,7 @@ const PERMISSIONS: PluginSpec = PluginSpec {
     summary: Cow::Borrowed(
         "Permission status, request and open_settings; features: photos, \
               photos-images, photos-videos, photos-add, camera, microphone, \
-              media-location.",
+              media-location, notifications.",
     ),
     crate_dir: Cow::Borrowed("permissions"),
     base: Cow::Borrowed(&[
@@ -3591,7 +3614,7 @@ mod tests {
     }
 
     /// The `permissions` entry: Cargo dependency plus the plugin's Android
-    /// module as base, and five opt-in features in order.
+    /// module as base, and the opt-in features in order.
     #[test]
     fn permissions_base_and_features_match_the_final_accounting() {
         let spec = find_plugin("permissions").unwrap();
@@ -3617,7 +3640,8 @@ mod tests {
                 "photos-add",
                 "camera",
                 "microphone",
-                "media-location"
+                "media-location",
+                "notifications"
             ]
         );
         let feature = |id: &str| {
@@ -3659,6 +3683,14 @@ mod tests {
             vec!["android.permission.ACCESS_MEDIA_LOCATION"]
         );
         assert_eq!(feature("media-location").len(), 3);
+        assert_eq!(
+            perms("notifications"),
+            vec!["android.permission.POST_NOTIFICATIONS"]
+        );
+        assert_eq!(feature("notifications").len(), 3);
+        assert!(feature("notifications").iter().any(
+            |c| matches!(&c, Contribution::IosFramework { name } if name == "UserNotifications")
+        ));
 
         // Every feature starts with the cargo feature of the same name
         // (photos-add, photos-images and photos-videos share `photos`).

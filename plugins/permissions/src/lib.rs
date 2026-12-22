@@ -1,5 +1,5 @@
 //! `frust-permissions`: one runtime-permission API for photos, camera,
-//! microphone and media location — Android and Apple behind
+//! microphone, media location and notifications — Android and Apple behind
 //! [`status`], [`request`] and [`open_settings`].
 //!
 //! # Charter: a platform plugin
@@ -12,7 +12,7 @@
 //! # Opt-in features
 //!
 //! Every permission is behind a cargo feature (`photos`, `camera`,
-//! `microphone`, `media-location`); none is on by default. An app that does
+//! `microphone`, `media-location`, `notifications`); none is on by default. An app that does
 //! not use a capability then never links the code, and never has to declare
 //! or justify that permission to a store. Asking about a permission whose
 //! feature is off returns [`PermissionError::FeatureDisabled`] from
@@ -21,7 +21,9 @@
 //!
 //! # Threading
 //!
-//! - [`status`] never blocks and may be called from any thread.
+//! - [`status`] may be called from any thread and never waits on the user. On
+//!   iOS, [`Permission::Notifications`] waits for the system's reply, which
+//!   normally takes milliseconds.
 //! - [`request`] blocks until the OS answers. Called on the platform UI thread
 //!   it returns [`PermissionError::UiThread`] before any platform work; pair
 //!   it with `frust::spawn_blocking`. A permission that is already decided
@@ -69,7 +71,8 @@ fn ensure_enabled(p: Permission) -> Result<(), PermissionError> {
     }
 }
 
-/// The OS's current answer for `p`. Never blocks; any thread.
+/// The OS's current answer for `p`. Any thread; never prompts or waits on the
+/// user (iOS notifications wait briefly for the system's reply).
 pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::status(p)
@@ -93,12 +96,13 @@ pub fn open_settings() -> Result<(), PermissionError> {
 mod tests {
     use super::*;
 
-    const ALL: [Permission; 5] = [
+    const ALL: [Permission; 6] = [
         Permission::Photos(PhotoAccess::ReadWrite),
         Permission::Photos(PhotoAccess::AddOnly),
         Permission::Camera,
         Permission::Microphone,
         Permission::MediaLocation,
+        Permission::Notifications,
     ];
 
     #[test]

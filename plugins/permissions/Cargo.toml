@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Unified runtime permission status, request and settings shortcut for Frust apps: photos, camera, microphone and media location on Android and Apple."
+description = "Unified runtime permission status, request and settings shortcut for Frust apps: photos, camera, microphone, media location and notifications on Android and Apple."
 repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
@@ -19,6 +19,7 @@ photos = []
 camera = []
 microphone = []
 media-location = []
+notifications = []
 
 [dependencies]
 thiserror = { workspace = true }
@@ -62,6 +63,13 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
     "block2",
     "UIApplication",
     "UIResponder",
+] }
+# Notification authorization (UNUserNotificationCenter); iOS only, macOS answers `Unsupported`.
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "UNNotificationSettings",
+    "UNUserNotificationCenter",
+    "block2",
 ] }
 
 # macOS opens System Settings through NSWorkspace.

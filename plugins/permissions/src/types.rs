@@ -28,6 +28,22 @@ pub enum Permission {
     /// - iOS: mirrors Photos read access.
     /// - macOS: `Unsupported`.
     MediaLocation,
+    /// Showing notifications to the user (cargo feature `notifications`).
+    ///
+    /// - Android 13 (API 33) and later: the `POST_NOTIFICATIONS` runtime
+    ///   permission.
+    /// - Android 12L and earlier: there is no permission to ask for. The status
+    ///   is `Granted` while the app's notifications are enabled, otherwise
+    ///   `Denied` (only Settings can change it), and a request returns it
+    ///   without a prompt.
+    /// - iOS: notification authorization; a request asks for alerts, badges and
+    ///   sounds. Provisional (quiet delivery) and ephemeral (App Clip)
+    ///   authorization both read as `Granted`, so a request on top of either
+    ///   does not prompt. No Info.plist usage string exists. On iOS even
+    ///   [`crate::status`] waits for the system's reply, which normally takes
+    ///   milliseconds.
+    /// - macOS: `Unsupported`.
+    Notifications,
 }
 
 /// The OS's current answer for a [`Permission`].
