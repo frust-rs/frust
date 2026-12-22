@@ -1,7 +1,7 @@
 //! Notifications section: the manual check surface for `frust-notifications`.
 //!
-//! Every button's result, every event the plugin reports and the tap that
-//! started the app become one row of a newest-first log (capped at
+//! Every button's result, every event the plugin reports and the tap it held
+//! for the page become one row of a newest-first log (capped at
 //! [`LOG_CAP`]). **Show now** posts on the channel **Create channel** makes, so
 //! on Android it fails with `UnknownChannel` until that was pressed;
 //! **Schedule in 10 s** names no channel and uses the plugin's default one.
@@ -15,8 +15,10 @@
 //! into one channel; a scoped UI-thread future receives them and is the only
 //! writer of the page's signals.
 //!
-//! The listener lives as long as the page: a tap while another section is open
-//! is not logged, except the one that started the app, which the plugin holds.
+//! The listener lives as long as the page. While it is gone the plugin holds the
+//! latest tap, and the next mount takes it and logs it as `held tap`. That is
+//! the tap that started the app or one made while another section was open, so
+//! the row alone is no proof of a cold-start tap.
 
 use std::fmt::Display;
 use std::time::{Duration, Instant};
@@ -143,8 +145,8 @@ impl Component for NotificationsPage {
 
         // Asked before the listener is set, which would receive the tap instead.
         match frust_notifications::take_launch_notification() {
-            Some(tap) => outbox.row(&describe_tap("launch tap", tap.id, tap.payload.as_deref())),
-            None => outbox.row("launch tap: none"),
+            Some(tap) => outbox.row(&describe_tap("held tap", tap.id, tap.payload.as_deref())),
+            None => outbox.row("held tap: none"),
         }
         let sink = outbox.clone();
         let listener = frust_notifications::set_listener(Box::new(move |event| {
@@ -177,7 +179,7 @@ impl Component for NotificationsPage {
                 .child(
                     text(
                         "Request permission, then show or schedule and tap the notification. \
-                         For the launch tap: schedule, close the app, tap the notification, \
+                         For a held tap: schedule, close the app, tap the notification, \
                          then come back to this page.",
                     )
                     .size(11.0)
@@ -322,8 +324,8 @@ mod tests {
     #[test]
     fn a_tap_row_names_the_id_and_the_payload() {
         assert_eq!(
-            describe_tap("launch tap", SHOWN_ID, Some("a/b")),
-            "launch tap: id 1, payload Some(\"a/b\")"
+            describe_tap("held tap", SHOWN_ID, Some("a/b")),
+            "held tap: id 1, payload Some(\"a/b\")"
         );
         assert_eq!(
             describe_tap("event tapped", SCHEDULED_ID, None),
@@ -347,12 +349,12 @@ mod tests {
             tx,
             start: Instant::now(),
         };
-        outbox.row("launch tap: none");
+        outbox.row("held tap: none");
         let Ok(Message::Row(row)) = rx.try_recv() else {
             panic!("no row was sent");
         };
         assert!(
-            row.starts_with('[') && row.ends_with("ms] launch tap: none"),
+            row.starts_with('[') && row.ends_with("ms] held tap: none"),
             "{row}"
         );
     }

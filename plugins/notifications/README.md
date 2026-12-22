@@ -170,7 +170,12 @@ frust::spawn_local_scoped(async move {
 While no listener is registered, the plugin holds the latest tap. It is
 delivered exactly once: to the next listener set, or to
 `take_launch_notification()`, whichever comes first. A newer tap replaces the
-held one, and events of any other kind are dropped.
+held one, and events of any other kind are dropped. If the plugin's event queue
+is full when a listener is set, the tap stays held instead.
+
+Events arrive in order, with one exception: a tap held again because its
+listener went away while it was queued, or kept because the queue was full, can
+reach a later listener after newer events that were still queued.
 
 The tap that starts the app is held this way, because it arrives before the app
 can set a listener. That includes Android starting the app again in a process
