@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  This module declares no permission. The app declares and requests the
+  notification permission through `frust-permissions`, and scheduling uses
+  inexact alarms, which need none.
+
+  The provider runs at process start, before any Activity exists: it registers
+  the Activity lifecycle callbacks that find a tap, and re-arms pending
+  schedules. `${applicationId}` is substituted at manifest-merge time, so the
+  authority is unique per consuming app.
+
+  The receiver is the target of this module's own alarms only, so neither
+  component is exported.
+
+  No `package` attribute: AGP takes the module's package from
+  `android.namespace` in `build.gradle.kts` (`dev.frust.notifications`).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <provider
+            android:name="dev.frust.notifications.FrustNotificationsInitProvider"
+            android:authorities="${applicationId}.frustnotificationsinit"
+            android:exported="false"
+            android:multiprocess="false" />
+
+        <receiver
+            android:name="dev.frust.notifications.FrustNotificationsReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>
