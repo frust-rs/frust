@@ -10,8 +10,9 @@
 //! main thread free to appear, so [`request`] refuses the main thread with
 //! [`PermissionError::UiThread`] — but only on the path that would prompt: an
 //! already-decided permission returns immediately from any thread
-//! (notifications excepted, see below). The completion blocks run on an arbitrary queue; they only `try_send` into a
-//! one-slot channel and never block or unwind.
+//! (notifications excepted, see below). The completion blocks run on an
+//! arbitrary queue; they only `try_send` into a one-slot channel and never
+//! block or unwind.
 //!
 //! # Missing usage strings
 //!
@@ -38,25 +39,16 @@
 //! authorization status (the same read as `status(Photos(ReadWrite))`). It
 //! never prompts and never checks a usage key: ask for `Photos` first. macOS
 //! reports `Unsupported`, like photos.
-
 //!
 //! # Notifications
 //!
-//! `UNUserNotificationCenter` reports its settings only through a completion
-//! block, so a status read parks the caller until that block runs. Both
-//! [`status`] and [`request`] therefore refuse the main thread with
-//! [`PermissionError::UiThread`] before touching the system, whether or not the
-//! permission is already decided. The wait is bounded, and an unanswered read
-//! is [`PermissionError::Platform`]. A request whose completion carries an
-//! error, and which leaves the permission undetermined, is
-//! [`PermissionError::Platform`] too.
-//!
-//! The center's class is looked up at run time first, so an app that did not
-//! link `UserNotifications.framework` gets [`PermissionError::Platform`], never
-//! a panic.
-//!
-//! Provisional and ephemeral authorization read as `Granted`. macOS reports
-//! [`PermissionError::Unsupported`].
+//! A settings read parks the caller until a completion block runs, so
+//! [`status`] and [`request`] refuse the main thread in every state, before
+//! touching the system. The wait is bounded. An unanswered read, an unlinked
+//! `UserNotifications.framework` (looked up first, so never a panic), and a
+//! failed request that leaves the permission undetermined are each
+//! [`PermissionError::Platform`]. Provisional and ephemeral authorization read
+//! as `Granted`; macOS reports [`PermissionError::Unsupported`].
 
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;

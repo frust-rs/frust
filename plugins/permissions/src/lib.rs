@@ -78,16 +78,8 @@ fn ensure_enabled(p: Permission) -> Result<(), PermissionError> {
 /// Any thread, and it never blocks, for every permission but one: on iOS,
 /// [`Permission::Notifications`] waits (with a bound) for the system's reply.
 /// It must be read off the UI thread, and returns [`PermissionError::UiThread`]
-/// there without calling the system:
-///
-/// ```ignore
-/// use frust::{spawn_blocking, spawn_local};
-///
-/// spawn_local(async move {
-///     let answer = spawn_blocking(|| status(Permission::Notifications)).await;
-///     // Write `answer` to a signal here.
-/// });
-/// ```
+/// there without calling the system. Run it with `frust::spawn_blocking`, as the
+/// example on [`request`] does.
 pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::status(p)
@@ -97,21 +89,14 @@ pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
 ///
 /// Returns [`PermissionError::UiThread`] on the platform UI thread unless the
 /// permission is already decided. iOS notifications have no such exemption:
-/// they are refused on the UI thread before any platform call, because reading
-/// their state already waits for the system. Run it with
-/// `frust::spawn_blocking`:
+/// they are refused there before any platform call, because reading their state
+/// already waits. On iOS, a notification request the system fails, leaving the
+/// permission undetermined, is [`PermissionError::Platform`].
 ///
 /// ```ignore
-/// use frust::{spawn_blocking, spawn_local};
-///
-/// spawn_local(async move {
-///     let answer = spawn_blocking(|| request(Permission::Notifications)).await;
-///     // Write `answer` to a signal here.
-/// });
+/// // In a `spawn_local` task; write `answer` to a signal.
+/// let answer = frust::spawn_blocking(|| request(Permission::Notifications)).await;
 /// ```
-///
-/// On iOS, a notification request the system fails, leaving the permission
-/// undetermined, is [`PermissionError::Platform`].
 pub fn request(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::request(p)
