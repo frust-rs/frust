@@ -24,7 +24,7 @@ channel for the render thread to encode and present (or run the tail inline, und
 something asks for one, and a paced request resolves its next wake from that paint's outcome.
 
 The desktop shell persists a pipeline cache through `frust-paths` after each surface install, so
-later launches skip pipeline compilation on adapters that advertise `PIPELINE_CACHE` (in wgpu 30.0.1
+later launches skip pipeline compilation on adapters that advertise `PIPELINE_CACHE` (in wgpu 31.0.1
 any Vulkan adapter, never Metal or DX12); loading is best-effort, reading through to a legacy macOS
 cache base. See [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md).
 

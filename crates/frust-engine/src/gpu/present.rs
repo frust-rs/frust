@@ -4,7 +4,7 @@
 //! Every engine pipeline blends and writes premultiplied alpha (see
 //! [`super::pipelines`]), which is exactly what an opaque swapchain — or a
 //! premultiplied-expecting translucent one, Android's `Inherit` — wants. The
-//! one composite alpha mode that disagrees is iOS's `PostMultiplied`: it reads
+//! one composite alpha mode that disagrees is `PostMultiplied`: it reads
 //! the frame's `(C·a, a)` as `(C, a)`, so every partial-alpha pixel presents
 //! too dark. [`UnpremultiplyPass`] is what serves that surface — the frame is
 //! rendered into an intermediate of the host's own and one full-screen

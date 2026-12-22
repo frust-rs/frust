@@ -113,6 +113,7 @@ pub fn resource_texture_descriptor(
         format: RESOURCE_TEXTURE_FORMAT,
         usage: RESOURCE_TEXTURE_USAGES,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 

@@ -293,16 +293,20 @@ impl MetalImporter {
             format: TEXTURE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         // SAFETY: the hal texture came from this device's `MTLDevice` and
         // matches `descriptor` (extent, format, one mip, one sample, 2D); its
         // contents are the producer's finished frame (initialised), and Metal
-        // has no layout for `RESOURCE` to disagree with.
+        // has no layout for `RESOURCE` to disagree with. `cleared: true`
+        // because the producer already wrote the contents; `false` would
+        // have wgpu clear the frame before first use.
         let texture = unsafe {
             self.device.create_texture_from_hal::<Metal>(
                 hal_texture,
                 &descriptor,
                 wgpu::TextureUses::RESOURCE,
+                true,
             )
         };
         Ok((texture, (width, height)))

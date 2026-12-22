@@ -7264,6 +7264,7 @@ fn gradient_texture_descriptor(width: u32, height: u32) -> wgpu::TextureDescript
         format: GradientTextureLayout::FORMAT,
         usage: gpu::RESOURCE_TEXTURE_USAGES,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
@@ -7288,20 +7289,16 @@ impl Placeholders {
 /// A 1x1 transparent `Rgba8Unorm` texture's view, as a plain 2D texture or as
 /// a 2D array.
 ///
-/// The array variant allocates **two** layers, not one, matching
-/// [`gpu::atlas::atlas_texture_descriptor`]'s own floor: wgpu-hal 30.0.1's
-/// GLES backend derives the GL target from the descriptor's layer count
-/// alone, and a one-layer array descriptor binds as `GL_TEXTURE_2D` rather
-/// than `GL_TEXTURE_2D_ARRAY` (see that function's doc comment for the
-/// file:line and upstream issue refs). Only layer zero of the two is ever
-/// sampled here.
+/// The array variant allocates one layer and states `D2Array` as its binding
+/// view dimension, which is what lets the GLES backend pick an array target
+/// for it (see [`gpu::atlas::atlas_texture_descriptor`]).
 fn placeholder_view(device: &wgpu::Device, label: &str, array: bool) -> wgpu::TextureView {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: 1,
             height: 1,
-            depth_or_array_layers: if array { 2 } else { 1 },
+            depth_or_array_layers: 1,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -7309,6 +7306,11 @@ fn placeholder_view(device: &wgpu::Device, label: &str, array: bool) -> wgpu::Te
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: Some(if array {
+            wgpu::TextureViewDimension::D2Array
+        } else {
+            wgpu::TextureViewDimension::D2
+        }),
     });
     texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some(label),
@@ -7715,6 +7717,7 @@ impl RegionCopyResources {
                 format: INTERMEDIATE_FORMAT,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         ));
     }

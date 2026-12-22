@@ -4,8 +4,9 @@
 // one texture.
 //
 // Converts a PREMULTIPLIED colour buffer into a STRAIGHT-alpha one, for a
-// swapchain that stores straight alpha (iOS's `PostMultiplied` composite alpha
-// mode). Every engine pipeline blends and writes premultiplied, so the frame
+// swapchain that stores straight alpha (the `PostMultiplied` composite alpha
+// mode, which frust picks only when a surface offers neither `Inherit` nor
+// `PreMultiplied`). Every engine pipeline blends and writes premultiplied, so the frame
 // arrives here as `(C·a, a)` and such a compositor would read it as `(C, a)` —
 // every partial-alpha pixel too dark. One full-screen triangle over the whole
 // destination writes `(rgb / max(a, ALPHA_FLOOR), a)` instead.

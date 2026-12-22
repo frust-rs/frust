@@ -86,11 +86,10 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
    failed frame; the compiler's `note_image_skip` warns once, then logs at debug.
 4. **The atlas texture has GPU quirks the packer doesn't.** `ATLAS_PADDING` = 0 because both the
    bilinear and bicubic samplers in the strip shader clamp every tap into the image's own
-   rectangle. `atlas_texture_descriptor` raises the layer count to **two**, never one — its doc
-   comment: *"wgpu-hal 30.0.1's GLES backend picks a texture's GL target from the descriptor alone
-   … A one-layer array descriptor therefore binds as plain `GL_TEXTURE_2D` while … the strip
-   shader always samples this texture as a `sampler2DArray` … and every sample returns
-   `(0, 0, 0, 1)`"*. Growth
+   rectangle. `atlas_texture_descriptor` floors the layer count at one and states `D2Array` as
+   the descriptor's `texture_binding_view_dimension` — its doc comment: *"which is how wgpu 31's
+   GLES backend picks `TEXTURE_2D_ARRAY` for the strip shader's `texture_2d_array<f32>` binding
+   even when only one layer exists"*. Growth
    is `AtlasArray::ensure_layers`: a deeper texture plus a layer copy recorded in **its own**
    encoder and submitted before the frame's writes — lab 4's first sanctioned own-encoder exception,
    because a copy in the frame's encoder would run after that frame's `write_texture` uploads and

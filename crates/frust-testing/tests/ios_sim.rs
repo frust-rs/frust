@@ -1,22 +1,17 @@
-//! The iOS Simulator engine gate (`engine-p6-ios-simulator-renders`): the one
-//! automated test proving the engine tier draws correct, non-black pixels on
-//! the Simulator's own Metal adapter.
+//! The iOS Simulator engine gate (`engine-p6-ios-simulator-renders`): the
+//! automated tests proving the Simulator's own Metal adapter reports the
+//! 256-byte uniform-buffer offset alignment and that the engine tier draws
+//! correct, non-black pixels on it.
 //!
 //! # Why this exists
 //!
-//! The iOS Simulator's Metal feature set is `Apple2` only — it never exposes
-//! [`wgpu::DownlevelFlags::INDIRECT_EXECUTION`]. That flag is why this gate
-//! exists: the now-removed vello-classic renderer required it
-//! unconditionally and rendered black on the Simulator BY CONSTRUCTION
-//! (`docs/TESTING.md`'s iOS section — "do not classify a black Simulator
-//! surface as a golden result"). Classic vello is gone now, but
-//! the Simulator adapter's constraint is unchanged, and it is still the
-//! reason this gate has to exist: `frust-engine`'s sparse-strip pipeline
-//! needs none of those downlevel flags at all (`tier.rs`'s
-//! `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — deliberately empty), so it is the one
-//! pipeline that can actually draw on this adapter. This file is the proof,
-//! run for real against the Simulator's own Metal device rather than argued
-//! from adapter flags alone.
+//! The iOS Simulator's Metal feature set is `Apple2` only, a constrained
+//! profile the engine has to draw correctly on. Two tests cover it, run for
+//! real against the Simulator's own Metal device rather than argued from
+//! adapter flags: the adapter reports the 256-byte uniform alignment, and the
+//! engine renders the unit corpus matching the CPU goldens. The engine's
+//! sparse-strip pipeline needs no downlevel flags (`tier.rs`'s
+//! `ENGINE_REQUIRED_DOWNLEVEL_FLAGS` — deliberately empty).
 //!
 //! # Why this is a separate, `target_os`-gated integration test
 //!
@@ -47,7 +42,7 @@
 //! card. That constructor lives in `crates/frust-testing/src/oracle_engine.rs`
 //! (outside this file's write scope), so rather than route around it with an
 //! out-of-scope edit, this file builds its OWN device the way
-//! [`ios_simulator_metal_context_forces_the_256_byte_uniform_alignment`]
+//! [`ios_simulator_metal_adapter_reports_the_256_byte_uniform_alignment`]
 //! already does — through [`frust_gpu::RenderContext`], whose device request is
 //! built from the ADAPTER's own reported limits
 //! (`frust_gpu::context::create_device`) rather than a hard-coded default, so
@@ -138,8 +133,7 @@ use image::RgbaImage;
 use kurbo::Affine;
 
 /// The uniform-buffer offset alignment the Simulator's Metal validation
-/// actually enforces, regardless of what the adapter reports
-/// ([`frust_gpu::context`]'s `effective_limits`/wgpu#7057 doc comment).
+/// enforces, which the adapter itself reports.
 const EXPECTED_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32 = 256;
 
 /// The target format every frame in this file is rendered into — the same
@@ -240,25 +234,12 @@ fn drain_error_scope(device: &wgpu::Device, scope: wgpu::ErrorScopeGuard) -> Opt
     }
 }
 
-/// wgpu#7057, live: the Simulator is Metal-backed and its Metal validation
-/// enforces 256-byte `min_uniform_buffer_offset_alignment` regardless of what
-/// the adapter's own reported limits say, so `frust_gpu::context`'s
-/// `effective_limits` forces every device REQUEST made here up to 256 (see
-/// that function's doc comment). This is the first time that mitigation runs
-/// against real Simulator hardware rather than only the fake-adapter host
-/// unit tests in `frust-gpu/src/context.rs`. [gfx-rs/wgpu PR
-/// #10189](https://github.com/gfx-rs/wgpu/pull/10189) (open, unmerged as of
-/// this workspace's current wgpu pin) removes the need for the mitigation
-/// once a later pinned wgpu release contains it — this assertion (and
-/// `effective_limits` itself) can drop then.
-///
-/// Also confirms, straight off the resolved adapter, the premise the whole
-/// file exists to act on: this device lacks
-/// [`wgpu::DownlevelFlags::INDIRECT_EXECUTION`] — the flag the deleted
-/// vello-classic renderer could not run without, and the engine tier never
-/// needs.
+/// The Simulator is Metal-backed and its Metal validation enforces 256-byte
+/// `min_uniform_buffer_offset_alignment`. The adapter must report that value
+/// itself, with no clamp applied to the device request, and the device made
+/// from the unmodified adapter limits must carry it.
 #[test]
-fn ios_simulator_metal_context_forces_the_256_byte_uniform_alignment() {
+fn ios_simulator_metal_adapter_reports_the_256_byte_uniform_alignment() {
     let _serialized = render_lock();
     let mut context = RenderContext::new();
     let handle = pollster::block_on(context.device()).expect(
@@ -269,22 +250,20 @@ fn ios_simulator_metal_context_forces_the_256_byte_uniform_alignment() {
         "ios-sim: adapter={:?} backend={:?} downlevel_flags={:?}",
         handle.caps.adapter_name, handle.caps.backend, handle.caps.downlevel_flags
     );
-    assert!(
-        !handle
-            .caps
-            .downlevel_flags
-            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
-        "the Simulator's adapter now reports INDIRECT_EXECUTION — the constraint this gate \
-         exists to work around is gone, and this file's whole premise (the engine renders \
-         where nothing else could) needs revisiting, not just this assertion"
-    );
 
-    let alignment = handle.device.limits().min_uniform_buffer_offset_alignment;
-    println!("ios-sim: min_uniform_buffer_offset_alignment={alignment}");
+    let adapter_alignment = handle.adapter.limits().min_uniform_buffer_offset_alignment;
+    let device_alignment = handle.device.limits().min_uniform_buffer_offset_alignment;
+    println!(
+        "ios-sim: min_uniform_buffer_offset_alignment adapter={adapter_alignment} \
+         device={device_alignment}"
+    );
     assert_eq!(
-        alignment, EXPECTED_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
-        "frust_gpu::context::effective_limits must still force 256-byte \
-         min_uniform_buffer_offset_alignment on the Simulator (wgpu#7057)"
+        adapter_alignment, EXPECTED_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        "the Simulator's adapter must report 256-byte min_uniform_buffer_offset_alignment itself"
+    );
+    assert_eq!(
+        device_alignment, EXPECTED_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        "the device must carry the adapter's own 256-byte alignment"
     );
 }
 

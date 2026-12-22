@@ -23,12 +23,9 @@
 //! surface-owned intermediate and un-premultiplied into the acquired view from
 //! there, in the same encoder
 //! ([`RenderPath::EngineDirectUnpremultiply`](crate::context::RenderPath::EngineDirectUnpremultiply)).
-//! iOS's sole
-//! translucent mode (`PostMultiplied`) does NOT take that arm: it is backed
-//! by Metal, whose compositor reads a `PostMultiplied` swapchain premultiplied
-//! regardless of the mode's name (an upstream wgpu-hal truth bug — see
-//! [`crate::context::choose_engine_render_path`]), so it stays on the
-//! `EngineDirect` arm above with no conversion pass at all.
+//! iOS's translucent mode
+//! (`PreMultiplied`, as Metal reports it) does NOT take that arm: it stays on
+//! the `EngineDirect` arm above with no conversion pass at all.
 //!
 //! This crate remaps the v3 present spans on the engine arm — see
 //! [`SurfaceRenderer::submit`].
@@ -2403,11 +2400,7 @@ impl SurfaceRenderer {
                             // premultiplied-expecting translucent one takes it
                             // as-is. A swapchain whose compositor genuinely
                             // stores STRAIGHT alpha is the other arm below
-                            // (`context::choose_engine_render_path`); a Metal
-                            // `PostMultiplied` swapchain (iOS included) lands
-                            // HERE despite its name, because Metal's own
-                            // compositor reads that mode premultiplied regardless
-                            // (`context::compositor_expects_premultiplied`).
+                            // (`context::choose_engine_render_path`).
                             output: frust_engine::OutputAlpha::Premultiplied,
                         },
                         base_color,
@@ -2496,11 +2489,10 @@ impl SurfaceRenderer {
             // `submit_impl`, so a caller that hands the frame back
             // un-presented (`Self::submit_deferred`) gets a fully converted
             // swapchain texture to present inside its own transaction. (iOS
-            // itself never reaches this arm — its sole translucent mode is a
-            // Metal `PostMultiplied` swapchain, which
-            // `context::choose_engine_render_path` now routes onto
-            // `EngineDirect` above instead; this arm serves a genuinely
-            // straight-alpha, non-Metal `PostMultiplied` compositor.)
+            // never reaches this arm: Metal reports `PreMultiplied`, which
+            // `context::choose_engine_render_path` routes onto
+            // `EngineDirect` above; this arm serves a `PostMultiplied`
+            // compositor.)
             RenderPath::EngineDirectUnpremultiply {
                 depth,
                 intermediate_view,
@@ -3261,10 +3253,7 @@ mod tests {
             // The limits production asks for, not the defaults, so the target
             // this test builds is sized against the same ceiling
             // `context::extent_within_limits` refuses on.
-            let limits = crate::context::effective_limits(
-                adapter.limits(),
-                crate::context::is_ios_simulator(),
-            );
+            let limits = adapter.limits();
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("frust-render engine arm test"),
@@ -3875,6 +3864,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             format: intermediate_format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let intermediate_view = intermediate.create_view(&wgpu::TextureViewDescriptor::default());
         let present = frust_engine::gpu::present::UnpremultiplyPass::new(&device, format, None);
@@ -4018,6 +4008,7 @@ mod tests {
             usage: swapchain_usage,
             format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let swapchain_view = swapchain.create_view(&wgpu::TextureViewDescriptor::default());
         let target = plan_target(&mut path, &device, format, swapchain_usage, extent, &plain);
@@ -4096,6 +4087,7 @@ mod tests {
                 | wgpu::TextureUsages::COPY_SRC,
             format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut path = RenderPath::EngineDirectUnpremultiply {
             depth: frust_engine::DepthTexture::new(&device, SIZE, SIZE),

@@ -1,10 +1,10 @@
 # Known Issues
 
-Host, emulator and Simulator limitations that are not Frust bugs, with workarounds.
+Host and emulator limitations that are not Frust bugs, with workarounds.
 
 Owning crates: `frust-gpu`, `frust-engine`, `frust-native-widgets`, `frust-shell-android`
 
-Read when: a crash or misrender on an Apple-Silicon emulator, the iOS Simulator, or macOS image
+Read when: a crash or misrender on an Apple-Silicon emulator or macOS image
 decode, or a freshly built binary that Windows refuses to run.
 
 ## Known Issues
@@ -14,16 +14,6 @@ decode, or a freshly built binary that Windows refuses to run.
 An Apple-Silicon Android emulator's default (hardware) GPU path segfaults on `vkQueueSubmit` in the
 emulator's gfxstream/MoltenVK Vulkan driver — an emulator/driver limitation, not a Frust bug. Use a
 physical device, or boot with `-gpu swiftshader` (software Vulkan; slower but correct).
-
-### iOS Simulator uniform-buffer alignment clamp
-
-The Simulator's GPU (Apple2 Metal feature family) renders correctly under `frust-engine`, which
-requires neither `COMPUTE_SHADERS` nor `INDIRECT_EXECUTION` (`ENGINE_REQUIRED_DOWNLEVEL_FLAGS` is
-deliberately empty). One residue remains: the Simulator's Metal validation misreports its own
-uniform-buffer offset alignment, so a device request there is forced back up to 256 bytes
-(`frust-gpu::context`'s `effective_limits`), kept until upstream
-[gfx-rs/wgpu#10189](https://github.com/gfx-rs/wgpu/pull/10189) ships (iPhone 13 mini and SE, like
-every physical device, are unaffected).
 
 ### Android release build may not pick up `--define`
 

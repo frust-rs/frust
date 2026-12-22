@@ -418,6 +418,7 @@ pub unsafe fn import_hardware_buffer(
         usage: wgpu::TextureUses::RESOURCE,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
         view_formats: Vec::new(),
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
     };
     // SAFETY: the image was created for exactly `hal_descriptor` (2D, one mip,
     // one sample, RGBA8, no mutable format and no view formats); the memory is
@@ -441,15 +442,19 @@ pub unsafe fn import_hardware_buffer(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
     };
     // SAFETY: the hal texture came from this device and matches `descriptor`;
     // its contents are the buffer's (initialised), and step 4 left it in the
-    // `SHADER_READ_ONLY_OPTIMAL` layout `RESOURCE` names.
+    // `SHADER_READ_ONLY_OPTIMAL` layout `RESOURCE` names. `cleared: true`
+    // because the producer already wrote the contents; `false` would have
+    // wgpu clear the frame before first use.
     Ok(unsafe {
         device.create_texture_from_hal::<Vulkan>(
             hal_texture,
             &descriptor,
             wgpu::TextureUses::RESOURCE,
+            true,
         )
     })
 }

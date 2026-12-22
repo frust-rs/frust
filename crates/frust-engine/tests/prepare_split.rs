@@ -694,6 +694,7 @@ fn solid_texture(
         format: FORMAT,
         usage: desc.usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texel = color.to_rgba8().to_u8_array();
     let pixels: Vec<u8> = (0..width * height).flat_map(|_| texel).collect();

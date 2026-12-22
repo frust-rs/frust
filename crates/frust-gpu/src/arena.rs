@@ -17,9 +17,8 @@
 //! Every slice is aligned to at least the adapter's
 //! [`TierCaps::min_uniform_buffer_offset_alignment`], so any slice is
 //! legal as a uniform binding offset — including a dynamic one. That value
-//! is 256 under the GLES-3.0/WebGL2 profile and on the iOS Simulator (which
-//! misreports its own alignment; [`crate::context`] forces the device
-//! request back up to 256 there), which is the strictest target this
+//! is 256 under the GLES-3.0/WebGL2 profile and on the iOS Simulator (whose
+//! adapter reports 256 itself), which is the strictest target this
 //! workspace has, so an arena built against those caps satisfies every
 //! looser adapter as well. A caller may ask for *more* alignment for a
 //! specific slice — a vertex stride, say — and never gets less.

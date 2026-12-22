@@ -119,14 +119,14 @@
 //!
 //! The overlay asks for a translucent composite mode
 //! ([`frust_gpu::surface::resolve_alpha_mode`]'s preference order, `Inherit`
-//! then `PostMultiplied` then `PreMultiplied`) and **refuses** with
+//! then `PreMultiplied` then `PostMultiplied`) and **refuses** with
 //! [`OverlayError::NoTranslucentMode`] when the platform grants none: an
 //! opaque overlay would black out everything under it. It draws the engine's
 //! premultiplied output straight into the swapchain, which is right for every
 //! mode the platform composites premultiplied — Android's `Inherit` and
-//! `PreMultiplied`, and Metal's `PostMultiplied` (Metal reads that mode
-//! premultiplied despite its name; see `crate::context::choose_engine_render_path`).
-//! A compositor that genuinely reads straight alpha is refused with
+//! `PreMultiplied` (which is what Metal reports; see
+//! `crate::context::choose_engine_render_path`). A `PostMultiplied`
+//! compositor, which reads straight alpha, is refused with
 //! [`OverlayError::StraightAlpha`] rather than served half-right.
 //!
 //! # What the overlay renderer is

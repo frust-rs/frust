@@ -404,6 +404,7 @@ fn gpu_staged_copies_land_in_a_buffer_and_a_texture_exactly() {
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let bytes_per_row = width * 16;
         let texture_len = u64::from(bytes_per_row * rows);

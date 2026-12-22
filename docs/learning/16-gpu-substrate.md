@@ -20,9 +20,9 @@ seams from above; this lab goes down into the substrate and runs its tests.
 | Thing | File |
 |---|---|
 | `TierCaps::probe` (the only live-adapter read) / `fake`; `DownlevelProfile`, private `resolve` | `crates/frust-gpu/src/caps.rs` |
-| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features`, `effective_limits` | `crates/frust-gpu/src/context.rs` |
+| `RenderContext`, `DeviceHandle`, `decide_log_action`, `optional_device_features`, `required_features` | `crates/frust-gpu/src/context.rs` |
 | `resolve_alpha_mode`, `select_surface_format`, `surface_config` | `crates/frust-gpu/src/surface.rs` |
-| `alpha_mode_is_straight_translucent`, `compositor_expects_premultiplied`; `SurfaceFactory` → `DetachedSurface` → `ConfiguredSurface` | `crates/frust-gpu/src/surface.rs` |
+| `alpha_mode_is_straight_translucent`; `SurfaceFactory` → `DetachedSurface` → `ConfiguredSurface` | `crates/frust-gpu/src/surface.rs` |
 | `SurfacePhase`, `next_phase`, `decide_acquire`, `FrameOutcome`, `AcquireOutcome` | `crates/frust-gpu/src/lifecycle.rs` |
 | `create_android_surface` / `create_metal_surface` (unsafe) | `crates/frust-gpu/src/lifecycle.rs` |
 | `ShaderLibrary::insert_wgsl`; `RenderPipelineDesc`, `AxisTable`, `PipelineCache::get_or_create` / `warm_up` | `crates/frust-gpu/src/shader.rs`; `pipeline.rs` |
@@ -55,20 +55,17 @@ seams from above; this lab goes down into the substrate and runs its tests.
    apart from a debug-level count bump every 100th error. For device features,
    `optional_device_features` (just `PIPELINE_CACHE`) is narrowed to the adapter, and
    `required_features` adds `TIMESTAMP_QUERY` only for a `perf-trace` build on an adapter that has
-   it. `effective_limits` raises the uniform-offset alignment to 256 on the iOS Simulator, which
-   misreports it. `effective_instance_flags` strips `DEBUG`/`VALIDATION` when
-   `is_android_emulator` says so.
+   it. The device request uses the limits it is given, with no per-platform clamp.
+   `effective_instance_flags` strips `DEBUG`/`VALIDATION` when `is_android_emulator` says so.
 
    On the surface side:
    - `resolve_alpha_mode` maps `Opaque` to `Auto`. `TranslucentPreferred` gets the first of
-     `Inherit`, `PostMultiplied`, `PreMultiplied` the surface reports, else `Auto` with a warning.
+     `Inherit`, `PreMultiplied`, `PostMultiplied` the surface reports, else `Auto` with a warning.
    - `select_surface_format` takes the first format, **in the surface's own order**, that is in
      `SURFACE_FORMATS` (`Rgba8Unorm`/`Bgra8Unorm`).
    - `surface_config` asks for `RENDER_ATTACHMENT` only, with a frame latency of 2.
-   - `alpha_mode_is_straight_translucent` is true for `PostMultiplied` alone.
-     `compositor_expects_premultiplied` is true for `Metal` + `PostMultiplied` alone: Core
-     Animation composites premultiplied whatever the mode is called. That is an upstream wgpu-hal
-     truth bug, recorded here as a platform fact.
+   - `alpha_mode_is_straight_translucent` is true for `PostMultiplied` alone; it is the whole
+     routing decision, with no per-backend exception.
 
    `SurfaceFactory` makes a `DetachedSurface` on the windowing thread. That value is `Send` and
    crosses to the render thread, where it becomes a `ConfiguredSurface`.
@@ -164,16 +161,13 @@ WebGl2: backend=Gl     max_tex_2d=2048 resource_texture_dim=2048 atlas_format=Rg
 
 The 4096 cap only matters on `Full`, because WebGL2 is already under it.
 
-### 16.2 — The Metal carve-out, proven
+### 16.2 — The alpha routing, proven
 
-`cargo test -p frust-gpu --lib surface` passes. The proof is
-`surface::tests::compositor_expects_premultiplied_is_metal_post_multiplied_only`: it sweeps every
-`wgpu::Backend` × alpha mode and allows exactly one `true`.
-`the_truth_bug_only_ever_contradicts_a_straight_translucent_mode` pins that the carve-out only
-overrides a mode that was straight-translucent to begin with. The routing that consumes it is
+`cargo test -p frust-gpu --lib surface` passes. The proofs are
+`surface::tests::translucent_preferred_prefers_pre_multiplied_over_post_multiplied` and
+`only_post_multiplied_is_translucent_with_straight_alpha`. The routing that consumes them is
 tested in `crates/frust-render/src/context.rs` by
-`metal_post_multiplied_skips_the_unpremultiply_arm`
-and `non_metal_post_multiplied_keeps_the_unpremultiply_arm`.
+`straight_alpha_translucency_routes_through_the_unpremultiply_arm`.
 
 ### 16.3 — Walk the lifecycle table
 

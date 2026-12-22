@@ -39,9 +39,9 @@ Store independent baselines for:
   in [RENDER_DEVELOPMENT.md](../RENDER_DEVELOPMENT.md)'s `FRUST_ENGINE_DOWNLEVEL` row. It compares
   against the existing `cpu/` class above rather than owning one of its own: each baseline is
   `include_bytes!`'d straight from `testing/goldens/cpu/` (no filesystem in a browser), held to the
-  same P1 bar `engine-vulkan-nvidia-t400/`/`engine-metal-macos/` are. The one residual upstream
-  constraint is wgpu-hal's GLES binding of a one-layer array texture as plain 2D, hence the
-  two-layer atlas floor.
+  same P1 bar `engine-vulkan-nvidia-t400/`/`engine-metal-macos/` are. The atlas
+  texture and its placeholders state their view dimension, which is what selects the GL texture
+  target on the GLES backend.
 - `android-emulator-api36-host/`: composed Android screenshots using host GPU (no baseline is
   committed yet).
 - `android-emulator-api36-swiftshader/`: diagnostic software-GPU screenshots (none committed yet).

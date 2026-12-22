@@ -4,7 +4,7 @@
 //! The engine's own output convention is premultiplied and pinned elsewhere
 //! (`frust-testing`'s alpha-polarity suite). What this file pins is the
 //! conversion [`UnpremultiplyPass`] applies on top of it for a swapchain that
-//! stores STRAIGHT alpha — iOS's `PostMultiplied` composite alpha mode — and the
+//! stores STRAIGHT alpha — the `PostMultiplied` composite alpha mode — and the
 //! two properties that conversion lives or dies by:
 //!
 //! - **The polarity really flips.** A 50%-alpha white fill leaves the engine's
@@ -169,6 +169,7 @@ fn intermediate(device: &wgpu::Device) -> wgpu::TextureView {
         format: INTERMEDIATE,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

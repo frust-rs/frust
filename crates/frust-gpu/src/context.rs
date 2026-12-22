@@ -21,21 +21,19 @@
 //!
 //! Every environment-sensitive choice here is split into a pure function taking
 //! the environment as an argument (`effective_instance_flags`,
-//! [`effective_limits`], `device_features`, [`decide_log_action`]) plus a
+//! `device_features`, [`decide_log_action`]) plus a
 //! separate lookup that answers what the environment actually is
-//! (`is_android_emulator`, [`is_ios_simulator`]). Only the lookups are
+//! (`is_android_emulator`). Only the lookups are
 //! platform-gated, so the policies stay unit-testable on any host with no GPU
 //! and no mobile target in the loop — the same split
 //! [`crate::caps::TierCaps::probe`]/[`crate::caps::TierCaps::fake`] gives
 //! adapter capabilities.
 //!
-//! # Two mitigations worth knowing about
+//! # A mitigation worth knowing about
 //!
-//! - The Android **emulator** cannot survive `wgpu::InstanceFlags::DEBUG`, so
-//!   the instance is built with those flags stripped there and nowhere else
-//!   (`effective_instance_flags`).
-//! - The iOS **Simulator** misreports its uniform-buffer alignment, so a device
-//!   request made there is forced back up to 256 bytes ([`effective_limits`]).
+//! The Android **emulator** cannot survive `wgpu::InstanceFlags::DEBUG`, so
+//! the instance is built with those flags stripped there and nowhere else
+//! (`effective_instance_flags`).
 //!
 //! # The Android hardware-buffer device
 //!
@@ -457,7 +455,7 @@ impl RenderContext {
 
     /// Lazily create the logical device compatible with `surface`, requesting
     /// the adapter's own limits (never `Limits::default()`, which the iOS
-    /// Simulator cannot satisfy) plus the #7057 alignment mitigation. Reuses
+    /// Simulator cannot satisfy). Reuses
     /// an already-created device when it is compatible with `surface`, so
     /// surface loss/recreation (rotation, backgrounding) never rebuilds it — and
     /// so a device the [`ensure_device_headless`](Self::ensure_device_headless)
@@ -572,10 +570,8 @@ async fn create_device(
 
     // The device request is built from the resolved downlevel profile, not
     // unconditionally from the adapter's raw limits — see `base_device_limits`
-    // for the shared derivation, and `effective_limits` for the iOS Simulator
-    // alignment mitigation layered on top of it.
-    let base_limits = base_device_limits(caps.downlevel_profile, adapter.limits());
-    let required_limits = effective_limits(base_limits, is_ios_simulator());
+    // for the shared derivation.
+    let required_limits = base_device_limits(caps.downlevel_profile, adapter.limits());
     let required_features = device_features(
         adapter.features(),
         &caps,
@@ -737,8 +733,7 @@ const VULKAN_1_1: u32 = (1 << 22) | (1 << 12);
 /// there and are only *named* when the device also lists them — enabling a
 /// name the device does not list would fail `vkCreateDevice`.
 ///
-/// Pure, over plain values: unit-testable on any host, like
-/// [`effective_limits`].
+/// Pure, over plain values: unit-testable on any host.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn hwbuffer_import_extensions(
     api_version: u32,
@@ -886,8 +881,7 @@ mod hwbuffer_device {
 /// failing on a constrained mobile adapter — or on the iOS Simulator, whose
 /// macOS-Metal-backed device refuses `Limits::default()` outright.
 ///
-/// Pure decision logic over plain values, mirroring [`effective_limits`]'s
-/// split of pure decision vs. platform lookup: `adapter_limits` is already
+/// Pure decision logic over plain values: `adapter_limits` is already
 /// `wgpu::Adapter::limits()`'s output by the time this runs, so the function
 /// itself needs no adapter and is unit-testable on any host with no GPU.
 fn base_device_limits(profile: DownlevelProfile, adapter_limits: wgpu::Limits) -> wgpu::Limits {
@@ -901,7 +895,7 @@ fn base_device_limits(profile: DownlevelProfile, adapter_limits: wgpu::Limits) -
 /// The `wgpu::Limits` a test fixture's own `request_device` call should ask
 /// for, given `adapter` and its already-probed `caps` — exactly the
 /// derivation [`create_device`] uses for the production device request
-/// (shared via [`base_device_limits`] plus [`effective_limits`]), so a
+/// (shared via [`base_device_limits`]), so a
 /// fixture requesting these limits can never over-ask relative to what the
 /// production path would request for the very same adapter.
 ///
@@ -918,8 +912,7 @@ fn base_device_limits(profile: DownlevelProfile, adapter_limits: wgpu::Limits) -
 /// `frust-testing`'s own `EngineOracle`, none of which can reach a
 /// `#[cfg(test)]` item in this crate.
 pub fn test_device_limits(adapter: &wgpu::Adapter, caps: &TierCaps) -> wgpu::Limits {
-    let base_limits = base_device_limits(caps.downlevel_profile, adapter.limits());
-    effective_limits(base_limits, is_ios_simulator())
+    base_device_limits(caps.downlevel_profile, adapter.limits())
 }
 
 /// Given the build-config-derived instance flags and whether the process is
@@ -960,52 +953,6 @@ fn is_android_emulator() -> bool {
         .get("ro.kernel.qemu")
         .as_deref()
         == Some("1")
-}
-
-/// The uniform-buffer offset alignment the iOS Simulator's Metal validation
-/// actually enforces, regardless of what the adapter reports.
-const IOS_SIMULATOR_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32 = 256;
-
-/// Given a base `wgpu::Limits` and whether the process is currently running on
-/// an iOS Simulator, decides the `Limits` a device request should actually use.
-///
-/// Mitigates [wgpu #7057](https://github.com/gfx-rs/wgpu/issues/7057): the iOS
-/// Simulator is macOS-Metal-backed and requires 256-byte
-/// `min_uniform_buffer_offset_alignment`, but wgpu's Metal backend reports the
-/// (lower) iOS-device value, which trips Metal API validation on the simulator.
-/// Physical iOS devices are unaffected and pass `base` through unchanged; a
-/// `base` whose alignment is already at or above 256 is left alone, never
-/// lowered.
-///
-/// Upstream [gfx-rs/wgpu PR #10189](https://github.com/gfx-rs/wgpu/pull/10189)
-/// makes this unnecessary — drop it once a pinned wgpu release contains it.
-///
-/// Pure decision logic, mirroring `effective_instance_flags`'s split of pure
-/// decision vs. platform lookup. It is fed the profile-resolved base limits
-/// (see this module's `create_device`) — the adapter's own limits under
-/// `DownlevelProfile::Full`, the WebGL2 downlevel defaults resolution-folded
-/// with the adapter otherwise — so the device request never over-asks.
-pub fn effective_limits(base: wgpu::Limits, is_ios_simulator: bool) -> wgpu::Limits {
-    if is_ios_simulator
-        && base.min_uniform_buffer_offset_alignment
-            < IOS_SIMULATOR_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT
-    {
-        wgpu::Limits {
-            min_uniform_buffer_offset_alignment: IOS_SIMULATOR_MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
-            ..base
-        }
-    } else {
-        base
-    }
-}
-
-/// Whether this binary is running on the iOS Simulator
-/// (`aarch64-apple-ios-sim` / `x86_64-apple-ios` under the simulator), which
-/// sets `target_abi = "sim"`. Compile-time constant: the simulator mitigation
-/// only needs to apply to simulator builds, never physical-device or desktop
-/// ones.
-pub const fn is_ios_simulator() -> bool {
-    cfg!(all(target_os = "ios", target_abi = "sim"))
 }
 
 /// The `wgpu::Features` a device request opportunistically asks for when the
@@ -1142,55 +1089,6 @@ mod tests {
     fn emulator_with_no_debug_flags_stays_empty() {
         let flags = effective_instance_flags(wgpu::InstanceFlags::empty(), true);
         assert!(flags.is_empty());
-    }
-
-    #[test]
-    fn ios_simulator_bumps_alignment_to_256() {
-        let base = wgpu::Limits::default();
-        let limits = effective_limits(base.clone(), true);
-        assert_eq!(limits.min_uniform_buffer_offset_alignment, 256);
-        // Nothing else about the base limits should change.
-        assert_eq!(
-            wgpu::Limits {
-                min_uniform_buffer_offset_alignment: base.min_uniform_buffer_offset_alignment,
-                ..limits.clone()
-            },
-            base
-        );
-    }
-
-    #[test]
-    fn non_simulator_leaves_limits_untouched() {
-        let base = wgpu::Limits::default();
-        let limits = effective_limits(base.clone(), false);
-        assert_eq!(limits, base);
-    }
-
-    #[test]
-    fn base_already_at_or_above_256_is_not_lowered() {
-        let base = wgpu::Limits {
-            min_uniform_buffer_offset_alignment: 512,
-            ..wgpu::Limits::default()
-        };
-        let limits = effective_limits(base.clone(), true);
-        assert_eq!(limits.min_uniform_buffer_offset_alignment, 512);
-        assert_eq!(limits, base);
-    }
-
-    #[test]
-    fn simulator_alignment_uses_real_adapter_limits_not_defaults() {
-        // A low-alignment adapter (the #7057 shape: Metal reports a lower
-        // alignment than the simulator driver actually enforces) is bumped to
-        // 256 while every other adapter-reported limit is preserved — the
-        // whole point of feeding *adapter* limits rather than `Limits::default`.
-        let adapter = wgpu::Limits {
-            min_uniform_buffer_offset_alignment: 64,
-            max_texture_dimension_2d: 4096,
-            ..wgpu::Limits::default()
-        };
-        let limits = effective_limits(adapter.clone(), true);
-        assert_eq!(limits.min_uniform_buffer_offset_alignment, 256);
-        assert_eq!(limits.max_texture_dimension_2d, 4096);
     }
 
     #[test]

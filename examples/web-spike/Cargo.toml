@@ -30,7 +30,7 @@ peniko = "0.6.1"
 winit = "0.30.13"
 # Feature-less on purpose: only the `wgpu::Backends` type is needed (forced-WebGL2 arm); backend
 # features still come solely from `frust-gpu`, keeping one `wgpu` identity. Version = root pin.
-wgpu = { version = "30.0.1", default-features = false }
+wgpu = { version = "31.0.1", default-features = false }
 # Exact pin = the host `wasm-bindgen-cli`: the CLI's schema version must equal the crate's or
 # post-processing fails (not semver). `=` unifies the graph, wgpu's edge included, on one
 # identity. Lockstep with `examples/web-gallery/Cargo.toml`'s identical row.
@@ -78,9 +78,9 @@ panic = "abort"
 # `examples/lower_strip.rs` lowers `strip.wgsl` to GLSL ES for RESULTS.md § 17; a dev-dependency,
 # so the shipped wasm artifact is unaffected.
 [dev-dependencies]
-# Exact pin = the naga `wgpu` 30.0.1 already resolves in `Cargo.lock` (moves with `wgpu`); it
+# Exact pin = the naga `wgpu` 31.0.1 already resolves in `Cargo.lock` (moves with `wgpu`); it
 # adds no crate, only the `glsl-out` feature.
-naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
+naga = { version = "=31.0.1", features = ["wgsl-in", "glsl-out"] }
 
 [[example]]
 name = "lower_strip"

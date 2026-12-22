@@ -56,7 +56,6 @@ pub use shader::{ShaderId, ShaderLibrary};
 pub use staging::{StagingFrame, StagingRing};
 pub use surface::{
     ConfiguredSurface, DetachedSurface, SURFACE_FORMATS, SurfaceAlphaRequest, SurfaceFactory,
-    compositor_expects_premultiplied,
 };
 pub use texture::{
     Attachment, ColorAttachment, DepthAttachment, RenderTarget, SceneTextureId, Texture,
