@@ -20,3 +20,45 @@ thiserror = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.10" }
 jni = { workspace = true }
+
+# iOS only: macOS answers `Unsupported`. `frust-plugin` for the launch hook; the literals narrow
+# the feature lists of the root rows, or repeat a crate the root has no row for.
+[target.'cfg(target_os = "ios")'.dependencies]
+frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.10" }
+objc2 = { workspace = true }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSCalendar",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSTimeZone",
+] }
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+dispatch2 = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "bitflags",
+    "UNError",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+# The badge count below iOS 16.
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "UIApplication",
+    "UIResponder",
+] }
