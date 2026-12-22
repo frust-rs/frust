@@ -45,6 +45,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-notifications`: a new plugin for local notifications on Android and iOS: show, schedule
+  and cancel, Android channels, the badge count (iOS; Android has no badge API), iOS foreground
+  presentation, tap events and the tap that started the app. Add it with
+  `frust plugin add notifications`; ask for permission with the `permissions` plugin's
+  `notifications` feature.
+- `examples/playground`: a Notifications page that exercises `frust-notifications`.
 - `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
   family from a theme type-scale role at layout; a value set on the view wins for its own field.
 - `frust-widgets`: `label_style` on `button`, `checkbox` and `radio`, `corner_radius` on `button`,
