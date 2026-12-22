@@ -1,5 +1,6 @@
 //! `frust-notifications`: local notifications behind one platform-independent
-//! API: show, schedule, cancel, the badge count, and an event for a tap.
+//! API: show, schedule, cancel, the badge count, and an event for a tap. On iOS
+//! also the APNs device token and taps on remote notifications.
 //!
 //! This is a **platform plugin**: an app adds it to its own `Cargo.toml`
 //! alongside `frust`; the facade does not re-export it. It does not request
@@ -21,7 +22,8 @@
 //!
 //! Android and iOS. Elsewhere [`is_supported`] is `false` and calls return
 //! [`NotificationError::Unsupported`], except [`create_channel`] and
-//! [`set_foreground_presentation`], which return `Ok`.
+//! [`set_foreground_presentation`], which return `Ok`. [`register_for_push`] and
+//! [`unregister_for_push`] are iOS only.
 
 mod event;
 mod types;
@@ -180,11 +182,41 @@ pub fn set_foreground_presentation(
     }
 }
 
+/// Register this device for remote notifications.
+///
+/// `Ok` means the request was made: iOS answers later, with
+/// [`NotificationEvent::TokenRefreshed`] or
+/// [`NotificationEvent::RegistrationFailed`]. A failure is reported only to a
+/// listener already set. Callable from any thread, without waiting. Call it on
+/// every launch, because the token can change, and send the token to your server.
+///
+/// The app needs the `aps-environment` entitlement, which
+/// `frust plugin add notifications --feature push` adds. Showing a remote
+/// notification also needs the user's permission; the token does not.
+///
+/// # Errors
+///
+/// [`NotificationError`], `Unsupported` everywhere but iOS.
+pub fn register_for_push() -> Result<(), NotificationError> {
+    platform::register_for_push()
+}
+
+/// Stop receiving remote notifications on this device, and drop a token that is
+/// still held for a listener. Callable from any thread, without waiting.
+///
+/// # Errors
+///
+/// [`NotificationError`], `Unsupported` everywhere but iOS.
+pub fn unregister_for_push() -> Result<(), NotificationError> {
+    platform::unregister_for_push()
+}
+
 /// Make `listener` the one listener, replacing any earlier one. It receives the
-/// held tap, if any, then every later event, on the plugin's delivery thread.
+/// held tap and push token, if any, then every later event, on the plugin's
+/// delivery thread.
 ///
 /// **Dropping the [`ListenerHandle`] unregisters the listener.** While none is
-/// registered, the latest tap is held for the next one.
+/// registered, the latest tap and the latest token are held for the next one.
 /// ```
 /// let (tx, rx) = std::sync::mpsc::channel();
 /// let handle = frust_notifications::set_listener(Box::new(move |event| {
@@ -229,6 +261,8 @@ mod tests {
             cancel_all(),
             set_badge_count(Some(1)),
             set_badge_count(None),
+            register_for_push(),
+            unregister_for_push(),
         ];
         assert!(!is_supported());
         for result in results {

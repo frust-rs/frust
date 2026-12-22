@@ -1,14 +1,16 @@
 # frust-notifications
 
 Local notifications for Frust apps: show one now or later, cancel it, set the
-badge count, and learn when the user taps one.
+badge count, and learn when the user taps one. On iOS it also hands your app the
+APNs device token (see [Push notifications](#push-notifications-ios)).
 
 More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 
 **Platforms:** Android and iOS are implemented. On every other platform
 `is_supported()` is `false` and the calls return
 `NotificationError::Unsupported`, except `create_channel` and
-`set_foreground_presentation`, which succeed and do nothing.
+`set_foreground_presentation`, which succeed and do nothing. `register_for_push`
+and `unregister_for_push` work on iOS only and return `Unsupported` on Android too.
 
 ## Setup
 
@@ -60,11 +62,14 @@ frust_notifications::cancel(id)?;
 | `set_badge_count` | set or clear the app icon's badge |
 | `create_channel` | Android channel; `Ok` elsewhere |
 | `set_foreground_presentation` | iOS banner, sound and badge in the foreground; `Ok` elsewhere |
+| `register_for_push`, `unregister_for_push` | iOS: start and stop remote notifications; `Unsupported` elsewhere |
 | `set_listener` | receive events |
 | `take_launch_notification` | take the tap that started the app, once |
 
 Choose non-negative ids with `NotificationId::new` to replace or cancel a
-notification across app launches. Generated ids are always negative.
+notification across app launches. Generated ids are always negative. One
+negative id, `NotificationId::REMOTE`, is reserved for tapped remote
+notifications and is never generated.
 
 ## Android
 
@@ -139,6 +144,62 @@ foreground shows with banner, sound and badge until
 **Scheduling.** `Schedule::At` is rounded up to a whole second. iOS keeps at
 most 64 pending notifications per app and drops the rest.
 
+## Push notifications (iOS)
+
+The plugin obtains the **raw APNs device token**. Your app sends it to your own
+server, and your server talks to APNs. The push path has not been run on a
+device in this repository: check it on one before you ship.
+
+**Set up.** Add the entitlement APNs requires:
+
+```sh
+frust plugin add notifications --feature push
+```
+
+It writes `aps-environment` with the value `development` to the Runner target's
+entitlements file. Xcode sets the final value from the provisioning profile, so a
+distribution build carries `production`. Once the entitlement is present, a build
+signed without a push-capable profile **fails to sign**: enable the Push
+Notifications capability for every bundle identifier the app is signed with.
+
+**Register.** Set the listener first, then register, on every launch:
+
+```rust
+use frust_notifications::NotificationEvent;
+
+let handle = frust_notifications::set_listener(Box::new(|event| match event {
+    NotificationEvent::TokenRefreshed { token, .. } => { /* send it to your server */ }
+    NotificationEvent::RegistrationFailed { message, .. } => { /* log it, retry later */ }
+    _ => {}
+}));
+frust_notifications::register_for_push()?;
+```
+
+`Ok` means only that the request was made; the answer is one of the two events.
+The token is the device-token bytes in lower-case hex. It has no fixed length and
+can change, so store what you receive last. Treat it as a secret: the plugin never
+logs it. The token needs no user permission, but showing an alert does (see
+[Permission](#permission)).
+
+**A token with no listener.** The latest token is kept in memory and delivered
+once, to the next listener set. A token some listener has already received is not
+repeated: call `register_for_push()` again to get it again. A registration failure
+is not kept. `unregister_for_push()` drops a kept token.
+
+**Taps.** A tapped remote notification arrives as the same `Tapped` event as a
+local one, also when it started the app. Its id is always
+`NotificationId::REMOTE`, and its payload is the notification's whole `userInfo`,
+`aps` included, as a JSON object string. Values JSON cannot represent are left
+out, as is anything nested more than 128 levels deep.
+
+**Not provided:**
+
+- a server library, or anything else that talks to APNs;
+- a notification service or content extension (rich notifications);
+- Firebase on iOS: the token is an APNs token, not an FCM one;
+- background data handling: only the tap is reported, and a silent push reaches
+  no listener.
+
 ## Events and the delivery thread
 
 The listener runs on one plugin-owned thread, `frust-notifications-events`, in
@@ -170,8 +231,9 @@ frust::spawn_local_scoped(async move {
 While no listener is registered, the plugin holds the latest tap. It is
 delivered exactly once: to the next listener set, or to
 `take_launch_notification()`, whichever comes first. A newer tap replaces the
-held one, and events of any other kind are dropped. If the plugin's event queue
-is full when a listener is set, the tap stays held instead.
+held one. The latest push token is held for the next listener in the same way,
+and events of any other kind are dropped. If the plugin's event queue is full when
+a listener is set, the tap or token stays held instead.
 
 Events arrive in order, with one exception: a tap held again because its
 listener went away while it was queued, or kept because the queue was full, can

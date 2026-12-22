@@ -3,6 +3,8 @@
 //! `Debug` on a type that carries notification text, an app payload or a
 //! device token prints lengths only: any of them may reach a log.
 
+#[cfg(any(test, target_os = "ios"))]
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,6 +19,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub struct NotificationId(i32);
 
 impl NotificationId {
+    /// The id every tapped remote notification carries. This crate never
+    /// generates it, and cancelling it does nothing.
+    pub const REMOTE: Self = Self(i32::MIN);
+
     /// An id chosen by the app.
     #[must_use]
     pub const fn new(value: i32) -> Self {
@@ -41,7 +47,16 @@ impl NotificationId {
             // Truncation is intended: only the low bits seed the sequence.
             AtomicU32::new(millis as u32)
         });
-        let value = next.fetch_add(1, Ordering::Relaxed);
+        loop {
+            let id = Self::from_sequence(next.fetch_add(1, Ordering::Relaxed));
+            if id != Self::REMOTE {
+                return id;
+            }
+        }
+    }
+
+    /// The negative id for a sequence value; one value in 2^31 is `REMOTE`.
+    const fn from_sequence(value: u32) -> Self {
         Self((value | 0x8000_0000).cast_signed())
     }
 
@@ -304,21 +319,24 @@ pub enum PushProvider {
 pub enum NotificationEvent {
     /// The user tapped a notification.
     Tapped {
-        /// The tapped notification.
+        /// The tapped notification; [`NotificationId::REMOTE`] for a remote one.
         id: NotificationId,
-        /// Its [`Notification::payload`]. Untrusted input, like a deep link:
-        /// on Android another app can start the launcher activity with forged
-        /// extras.
+        /// Its [`Notification::payload`]; for a remote notification its whole
+        /// `userInfo` as a JSON object, without values JSON cannot represent.
+        /// Untrusted input, like a deep link: on Android another app can start
+        /// the launcher activity with forged extras.
         payload: Option<String>,
     },
-    /// A push service issued a device token. Nothing emits this yet.
+    /// A push service issued a device token, after
+    /// [`register_for_push`](crate::register_for_push). iOS only for now.
     TokenRefreshed {
         /// The issuing service.
         provider: PushProvider,
-        /// The device token; treat it as a secret.
+        /// The device token; treat it as a secret. From APNs: its bytes in
+        /// lower-case hex, of no fixed length.
         token: String,
     },
-    /// Registering with a push service failed. Nothing emits this yet.
+    /// Registering with a push service failed. iOS only for now.
     RegistrationFailed {
         /// The service that refused.
         provider: PushProvider,
@@ -354,10 +372,9 @@ impl fmt::Debug for NotificationEvent {
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LaunchNotification {
-    /// The tapped notification.
+    /// The tapped notification; [`NotificationId::REMOTE`] for a remote one.
     pub id: NotificationId,
-    /// Its [`Notification::payload`]. Untrusted input, like a deep link: on
-    /// Android another app can start the launcher activity with forged extras.
+    /// Its payload, as in [`NotificationEvent::Tapped`]; untrusted input.
     pub payload: Option<String>,
 }
 
@@ -419,6 +436,48 @@ impl NotificationError {
     }
 }
 
+/// `bytes` as lower-case hex.
+#[cfg_attr(
+    not(any(test, target_os = "ios")),
+    allow(dead_code, reason = "called for the iOS backend")
+)]
+pub(crate) fn token_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `text` as a JSON string.
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) fn json_string(text: &str) -> String {
+    let mut json = String::with_capacity(text.len() + 2);
+    json.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => json.push_str("\\\""),
+            '\\' => json.push_str("\\\\"),
+            c if c < ' ' => json.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => json.push(c),
+        }
+    }
+    json.push('"');
+    json
+}
+
+/// A JSON array of elements that are JSON already.
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) fn json_array(elements: &[String]) -> String {
+    format!("[{}]", elements.join(","))
+}
+
+/// A JSON object of values that are JSON already, in key order.
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) fn json_object(members: &BTreeMap<String, String>) -> String {
+    let members: Vec<_> = members
+        .iter()
+        .map(|(key, value)| format!("{}:{value}", json_string(key)))
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -477,6 +536,38 @@ mod tests {
             .collect();
         assert!(ids.iter().all(|id| id.value() < 0));
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+    }
+
+    #[test]
+    fn the_remote_id_is_reachable_only_from_the_sequence_value_that_is_skipped() {
+        assert_eq!(NotificationId::from_sequence(0), NotificationId::REMOTE);
+        assert_eq!(
+            NotificationId::from_sequence(1 << 31),
+            NotificationId::REMOTE
+        );
+        for value in [1, (1 << 31) - 1, (1 << 31) + 1, u32::MAX] {
+            assert_ne!(NotificationId::from_sequence(value), NotificationId::REMOTE);
+        }
+    }
+
+    #[test]
+    fn a_token_is_lower_case_hex_with_leading_zeros() {
+        assert_eq!(token_hex(&[]), "");
+        assert_eq!(token_hex(&[0x00, 0x01, 0xAB, 0xFF]), "0001abff");
+    }
+
+    #[test]
+    fn json_text_is_escaped_and_nested_values_are_kept() {
+        assert_eq!(
+            json_string("a\"b\\c\n\u{1}\u{e9}"),
+            r#""a\"b\\c\u000a\u0001é""#
+        );
+        assert_eq!(json_array(&[]), "[]");
+        assert_eq!(json_object(&BTreeMap::new()), "{}");
+        let list = json_array(&["1".to_owned(), "null".to_owned()]);
+        let members = [("b", list), ("a\"", json_string("x"))];
+        let members = members.map(|(key, value)| (key.to_owned(), value)).into();
+        assert_eq!(json_object(&members), r#"{"a\"":"x","b":[1,null]}"#);
     }
 
     #[test]

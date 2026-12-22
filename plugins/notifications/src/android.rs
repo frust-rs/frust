@@ -128,6 +128,16 @@ pub(crate) fn set_badge_count(_: Option<u32>) -> Result<(), NotificationError> {
     Ok(())
 }
 
+/// No push service is wired on Android yet; a later change may replace this.
+pub(crate) fn register_for_push() -> Result<(), NotificationError> {
+    Err(NotificationError::Unsupported)
+}
+
+/// See [`register_for_push`].
+pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
+    Err(NotificationError::Unsupported)
+}
+
 pub(crate) fn create_channel(channel: &Channel) -> Result<(), NotificationError> {
     // `NotificationManager.IMPORTANCE_*`.
     let importance = match channel.importance {

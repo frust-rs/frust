@@ -13,10 +13,10 @@
 //! # The held tap
 //!
 //! While no listener is registered, the latest tap is held, for whichever comes
-//! first: [`take`] or the next [`register`]. A newer tap replaces it; every
-//! other kind of event is dropped. A tap still queued when its listener goes
-//! away is held too, unless a newer one has been held or handed over since. If
-//! the queue has no room for the held tap at [`register`], it stays held.
+//! first: [`take`] or the next [`register`]. A newer tap replaces it. A tap
+//! still queued when its listener goes away is held too, unless a newer one has
+//! been held or handed over since. If the queue has no room for the held tap at
+//! [`register`], it stays held.
 //!
 //! The exception: a tap held again after its listener went away, or kept for
 //! lack of room, can reach a later listener after newer events that were still
@@ -25,12 +25,16 @@
 //! No state says that the app "has started": an Android process outlives its
 //! app instance, and the tap that starts the next instance arrives before that
 //! instance can register. For the same reason an empty [`take`] changes nothing.
+//!
+//! The latest push token is held by the same rules, for [`register`] only. Every
+//! other event without a listener is dropped.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::{LaunchNotification, NotificationEvent, NotificationId};
+use crate::types::token_hex;
+use crate::{LaunchNotification, NotificationEvent, NotificationId, PushProvider};
 
 type Listener = Box<dyn Fn(NotificationEvent) + Send + Sync>;
 
@@ -49,6 +53,10 @@ struct State {
     held: Option<(u64, LaunchNotification)>,
     /// The highest number of any tap held or handed over; no older one is held.
     newest_tap: u64,
+    /// The latest push token if no listener has received it, and its number.
+    held_token: Option<(u64, NotificationEvent)>,
+    /// The number of the latest push token; no other one is held.
+    newest_token: u64,
 }
 
 impl State {
@@ -58,6 +66,8 @@ impl State {
             next_id: 1,
             held: None,
             newest_tap: 0,
+            held_token: None,
+            newest_token: 0,
         }
     }
 
@@ -74,13 +84,38 @@ impl State {
         self.held.take_if(|(held, _)| *held < number);
     }
 
-    /// Hold event `number` if it is the latest tap; otherwise drop it.
+    /// Queue the held tap; it stays held if there is no room.
+    fn replay_tap(&mut self) {
+        if let Some((number, launch)) = self.held.take() {
+            let event = NotificationEvent::Tapped {
+                id: launch.id,
+                payload: launch.payload.clone(),
+            };
+            if !send(Delivery::Event(number, event)) {
+                self.held = Some((number, launch));
+            }
+        }
+    }
+
+    /// Queue the held token; it stays held if there is no room.
+    fn replay_token(&mut self) {
+        if let Some((number, event)) = self.held_token.take()
+            && !send(Delivery::Event(number, event.clone()))
+        {
+            self.held_token = Some((number, event));
+        }
+    }
+
+    /// Hold event `number` if it is the latest tap or push token; otherwise drop it.
     fn unheard(&mut self, number: u64, event: NotificationEvent) {
         match event {
             // An equal number is this tap, queued for a listener that left.
             NotificationEvent::Tapped { id, payload } if number >= self.newest_tap => {
                 self.newest_tap = number;
                 self.held = Some((number, LaunchNotification { id, payload }));
+            }
+            token @ NotificationEvent::TokenRefreshed { .. } if number == self.newest_token => {
+                self.held_token = Some((number, token));
             }
             other => log::debug!(
                 "frust-notifications: no listener; a `{}` event was dropped",
@@ -121,20 +156,20 @@ impl Drop for ListenerHandle {
     }
 }
 
-/// Make `listener` the only listener, and queue the held tap for it.
+/// Make `listener` the only listener, and queue what is held for it.
 pub(crate) fn register(listener: Listener) -> ListenerHandle {
     let mut state = state();
     let id = state.number();
     let replaced = state.listener.replace((id, Arc::new(listener)));
-    if let Some((number, launch)) = state.held.take() {
-        let event = NotificationEvent::Tapped {
-            id: launch.id,
-            payload: launch.payload.clone(),
-        };
-        // Under the lock, so it is queued ahead of every later event.
-        if !send(Delivery::Event(number, event)) {
-            state.held = Some((number, launch));
-        }
+    // Under the lock, so they are queued ahead of every later event.
+    let tap = state.held.as_ref().map(|(number, _)| *number);
+    let token = state.held_token.as_ref().map(|(number, _)| *number);
+    if token < tap {
+        state.replay_token();
+        state.replay_tap();
+    } else {
+        state.replay_tap();
+        state.replay_token();
     }
     drop(state);
     drop(replaced);
@@ -171,6 +206,49 @@ pub(crate) fn emit(event: NotificationEvent) {
     } else {
         state.unheard(number, event);
     }
+}
+
+/// Report the device token APNs issued. It replaces an earlier one, and is held
+/// while no listener can receive it.
+#[cfg_attr(
+    not(any(test, target_os = "ios")),
+    allow(dead_code, reason = "called by the iOS backend")
+)]
+pub(crate) fn apns_token(token: &[u8]) {
+    let event = NotificationEvent::TokenRefreshed {
+        provider: PushProvider::Apns,
+        token: token_hex(token),
+    };
+    let mut state = state();
+    let number = state.number();
+    state.newest_token = number;
+    state.held_token = None;
+    if state.listener.is_none() || !send(Delivery::Event(number, event.clone())) {
+        state.unheard(number, event);
+    }
+}
+
+/// Report that registering with APNs failed.
+#[cfg_attr(
+    not(any(test, target_os = "ios")),
+    allow(dead_code, reason = "called by the iOS backend")
+)]
+pub(crate) fn apns_failed(message: &str) {
+    emit(NotificationEvent::RegistrationFailed {
+        provider: PushProvider::Apns,
+        message: message.to_owned(),
+    });
+}
+
+/// Never replay a token reported so far: the app has unregistered.
+#[cfg_attr(
+    not(any(test, target_os = "ios")),
+    allow(dead_code, reason = "called by the iOS backend")
+)]
+pub(crate) fn forget_token() {
+    let mut state = state();
+    state.newest_token = 0;
+    state.held_token = None;
 }
 
 /// All a log may say about an event.
@@ -281,7 +359,6 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use super::*;
-    use crate::PushProvider;
 
     fn listen() -> (ListenerHandle, Receiver<NotificationEvent>) {
         let (tx, rx) = mpsc::channel();
@@ -555,6 +632,120 @@ mod tests {
             provider: PushProvider::Apns,
             token: "token".to_owned(),
         });
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+    }
+
+    fn token(hex: &str) -> NotificationEvent {
+        NotificationEvent::TokenRefreshed {
+            provider: PushProvider::Apns,
+            token: hex.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_token_reaches_the_listener_as_hex_and_is_not_replayed() {
+        let _guard = test_guard();
+        let (_handle, rx) = listen();
+        apns_token(&[0x00, 0x0f, 0xab, 0xff]);
+        assert_eq!(received(&rx), [token("000fabff")]);
+        let (_next_handle, next) = listen();
+        assert_eq!(received(&next), []);
+    }
+
+    #[test]
+    fn a_registration_failure_reaches_the_listener_and_is_not_held() {
+        let _guard = test_guard();
+        apns_failed("unheard");
+        let (_handle, rx) = listen();
+        apns_failed("offline");
+        let failed = NotificationEvent::RegistrationFailed {
+            provider: PushProvider::Apns,
+            message: "offline".to_owned(),
+        };
+        assert_eq!(received(&rx), [failed]);
+    }
+
+    #[test]
+    fn the_latest_token_is_replayed_once_to_a_late_listener() {
+        let _guard = test_guard();
+        apns_token(&[1]);
+        apns_token(&[2]);
+        let (handle, rx) = listen();
+        assert_eq!(received(&rx), [token("02")]);
+        drop(handle);
+        let (_next_handle, next) = listen();
+        assert_eq!(received(&next), []);
+    }
+
+    #[test]
+    fn a_held_token_and_a_held_tap_are_replayed_in_the_order_they_happened() {
+        let _guard = test_guard();
+        apns_token(&[1]);
+        report(1);
+        let (handle, rx) = listen();
+        assert_eq!(received(&rx), [token("01"), tapped(1)]);
+        drop(handle);
+        report(2);
+        apns_token(&[2]);
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [tapped(2), token("02")]);
+    }
+
+    #[test]
+    fn taking_the_held_tap_leaves_the_token() {
+        let _guard = test_guard();
+        apns_token(&[1]);
+        report(1);
+        assert_eq!(taken_id(), Some(1));
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [token("01")]);
+    }
+
+    #[test]
+    fn only_the_latest_token_still_queued_when_the_handle_is_dropped_is_held() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        apns_token(&[1]);
+        apns_token(&[2]);
+        drop(handle);
+        release.wait();
+        flush();
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [token("02")]);
+    }
+
+    #[test]
+    fn a_token_that_finds_the_queue_full_is_held() {
+        let _guard = test_guard();
+        let (_old, release) = listen_parked();
+        (0..QUEUE_CAPACITY).for_each(|_| apns_failed("filler"));
+        apns_token(&[1]);
+        // Still no room for it here.
+        let (_handle, rx) = listen();
+        release.wait();
+        let heard = received(&rx);
+        assert_eq!(heard.len(), QUEUE_CAPACITY);
+        assert!(!heard.contains(&token("01")));
+        let (_next_handle, next) = listen();
+        assert_eq!(received(&next), [token("01")]);
+    }
+
+    #[test]
+    fn a_forgotten_token_is_not_replayed() {
+        let _guard = test_guard();
+        apns_token(&[1]);
+        forget_token();
+        let (handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+        drop(handle);
+
+        let (handle, release) = listen_parked();
+        apns_token(&[2]);
+        drop(handle);
+        forget_token();
+        release.wait();
+        flush();
         let (_handle, rx) = listen();
         assert_eq!(received(&rx), []);
     }
