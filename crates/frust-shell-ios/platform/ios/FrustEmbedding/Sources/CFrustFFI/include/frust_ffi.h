@@ -245,6 +245,22 @@ void  frust_set_text_scale(void *handle, float scale);
 // frust_init has returned a handle — see FrustViewController).
 void  frust_on_deep_link(void *handle, const char *url);
 
+// App-delegate callbacks: FrustAppDelegate forwards the remote-notification
+// callbacks UIKit delivers only to the application delegate, and the Rust side
+// calls every plugin subscribed to them before returning. No handle: they can
+// arrive before frust_init. Call on the main thread. The pointers are read
+// during the call only.
+//
+// frust_on_remote_notification_token: the APNs device token, `len` bytes. A
+// null or empty token is ignored.
+void  frust_on_remote_notification_token(const uint8_t *token, uint32_t len);
+// frust_on_remote_notification_registration_failed: registration failed;
+// `error` is a UTF-8 description. A null one is reported as an empty string.
+void  frust_on_remote_notification_registration_failed(const char *error);
+// frust_on_remote_notification: a remote notification arrived; `payload_json`
+// is its userInfo as a UTF-8 JSON object. A null or empty one is ignored.
+void  frust_on_remote_notification(const char *payload_json);
+
 // Insets. The eight floats are `view_padding` (vp_*: system-bar/notch/cutout
 // occlusion, from the view's safeAreaInsets) then `view_insets` (vi_*: the
 // area the on-screen keyboard obscures, not part of safeAreaInsets and

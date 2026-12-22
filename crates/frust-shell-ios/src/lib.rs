@@ -103,6 +103,9 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// `frust_set_text_scale` (the Dynamic Type content-size export, a third
 /// sensor on the same transport),
 /// `frust_on_deep_link` (cold-start/running deep-link delivery),
+/// `frust_on_remote_notification_token`, `frust_on_remote_notification_registration_failed`
+/// and `frust_on_remote_notification` (the app-delegate callbacks forwarded to
+/// `frust_plugin::apple` subscribers; they take no handle),
 /// `frust_init_accessibility` (the accesskit adapter
 /// attach — the one export whose UIView pointer the CAMetalLayer-only
 /// `frust_init` cannot supply), `frust_set_insets` (the
@@ -981,6 +984,54 @@ macro_rules! ios_app {
             unsafe {
                 $crate::ffi_glue::on_deep_link(handle, url)
             }
+        }
+
+        /// `frust_on_remote_notification_token`: forward the APNs device token to
+        /// the plugins subscribed to app-delegate events (see
+        /// `ffi_glue::on_remote_notification_token`). Takes no handle.
+        ///
+        /// # Safety
+        ///
+        /// `token` must be null (ignored) or valid for reads of `len` bytes for the
+        /// duration of the call. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_on_remote_notification_token(token: *const u8, len: u32) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::on_remote_notification_token(token, len) }
+        }
+
+        /// `frust_on_remote_notification_registration_failed`: forward a failed
+        /// remote-notification registration (see
+        /// `ffi_glue::on_remote_notification_registration_failed`). Takes no handle.
+        ///
+        /// # Safety
+        ///
+        /// `error` must be null or a NUL-terminated C string valid for the duration of the
+        /// call; invalid UTF-8 is replaced lossily. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_on_remote_notification_registration_failed(
+            error: *const ::core::ffi::c_char,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::on_remote_notification_registration_failed(error) }
+        }
+
+        /// `frust_on_remote_notification`: forward a received remote notification
+        /// (see `ffi_glue::on_remote_notification`). Takes no handle.
+        ///
+        /// # Safety
+        ///
+        /// `payload_json` must be null (ignored) or a NUL-terminated C string valid for the
+        /// duration of the call; invalid UTF-8 is replaced lossily. Call on the main thread.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_on_remote_notification(
+            payload_json: *const ::core::ffi::c_char,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::on_remote_notification(payload_json) }
         }
 
         /// `frust_system_ui_state`: peek the process-wide system-UI override

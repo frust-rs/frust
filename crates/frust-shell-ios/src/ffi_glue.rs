@@ -77,6 +77,7 @@ use anyhow::{Context, Result, bail};
 
 use frust_core::event::{EditCommand, EditingState, ImeHints, ImeState, KeyboardType};
 use frust_core::selection_toolbar::{SelectionToolbarPolicy, lock_selection_toolbar_policy};
+use frust_plugin::apple::{AppDelegateEvent, dispatch_app_delegate};
 use frust_reactive::thread_policy::{ThreadClass, ThreadClassOutcome, set_current_thread_class};
 use frust_reactive::{
     AppLifecycleState, MemoryPressure, ReactiveRuntime, push_app_lifecycle, push_deep_link,
@@ -2847,6 +2848,71 @@ pub unsafe fn on_deep_link(handle: *mut c_void, url: *const c_char) {
         if unsafe { handle_mut(handle) }.is_some() {
             push_deep_link(url);
         }
+    });
+}
+
+/// `frust_on_remote_notification_token`: forward the APNs device token to every
+/// [`frust_plugin::apple`] subscriber, on this thread. No handle: the callback
+/// belongs to the process and can arrive before [`init`]. A null or empty token
+/// dispatches nothing.
+///
+/// # Safety
+///
+/// `token` must be null or valid for reads of `len` bytes for the duration of
+/// the call. Call on the main thread, where subscribers expect to run.
+pub unsafe fn on_remote_notification_token(token: *const u8, len: u32) {
+    guard("frust_on_remote_notification_token", (), || {
+        if token.is_null() || len == 0 {
+            log::error!("frust_on_remote_notification_token: empty token; ignored");
+            return;
+        }
+        // SAFETY: `token` is non-null and, per the fn contract, readable for
+        // `len` bytes; the slice is copied before the call returns.
+        let token = unsafe { core::slice::from_raw_parts(token, len as usize) };
+        dispatch_app_delegate(AppDelegateEvent::RemoteNotificationToken(token.to_vec()));
+    });
+}
+
+/// `frust_on_remote_notification_registration_failed`: forward a failed
+/// remote-notification registration, like [`on_remote_notification_token`]. A
+/// null `error` is still a failure, so it is dispatched with an empty text.
+///
+/// # Safety
+///
+/// `error` must be null or a NUL-terminated C string valid for the duration of
+/// the call; invalid UTF-8 is replaced lossily. Call on the main thread.
+pub unsafe fn on_remote_notification_registration_failed(error: *const c_char) {
+    guard(
+        "frust_on_remote_notification_registration_failed",
+        (),
+        || {
+            // SAFETY: `error` is null or a live NUL-terminated string (fn contract).
+            let error = unsafe { cstr_to_string(error) };
+            dispatch_app_delegate(AppDelegateEvent::RemoteNotificationRegistrationFailed(
+                error,
+            ));
+        },
+    );
+}
+
+/// `frust_on_remote_notification`: forward a received remote notification's
+/// `userInfo` JSON, like [`on_remote_notification_token`]. A null or empty
+/// payload dispatches nothing.
+///
+/// # Safety
+///
+/// `payload_json` must be null or a NUL-terminated C string valid for the
+/// duration of the call; invalid UTF-8 is replaced lossily. Call on the main
+/// thread.
+pub unsafe fn on_remote_notification(payload_json: *const c_char) {
+    guard("frust_on_remote_notification", (), || {
+        // SAFETY: `payload_json` is null or a live NUL-terminated string (fn contract).
+        let payload_json = unsafe { cstr_to_string(payload_json) };
+        if payload_json.is_empty() {
+            log::error!("frust_on_remote_notification: empty payload; ignored");
+            return;
+        }
+        dispatch_app_delegate(AppDelegateEvent::RemoteNotification { payload_json });
     });
 }
 

@@ -1174,3 +1174,101 @@ fn a_withdraw_on_leaving_the_window_then_a_dispose_ends_with_the_view_released()
     let dispose = body(&host, "private func applyDisposeHostedSurface(");
     assert!(dispose.contains("guard layerHeld else { return }"));
 }
+
+// ---------------------------------------------------------------------------
+// App-delegate callbacks forwarded to the plugins subscribed in Rust.
+// ---------------------------------------------------------------------------
+
+const APP_DELEGATE: &str =
+    "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift";
+const MACRO: &str = "src/lib.rs";
+
+#[test]
+fn the_app_delegate_exports_agree_across_header_macro_and_glue() {
+    let header = squash(&read(HEADER));
+    let exports = squash(&code(&read(MACRO)));
+    let glue = squash(&code(&read(GLUE)));
+    for (decl, export, forward, body_fn) in [
+        (
+            "void frust_on_remote_notification_token(const uint8_t *token, uint32_t len);",
+            "extern \"C\" fn frust_on_remote_notification_token(token: *const u8, len: u32) {",
+            "$crate::ffi_glue::on_remote_notification_token(token, len)",
+            "pub unsafe fn on_remote_notification_token(token: *const u8, len: u32) {",
+        ),
+        (
+            "void frust_on_remote_notification_registration_failed(const char *error);",
+            "extern \"C\" fn frust_on_remote_notification_registration_failed( error: *const ::core::ffi::c_char, ) {",
+            "$crate::ffi_glue::on_remote_notification_registration_failed(error)",
+            "pub unsafe fn on_remote_notification_registration_failed(error: *const c_char) {",
+        ),
+        (
+            "void frust_on_remote_notification(const char *payload_json);",
+            "extern \"C\" fn frust_on_remote_notification( payload_json: *const ::core::ffi::c_char, ) {",
+            "$crate::ffi_glue::on_remote_notification(payload_json)",
+            "pub unsafe fn on_remote_notification(payload_json: *const c_char) {",
+        ),
+    ] {
+        assert!(header.contains(decl), "frust_ffi.h: `{decl}`");
+        assert!(exports.contains(export), "ios_app!: `{export}`");
+        assert!(exports.contains(forward), "ios_app!: `{forward}`");
+        assert!(glue.contains(body_fn), "ffi_glue.rs: `{body_fn}`");
+    }
+}
+
+#[test]
+fn the_app_delegate_forwards_the_token_and_the_registration_failure() {
+    let delegate = code(&read(APP_DELEGATE));
+    let token = body(
+        &delegate,
+        "didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data",
+    );
+    assert!(
+        token.contains("frust_on_remote_notification_token("),
+        "{token}"
+    );
+    let failed = body(
+        &delegate,
+        "didFailToRegisterForRemoteNotificationsWithError error: Error",
+    );
+    assert!(
+        failed.contains(
+            "frust_on_remote_notification_registration_failed(error.localizedDescription)"
+        ),
+        "{failed}"
+    );
+}
+
+/// The completion handler is called on every path, after the subscribers ran.
+#[test]
+fn the_app_delegate_always_completes_a_remote_notification_after_dispatch() {
+    let delegate = code(&read(APP_DELEGATE));
+    let received = body(
+        &delegate,
+        "fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void",
+    );
+    let dispatched = position(received, "frust_on_remote_notification(json)", "received");
+    let completed = position(received, "completionHandler(.noData)", "received");
+    assert!(dispatched < completed);
+    assert_eq!(received.matches("completionHandler(").count(), 1);
+    assert!(!received.contains("return"), "{received}");
+}
+
+#[test]
+fn every_app_delegate_method_is_open() {
+    let delegate = squash(&code(&read(APP_DELEGATE)));
+    assert_eq!(delegate.matches("func application(").count(), 5);
+    assert_eq!(delegate.matches("open func application(").count(), 5);
+}
+
+/// `JSONSerialization` raises on a value it does not accept, so every leaf is
+/// checked before serialising.
+#[test]
+fn the_notification_payload_is_filtered_before_serialising() {
+    let delegate = code(&read(APP_DELEGATE));
+    let string = body(&delegate, "private static func jsonString(");
+    let filtered = position(string, "jsonValue(userInfo)", "jsonString");
+    let serialised = position(string, "JSONSerialization.data(", "jsonString");
+    assert!(filtered < serialised);
+    let value = body(&delegate, "private static func jsonValue(");
+    assert!(value.contains("JSONSerialization.isValidJSONObject([value]) ? value : nil"));
+}
