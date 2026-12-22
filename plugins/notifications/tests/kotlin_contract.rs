@@ -208,6 +208,31 @@ fn status_codes_are_the_same_on_both_sides() {
     assert!(!rust.values().any(|code| *code == host["FAILED"]));
 }
 
+/// `outcome` is compiled for Android only, so its arms are pinned by source.
+#[test]
+fn every_status_code_has_its_own_error() {
+    let rust = code(RUST_ANDROID);
+    let arms: Vec<_> = body(&rust, "fn outcome(")
+        .lines()
+        .filter_map(|line| line.trim().split_once(" => "))
+        .collect();
+    let expected = [
+        ("OK", "Ok(())"),
+        (
+            "PERMISSION_DENIED",
+            "Err(NotificationError::PermissionDenied)",
+        ),
+        ("UNKNOWN_CHANNEL", "Err(NotificationError::UnknownChannel("),
+        ("INVALID_CHANNEL", "Err(NotificationError::Invalid("),
+        ("_", "Err(NotificationError::Platform("),
+    ];
+    assert_eq!(arms.len(), expected.len(), "{arms:?}");
+    for ((status, result), (name, error)) in arms.into_iter().zip(expected) {
+        assert_eq!(status, name);
+        assert!(result.starts_with(error), "{status} => {result}");
+    }
+}
+
 /// A tap may start the process, before a surface installs `frust_plugin`'s handles.
 #[test]
 fn the_tap_export_does_not_use_the_platform_handles() {

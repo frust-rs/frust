@@ -1,52 +1,27 @@
 //! `frust-notifications`: local notifications behind one platform-independent
-//! API: show, schedule, cancel, the badge count, and an event when the user
-//! taps one.
+//! API: show, schedule, cancel, the badge count, and an event for a tap.
 //!
-//! This is a **platform plugin**: it depends on `frust-plugin` plus FFI crates
-//! only. An app adds it to its own `Cargo.toml` alongside `frust`; the `frust`
-//! facade does not re-export it.
+//! This is a **platform plugin**: an app adds it to its own `Cargo.toml`
+//! alongside `frust`; the facade does not re-export it. It does not request
+//! permission: request `Permission::Notifications` through `frust-permissions`
+//! before showing or scheduling. The README has the notes for each platform.
 //!
-//! # Permission
+//! # Threads
 //!
-//! This crate does not request permission. Request
-//! `Permission::Notifications` through `frust-permissions` before showing or
-//! scheduling.
+//! [`set_listener`] delivers [`NotificationEvent`]s in order on one
+//! plugin-owned thread, **never on the UI thread**. The listener must not block
+//! or write a signal: send the event into a channel that a
+//! `frust::spawn_local_scoped` future awaits (the README shows this).
 //!
-//! # Events and threads
-//!
-//! [`set_listener`] delivers [`NotificationEvent`]s on one plugin-owned thread,
-//! `frust-notifications-events`, in order, **never on the UI thread**. The
-//! listener must not block and must not write a signal directly: send the event
-//! into a channel, receive it on the UI thread, and return.
-//!
-//! ```
-//! use std::sync::mpsc;
-//!
-//! let (tx, rx) = mpsc::channel();
-//! // Keep the handle: dropping it unregisters the listener.
-//! let _handle = frust_notifications::set_listener(Box::new(move |event| {
-//!     let _ = tx.send(event);
-//! }));
-//! # drop(rx);
-//! ```
-//!
-//! On the UI thread, do not block on a receiver: await an async channel in a
-//! `frust::spawn_local_scoped` future (the README shows this).
-//!
-//! # The tap that started the app
-//!
-//! It is held and delivered exactly once: to [`take_launch_notification`] or to
-//! the first listener set, whichever comes first. Later events with no listener
-//! are dropped. A platform may report that tap shortly after launch, so a tap
-//! arriving while the app is still starting (no listener set yet, no launch tap
-//! taken) is held the same way. An app that sets a listener needs no
-//! [`take_launch_notification`] call.
+//! On Android every call crosses JNI on the caller's thread, and scheduling and
+//! cancelling write a small file synchronously: call them off the UI thread
+//! when that matters. iOS waits only off the main thread (see [`show`]).
 //!
 //! # Platforms
 //!
-//! Android and iOS are implemented. Elsewhere [`is_supported`] is `false` and
-//! calls return [`NotificationError::Unsupported`], except [`create_channel`]
-//! and [`set_foreground_presentation`], which return `Ok`.
+//! Android and iOS. Elsewhere [`is_supported`] is `false` and calls return
+//! [`NotificationError::Unsupported`], except [`create_channel`] and
+//! [`set_foreground_presentation`], which return `Ok`.
 
 mod event;
 mod types;
@@ -74,6 +49,18 @@ pub use types::{
     NotificationError, NotificationEvent, NotificationId, PushProvider, Schedule,
 };
 
+/// Whether this target has a backend, decided at compile time.
+const HAS_BACKEND: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// The id to post under. Fails first without a backend: generating an id reads
+/// the clock, which panics on `wasm32-unknown-unknown`.
+fn id_for(notification: &Notification) -> Result<NotificationId, NotificationError> {
+    if !HAS_BACKEND {
+        return Err(NotificationError::Unsupported);
+    }
+    Ok(notification.id.unwrap_or_else(NotificationId::generate))
+}
+
 /// Whether this platform can show notifications. It says nothing about
 /// permission.
 #[must_use]
@@ -91,7 +78,7 @@ pub fn is_supported() -> bool {
 ///
 /// [`NotificationError`], `Unsupported` on a platform without a backend.
 pub fn show(notification: Notification) -> Result<NotificationId, NotificationError> {
-    let id = notification.id.unwrap_or_else(NotificationId::generate);
+    let id = id_for(&notification)?;
     platform::show(id, &notification)?;
     Ok(id)
 }
@@ -109,7 +96,7 @@ pub fn schedule(
     notification: Notification,
     schedule: Schedule,
 ) -> Result<NotificationId, NotificationError> {
-    let id = notification.id.unwrap_or_else(NotificationId::generate);
+    let id = id_for(&notification)?;
     platform::schedule(id, &notification, schedule)?;
     Ok(id)
 }
@@ -136,7 +123,9 @@ pub fn cancel_all() -> Result<(), NotificationError> {
 ///
 /// iOS: off the main thread this waits up to 5 seconds for the system's answer;
 /// on it, it returns `Ok` at once and a later error is only logged. After a
-/// timeout error the count may still change.
+/// timeout error the count may still change. Below iOS 16 the count is set
+/// through the application object on the main queue, and the call returns `Ok`
+/// without waiting. Android has no badge count: `Ok`, and nothing changes.
 ///
 /// # Errors
 ///
@@ -183,19 +172,32 @@ pub fn set_foreground_presentation(
     }
 }
 
-/// Make `listener` the one listener, replacing any earlier one, and return the
-/// handle that keeps it registered. It receives the held launch tap, if any,
-/// then every later event, on the plugin's delivery thread (crate docs).
+/// Make `listener` the one listener, replacing any earlier one. It receives the
+/// held tap, if any, then every later event, on the plugin's delivery thread.
 ///
-/// **Dropping the [`ListenerHandle`] unregisters the listener.**
+/// **Dropping the [`ListenerHandle`] unregisters the listener.** While none is
+/// registered, the latest tap is held for the next one.
+/// ```
+/// let (tx, rx) = std::sync::mpsc::channel();
+/// let handle = frust_notifications::set_listener(Box::new(move |event| {
+///     let _ = tx.send(event);
+/// }));
+/// # drop((handle, rx));
+/// ```
 pub fn set_listener(listener: Box<dyn Fn(NotificationEvent) + Send + Sync>) -> ListenerHandle {
     let handle = event::register(listener);
     platform::start();
     handle
 }
 
-/// The tap that started the app, once; `None` if there is none, if it has
-/// already been taken, or if a listener received it.
+/// Take the held tap: the latest one that arrived while no listener was
+/// registered, which at start-up is the tap that started the app. Each tap is
+/// handed over once, here or to a listener, whichever comes first.
+///
+/// This is a convenience for start-up. A listener is the reliable way to receive
+/// taps, because the platform may report the launch tap shortly after the app
+/// starts: `None` can mean "not yet". Without a listener, a tap that arrives
+/// while the app runs waits for the next call.
 #[must_use = "the launch notification is handed over only once"]
 pub fn take_launch_notification() -> Option<LaunchNotification> {
     platform::start();
@@ -223,6 +225,18 @@ mod tests {
         assert!(!is_supported());
         for result in results {
             assert!(matches!(result, Err(NotificationError::Unsupported)));
+        }
+    }
+
+    /// `id_for` is the only caller of `NotificationId::generate`, the only clock
+    /// read of this arm.
+    #[test]
+    fn the_unsupported_arm_refuses_before_an_id_is_generated() {
+        for note in [
+            Notification::new("title", "body"),
+            Notification::new("title", "body").id(NotificationId::new(1)),
+        ] {
+            assert!(matches!(id_for(&note), Err(NotificationError::Unsupported)));
         }
     }
 
