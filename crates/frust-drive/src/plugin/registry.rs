@@ -3956,6 +3956,27 @@ mod tests {
         );
     }
 
+    /// The `notifications` module path must exist in this checkout.
+    #[test]
+    fn notifications_gradle_module_path_exists_in_this_checkout() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec = find_plugin("notifications").unwrap();
+        let mut seen = 0;
+        for c in spec.base.iter() {
+            if let Contribution::GradleModule { rel_path, .. } = c {
+                seen += 1;
+                assert!(
+                    repo_root
+                        .join(&**rel_path)
+                        .join("build.gradle.kts")
+                        .is_file(),
+                    "`{rel_path}` must be a Gradle module directory in this checkout"
+                );
+            }
+        }
+        assert_eq!(seen, 1);
+    }
+
     /// `notifications` next to the `permissions` feature its summary names: both
     /// link `UserNotifications`, so the flag must land once per configuration.
     #[test]

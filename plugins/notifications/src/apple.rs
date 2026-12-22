@@ -43,27 +43,29 @@ use objc2_user_notifications::{
     UNTimeIntervalNotificationTrigger, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
+use crate::types::{IosTrigger, un_error};
 use crate::{ForegroundPresentation, Notification, NotificationError, NotificationId, Schedule};
 
 /// How long a call off the main thread waits for the center's answer. Not a
 /// platform value: the answer normally takes milliseconds.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A calendar trigger has whole-second precision and never fires once its
-/// second has begun, so a time closer than this uses an interval instead.
-const CALENDAR_TRIGGER_MIN: Duration = Duration::from_secs(2);
-
-/// `userInfo` keys, and the prefix of a request's identifier.
+/// `userInfo` keys.
 const ID_KEY: &str = "frust.notifications.id";
 const PAYLOAD_KEY: &str = "frust.notifications.payload";
-const REQUEST_PREFIX: &str = "frust.notifications.";
 
-/// The value of `UNNotificationDefaultActionIdentifier`: the user opened the
-/// app from the notification. The symbol itself would make the framework a
-/// link-time requirement.
+/// Mirrors `UNNotificationDefaultActionIdentifier`: the user opened the app
+/// from the notification. A literal compares without `unsafe`.
 const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
-/// The value of `UNErrorDomain`; a literal for the same reason.
+/// Mirrors `UNErrorDomain`; a literal for the same reason.
 const ERROR_DOMAIN: &str = "UNErrorDomain";
+
+const _: () = assert!(
+    un_error::NOT_ALLOWED == UNErrorCode::NotificationsNotAllowed.0
+        && un_error::INVALID_NO_DATE == UNErrorCode::NotificationInvalidNoDate.0
+        && un_error::INVALID_NO_CONTENT == UNErrorCode::NotificationInvalidNoContent.0
+        && un_error::BADGE_INPUT_INVALID == UNErrorCode::BadgeInputInvalid.0
+);
 
 /// `Banner | List` is what replaced the single alert option: shown on screen
 /// and kept in Notification Center.
@@ -77,7 +79,8 @@ static PRESENTATION: AtomicUsize =
 // ---- the delegate ----------------------------------------------------------
 
 /// Receive the tap that starts the app: invoke once, in the **app crate's root
-/// module** (elsewhere it fails to compile). iOS only, hence the `#[cfg]`.
+/// module**. iOS only, hence the `#[cfg]`. A non-root module is rejected; another
+/// crate's root compiles, but the hook may silently not be linked.
 /// ```ignore
 /// #[cfg(target_os = "ios")]
 /// frust_notifications::ios_exports!();
@@ -85,9 +88,7 @@ static PRESENTATION: AtomicUsize =
 /// - **With it** the notification delegate is set during
 ///   `application(_:didFinishLaunchingWithOptions:)`, before any app code.
 /// - **Without it** the delegate is set by the first call into this crate that
-///   reaches iOS (`set_listener`, `take_launch_notification`, `show`, ...).
-///   All works from then on, but iOS has dropped the tap that started the app:
-///   it needs a delegate before launch finishes.
+///   reaches iOS, and iOS has by then dropped the tap that started the app.
 #[macro_export]
 macro_rules! ios_exports {
     () => {
@@ -314,7 +315,7 @@ pub(crate) fn set_foreground_presentation(
 // ---- requests --------------------------------------------------------------
 
 fn request_id(id: NotificationId) -> Retained<NSString> {
-    NSString::from_str(&format!("{REQUEST_PREFIX}{}", id.value()))
+    NSString::from_str(&id.request_identifier())
 }
 
 /// Hand a request to the center; no trigger means now.
@@ -361,17 +362,15 @@ fn user_info(id: NotificationId, payload: Option<&str>) -> Retained<NSDictionary
     unsafe { Retained::cast_unchecked(info) }
 }
 
-/// The trigger for `schedule`; `None` (now) once its time has passed, because
-/// the system throws on an interval of zero.
+/// The trigger for `schedule`; `None` means now.
 fn trigger(
     schedule: Schedule,
     now: SystemTime,
 ) -> Result<Option<Retained<UNNotificationTrigger>>, NotificationError> {
-    let delay = schedule.delay_from(now);
-    match schedule {
-        _ if delay.is_zero() => Ok(None),
-        Schedule::At(time) if delay >= CALENDAR_TRIGGER_MIN => calendar_trigger(time).map(Some),
-        Schedule::At(_) | Schedule::After(_) => Ok(Some(
+    match schedule.ios_trigger(now) {
+        IosTrigger::Now => Ok(None),
+        IosTrigger::Calendar(time) => calendar_trigger(time).map(Some),
+        IosTrigger::Interval(delay) => Ok(Some(
             UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(
                 delay.as_secs_f64(),
                 false,
@@ -457,11 +456,5 @@ fn refusal(error: &NSError) -> NotificationError {
     if error.domain().to_string() != ERROR_DOMAIN {
         return NotificationError::Platform(detail);
     }
-    match UNErrorCode(error.code()) {
-        UNErrorCode::NotificationsNotAllowed => NotificationError::PermissionDenied,
-        UNErrorCode::NotificationInvalidNoDate
-        | UNErrorCode::NotificationInvalidNoContent
-        | UNErrorCode::BadgeInputInvalid => NotificationError::Invalid(detail),
-        _ => NotificationError::Platform(detail),
-    }
+    NotificationError::from_un_error(error.code(), detail)
 }

@@ -61,7 +61,7 @@ frust_notifications::cancel(id)?;
 | `create_channel` | Android channel; `Ok` elsewhere |
 | `set_foreground_presentation` | iOS banner, sound and badge in the foreground; `Ok` elsewhere |
 | `set_listener` | receive events |
-| `take_launch_notification` | the tap that started the app |
+| `take_launch_notification` | take the tap that started the app, once |
 
 Choose non-negative ids with `NotificationId::new` to replace or cancel a
 notification across app launches. Generated ids are always negative.
@@ -72,7 +72,17 @@ notification across app launches. Generated ids are always negative.
 exact-alarm permission. Android may deliver one late, by several minutes or more
 while the device is idle. They are lost when the device restarts: schedule them
 again when the app next starts. After a force stop they are set again the next
-time the app starts.
+time the app starts. Android limits the alarms an app may have at once (500 on
+current releases); past that `schedule` returns an error.
+
+**Stored text.** The title, body and payload of a scheduled notification are
+kept in a private preferences file until it is shown or cancelled. The file is
+plain text and an Android backup may copy it, so do not put secrets in a
+scheduled notification.
+
+**Threading.** Every call crosses JNI on the caller's thread, and `schedule`,
+`cancel` and `cancel_all` write that file synchronously. Call them off the UI
+thread, for example with `frust::spawn_blocking`, when that matters.
 
 **Channel.** A notification that names no channel is posted on a default channel
 called "Notifications". A named channel must be created first, or the call
@@ -89,8 +99,8 @@ it in `res/raw/keep.xml` (`tools:keep="@drawable/<name>"`).
 does nothing.
 
 **Taps.** A tap brings the launcher activity to the front and closes activities
-above it. Treat a tap's payload as untrusted input, like a deep link: another
-app can start the launcher activity with forged extras.
+above it. Treat a tap's id and payload as untrusted input, like a deep link:
+another app can start the launcher activity with forged extras.
 
 ## iOS
 
@@ -101,6 +111,10 @@ app can start the launcher activity with forged extras.
 #[cfg(target_os = "ios")]
 frust_notifications::ios_exports!();
 ```
+
+The macro is rejected at compile time only outside a crate root. Invoked at the
+root of another crate, such as a library the app uses, it compiles but may
+silently not be linked.
 
 It installs the plugin's notification delegate while the app launches. Without
 it everything works except that a tap which launched the app is lost, because
@@ -115,11 +129,15 @@ they return `Ok` at once, and a later failure is only logged. Use
 `frust::spawn_blocking` to see the error. After a timeout error the system may
 still post the notification, so pass an explicit id if you retry.
 
+**Badge.** Below iOS 16 `set_badge_count` sets the badge through the application
+object on the main queue, and returns `Ok` without waiting.
+
 **Foreground presentation.** A notification that arrives while the app is in the
 foreground shows with banner, sound and badge until
 `set_foreground_presentation` is called.
 
-**Scheduling.** `Schedule::At` is rounded up to a whole second.
+**Scheduling.** `Schedule::At` is rounded up to a whole second. iOS keeps at
+most 64 pending notifications per app and drops the rest.
 
 ## Events and the delivery thread
 
@@ -147,14 +165,26 @@ frust::spawn_local_scoped(async move {
 // Store `handle` in the component's state.
 ```
 
-## The tap that started the app
+## Taps with no listener, and the tap that started the app
 
-That tap is held and delivered exactly once: to `take_launch_notification()` or
-to the first listener set, whichever comes first. Later events with no listener
-are dropped. A platform may report the tap shortly after launch, so a tap that
-arrives while the app is still starting (no listener yet, no launch tap taken)
-is held the same way. An app that sets a listener does not need
-`take_launch_notification()`.
+While no listener is registered, the plugin holds the latest tap. It is
+delivered exactly once: to the next listener set, or to
+`take_launch_notification()`, whichever comes first. A newer tap replaces the
+held one, and events of any other kind are dropped.
+
+The tap that starts the app is held this way, because it arrives before the app
+can set a listener. That includes Android starting the app again in a process
+that is still alive: when the old app instance ends, its `ListenerHandle` is
+dropped and taps are held again. So keep the handle in component state, not in a
+`static`. Replacing a listener while it is registered holds nothing and loses
+nothing.
+
+A listener is the reliable way to receive taps, and an app that sets one needs
+nothing else. `take_launch_notification()` is a convenience for start-up: the
+platform may report the launch tap shortly after the app starts, so `None` can
+mean "not yet". In an app that never sets a listener, a tap that arrives while
+the app runs is held until the next `take_launch_notification()` call, even one
+made by a later app instance in the same process.
 
 ## License
 

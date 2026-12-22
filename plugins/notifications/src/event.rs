@@ -1,34 +1,25 @@
-//! The listener slot, the launch tap and the plugin-owned delivery thread.
+//! The listener slot, the held tap and the plugin-owned delivery thread.
 //!
 //! Backends call [`tap`] (or [`emit`]) from whatever thread the platform
-//! reports on. Neither runs the listener nor blocks.
+//! reports on, once per platform event. Neither runs the listener nor blocks.
 //!
 //! # Delivery
 //!
 //! Events reach the listener on one thread, `frust-notifications-events`, in
-//! the order they were emitted. An event goes to the listener registered at
-//! the moment it is delivered, so replacing a listener loses nothing queued.
-//! A listener panic is caught and logged; later events are still delivered.
-//! The state lock is never held while a listener runs or is dropped.
+//! order. An event goes to the listener registered when it is delivered, so
+//! replacing a listener loses nothing queued. A listener panic is caught and
+//! logged. The state lock is never held while a listener runs or is dropped.
 //!
-//! # The launch-tap rule
+//! # The held tap
 //!
-//! The app is *starting* until a listener is first registered or a launch tap
-//! is first taken.
+//! While no listener is registered, the latest tap is held, for whichever comes
+//! first: [`take`] or the next [`register`]. A newer tap replaces it; every
+//! other kind of event is dropped. A tap still queued when its listener goes
+//! away is held too.
 //!
-//! - With a listener registered, every event is delivered to it.
-//! - While the app is starting, the first tap is held. It goes to whichever
-//!   comes first, [`take`] or the first [`register`], and to that one only.
-//! - Every other event without a listener is dropped: a second tap while one
-//!   is held, anything that is not a tap, and everything after the app has
-//!   started.
-//!
-//! [`take`] returning `None` does not end the start: a platform may report the
-//! launch tap after the app first asks for it, and it is then still held.
-//!
-//! A backend therefore reports the launch tap like any other tap. It must
-//! report one platform tap only once (for example, not again when an Android
-//! Activity is recreated with the same intent).
+//! No state says that the app "has started": an Android process outlives its
+//! app instance, and the tap that starts the next instance arrives before that
+//! instance can register. For the same reason an empty [`take`] changes nothing.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -47,11 +38,10 @@ const THREAD_NAME: &str = "frust-notifications-events";
 struct State {
     /// The registered listener and its registration number.
     listener: Option<(u64, Arc<Listener>)>,
+    /// Numbers registrations and events, in one increasing sequence.
     next_id: u64,
-    /// The launch tap, while nobody has received it.
-    held: Option<LaunchNotification>,
-    /// Set once the app has started (module doc's launch-tap rule).
-    started: bool,
+    /// The latest tap nobody has received, and its event number.
+    held: Option<(u64, LaunchNotification)>,
 }
 
 impl State {
@@ -60,7 +50,27 @@ impl State {
             listener: None,
             next_id: 1,
             held: None,
-            started: false,
+        }
+    }
+
+    fn number(&mut self) -> u64 {
+        let number = self.next_id;
+        self.next_id += 1;
+        number
+    }
+
+    /// Hold event `number` if it is the latest tap; otherwise drop it.
+    fn unheard(&mut self, number: u64, event: NotificationEvent) {
+        match event {
+            NotificationEvent::Tapped { id, payload }
+                if self.held.as_ref().is_none_or(|(held, _)| *held < number) =>
+            {
+                self.held = Some((number, LaunchNotification { id, payload }));
+            }
+            other => log::debug!(
+                "frust-notifications: no listener; a `{}` event was dropped",
+                kind(&other)
+            ),
         }
     }
 }
@@ -74,6 +84,10 @@ fn state() -> MutexGuard<'static, State> {
 /// Keeps the listener registered; **dropping it unregisters the listener**.
 ///
 /// `let _ = set_listener(..);` therefore unregisters on the same statement.
+/// Keep the handle in component state, so that it goes away with the app
+/// instance: from then on the latest tap is held for the next listener, even
+/// when Android starts the next instance in the same process.
+///
 /// The handle of a listener that has since been replaced does nothing when
 /// dropped. A delivery already under way still finishes.
 #[must_use = "dropping the handle unregisters the listener immediately"]
@@ -92,30 +106,26 @@ impl Drop for ListenerHandle {
     }
 }
 
-/// Make `listener` the only listener, and queue the held launch tap for it.
+/// Make `listener` the only listener, and queue the held tap for it.
 pub(crate) fn register(listener: Listener) -> ListenerHandle {
     let mut state = state();
-    let id = state.next_id;
-    state.next_id += 1;
+    let id = state.number();
     let replaced = state.listener.replace((id, Arc::new(listener)));
-    state.started = true;
-    if let Some(LaunchNotification { id, payload }) = state.held.take() {
+    if let Some((number, LaunchNotification { id, payload })) = state.held.take() {
         // Under the lock, so it is queued ahead of every later event.
-        send(Delivery::Event(NotificationEvent::Tapped { id, payload }));
+        send(Delivery::Event(
+            number,
+            NotificationEvent::Tapped { id, payload },
+        ));
     }
     drop(state);
     drop(replaced);
     ListenerHandle { id }
 }
 
-/// Hand over the held launch tap, if there is one.
+/// Hand over the held tap, if there is one.
 pub(crate) fn take() -> Option<LaunchNotification> {
-    let mut state = state();
-    let held = state.held.take();
-    if held.is_some() {
-        state.started = true;
-    }
-    held
+    state().held.take().map(|(_, launch)| launch)
 }
 
 /// Report that the user tapped a notification. Callable from any thread.
@@ -137,18 +147,11 @@ pub(crate) fn tap(id: NotificationId, payload: Option<String>) {
 )]
 pub(crate) fn emit(event: NotificationEvent) {
     let mut state = state();
+    let number = state.number();
     if state.listener.is_some() {
-        send(Delivery::Event(event));
-        return;
-    }
-    match event {
-        NotificationEvent::Tapped { id, payload } if !state.started && state.held.is_none() => {
-            state.held = Some(LaunchNotification { id, payload });
-        }
-        other => log::debug!(
-            "frust-notifications: no listener; a `{}` event was dropped",
-            kind(&other)
-        ),
+        send(Delivery::Event(number, event));
+    } else {
+        state.unheard(number, event);
     }
 }
 
@@ -162,7 +165,8 @@ fn kind(event: &NotificationEvent) -> &'static str {
 }
 
 enum Delivery {
-    Event(NotificationEvent),
+    /// An event and its number.
+    Event(u64, NotificationEvent),
     #[cfg(test)]
     Barrier(mpsc::Sender<()>),
 }
@@ -176,10 +180,10 @@ fn queue() -> &'static SyncSender<Delivery> {
             .spawn(move || {
                 for delivery in receiver {
                     match delivery {
-                        Delivery::Event(event) => {
+                        Delivery::Event(number, event) => {
                             // Covers the listener's drop too, when this held
                             // the last reference to a replaced one.
-                            if catch_unwind(AssertUnwindSafe(|| deliver(event))).is_err() {
+                            if catch_unwind(AssertUnwindSafe(|| deliver(number, event))).is_err() {
                                 log::warn!(
                                     "frust-notifications: the listener panicked; delivery \
                                      continues"
@@ -209,21 +213,23 @@ fn send(delivery: Delivery) {
         Err(TrySendError::Disconnected(dropped)) => ("the delivery thread is not running", dropped),
     };
     let dropped = match &dropped {
-        Delivery::Event(event) => kind(event),
+        Delivery::Event(_, event) => kind(event),
         #[cfg(test)]
         Delivery::Barrier(_) => "barrier",
     };
     log::warn!("frust-notifications: {reason}; a `{dropped}` event was dropped");
 }
 
-fn deliver(event: NotificationEvent) {
-    let listener = state()
-        .listener
-        .as_ref()
-        .map(|(_, listener)| Arc::clone(listener));
-    if let Some(listener) = listener {
-        listener(event);
-    }
+fn deliver(number: u64, event: NotificationEvent) {
+    let mut state = state();
+    let Some((_, listener)) = &state.listener else {
+        // Its listener went away while the event was queued.
+        state.unheard(number, event);
+        return;
+    };
+    let listener = Arc::clone(listener);
+    drop(state);
+    listener(event);
 }
 
 /// Block until every event queued so far has been delivered.
@@ -259,6 +265,23 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let handle = register(Box::new(move |event| tx.send(event).unwrap()));
         (handle, rx)
+    }
+
+    /// A listener that is inside its first delivery until the barrier is met.
+    fn listen_parked() -> (ListenerHandle, Arc<Barrier>) {
+        let parked = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let handle = {
+            let parked = Arc::clone(&parked);
+            let release = Arc::clone(&release);
+            register(Box::new(move |_| {
+                parked.wait();
+                release.wait();
+            }))
+        };
+        report(1);
+        parked.wait();
+        (handle, release)
     }
 
     fn received(rx: &Receiver<NotificationEvent>) -> Vec<NotificationEvent> {
@@ -302,13 +325,76 @@ mod tests {
     }
 
     #[test]
-    fn dropping_the_handle_unregisters_the_listener() {
+    fn a_tap_after_the_handle_is_dropped_goes_once_to_the_next_listener() {
         let _guard = test_guard();
-        let (handle, rx) = listen();
+        let (old_handle, old) = listen();
+        report(1);
+        assert_eq!(received(&old), [tapped(1)]);
+        drop(old_handle);
+        // The next app instance in the same process: its tap comes first.
+        report(2);
+        let (new_handle, new) = listen();
+        assert_eq!(received(&new), [tapped(2)]);
+        assert_eq!(received(&old), []);
+        assert_eq!(taken_id(), None);
+        drop(new_handle);
+        let (_third_handle, third) = listen();
+        assert_eq!(received(&third), []);
+    }
+
+    #[test]
+    fn a_tap_after_the_handle_is_dropped_is_taken_once() {
+        let _guard = test_guard();
+        let (handle, old) = listen();
         drop(handle);
         report(1);
-        assert_eq!(received(&rx), []);
-        assert_eq!(taken_id(), None, "the app had started: not held");
+        assert_eq!(taken_id(), Some(1));
+        assert_eq!(taken_id(), None);
+        let (_handle, new) = listen();
+        assert_eq!(received(&new), []);
+        assert_eq!(received(&old), []);
+    }
+
+    #[test]
+    fn replacing_a_listener_holds_nothing() {
+        let _guard = test_guard();
+        let (old_handle, old) = listen();
+        let (_new_handle, new) = listen();
+        report(1);
+        assert_eq!(taken_id(), None);
+        drop(old_handle);
+        report(2);
+        assert_eq!(taken_id(), None);
+        assert_eq!(received(&new), [tapped(1), tapped(2)]);
+        assert_eq!(received(&old), []);
+        assert_eq!(taken_id(), None);
+    }
+
+    #[test]
+    fn a_tap_still_queued_when_the_handle_is_dropped_is_held() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        report(2);
+        report(3);
+        drop(handle);
+        release.wait();
+        flush();
+        assert_eq!(taken_id(), Some(3));
+        assert_eq!(taken_id(), None);
+    }
+
+    #[test]
+    fn a_queued_tap_does_not_replace_a_later_one() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        report(2);
+        drop(handle);
+        report(3);
+        release.wait();
+        flush();
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [tapped(3)]);
+        assert_eq!(taken_id(), None);
     }
 
     #[test]
@@ -352,13 +438,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_tap_of_the_start_is_held() {
+    fn only_the_latest_tap_is_held() {
         let _guard = test_guard();
         report(1);
         report(2);
-        assert_eq!(taken_id(), Some(1));
+        assert_eq!(taken_id(), Some(2));
+        assert_eq!(taken_id(), None);
         report(3);
-        assert_eq!(taken_id(), None, "the app has started");
+        report(4);
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [tapped(4)]);
+        assert_eq!(taken_id(), None);
+    }
+
+    /// An app that never sets a listener, started twice in one process.
+    #[test]
+    fn a_take_only_app_gets_the_tap_of_every_start() {
+        let _guard = test_guard();
+        for id in [1, 2] {
+            report(id);
+            assert_eq!(taken_id(), Some(id));
+            assert_eq!(taken_id(), None);
+        }
     }
 
     #[test]
@@ -420,18 +521,7 @@ mod tests {
     #[test]
     fn an_event_queued_across_a_replacement_reaches_the_new_listener() {
         let _guard = test_guard();
-        let parked = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let _old = {
-            let parked = Arc::clone(&parked);
-            let release = Arc::clone(&release);
-            register(Box::new(move |_| {
-                parked.wait();
-                release.wait();
-            }))
-        };
-        report(1);
-        parked.wait();
+        let (_old, release) = listen_parked();
         report(2);
         let (_handle, rx) = listen();
         release.wait();

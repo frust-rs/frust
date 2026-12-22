@@ -44,6 +44,12 @@ impl NotificationId {
         let value = next.fetch_add(1, Ordering::Relaxed);
         Self((value | 0x8000_0000).cast_signed())
     }
+
+    /// The identifier of this notification's iOS request.
+    #[cfg(any(test, target_os = "ios"))]
+    pub(crate) fn request_identifier(self) -> String {
+        format!("frust.notifications.{}", self.0)
+    }
 }
 
 /// What to show. Build it with [`Notification::new`] and the builder methods.
@@ -159,6 +165,32 @@ impl Schedule {
             Self::At(time) => time.duration_since(now).unwrap_or(Duration::ZERO),
         }
     }
+
+    /// The kind of iOS trigger to use at `now`.
+    #[cfg(any(test, target_os = "ios"))]
+    pub(crate) fn ios_trigger(self, now: SystemTime) -> IosTrigger {
+        let delay = self.delay_from(now);
+        match self {
+            _ if delay.is_zero() => IosTrigger::Now,
+            Self::At(time) if delay >= CALENDAR_TRIGGER_MIN => IosTrigger::Calendar(time),
+            Self::At(_) | Self::After(_) => IosTrigger::Interval(delay),
+        }
+    }
+}
+
+/// A calendar trigger has whole-second precision and never fires once its
+/// second has begun, so a time closer than this uses an interval instead.
+#[cfg(any(test, target_os = "ios"))]
+const CALENDAR_TRIGGER_MIN: Duration = Duration::from_secs(2);
+
+/// What [`Schedule::ios_trigger`] chooses.
+#[cfg(any(test, target_os = "ios"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IosTrigger {
+    /// No trigger: the system throws on an interval of zero.
+    Now,
+    Interval(Duration),
+    Calendar(SystemTime),
 }
 
 /// How prominently an Android channel's notifications appear.
@@ -274,7 +306,9 @@ pub enum NotificationEvent {
     Tapped {
         /// The tapped notification.
         id: NotificationId,
-        /// Its [`Notification::payload`].
+        /// Its [`Notification::payload`]. Untrusted input, like a deep link:
+        /// on Android another app can start the launcher activity with forged
+        /// extras.
         payload: Option<String>,
     },
     /// A push service issued a device token. Nothing emits this yet.
@@ -315,14 +349,15 @@ impl fmt::Debug for NotificationEvent {
     }
 }
 
-/// The tap that started the app, from
+/// A tap held while no listener was registered, from
 /// [`take_launch_notification`](crate::take_launch_notification).
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LaunchNotification {
     /// The tapped notification.
     pub id: NotificationId,
-    /// Its [`Notification::payload`].
+    /// Its [`Notification::payload`]. Untrusted input, like a deep link: on
+    /// Android another app can start the launcher activity with forged extras.
     pub payload: Option<String>,
 }
 
@@ -359,6 +394,29 @@ pub enum NotificationError {
     /// A platform failure not covered above.
     #[error("notifications: platform error: {0}")]
     Platform(String),
+}
+
+/// `UNErrorCode` values; `apple.rs` checks them against the binding.
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) mod un_error {
+    pub(crate) const NOT_ALLOWED: isize = 1;
+    pub(crate) const INVALID_NO_DATE: isize = 1400;
+    pub(crate) const INVALID_NO_CONTENT: isize = 1401;
+    pub(crate) const BADGE_INPUT_INVALID: isize = 1600;
+}
+
+impl NotificationError {
+    /// The typed form of a `UNErrorDomain` error.
+    #[cfg(any(test, target_os = "ios"))]
+    pub(crate) fn from_un_error(code: isize, detail: String) -> Self {
+        match code {
+            un_error::NOT_ALLOWED => Self::PermissionDenied,
+            un_error::INVALID_NO_DATE
+            | un_error::INVALID_NO_CONTENT
+            | un_error::BADGE_INPUT_INVALID => Self::Invalid(detail),
+            _ => Self::Platform(detail),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -428,5 +486,54 @@ mod tests {
         assert_eq!(Schedule::After(minute).delay_from(now), minute);
         assert_eq!(Schedule::At(now + minute).delay_from(now), minute);
         assert_eq!(Schedule::At(now - minute).delay_from(now), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_ios_request_identifier_is_distinct_per_id() {
+        assert_eq!(
+            NotificationId::new(7).request_identifier(),
+            "frust.notifications.7"
+        );
+        assert_eq!(
+            NotificationId::new(-7).request_identifier(),
+            "frust.notifications.-7"
+        );
+    }
+
+    #[test]
+    fn the_ios_trigger_is_a_calendar_one_only_for_a_time_far_enough_away() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let near = CALENDAR_TRIGGER_MIN - Duration::from_millis(1);
+        let far = CALENDAR_TRIGGER_MIN;
+        let cases = [
+            (Schedule::After(Duration::ZERO), IosTrigger::Now),
+            (Schedule::At(now), IosTrigger::Now),
+            (Schedule::At(now - far), IosTrigger::Now),
+            (Schedule::After(near), IosTrigger::Interval(near)),
+            (Schedule::After(far), IosTrigger::Interval(far)),
+            (Schedule::At(now + near), IosTrigger::Interval(near)),
+            (Schedule::At(now + far), IosTrigger::Calendar(now + far)),
+        ];
+        for (schedule, expected) in cases {
+            assert_eq!(schedule.ios_trigger(now), expected, "{schedule:?}");
+        }
+    }
+
+    #[test]
+    fn a_un_error_code_becomes_the_typed_error() {
+        let from = |code| NotificationError::from_un_error(code, "why".to_owned());
+        assert!(matches!(from(1), NotificationError::PermissionDenied));
+        for code in [1400, 1401, 1600] {
+            assert!(
+                matches!(from(code), NotificationError::Invalid(detail) if detail == "why"),
+                "{code}"
+            );
+        }
+        for code in [0, 100, 1500] {
+            assert!(
+                matches!(from(code), NotificationError::Platform(detail) if detail == "why"),
+                "{code}"
+            );
+        }
     }
 }
