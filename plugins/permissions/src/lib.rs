@@ -21,13 +21,15 @@
 //!
 //! # Threading
 //!
-//! - [`status`] may be called from any thread and never waits on the user. On
-//!   iOS, [`Permission::Notifications`] waits for the system's reply, which
-//!   normally takes milliseconds.
+//! - [`status`] may be called from any thread and never blocks, with one
+//!   exception: on iOS, [`Permission::Notifications`] waits for the system's
+//!   reply, so it must be read off the UI thread and returns
+//!   [`PermissionError::UiThread`] there.
 //! - [`request`] blocks until the OS answers. Called on the platform UI thread
 //!   it returns [`PermissionError::UiThread`] before any platform work; pair
 //!   it with `frust::spawn_blocking`. A permission that is already decided
-//!   returns immediately and is exempt from that guard.
+//!   returns immediately and is exempt from that guard, except iOS
+//!   notifications, which are refused on the UI thread in every state.
 //! - [`open_settings`] is fire-and-forget and may be called from any thread.
 //!
 //! ```
@@ -71,8 +73,21 @@ fn ensure_enabled(p: Permission) -> Result<(), PermissionError> {
     }
 }
 
-/// The OS's current answer for `p`. Any thread; never prompts or waits on the
-/// user (iOS notifications wait briefly for the system's reply).
+/// The OS's current answer for `p`. Never prompts or waits on the user.
+///
+/// Any thread, and it never blocks, for every permission but one: on iOS,
+/// [`Permission::Notifications`] waits (with a bound) for the system's reply.
+/// It must be read off the UI thread, and returns [`PermissionError::UiThread`]
+/// there without calling the system:
+///
+/// ```ignore
+/// use frust::{spawn_blocking, spawn_local};
+///
+/// spawn_local(async move {
+///     let answer = spawn_blocking(|| status(Permission::Notifications)).await;
+///     // Write `answer` to a signal here.
+/// });
+/// ```
 pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::status(p)
@@ -81,7 +96,22 @@ pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
 /// Asks the OS for `p` and waits for the answer.
 ///
 /// Returns [`PermissionError::UiThread`] on the platform UI thread unless the
-/// permission is already decided. Run it with `frust::spawn_blocking`.
+/// permission is already decided. iOS notifications have no such exemption:
+/// they are refused on the UI thread before any platform call, because reading
+/// their state already waits for the system. Run it with
+/// `frust::spawn_blocking`:
+///
+/// ```ignore
+/// use frust::{spawn_blocking, spawn_local};
+///
+/// spawn_local(async move {
+///     let answer = spawn_blocking(|| request(Permission::Notifications)).await;
+///     // Write `answer` to a signal here.
+/// });
+/// ```
+///
+/// On iOS, a notification request the system fails, leaving the permission
+/// undetermined, is [`PermissionError::Platform`].
 pub fn request(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::request(p)

@@ -105,6 +105,13 @@ prompts on its own.
 | iOS | the notification authorization | the system prompt, asking for alerts, badges and sounds |
 | macOS, Linux, Windows, web | `Unsupported` | `Unsupported` |
 
+On iOS, call both `status` and `request` for this permission off the UI thread
+(`frust::spawn_blocking`): the system answers only through a completion block,
+so both return `PermissionError::UiThread` on the UI thread, even once the
+permission is decided. A request the system fails, leaving the permission
+undetermined, is `PermissionError::Platform`, as is an app that does not link
+`UserNotifications`.
+
 On iOS, provisional (quiet delivery) and ephemeral (App Clip) authorization
 read as `Granted`, so `request` does not prompt on top of either. A refusal
 reads `Blocked`. Below Android 13, `Denied` can only be changed in Settings
@@ -117,11 +124,13 @@ Info.plist usage string.
 
 ## Threading
 
-`status` runs on any thread and never waits on the user (on iOS, the
-notifications status waits for the system's reply, normally milliseconds). `request` blocks until the OS
-answers and returns `PermissionError::UiThread` on the UI thread (use
+`status` runs on any thread and never blocks, with one exception: on iOS, the
+notifications status waits for the system's reply, so it must be read off the
+UI thread and returns `PermissionError::UiThread` there. `request` blocks until
+the OS answers and returns `PermissionError::UiThread` on the UI thread (use
 `frust::spawn_blocking`); an already-decided permission returns immediately and
-is exempt. `open_settings` is fire-and-forget.
+is exempt, except iOS notifications, which are refused on the UI thread in
+every state. `open_settings` is fire-and-forget.
 
 ## Permissions
 

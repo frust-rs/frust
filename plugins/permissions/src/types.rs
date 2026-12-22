@@ -40,8 +40,8 @@ pub enum Permission {
     ///   sounds. Provisional (quiet delivery) and ephemeral (App Clip)
     ///   authorization both read as `Granted`, so a request on top of either
     ///   does not prompt. No Info.plist usage string exists. On iOS even
-    ///   [`crate::status`] waits for the system's reply, which normally takes
-    ///   milliseconds.
+    ///   [`crate::status`] waits for the system's reply, so it must be called
+    ///   off the UI thread (it returns [`PermissionError::UiThread`] there).
     /// - macOS: `Unsupported`.
     Notifications,
 }
@@ -88,8 +88,15 @@ impl PermissionStatus {
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PermissionError {
-    /// `request` was called on the platform UI thread, which the prompt needs
-    /// free. Run it with `frust::spawn_blocking`.
+    /// A call that would block was made on the platform UI thread: a `request`
+    /// that may prompt (the prompt needs that thread free), or, on iOS,
+    /// `status` or `request` for [`Permission::Notifications`] in any state.
+    /// Every other permission's `status` never blocks. Run the call with
+    /// `frust::spawn_blocking`:
+    ///
+    /// ```ignore
+    /// let answer = frust::spawn_blocking(|| status(Permission::Notifications)).await;
+    /// ```
     #[error("request would block the UI thread; run it on a background thread")]
     UiThread,
     /// The platform glue was not initialised before the call.
