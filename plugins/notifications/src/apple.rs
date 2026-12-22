@@ -6,7 +6,8 @@
 //! presentation and reports taps through [`crate::event::tap`]. It is set on
 //! the main thread, once: at launch in an app that invokes [`ios_exports!`],
 //! otherwise on the first call into this backend. The center holds a single
-//! delegate, so one set earlier by other code is replaced.
+//! delegate, so one set earlier by other code is replaced. The subscription
+//! that hears the APNs token is made at the same moment.
 //!
 //! # Errors and threads
 //!
@@ -21,29 +22,34 @@
 //!
 //! [`ios_exports!`]: crate::ios_exports
 
+use std::collections::BTreeMap;
+use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Once;
+use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
+use frust_plugin::apple::{AppDelegateEvent, AppDelegateSubscription, subscribe_app_delegate};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, available, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDictionary,
     NSError, NSString, NSTimeZone,
 };
+use objc2_ui_kit::UIApplication;
 use objc2_user_notifications::{
     UNCalendarNotificationTrigger, UNErrorCode, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions as Presentation, UNNotificationRequest,
-    UNNotificationResponse, UNNotificationSound, UNNotificationTrigger,
+    UNNotificationResponse, UNNotificationSound, UNNotificationTrigger, UNPushNotificationTrigger,
     UNTimeIntervalNotificationTrigger, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::types::{IosTrigger, un_error};
+use crate::types::{IosTrigger, json_array, json_object, json_string, un_error};
 use crate::{ForegroundPresentation, Notification, NotificationError, NotificationId, Schedule};
 
 /// How long a call off the main thread waits for the center's answer. Not a
@@ -53,6 +59,13 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// `userInfo` keys.
 const ID_KEY: &str = "frust.notifications.id";
 const PAYLOAD_KEY: &str = "frust.notifications.payload";
+
+/// Levels of nesting kept in a remote payload; anything deeper is dropped, so
+/// no payload can exhaust the stack.
+const MAX_JSON_DEPTH: usize = 128;
+
+/// `NSUTF8StringEncoding`.
+const UTF8: usize = 4;
 
 /// Mirrors `UNNotificationDefaultActionIdentifier`: the user opened the app
 /// from the notification. A literal compares without `unsafe`.
@@ -161,14 +174,23 @@ impl Delegate {
     }
 }
 
-/// Pass a response to the event core if the user opened one of this crate's
-/// notifications; a dismissal, or a notification posted by other code, is not
-/// a tap here.
+/// Pass a response to the event core if the user opened a remote notification or
+/// one of this crate's own; a dismissal, or a local notification posted by other
+/// code, is not a tap here.
 fn report_tap(response: &UNNotificationResponse) {
     if response.actionIdentifier().to_string() != DEFAULT_ACTION {
         return;
     }
-    let info = response.notification().request().content().userInfo();
+    let request = response.notification().request();
+    let info = request.content().userInfo();
+    // By trigger and not by the keys below, which a server could send too.
+    let remote = request
+        .trigger()
+        .is_some_and(|trigger| trigger.downcast::<UNPushNotificationTrigger>().is_ok());
+    if remote {
+        crate::event::tap(NotificationId::REMOTE, json(&info, 0));
+        return;
+    }
     let text = |key| {
         let value = info.objectForKey(&NSString::from_str(key))?;
         value.downcast::<NSString>().ok().map(|s| s.to_string())
@@ -179,8 +201,97 @@ fn report_tap(response: &UNNotificationResponse) {
     }
 }
 
-/// Set the delegate, once. The property is not atomic, so it is only ever
-/// written on the main thread: now when called there, otherwise queued.
+/// `value` as JSON, without the parts JSON cannot represent; `None` when nothing
+/// is left of it. A dictionary or an array always leaves at least an empty one.
+fn json(value: &AnyObject, depth: usize) -> Option<String> {
+    if depth == MAX_JSON_DEPTH {
+        return None;
+    }
+    if let Some(text) = value.downcast_ref::<NSString>() {
+        return Some(json_string(&utf8(text)?));
+    }
+    if let Some(dictionary) = value.downcast_ref::<NSDictionary>() {
+        let members: BTreeMap<_, _> = dictionary
+            .allKeys()
+            .to_vec()
+            .iter()
+            .filter_map(|key| {
+                let member = json(&*dictionary.objectForKey(key)?, depth + 1)?;
+                Some((utf8(key.downcast_ref()?)?, member))
+            })
+            .collect();
+        return Some(json_object(&members));
+    }
+    if let Some(array) = value.downcast_ref::<NSArray>() {
+        let elements: Vec<_> = array
+            .to_vec()
+            .iter()
+            .filter_map(|element| json(element, depth + 1))
+            .collect();
+        return Some(json_array(&elements));
+    }
+    json_scalar(value)
+}
+
+/// `text`, or `None` if it has no UTF-8 form (an unpaired surrogate). The
+/// binding's own conversion does not check for that null.
+fn utf8(text: &NSString) -> Option<String> {
+    // SAFETY: the declared signature: no argument, a nullable C string back,
+    // which is only compared with null.
+    let bytes: *const c_char = unsafe { msg_send![text, UTF8String] };
+    (!bytes.is_null()).then(|| text.to_string())
+}
+
+/// A number, boolean or null as JSON; `None` for anything else, such as a date,
+/// data or a number that is not finite.
+fn json_scalar(value: &AnyObject) -> Option<String> {
+    let serialization = AnyClass::get(c"NSJSONSerialization")?;
+    // The serializer accepts a scalar only inside a container.
+    let array = NSArray::from_slice(&[value]);
+    // SAFETY: `+isValidJSONObject:` takes any object and returns a `BOOL`.
+    let valid: bool = unsafe { msg_send![serialization, isValidJSONObject: &*array] };
+    if !valid {
+        return None;
+    }
+    // SAFETY: the declared signature: an object, `NSUInteger` options and an
+    // `NSError **` that may be null; it returns a nullable `NSData`. It throws
+    // only on an object the check above refuses.
+    let data: Option<Retained<NSObject>> = unsafe {
+        msg_send![
+            serialization,
+            dataWithJSONObject: &*array,
+            options: 0_usize,
+            error: ptr::null_mut::<*mut NSError>(),
+        ]
+    };
+    let data = data?;
+    // SAFETY: the declared signature: an `NSData`, which `data` is, and an
+    // `NSUInteger` encoding, on a fresh allocation; nil if it does not decode.
+    let text: Option<Retained<NSString>> =
+        unsafe { msg_send![NSString::alloc(), initWithData: &*data, encoding: UTF8] };
+    let text = text?.to_string();
+    Some(text.strip_prefix('[')?.strip_suffix(']')?.to_owned())
+}
+
+/// Hear the app-delegate callbacks the shell forwards, for the life of the
+/// process.
+fn subscribe() {
+    static SUBSCRIPTION: OnceLock<AppDelegateSubscription> = OnceLock::new();
+    SUBSCRIPTION.get_or_init(|| {
+        subscribe_app_delegate(Box::new(|event| match event {
+            AppDelegateEvent::RemoteNotificationToken(token) => crate::event::apns_token(token),
+            AppDelegateEvent::RemoteNotificationRegistrationFailed(message) => {
+                crate::event::apns_failed(message);
+            }
+            // A tap on a remote notification is reported by the delegate above.
+            _ => {}
+        }))
+    });
+}
+
+/// Subscribe, and set the delegate, each once. The delegate property is not
+/// atomic, so it is only ever written on the main thread: now when called there,
+/// otherwise queued.
 fn install() {
     static INSTALLED: Once = Once::new();
 
@@ -195,6 +306,7 @@ fn install() {
         });
     }
 
+    subscribe();
     if INSTALLED.is_completed() {
         return;
     }
@@ -222,7 +334,7 @@ fn center() -> Result<Retained<UNUserNotificationCenter>, NotificationError> {
 
 pub(crate) fn start() {
     if let Err(error) = center() {
-        log::warn!("frust-notifications: taps will not be reported: {error}");
+        log::warn!("frust-notifications: no event will be reported: {error}");
     }
 }
 
@@ -279,21 +391,43 @@ pub(crate) fn set_badge_count(count: Option<u32>) -> Result<(), NotificationErro
                 center.setBadgeCount_withCompletionHandler(count, Some(done));
             })
         } else {
-            set_application_badge(count);
+            with_application(move |application| {
+                #[expect(deprecated, reason = "its replacement needs iOS 16")]
+                application.setApplicationIconBadgeNumber(count);
+            });
             Ok(())
         }
     })
 }
 
-/// The badge below iOS 16: a `UIApplication` property, main thread only.
-fn set_application_badge(count: isize) {
+/// Queue `call` on the main thread, the only one `UIApplication` may be used on.
+/// Queued even from there, so that calls keep their order.
+fn with_application(call: impl FnOnce(&UIApplication) + Send + 'static) {
     DispatchQueue::main().exec_async(move || {
         if let Some(mtm) = MainThreadMarker::new() {
-            #[expect(deprecated, reason = "its replacement needs iOS 16")]
-            objc2_ui_kit::UIApplication::sharedApplication(mtm)
-                .setApplicationIconBadgeNumber(count);
+            call(&UIApplication::sharedApplication(mtm));
         }
     });
+}
+
+pub(crate) fn register_for_push() -> Result<(), NotificationError> {
+    autoreleasepool(|_| {
+        center()?;
+        with_application(UIApplication::registerForRemoteNotifications);
+        Ok(())
+    })
+}
+
+pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
+    autoreleasepool(|_| {
+        center()?;
+        with_application(|application| {
+            application.unregisterForRemoteNotifications();
+            // Here and not in the caller: tokens arrive on this thread too.
+            crate::event::forget_token();
+        });
+        Ok(())
+    })
 }
 
 pub(crate) fn set_foreground_presentation(

@@ -87,11 +87,12 @@
 //! `min_ios` (15.1, the archive's minimum; see `ONNX_BASE`). `notifications` is
 //! the dependency, the plugin's own Android library module, the
 //! `UserNotifications` framework link and an iOS-only app-crate macro; it adds
-//! no permission (see `NOTIFICATIONS_BASE`).
+//! no permission (see `NOTIFICATIONS_BASE`). Its `push` feature is the first
+//! entry to use [`Contribution::IosEntitlement`].
 
 use std::borrow::Cow;
 
-use super::{Contribution, FeatureSpec, PluginSpec};
+use super::{Contribution, FeatureSpec, IosEntitlementValue, PluginSpec};
 
 /// The `biometric-gate` feature's two contributions — the exact Android/iOS
 /// additions `plugins/secure-storage/README.md` §2 documents.
@@ -1670,6 +1671,27 @@ const NOTIFICATIONS_BASE: &[Contribution] = &[
     },
 ];
 
+/// The `push` feature: the entitlement an APNs device token requires. Nothing on
+/// Android, where the plugin has no push backend.
+const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[FeatureSpec {
+    id: Cow::Borrowed("push"),
+    summary: Cow::Borrowed(
+        "iOS remote notifications (APNs): adds the aps-environment entitlement \
+              to the Runner target. Signing then needs a provisioning profile \
+              with the Push Notifications capability. Adds nothing on Android.",
+    ),
+    contributions: Cow::Borrowed(&[Contribution::IosEntitlement {
+        key: Cow::Borrowed("aps-environment"),
+        value: IosEntitlementValue::String(Cow::Borrowed("development")),
+        comment: Cow::Borrowed(
+            "Lets the app register with Apple Push Notification service. Xcode \
+                  replaces the value with the provisioning profile's own, so a \
+                  distribution build carries production.",
+        ),
+    }]),
+    ..FeatureSpec::DEFAULT
+}];
+
 const NOTIFICATIONS: PluginSpec = PluginSpec {
     id: Cow::Borrowed("notifications"),
     summary: Cow::Borrowed(
@@ -1679,7 +1701,7 @@ const NOTIFICATIONS: PluginSpec = PluginSpec {
     ),
     crate_dir: Cow::Borrowed("notifications"),
     base: Cow::Borrowed(NOTIFICATIONS_BASE),
-    optional_features: Cow::Borrowed(&[]),
+    optional_features: Cow::Borrowed(NOTIFICATIONS_FEATURES),
     requires_sibling: None,
     ..PluginSpec::DEFAULT
 };
@@ -3937,7 +3959,6 @@ mod tests {
     fn notifications_base_contributions_match_the_final_accounting() {
         let spec = find_plugin("notifications").unwrap();
         assert_eq!(spec.crate_dir, "notifications");
-        assert!(spec.optional_features.is_empty());
         assert_eq!(spec.requires_sibling, None);
         assert_eq!(spec.base.len(), 4, "{:?}", spec.base);
         assert!(matches!(&spec.base[0], Contribution::CargoDep { name }
@@ -3954,6 +3975,56 @@ mod tests {
             if invocation == "frust_notifications::ios_exports!();"
                 && cfg.as_deref() == Some("target_os = \"ios\""))
         );
+    }
+
+    #[test]
+    fn notifications_push_is_the_ios_entitlement_alone() {
+        let spec = find_plugin("notifications").unwrap();
+        let [push] = &spec.optional_features[..] else {
+            panic!("{:?}", spec.optional_features);
+        };
+        assert_eq!(push.id, "push");
+        assert!(
+            matches!(&push.contributions[..], [Contribution::IosEntitlement { key, value, comment }]
+            if key == "aps-environment"
+                && *value == IosEntitlementValue::String(Cow::Borrowed("development"))
+                && !comment.contains("--"))
+        );
+    }
+
+    #[test]
+    fn notifications_push_signs_the_runner_with_aps_environment_once() {
+        let root = scaffold_project("notifications-push");
+        let entitlements = root.join("ios/Runner/Runner.entitlements");
+        add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(!entitlements.exists(), "only the feature adds it");
+
+        let android = snapshot_tree(&root.join("android"));
+        add_plugin(&root, "notifications", &["push"]).unwrap();
+        let text = fs::read_to_string(&entitlements).unwrap();
+        assert_eq!(text.matches("<key>aps-environment</key>").count(), 1);
+        assert!(text.contains("<string>development</string>"), "{text}");
+        let pbxproj =
+            fs::read_to_string(root.join("ios/Runner.xcodeproj/project.pbxproj")).unwrap();
+        assert!(
+            pbxproj.contains("CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;"),
+            "{pbxproj}"
+        );
+        assert_pbxproj_well_formed(&pbxproj);
+        assert_eq!(android, snapshot_tree(&root.join("android")));
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &["push"]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The `notifications` module path must exist in this checkout.

@@ -31,3 +31,11 @@ pub(crate) fn cancel_all() -> Result<(), NotificationError> {
 pub(crate) fn set_badge_count(_: Option<u32>) -> Result<(), NotificationError> {
     Err(NotificationError::Unsupported)
 }
+
+pub(crate) fn register_for_push() -> Result<(), NotificationError> {
+    Err(NotificationError::Unsupported)
+}
+
+pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
+    Err(NotificationError::Unsupported)
+}
