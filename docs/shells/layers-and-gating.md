@@ -44,7 +44,9 @@ through layout), `frust-theme` (theme delivery, brightness/design-language state
 persistence, and Android on `frust-plugin` to install the JavaVM/Context handle plugins read and on
 `frust-assets` to install the asset manager — the
 same `nativeInitPlatform` call first installs the app's files/cache directories into `frust-paths`
-(`install_android_dirs`), so `data_dir()`/`cache_dir()` resolve there.
+(`install_android_dirs`), so `data_dir()`/`cache_dir()` resolve there. iOS depends on
+`frust-plugin` too (in its `cfg(target_os = "ios")` table), to dispatch app-delegate events and run
+launch hooks through `frust_plugin::apple`.
 
 `frust-shell-common` is a hard platform-free leaf: no `jni`/`ndk`/`winit` dependency, no unsafe
 code, and no reactive dependency in its shipped surface, so every concrete shell can share it
@@ -60,11 +62,11 @@ declared but unused by Windows, `frust-theme` for the Windows brightness hook, a
 native bindings — never on each other, and nothing in the shared core depends on them.
 
 `frust-shell-macos` additionally depends on `frust-plugin`, to resolve a slot's `view_type` through
-the desktop view-factory registry: the **second shell → substrate edge** after
-`frust-shell-android`'s, for the same reason — a shell reads the leaf substrate to host a plugin's
-native view without depending on any plugin (see
-[PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)). That edge and the `frust-shell-common` one
-are unconditional, so the OS-neutral core is compiled and unit-tested on every build host.
+the desktop view-factory registry: one of **three shell → substrate edges**, beside
+`frust-shell-android`'s and `frust-shell-ios`'s. In each a shell meets plugins at the leaf substrate
+without depending on any plugin (see [PLUGINS_ARCHITECTURE.md](../PLUGINS_ARCHITECTURE.md)). The
+macOS edge and its `frust-shell-common` one are unconditional, so the OS-neutral core is compiled
+and unit-tested on every build host.
 
 **`frust-shell-web` depends only on `frust-shell-common`**, never on `frust-shell-desktop`, for the
 Overview's reasons. Its `winit` edge rides the desktop tier's workspace pin — a second `winit`
