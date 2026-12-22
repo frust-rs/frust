@@ -30,6 +30,20 @@ pub use extensions::{
     CloseAction, DesktopEventLoopBuilder, DesktopExtensions, MenuActivation, MenuTrigger,
     NoExtensions,
 };
+/// Install the stderr logger once per process, ahead of any shell. Idempotent,
+/// and a logger the caller already installed is kept.
+pub use logger::init_once as init_logger_once;
+
+/// Whether the process logger accepts an `Info` record. Probe for the facade's
+/// desktop logger-order test; hidden, not part of the shell's API.
+#[doc(hidden)]
+pub fn __logger_accepts_info() -> bool {
+    let metadata = log::Metadata::builder()
+        .level(log::Level::Info)
+        .target("frust_shell_desktop::probe")
+        .build();
+    log::max_level() >= log::LevelFilter::Info && log::logger().enabled(&metadata)
+}
 
 /// The desktop event loop's user-event type, `pub` only so
 /// [`DesktopEventLoopBuilder`] (the builder-stage hook's parameter) can name
