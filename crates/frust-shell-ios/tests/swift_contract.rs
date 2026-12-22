@@ -1272,3 +1272,47 @@ fn the_notification_payload_is_filtered_before_serialising() {
     let value = body(&delegate, "private static func jsonValue(");
     assert!(value.contains("JSONSerialization.isValidJSONObject([value]) ? value : nil"));
 }
+
+/// The launch hooks run inside `didFinishLaunching`, before it returns `true`.
+#[test]
+fn the_app_delegate_runs_the_launch_hooks_before_launch_ends() {
+    let header = squash(&read(HEADER));
+    assert!(header.contains("void frust_did_finish_launching(uint8_t remote_notification);"));
+    let exports = squash(&code(&read(MACRO)));
+    assert!(
+        exports.contains("extern \"C\" fn frust_did_finish_launching(remote_notification: u8) {")
+    );
+    assert!(exports.contains("$crate::ffi_glue::did_finish_launching(remote_notification != 0)"));
+
+    let delegate = code(&read(APP_DELEGATE));
+    let launch = body(
+        &delegate,
+        "didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil",
+    );
+    let hooks = position(
+        launch,
+        "frust_did_finish_launching(launchOptions?[.remoteNotification] != nil ? 1 : 0)",
+        "didFinishLaunching",
+    );
+    let returned = position(launch, "return true", "didFinishLaunching");
+    assert!(hooks < returned);
+    assert_eq!(launch.matches("return").count(), 1, "{launch}");
+}
+
+/// Subscribers hear the launch only after every hook ran, since the hooks are
+/// what subscribes.
+#[test]
+fn the_launch_event_is_dispatched_after_the_hooks() {
+    let glue = code(&read(GLUE));
+    let launch = body(
+        &glue,
+        "pub fn did_finish_launching(remote_notification: bool)",
+    );
+    let hooks = position(launch, "run_launch_hooks(&info)", "did_finish_launching");
+    let event = position(
+        launch,
+        "dispatch_app_delegate(AppDelegateEvent::DidFinishLaunching)",
+        "did_finish_launching",
+    );
+    assert!(hooks < event);
+}

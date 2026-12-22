@@ -10,6 +10,14 @@
 //! std-only and compiled on every target. Off iOS no shell calls
 //! [`dispatch_app_delegate`], so a subscriber there is simply never called.
 //!
+//! # Launch hooks
+//!
+//! No Rust app code has run when UIKit launches the app, so nothing can have
+//! subscribed yet. A function registered with [`launch_hook!`] is called at that
+//! point, from `application(_:didFinishLaunchingWithOptions:)`; it is where a
+//! plugin sets what UIKit wants set before launch ends (the
+//! `UNUserNotificationCenter` delegate is one) and where it may subscribe.
+//!
 //! # Thread
 //!
 //! Subscribers run on the thread that dispatches: the **main thread** on iOS.
@@ -17,6 +25,7 @@
 //! real work to another thread.
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -24,6 +33,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AppDelegateEvent {
+    /// `application(_:didFinishLaunchingWithOptions:)`, after every launch hook
+    /// ran. Only code that subscribed from a [`launch_hook!`] can hear it.
+    DidFinishLaunching,
     /// `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`: the
     /// raw APNs device token. Its length is not fixed; never assume one.
     RemoteNotificationToken(Vec<u8>),
@@ -108,6 +120,153 @@ pub fn dispatch_app_delegate(event: AppDelegateEvent) {
             (subscriber.callback)(&event);
         }
     }
+}
+
+/// What UIKit said about the launch, passed to every launch hook.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LaunchInfo {
+    /// Whether the launch options carried a remote notification. `false` does not
+    /// rule one out: in a scene-based app UIKit can hand a tapped notification to
+    /// the scene or the `UNUserNotificationCenter` delegate instead.
+    pub remote_notification: bool,
+}
+
+/// One registered launch hook. Made by [`launch_hook!`] only.
+///
+/// `repr(transparent)`: the linker section is read as an array of these, so each
+/// must be exactly one function pointer.
+#[doc(hidden)]
+#[repr(transparent)]
+pub struct LaunchHook(fn(&LaunchInfo));
+
+impl LaunchHook {
+    #[doc(hidden)]
+    pub const fn new(hook: fn(&LaunchInfo)) -> Self {
+        Self(hook)
+    }
+}
+
+/// Whether `module_path` (a `module_path!()`) names a crate root.
+#[doc(hidden)]
+pub const fn is_crate_root(module_path: &str) -> bool {
+    let bytes = module_path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Register a `fn(&LaunchInfo)` to be called when UIKit finishes launching the
+/// app, before any other Rust app code runs.
+///
+/// Invoke it in the **root module of the app crate**, beside `frust::app!`;
+/// anywhere else in the crate is a compile error. A plugin wraps it in a macro of
+/// its own for the app to invoke, because an entry in the plugin's own rlib is
+/// not certain to be linked:
+///
+/// ```
+/// # mod my_plugin { pub fn at_launch(_: &frust_plugin::apple::LaunchInfo) {} }
+/// # fn main() {}
+/// frust_plugin::apple::launch_hook!(my_plugin::at_launch);
+/// ```
+///
+/// The hook runs on the main thread with the frust runtime **not started**: no
+/// signals, no UI, no logger. It must return quickly, since the launch waits for
+/// it. Hooks from several plugins all run; their order is the same at every
+/// launch of one build but otherwise unspecified. A panicking hook does not stop
+/// the others, except under `panic = "abort"`, where it ends the process.
+///
+/// Only the iOS shell calls hooks. Elsewhere the invocation type-checks and the
+/// hook is never called.
+///
+/// # How it is linked
+///
+/// On Apple targets this emits a `#[used]` pointer in the Mach-O section
+/// `__DATA,__frust_launch`, which survives LTO and dead stripping. The root
+/// module matters because an unoptimized static library holds one object per
+/// module, and the linker takes only those that define a symbol it needs: the
+/// root's defines the app's C exports.
+#[macro_export]
+macro_rules! launch_hook {
+    ($hook:path $(,)?) => {
+        const _: () = ::core::assert!(
+            $crate::apple::is_crate_root(::core::module_path!()),
+            "launch_hook! must be invoked in the root module of the app crate"
+        );
+        $crate::launch_hook!(@register $hook);
+    };
+    (@register $hook:path) => {
+        const _: () = {
+            #[cfg_attr(target_vendor = "apple", used)]
+            #[cfg_attr(
+                target_vendor = "apple",
+                unsafe(link_section = "__DATA,__frust_launch")
+            )]
+            #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+            static HOOK: $crate::apple::LaunchHook = $crate::apple::LaunchHook::new($hook);
+        };
+    };
+}
+#[doc(inline)]
+pub use crate::launch_hook;
+
+/// Every hook linked into this binary, read from the section [`launch_hook!`]
+/// fills. Empty when there is none.
+#[cfg(target_vendor = "apple")]
+fn linked_hooks() -> &'static [LaunchHook] {
+    // The linker defines both symbols, for an absent section too (start == end).
+    // Zero-sized, so the compiler may not assume their addresses differ.
+    unsafe extern "C" {
+        #[link_name = "\x01section$start$__DATA$__frust_launch"]
+        static START: [u8; 0];
+        #[link_name = "\x01section$end$__DATA$__frust_launch"]
+        static END: [u8; 0];
+    }
+    // `black_box`: neither address may be reasoned about as a separate object's.
+    let start = std::hint::black_box((&raw const START).expose_provenance());
+    let end = std::hint::black_box((&raw const END).expose_provenance());
+    let count = (end - start) / size_of::<LaunchHook>();
+    if count == 0 {
+        // An absent section's address need not be aligned for a pointer.
+        return &[];
+    }
+    // SAFETY: `start..end` is the whole `__DATA,__frust_launch` section, mapped and
+    // relocated for the life of the process and never written after load. Only
+    // `launch_hook!` places anything there, always a `LaunchHook`: one pointer in
+    // size and alignment, so the entries are contiguous and `start` is aligned.
+    unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::with_exposed_provenance::<LaunchHook>(start),
+            count,
+        )
+    }
+}
+
+/// No Mach-O section, so no hooks.
+#[cfg(not(target_vendor = "apple"))]
+fn linked_hooks() -> &'static [LaunchHook] {
+    &[]
+}
+
+/// Call every hook registered with [`launch_hook!`] once, on the calling thread,
+/// and return how many panicked. **Shell-facing**: the iOS shell calls this once,
+/// at launch; a plugin never does.
+///
+/// Each panic is contained, so the remaining hooks still run.
+pub fn run_launch_hooks(info: &LaunchInfo) -> usize {
+    run_hooks(linked_hooks(), info)
+}
+
+fn run_hooks(hooks: &[LaunchHook], info: &LaunchInfo) -> usize {
+    hooks
+        .iter()
+        .filter(|hook| catch_unwind(AssertUnwindSafe(|| (hook.0)(info))).is_err())
+        .count()
 }
 
 #[cfg(test)]
@@ -232,5 +391,130 @@ mod tests {
         }));
         drop(outer);
         assert!(subscribers().is_empty());
+    }
+
+    /// The hooks below are plain `fn`s, so they record here.
+    static HOOK_CALLS: Mutex<Vec<(&'static str, LaunchInfo)>> = Mutex::new(Vec::new());
+
+    fn record_hook(name: &'static str, info: &LaunchInfo) {
+        HOOK_CALLS.lock().unwrap().push((name, info.clone()));
+    }
+
+    fn take_hook_calls() -> Vec<(&'static str, LaunchInfo)> {
+        std::mem::take(&mut *HOOK_CALLS.lock().unwrap())
+    }
+
+    fn first_hook(info: &LaunchInfo) {
+        record_hook("first", info);
+    }
+
+    fn second_hook(info: &LaunchInfo) {
+        record_hook("second", info);
+    }
+
+    fn panicking_hook(_: &LaunchInfo) {
+        panic!("simulated launch-hook panic");
+    }
+
+    fn linked_hook(info: &LaunchInfo) {
+        record_hook("linked", info);
+    }
+
+    fn other_linked_hook(info: &LaunchInfo) {
+        record_hook("other linked", info);
+    }
+
+    // What `launch_hook!` emits, without its crate-root check.
+    crate::launch_hook!(@register linked_hook);
+    crate::launch_hook!(@register other_linked_hook);
+
+    fn from_notification() -> LaunchInfo {
+        LaunchInfo {
+            remote_notification: true,
+        }
+    }
+
+    #[test]
+    fn each_launch_hook_is_called_once_in_order_with_the_info() {
+        let _serial = serial();
+        let info = from_notification();
+        let hooks = [LaunchHook::new(first_hook), LaunchHook::new(second_hook)];
+        assert_eq!(run_hooks(&hooks, &info), 0);
+        assert_eq!(
+            take_hook_calls(),
+            [("first", info.clone()), ("second", info)]
+        );
+    }
+
+    #[test]
+    fn a_panicking_launch_hook_is_counted_and_the_rest_still_run() {
+        let _serial = serial();
+        let info = LaunchInfo::default();
+        let hooks = [
+            LaunchHook::new(first_hook),
+            LaunchHook::new(panicking_hook),
+            LaunchHook::new(second_hook),
+        ];
+        assert_eq!(run_hooks(&hooks, &info), 1);
+        assert_eq!(
+            take_hook_calls(),
+            [("first", info.clone()), ("second", info)]
+        );
+    }
+
+    #[test]
+    fn no_registered_launch_hook_calls_nothing() {
+        let _serial = serial();
+        assert_eq!(run_hooks(&[], &LaunchInfo::default()), 0);
+        assert!(take_hook_calls().is_empty());
+    }
+
+    /// Through the real linker section, which exists on a macOS host.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn hooks_registered_by_the_macro_are_found_in_the_section() {
+        let _serial = serial();
+        assert_eq!(run_launch_hooks(&from_notification()), 0);
+        let first_run = take_hook_calls();
+        let mut names: Vec<_> = first_run.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["linked", "other linked"]);
+        run_launch_hooks(&from_notification());
+        assert_eq!(take_hook_calls(), first_run, "the order must not change");
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    #[test]
+    fn off_apple_the_macro_registers_nothing() {
+        let _serial = serial();
+        assert_eq!(run_launch_hooks(&LaunchInfo::default()), 0);
+        assert!(take_hook_calls().is_empty());
+    }
+
+    /// A launch hook may subscribe, and then hears the launch event.
+    #[test]
+    fn a_subscriber_added_by_a_hook_hears_did_finish_launching() {
+        static SUBSCRIPTION: Mutex<Option<AppDelegateSubscription>> = Mutex::new(None);
+        static HEARD: Mutex<Vec<AppDelegateEvent>> = Mutex::new(Vec::new());
+        fn subscribing_hook(_: &LaunchInfo) {
+            *SUBSCRIPTION.lock().unwrap() = Some(subscribe_app_delegate(Box::new(|event| {
+                HEARD.lock().unwrap().push(event.clone());
+            })));
+        }
+        let _serial = serial();
+        run_hooks(&[LaunchHook::new(subscribing_hook)], &LaunchInfo::default());
+        dispatch_app_delegate(AppDelegateEvent::DidFinishLaunching);
+        SUBSCRIPTION.lock().unwrap().take();
+        assert_eq!(
+            *HEARD.lock().unwrap(),
+            [AppDelegateEvent::DidFinishLaunching]
+        );
+    }
+
+    #[test]
+    fn only_a_crate_root_path_is_accepted() {
+        assert!(is_crate_root("my_app"));
+        assert!(!is_crate_root("my_app::pages"));
+        assert!(!is_crate_root(module_path!()));
     }
 }

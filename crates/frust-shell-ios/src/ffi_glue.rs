@@ -77,7 +77,7 @@ use anyhow::{Context, Result, bail};
 
 use frust_core::event::{EditCommand, EditingState, ImeHints, ImeState, KeyboardType};
 use frust_core::selection_toolbar::{SelectionToolbarPolicy, lock_selection_toolbar_policy};
-use frust_plugin::apple::{AppDelegateEvent, dispatch_app_delegate};
+use frust_plugin::apple::{AppDelegateEvent, LaunchInfo, dispatch_app_delegate, run_launch_hooks};
 use frust_reactive::thread_policy::{ThreadClass, ThreadClassOutcome, set_current_thread_class};
 use frust_reactive::{
     AppLifecycleState, MemoryPressure, ReactiveRuntime, push_app_lifecycle, push_deep_link,
@@ -2848,6 +2848,24 @@ pub unsafe fn on_deep_link(handle: *mut c_void, url: *const c_char) {
         if unsafe { handle_mut(handle) }.is_some() {
             push_deep_link(url);
         }
+    });
+}
+
+/// `frust_did_finish_launching`: call every [`frust_plugin::apple::launch_hook!`]
+/// hook linked into the app, then dispatch
+/// [`AppDelegateEvent::DidFinishLaunching`] to whatever they subscribed. Runs on
+/// the main thread before any [`init`], so it starts nothing: no runtime, no
+/// view tree, and the logger only to report a hook that panicked.
+pub fn did_finish_launching(remote_notification: bool) {
+    guard("frust_did_finish_launching", (), || {
+        let mut info = LaunchInfo::default();
+        info.remote_notification = remote_notification;
+        let panicked = run_launch_hooks(&info);
+        if panicked > 0 {
+            init_logger_once();
+            log::error!("frust_did_finish_launching: {panicked} launch hook(s) panicked");
+        }
+        dispatch_app_delegate(AppDelegateEvent::DidFinishLaunching);
     });
 }
 
