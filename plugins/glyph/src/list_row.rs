@@ -9,7 +9,8 @@
 //! view widens it); the title and sub take the remaining width, one ellipsized
 //! line each; the row is as tall as its tallest part plus the list's padding.
 //! The hairline sits inside the bottom edge unless
-//! [`GlyphListRowView::divider`] is off.
+//! [`GlyphListRowView::divider`] is off. The row's own surface is set by
+//! [`GlyphRowFill`], a corner radius and [`GlyphRowSelected`].
 //!
 //! Input: the slots see a pointer first (trailing, then leading), so a press
 //! that a slot's interactive child handles never arms the row, and a gesture a
@@ -48,8 +49,9 @@ use kurbo::{Point, Rect, Size, Vec2};
 
 use crate::list::{
     CHEVRON_GAP, DIVIDER_WIDTH, GLYPH_BOX, GLYPH_GAP, GlyphLabel, INTRINSIC_WIDTH,
-    PRESS_WASH_ALPHA, ROW_PAD_X, ROW_PAD_Y, TEXT_COL_MIN, TITLE_SUB_GAP, marks_width, meta_style,
-    paint_marks, resolve_colors, resolve_press_base, sub_style, title_style, with_alpha,
+    PRESS_WASH_ALPHA, ROW_PAD_X, ROW_PAD_Y, SELECTED_TINT_ALPHA, TEXT_COL_MIN, TITLE_SUB_GAP,
+    marks_width, meta_style, paint_marks, resolve_colors, resolve_press_base, sub_style,
+    title_style, with_alpha,
 };
 use crate::press::{LongPress, SecondaryPress, presses, secondary};
 use crate::slot::reconcile_view_slot;
@@ -70,6 +72,31 @@ fn erase_secondary_tap<State: 'static>(
     })
 }
 
+/// What a [`GlyphListRowView`] paints behind its content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GlyphRowFill {
+    /// The list's surface colour (`surface_container`).
+    #[default]
+    Surface,
+    /// No background: whatever is behind the row shows through.
+    None,
+}
+
+/// How a [`GlyphListRowView`] shows that it is selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GlyphRowSelected {
+    /// The accent check mark before the chevron. Its width is reserved on every
+    /// selectable row, so toggling the selection never re-wraps the title.
+    #[default]
+    Check,
+    /// A raised surface fill (`surface_container_high`) and no check.
+    Filled,
+    /// A faint `primary` wash, the title in `primary`, and no check.
+    Tinted,
+}
+
 /// A declarative Glyph list row with view slots. See the [module docs](self).
 pub struct GlyphListRowView<State: 'static> {
     title: String,
@@ -80,6 +107,9 @@ pub struct GlyphListRowView<State: 'static> {
     chevron: bool,
     selected: Option<bool>,
     divider: bool,
+    fill: GlyphRowFill,
+    corner_radius: f64,
+    selected_style: GlyphRowSelected,
     on_press: Option<OnPress<State>>,
     on_long_press: Option<OnPress<State>>,
     on_secondary_tap: Option<OnSecondaryTap<State>>,
@@ -97,6 +127,9 @@ pub fn glyph_list_row<State: 'static>(title: impl Into<String>) -> GlyphListRowV
         chevron: false,
         selected: None,
         divider: true,
+        fill: GlyphRowFill::default(),
+        corner_radius: 0.0,
+        selected_style: GlyphRowSelected::default(),
         on_press: None,
         on_long_press: None,
         on_secondary_tap: None,
@@ -136,8 +169,9 @@ impl<State: 'static> GlyphListRowView<State> {
         self
     }
 
-    /// Make the row selectable and set whether it is selected: a selected row
-    /// paints the accent check mark before the chevron.
+    /// Make the row selectable and set whether it is selected. A selected row
+    /// shows it as [`selected_style`](Self::selected_style) says: by default
+    /// with the accent check mark before the chevron.
     pub fn selected(mut self, on: bool) -> Self {
         self.selected = Some(on);
         self
@@ -189,6 +223,34 @@ impl<State: 'static> GlyphListRowView<State> {
         self.divider = divider;
         self
     }
+
+    /// Set what the row paints behind its content. Default
+    /// [`GlyphRowFill::Surface`].
+    pub fn fill(mut self, fill: GlyphRowFill) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    /// Round the corners of the background, the pressed wash and the selected
+    /// fill, in logical px. Default `0.0` (square). Clamped to half the row's
+    /// height; a negative or non-finite radius counts as `0.0`.
+    pub fn corner_radius(mut self, radius: f64) -> Self {
+        self.corner_radius = if radius.is_finite() {
+            radius.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Set how a selected row shows it. Default [`GlyphRowSelected::Check`].
+    /// Only a row made selectable with [`selected`](Self::selected) is
+    /// affected. [`Filled`](GlyphRowSelected::Filled) and
+    /// [`Tinted`](GlyphRowSelected::Tinted) reserve no width for the check.
+    pub fn selected_style(mut self, style: GlyphRowSelected) -> Self {
+        self.selected_style = style;
+        self
+    }
 }
 
 /// The retained widget for a [`GlyphListRowView`].
@@ -206,6 +268,9 @@ pub struct GlyphListRowWidget {
     chevron: bool,
     selected: Option<bool>,
     divider: bool,
+    fill: GlyphRowFill,
+    corner_radius: f64,
+    selected_style: GlyphRowSelected,
     on_press: Option<ErasedCallback>,
     on_long_press: Option<ErasedCallback>,
     on_secondary_tap: Option<ErasedArgCallback<SecondaryTapDetails>>,
@@ -251,6 +316,9 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
             chevron: self.chevron,
             selected: self.selected,
             divider: self.divider,
+            fill: self.fill,
+            corner_radius: self.corner_radius,
+            selected_style: self.selected_style,
             on_press: self.on_press.as_ref().map(frust::authoring::erase_callback),
             on_long_press: self
                 .on_long_press
@@ -291,12 +359,19 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
         }
         if prev.chevron != self.chevron
             || prev.selected != self.selected
+            || prev.selected_style != self.selected_style
             || prev.divider != self.divider
         {
             element.chevron = self.chevron;
             element.selected = self.selected;
+            element.selected_style = self.selected_style;
             element.divider = self.divider;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.fill != self.fill || prev.corner_radius != self.corner_radius {
+            element.fill = self.fill;
+            element.corner_radius = self.corner_radius;
+            flags |= ChangeFlags::PAINT;
         }
         flags |= reconcile_view_slot(
             prev.leading.as_ref(),
@@ -416,6 +491,19 @@ impl GlyphListRowWidget {
         }
     }
 
+    /// The selection the trailing marks show: only the check style has one.
+    fn mark(&self) -> Option<bool> {
+        match self.selected_style {
+            GlyphRowSelected::Check => self.selected,
+            GlyphRowSelected::Filled | GlyphRowSelected::Tinted => None,
+        }
+    }
+
+    /// Whether the row is selected and shown in `style`.
+    fn selected_as(&self, style: GlyphRowSelected) -> bool {
+        self.selected == Some(true) && self.selected_style == style
+    }
+
     /// The text column's height: title over the optional sub.
     fn text_col_h(&self) -> f64 {
         if self.sub.is_some() {
@@ -431,7 +519,13 @@ impl Widget for GlyphListRowWidget {
         // Resolve every style up front so the immutable theme borrow ends
         // before the `&mut ctx` shaping calls below.
         let theme = Theme::from_layout_ctx(ctx);
-        let (_, _, _, _, _, title_c, muted_c) = resolve_colors(theme);
+        let (_, _, _, _, accent, title_c, muted_c) = resolve_colors(theme);
+        // Text colour is baked at layout, so the tinted title is chosen here.
+        let title_c = if self.selected_as(GlyphRowSelected::Tinted) {
+            accent
+        } else {
+            title_c
+        };
         let title_style = title_style(theme, title_c);
         let sub_style = sub_style(theme, muted_c);
         let meta_style = meta_style(theme, muted_c);
@@ -456,7 +550,7 @@ impl Widget for GlyphListRowWidget {
         };
 
         // Right to left: marks, trailing view, meta — each with its gap.
-        let marks_w = marks_width(self.chevron, self.selected);
+        let marks_w = marks_width(self.chevron, self.mark());
         let meta_w = match self.meta.as_mut() {
             Some(meta) => {
                 self.meta_size = meta.layout(ctx, &meta_style, None);
@@ -517,16 +611,32 @@ impl Widget for GlyphListRowWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (bg, _, divider, _, accent, _, muted_c) = resolve_colors(theme);
+        let (bg, _, divider, raised, accent, _, muted_c) = resolve_colors(theme);
         let press_base = resolve_press_base(theme);
         let o = ctx.origin();
         let size = ctx.size();
         // Time a held press; a fired one is only queued here, never run.
         self.long_press.advance(ctx);
 
-        scene.fill_rect(o, size, bg);
+        // The background, selected fill and pressed wash share one shape.
+        let radius = self.corner_radius.min(size.height / 2.0);
+        let surface = |scene: &mut dyn PaintScene, color| {
+            if radius > 0.0 {
+                scene.fill_rounded_rect(o, size, radius, color);
+            } else {
+                scene.fill_rect(o, size, color);
+            }
+        };
+        if self.fill == GlyphRowFill::Surface {
+            surface(scene, bg);
+        }
+        if self.selected_as(GlyphRowSelected::Filled) {
+            surface(scene, raised);
+        } else if self.selected_as(GlyphRowSelected::Tinted) {
+            surface(scene, with_alpha(accent, SELECTED_TINT_ALPHA));
+        }
         if self.pressed && !self.long_press.fired() {
-            scene.fill_rect(o, size, with_alpha(press_base, PRESS_WASH_ALPHA));
+            surface(scene, with_alpha(press_base, PRESS_WASH_ALPHA));
         }
 
         if let Some(p) = self.leading.as_mut() {
@@ -555,7 +665,7 @@ impl Widget for GlyphListRowWidget {
             size.height,
             size.width - ROW_PAD_X,
             self.chevron,
-            self.selected,
+            self.mark(),
             muted_c,
             accent,
         );
@@ -706,14 +816,45 @@ mod tests {
     use peniko::{Brush, Color};
     use std::any::Any;
 
+    /// One recorded fill; `radius` is `None` for a plain rect.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Fill {
+        origin: Point,
+        size: Size,
+        radius: Option<f64>,
+        color: Color,
+    }
+
     #[derive(Default)]
     struct Recorder {
         /// Every stroked line as `(p0, p1, color)`.
         strokes: Vec<(Point, Point, Color)>,
+        /// Every rect and rounded-rect fill, in paint order.
+        fills: Vec<Fill>,
+        /// Every glyph run's brush, in paint order (the title's is first).
+        inks: Vec<Brush>,
     }
 
     impl PaintScene for Recorder {
-        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
+            self.fills.push(Fill {
+                origin,
+                size,
+                radius: None,
+                color,
+            });
+        }
+        fn fill_rounded_rect(&mut self, origin: Point, size: Size, radius: f64, color: Color) {
+            self.fills.push(Fill {
+                origin,
+                size,
+                radius: Some(radius),
+                color,
+            });
+        }
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            self.inks.push(run.brush);
+        }
         fn draw_text(&mut self, _o: Point, _t: &str) {}
         fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, c: Color) {
             self.strokes.push((p0, p1, c));
@@ -1447,5 +1588,245 @@ mod tests {
         assert!(!tick(&mut w, &mut state, 1000.0), "no timer, no frames");
         send(&mut w, &mut state, &ptr(PointerPhase::Up, p));
         assert_eq!((state.row, state.long, state.context), (1, 0, 0));
+    }
+
+    // ---- Fill, corner radius and selected style ------------------------
+
+    const STYLES: [GlyphRowSelected; 3] = [
+        GlyphRowSelected::Check,
+        GlyphRowSelected::Filled,
+        GlyphRowSelected::Tinted,
+    ];
+
+    /// A theme whose every colour the row fills with is its own sentinel.
+    fn sentinel_theme() -> frust::Theme {
+        let mut theme = crate::baseline();
+        for scheme in [&mut theme.light, &mut theme.dark] {
+            scheme.surface_container = Color::from_rgb8(1, 0, 0);
+            scheme.surface_container_high = Color::from_rgb8(2, 0, 0);
+            scheme.primary = Color::from_rgb8(3, 0, 0);
+            scheme.on_surface = Color::from_rgb8(4, 0, 0);
+        }
+        theme
+    }
+
+    /// Lay out and paint `view`, pressed or not.
+    fn painted(
+        view: &GlyphListRowView<()>,
+        pressed: bool,
+        theme: Option<&frust::Theme>,
+    ) -> (Recorder, Size) {
+        let mut w = build(view);
+        let size = layout(&mut w, theme);
+        w.pressed = pressed;
+        (paint(&mut w, size, theme), size)
+    }
+
+    /// A fill covering the whole row.
+    fn whole(size: Size, radius: Option<f64>, color: Color) -> Fill {
+        Fill {
+            origin: Point::ORIGIN,
+            size,
+            radius,
+            color,
+        }
+    }
+
+    /// `(background, raised, accent, title ink, press wash)` for `theme`.
+    fn surface_colors(theme: Option<&frust::Theme>) -> (Color, Color, Color, Color, Color) {
+        let (bg, _, _, raised, accent, title, _) = resolve_colors(theme);
+        let wash = with_alpha(resolve_press_base(theme), PRESS_WASH_ALPHA);
+        (bg, raised, accent, title, wash)
+    }
+
+    #[test]
+    fn a_default_row_paints_a_square_surface_and_wash_only() {
+        let theme = sentinel_theme();
+        for theme in [None, Some(&theme)] {
+            let (bg, _, accent, title, wash) = surface_colors(theme);
+            let plain = glyph_list_row::<()>("deploy");
+
+            let (rec, size) = painted(&plain, false, theme);
+            assert_eq!(rec.fills, vec![whole(size, None, bg)]);
+            assert_eq!(rec.strokes.len(), 1, "the hairline alone");
+            assert_eq!(rec.inks.first(), Some(&Brush::Solid(title)));
+
+            let (rec, size) = painted(&plain, true, theme);
+            assert_eq!(
+                rec.fills,
+                vec![whole(size, None, bg), whole(size, None, wash)]
+            );
+
+            let selected = glyph_list_row::<()>("deploy").selected(true);
+            let (rec, size) = painted(&selected, false, theme);
+            assert_eq!(rec.fills, vec![whole(size, None, bg)], "no selected fill");
+            assert_eq!(rec.inks.first(), Some(&Brush::Solid(title)));
+            let below = size.height - DIVIDER_WIDTH;
+            assert!(stroke_span(&rec, accent, below).is_some(), "the check");
+        }
+    }
+
+    #[test]
+    fn fill_none_paints_no_background() {
+        let view = glyph_list_row::<()>("deploy").fill(GlyphRowFill::None);
+        let (rec, _) = painted(&view, false, None);
+        assert!(rec.fills.is_empty());
+
+        let (_, _, _, _, wash) = surface_colors(None);
+        let (rec, size) = painted(&view, true, None);
+        assert_eq!(rec.fills, vec![whole(size, None, wash)]);
+    }
+
+    #[test]
+    fn filled_and_tinted_paint_their_fill_and_no_check() {
+        let theme = sentinel_theme();
+        for theme in [None, Some(&theme)] {
+            let (bg, raised, accent, title, wash) = surface_colors(theme);
+            let tint = with_alpha(accent, 0.12);
+            for (style, fill, ink) in [
+                (GlyphRowSelected::Filled, raised, title),
+                (GlyphRowSelected::Tinted, tint, accent),
+            ] {
+                let row = || {
+                    glyph_list_row::<()>("deploy")
+                        .selected(true)
+                        .selected_style(style)
+                };
+                let (rec, size) = painted(&row(), true, theme);
+                assert_eq!(
+                    rec.fills,
+                    vec![
+                        whole(size, None, bg),
+                        whole(size, None, fill),
+                        whole(size, None, wash),
+                    ],
+                    "{style:?}"
+                );
+                assert_eq!(rec.inks.first(), Some(&Brush::Solid(ink)), "{style:?}");
+                assert_eq!(rec.strokes.len(), 1, "{style:?}: the hairline alone");
+
+                let (rec, size) = painted(&row().fill(GlyphRowFill::None), false, theme);
+                assert_eq!(rec.fills, vec![whole(size, None, fill)], "{style:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_radius_reaches_every_surface_fill_and_is_clamped() {
+        let row = |radius| {
+            glyph_list_row::<()>("deploy")
+                .selected(true)
+                .selected_style(GlyphRowSelected::Filled)
+                .corner_radius(radius)
+        };
+        let (rec, size) = painted(&row(6.0), true, None);
+        assert_eq!(rec.fills.len(), 3);
+        assert!(rec.fills.iter().all(|f| f.radius == Some(6.0)));
+
+        let (rec, _) = painted(&row(1_000.0), true, None);
+        let half = Some(size.height / 2.0);
+        assert!(rec.fills.iter().all(|f| f.radius == half));
+
+        for bad in [0.0, -4.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (rec, _) = painted(&row(bad), true, None);
+            assert!(rec.fills.iter().all(|f| f.radius.is_none()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_check_style_reserves_the_mark_width() {
+        let text_max = |view: GlyphListRowView<()>| {
+            let mut w = build(&view);
+            layout(&mut w, None);
+            w.text_max
+        };
+        let row = || glyph_list_row::<()>("deploy").chevron(true);
+        let plain = text_max(row());
+        for on in [false, true] {
+            assert!(text_max(row().selected(on)) < plain);
+            for style in [GlyphRowSelected::Filled, GlyphRowSelected::Tinted] {
+                assert_eq!(text_max(row().selected(on).selected_style(style)), plain);
+            }
+        }
+    }
+
+    #[test]
+    fn selected_style_leaves_an_unselected_row_unpainted() {
+        let (bg, _, _, title, _) = surface_colors(None);
+        for style in STYLES {
+            for view in [
+                glyph_list_row::<()>("deploy").selected_style(style),
+                glyph_list_row::<()>("deploy")
+                    .selected(false)
+                    .selected_style(style),
+            ] {
+                let (rec, size) = painted(&view, false, None);
+                assert_eq!(rec.fills, vec![whole(size, None, bg)], "{style:?}");
+                assert_eq!(rec.inks.first(), Some(&Brush::Solid(title)), "{style:?}");
+                assert_eq!(rec.strokes.len(), 1, "{style:?}: no check");
+            }
+        }
+    }
+
+    #[test]
+    fn semantics_reports_selected_under_every_style() {
+        for style in STYLES {
+            for on in [false, true] {
+                let mut logic =
+                    |_: &mut ()| glyph_list_row("deploy").selected(on).selected_style(style);
+                let mut root: frust_core::RenderRoot<(), GlyphListRowView<()>> =
+                    frust_core::RenderRoot::new();
+                root.rebuild(&mut logic, &mut ());
+                let mut tcx = TextContext::new();
+                root.layout_with_text(Size::new(WIDTH, 400.0), &mut tcx as &mut dyn Any);
+                let update = root.semantics();
+                let (_, row) = update
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some("deploy"))
+                    .expect("the row's node");
+                assert_eq!(row.is_selected(), Some(on), "{style:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rebuild_reacts_to_fill_radius_and_selected_style() {
+        let base = || glyph_list_row::<()>("deploy").selected(true);
+        let bare = || base().fill(GlyphRowFill::None);
+        let round = || base().corner_radius(5.0);
+        let tinted = || round().selected_style(GlyphRowSelected::Tinted);
+        let rebuild =
+            |w: &mut GlyphListRowWidget, prev: GlyphListRowView<()>, next: GlyphListRowView<()>| {
+                let mut counter = 0u64;
+                View::<()>::rebuild(&next, &prev, w, &mut BuildCtx::new(&mut counter))
+            };
+        let mut w = build(&base());
+        let size = layout(&mut w, None);
+        let (bg, _, accent, title, _) = surface_colors(None);
+
+        assert_eq!(rebuild(&mut w, base(), base()), ChangeFlags::NONE);
+
+        assert_eq!(rebuild(&mut w, base(), bare()), ChangeFlags::PAINT);
+        assert!(paint(&mut w, size, None).fills.is_empty());
+
+        assert_eq!(rebuild(&mut w, bare(), round()), ChangeFlags::PAINT);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.fills, vec![whole(size, Some(5.0), bg)]);
+
+        let flags = rebuild(&mut w, round(), tinted());
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert!(flags.contains(ChangeFlags::PAINT));
+        layout(&mut w, None);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.fills.len(), 2);
+        assert_eq!(rec.inks.first(), Some(&Brush::Solid(accent)));
+
+        // Back to the check: the title ink is reshaped too.
+        rebuild(&mut w, tinted(), base());
+        layout(&mut w, None);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.fills, vec![whole(size, None, bg)]);
+        assert_eq!(rec.inks.first(), Some(&Brush::Solid(title)));
     }
 }
