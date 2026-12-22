@@ -64,6 +64,9 @@ use apple as platform;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use unsupported as platform;
 
+#[cfg(target_os = "ios")]
+#[doc(hidden)]
+pub use apple::launch as __launch;
 pub use event::ListenerHandle;
 pub use types::{
     Channel, ForegroundPresentation, Importance, LaunchNotification, Notification,
