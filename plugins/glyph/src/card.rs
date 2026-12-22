@@ -17,8 +17,8 @@
 //! - **background** = `surface_container` (Glyph `bg-surface`, "cards, inputs").
 //! - **border** = `outline` (Glyph's bright hairline `border-bright`).
 //! - **radius** = `shape.large` (Glyph `--radius-lg` = 16px), unless
-//!   [`GlyphCardView::radius`] sets it. The fill, the border and the outline
-//!   all use the one radius, clamped to half the card's shorter edge.
+//!   [`GlyphCardView::radius`] sets it. The fill and the border use the one
+//!   radius; a radius set that way is clamped to half the card's shorter edge.
 //!
 //! Unthemed, each falls back to the literal Glyph **dark** constant.
 
@@ -328,6 +328,7 @@ mod tests {
     struct Recorder {
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<Color>,
+        stroke_paths: Vec<kurbo::BezPath>,
     }
 
     impl PaintScene for Recorder {
@@ -336,7 +337,8 @@ mod tests {
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.rrects.push((o, s, radius, color));
         }
-        fn stroke_path(&mut self, _o: Point, _path: &kurbo::BezPath, _width: f64, brush: &Brush) {
+        fn stroke_path(&mut self, _o: Point, path: &kurbo::BezPath, _width: f64, brush: &Brush) {
+            self.stroke_paths.push(path.clone());
             if let Brush::Solid(c) = brush {
                 self.strokes.push(*c);
             }
@@ -395,17 +397,25 @@ mod tests {
         assert_ne!(rec_d.rrects[0].3, rec_l.rrects[0].3);
     }
 
+    /// The outline a border of `radius` strokes around a card of `size`.
+    fn border_path(size: Size, radius: f64) -> kurbo::BezPath {
+        RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, size), radius)
+            .to_path(PATH_TOLERANCE)
+    }
+
     #[test]
-    fn a_radius_override_reaches_the_fill_in_both_themes() {
+    fn a_radius_override_reaches_the_fill_and_border_in_both_themes() {
         let view: GlyphCardView<()> = glyph_card().radius(6.0).title(text("Hello"));
         let mut w = build(&view);
         let rec = layout_and_paint(&mut w, None);
         assert_eq!(rec.rrects[0].2, 6.0, "unthemed");
+        assert_eq!(rec.stroke_paths[0], border_path(rec.rrects[0].1, 6.0));
 
         let light = crate::baseline().with_brightness(Brightness::Light);
         let mut wl = build(&view);
         let rec_l = layout_and_paint(&mut wl, Some(&light));
         assert_eq!(rec_l.rrects[0].2, 6.0, "the override wins over shape.large");
+        assert_eq!(rec_l.stroke_paths[0], border_path(rec_l.rrects[0].1, 6.0));
     }
 
     #[test]

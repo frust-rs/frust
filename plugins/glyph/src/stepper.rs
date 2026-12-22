@@ -487,8 +487,10 @@ impl<State: 'static> GlyphStepperView<State> {
     }
 
     /// The button's corner radius, in logical px, in place of the theme's
-    /// `shape.medium`. It is clamped to half the drawn button's edge. A negative
-    /// or non-finite radius falls back to the theme.
+    /// `shape.medium`. It is clamped to half the drawn button's edge. The focus
+    /// ring around the stepper follows it too: the ring's corners take this
+    /// radius (not clamped to the button's edge) plus half the ring's width.
+    /// A negative or non-finite radius falls back to the theme.
     pub fn button_radius(mut self, radius: f64) -> Self {
         self.button_radius = (radius.is_finite() && radius >= 0.0).then_some(radius);
         self
@@ -1146,6 +1148,8 @@ mod tests {
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<Color>,
         glyph_colors: Vec<Color>,
+        /// The font size and paint of each glyph run, in paint order.
+        glyph_runs: Vec<(f32, Color)>,
     }
 
     impl PaintScene for Recorder {
@@ -1162,6 +1166,7 @@ mod tests {
         fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
             if let Brush::Solid(c) = run.brush {
                 self.glyph_colors.push(c);
+                self.glyph_runs.push((run.font_size, c));
             }
         }
     }
@@ -1532,6 +1537,46 @@ mod tests {
         let mut big = build(&stepper(5.0).value_size(30.0));
         layout(&mut big);
         assert!(big.value_size.height > default.value_size.height);
+    }
+
+    /// The font size and paint of the value run and the unit run, painted in
+    /// that order.
+    fn value_and_unit_runs(view: GlyphStepperView<Log>, theme: &Theme) -> [(f32, Color); 2] {
+        let mut w = build(&view);
+        layout_in(&mut w, Some(theme));
+        let (rec, _) = paint_at(&mut w, Some(theme), 0.0);
+        rec.glyph_runs
+            .try_into()
+            .expect("one run for the value and one for the unit")
+    }
+
+    #[test]
+    fn a_value_size_override_reaches_the_value_run_and_not_the_unit_run() {
+        let theme = crate::baseline().with_brightness(Brightness::Light);
+        let colors = resolve_colors(Some(&theme));
+
+        let plain = value_and_unit_runs(stepper(5.0).unit("kg"), &theme);
+        assert_eq!(
+            plain,
+            [
+                (VALUE_FONT_SIZE, colors.ink),
+                (UNIT_FONT_SIZE, colors.muted)
+            ]
+        );
+
+        let big = value_and_unit_runs(stepper(5.0).unit("kg").value_size(30.0), &theme);
+        assert_eq!(big, [(30.0, colors.ink), (UNIT_FONT_SIZE, colors.muted)]);
+    }
+
+    #[test]
+    fn a_non_positive_or_non_finite_value_size_falls_back_to_the_default() {
+        let theme = crate::baseline().with_brightness(Brightness::Light);
+        for bad in [0.0, -12.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let view = stepper(5.0).unit("kg").value_size(bad);
+            let [value, unit] = value_and_unit_runs(view, &theme);
+            assert_eq!(value.0, VALUE_FONT_SIZE, "value size {bad}");
+            assert_eq!(unit.0, UNIT_FONT_SIZE, "value size {bad}");
+        }
     }
 
     #[test]
