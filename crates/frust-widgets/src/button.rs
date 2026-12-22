@@ -44,11 +44,18 @@
 //! skip-animation shape [`crate::material::loading_indicator`]'s morph loop uses.
 //!
 //! Precedence stays token-resolved (`docs/CODE_STANDARDS.md`'s Theming
-//! conventions): every fill/border/label color below is `theme > fallback`
-//! (there is no per-instance color override yet, so the explicit tier of
-//! the usual three-tier precedence has nothing to win over — a future
-//! addition would slot in above the theme resolution in
-//! [`ButtonStyle::resolve`]).
+//! conventions): every fill/border/label color below is `theme > fallback`.
+//! The only per-instance color is the one a [`ButtonView::label_style`] can
+//! name for the label ink; there is no fill or border override (one would
+//! slot in above the theme resolution in [`ButtonStyle::resolve`]).
+//!
+//! # Label type and corner radius
+//!
+//! Under a theme the label takes size, weight, tracking, line height and
+//! family from the type scale: `label_large`, or `label_medium` for
+//! `.small()`. [`ButtonView::label_style`] replaces that with an explicit
+//! style, and [`ButtonView::corner_radius`] overrides the themed radius. With
+//! no theme the label is shaped in `TextStyle::default()`.
 //!
 //! # Label alignment
 //!
@@ -94,6 +101,7 @@ use frust_core::{
     EventResult, FrameTime, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase,
     SemanticsCtx, Tween, View, Widget, any,
 };
+use frust_text::TextStyle;
 use frust_theme::Theme;
 use kurbo::{Affine, Arc as KurboArc, Point, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
@@ -102,7 +110,7 @@ use crate::authoring::presses;
 use crate::nav::transition::{TransitionDriver, make_driver};
 use crate::shortcuts::{activation, press_claims_focus};
 use crate::text;
-use crate::text::ThemeTextColor;
+use crate::text::{ThemeTextColor, ThemeTextType, style_sets_color};
 use crate::{Alignment, Timing, authoring::PRESSED_OPACITY};
 
 /// Corner radius of the button's rounded-rect background, in logical px (the
@@ -449,10 +457,24 @@ impl PressAnim {
 /// Build the type-erased label view, tagged with `style`'s themed color role
 /// (see [`ButtonStyle::label_role`]) so the label reads correctly against its
 /// style's fill (an unthemed button keeps its black label — see `text`'s
-/// module docs). Shared by build/rebuild/teardown so the role stays
-/// consistent across the child's whole lifecycle.
-fn label_view<State: 'static>(label: String, style: ButtonStyle) -> frust_core::AnyView<State> {
-    any::<State, _>(text(label).themed_role(style.label_role()))
+/// module docs). Its type is `label_style` when given, else the theme's button
+/// label slot for the size. Shared by build/rebuild/teardown so the label
+/// stays consistent across the child's whole lifecycle.
+fn label_view<State: 'static>(
+    label: String,
+    style: ButtonStyle,
+    small: bool,
+    label_style: Option<&TextStyle>,
+) -> frust_core::AnyView<State> {
+    let view = text(label).themed_role(style.label_role());
+    any::<State, _>(match label_style {
+        Some(explicit) => view.style_keeping_role_color(explicit.clone()),
+        None => view.themed_type(if small {
+            ThemeTextType::LabelMedium
+        } else {
+            ThemeTextType::LabelLarge
+        }),
+    })
 }
 
 /// A declarative pressable button. See the [module docs](self).
@@ -466,6 +488,10 @@ pub struct ButtonView<State: 'static> {
     /// `None` = the default stretch-aware behaviour — see the [module
     /// docs](self)'s "Label alignment" section.
     label_alignment: Option<Alignment>,
+    /// `None` = the theme's button label slot.
+    label_style: Option<TextStyle>,
+    /// `None` = the themed (or fallback) radius.
+    corner_radius: Option<f64>,
 }
 
 /// Create a button labelled `label` that runs `on_press` against the app state
@@ -482,6 +508,8 @@ pub fn button<State: 'static, F: Fn(&mut State) + 'static>(
         loading: false,
         disabled: false,
         label_alignment: None,
+        label_style: None,
+        corner_radius: None,
     }
 }
 
@@ -533,6 +561,47 @@ impl<State: 'static> ButtonView<State> {
         self.label_alignment = Some(alignment);
         self
     }
+
+    /// Shape the label in `style` instead of the theme's `label_large`
+    /// (`label_medium` under [`Self::small`]) slot. The whole style is taken as
+    /// written, so the theme's family and text scale do not apply to it.
+    ///
+    /// The exception is the color: a style still carrying
+    /// [`TextStyle::default`]'s color (opaque black) leaves the ink to the
+    /// [`ButtonStyle`]'s themed role; any other color wins, for the loading
+    /// spinner too. With no theme the style's color is used.
+    pub fn label_style(mut self, style: TextStyle) -> Self {
+        self.label_style = Some(style);
+        self
+    }
+
+    /// Round the button's corners by `radius` logical pixels instead of the
+    /// theme's `shape.small` (or the unthemed fallback), under every
+    /// [`ButtonStyle`]: fill, border, pressed wash and focus ring. Capped at
+    /// half the shorter side (a pill), so `f64::INFINITY` asks for a pill; a
+    /// negative value is square.
+    pub fn corner_radius(mut self, radius: f64) -> Self {
+        self.corner_radius = Some(radius);
+        self
+    }
+
+    /// This view's label child — see [`label_view`].
+    fn label_child(&self) -> frust_core::AnyView<State> {
+        label_view(
+            self.label.clone(),
+            self.style,
+            self.small,
+            self.label_style.as_ref(),
+        )
+    }
+
+    /// The label style's own ink color, if it names one.
+    fn label_ink(&self) -> Option<Color> {
+        self.label_style
+            .as_ref()
+            .filter(|s| style_sets_color(s))
+            .map(|s| s.color)
+    }
 }
 
 /// The retained widget for a [`ButtonView`]. The label is a nested
@@ -561,6 +630,10 @@ pub struct ButtonWidget {
     /// See [`ButtonView::label_alignment`] / the [module docs](self)'s
     /// "Label alignment" section.
     label_alignment: Option<Alignment>,
+    /// The color [`ButtonView::label_style`] names, which the spinner follows.
+    label_ink: Option<Color>,
+    /// See [`ButtonView::corner_radius`].
+    corner_radius: Option<f64>,
     /// The press-feedback scale driver — see the [module docs](self).
     press: PressAnim,
     /// The loading-spinner rotation controller — always `repeat()`ing
@@ -575,12 +648,16 @@ fn inside(pos: Point, size: Size) -> bool {
 }
 
 impl ButtonWidget {
-    /// The corner radius: themed `shape.small` (8dp — one step up from today's 6px
+    /// The corner radius. An explicit [`ButtonView::corner_radius`] wins, else
+    /// themed `shape.small` (8dp — one step up from today's 6px
     /// fallback, the closest M3 token; a visually negligible change), resolved
     /// against the box so it never exceeds a pill. Unthemed: the [`RADIUS`]
     /// constant exactly. Shared by every style, including
     /// [`ButtonStyle::Icon`] ("secondary-shaped" — see the [module docs](self)).
-    fn resolve_radius(theme: Option<&Theme>, size: Size) -> f64 {
+    fn resolve_radius(explicit: Option<f64>, theme: Option<&Theme>, size: Size) -> f64 {
+        if let Some(radius) = explicit {
+            return frust_theme::ShapeScale::resolve(radius.max(0.0), size.width, size.height);
+        }
         match theme {
             Some(theme) => {
                 frust_theme::ShapeScale::resolve(theme.shape.small, size.width, size.height)
@@ -653,7 +730,7 @@ impl<State: 'static> View<State> for ButtonView<State> {
     type Element = ButtonWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> ButtonWidget {
-        let label_view = label_view::<State>(self.label.clone(), self.style);
+        let label_view = self.label_child();
         let mut spinner = AnimationController::new(Duration::from_millis(SPINNER_PERIOD_MS))
             .with_curve(Curve::Linear);
         spinner.repeat();
@@ -668,6 +745,8 @@ impl<State: 'static> View<State> for ButtonView<State> {
             loading: self.loading,
             disabled: self.disabled,
             label_alignment: self.label_alignment,
+            label_ink: self.label_ink(),
+            corner_radius: self.corner_radius,
             press: PressAnim::new(),
             spinner,
         }
@@ -682,12 +761,21 @@ impl<State: 'static> View<State> for ButtonView<State> {
         // Closures are not comparable — always reinstall the adapter.
         element.on_press = crate::authoring::erase_callback(&self.on_press);
         let mut flags = ChangeFlags::NONE;
-        if prev.label != self.label || prev.style != self.style {
+        if prev.label != self.label
+            || prev.style != self.style
+            || prev.small != self.small
+            || prev.label_style != self.label_style
+        {
             element.label_text = self.label.clone();
-            let prev_view = label_view::<State>(prev.label.clone(), prev.style);
-            let next_view = label_view::<State>(self.label.clone(), self.style);
+            element.label_ink = self.label_ink();
+            let prev_view = prev.label_child();
+            let next_view = self.label_child();
             flags |=
                 crate::authoring::rebuild_child(&prev_view, &next_view, &mut element.label, ctx);
+        }
+        if prev.corner_radius != self.corner_radius {
+            element.corner_radius = self.corner_radius;
+            flags |= ChangeFlags::PAINT;
         }
         if prev.style != self.style {
             element.style = self.style;
@@ -734,7 +822,7 @@ impl<State: 'static> View<State> for ButtonView<State> {
     }
 
     fn teardown(&self, element: &mut ButtonWidget, ctx: &mut BuildCtx<'_>) {
-        let label_view = label_view::<State>(self.label.clone(), self.style);
+        let label_view = self.label_child();
         crate::authoring::teardown_child(&label_view, &mut element.label, ctx);
     }
 }
@@ -800,12 +888,14 @@ impl Widget for ButtonWidget {
         // here rather than lazily, next to where each is consumed).
         let theme = Theme::from_paint_ctx(ctx);
         let mut paint = self.style.resolve(theme);
-        let radius = Self::resolve_radius(theme, ctx.size());
+        let radius = Self::resolve_radius(self.corner_radius, theme, ctx.size());
         // Press-feedback scale: `Down`/`Up`/`Cancel` only recorded the target
         // (see the module docs); resolve the direction's `Timing` now that a
         // theme is in scope.
         let press_timing = resolve_press_timing(theme, self.pressed);
-        let mut ink = self.style.resolve_ink(theme);
+        let mut ink = self
+            .label_ink
+            .unwrap_or_else(|| self.style.resolve_ink(theme));
         // Resolved now (last use of the shared `theme` borrow — see the
         // comment above) so the `loading` branch below can check it without
         // re-borrowing `theme` across the intervening `&mut ctx` calls.
@@ -1521,6 +1611,265 @@ mod tests {
             (aligned_size, aligned_origin),
             "an explicit label_alignment must be ignored under ButtonStyle::Icon"
         );
+    }
+
+    // --- Label type, label style and corner radius --------------------------
+
+    /// Records the label's glyph runs, the rounded-rect radii and the strokes.
+    #[derive(Default)]
+    struct LabelRecorder {
+        runs: Vec<(f32, Color)>,
+        radii: Vec<f64>,
+        stroke_bounds: Vec<kurbo::BezPath>,
+        stroke_colors: Vec<Color>,
+    }
+
+    impl PaintScene for LabelRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust_scene::GlyphRun) {
+            let Brush::Solid(color) = run.brush else {
+                return;
+            };
+            self.runs.push((run.font_size, color));
+        }
+        fn fill_rounded_rect(&mut self, _o: Point, _s: Size, radius: f64, _c: Color) {
+            self.radii.push(radius);
+        }
+        fn stroke_path(&mut self, _o: Point, path: &kurbo::BezPath, _w: f64, brush: &Brush) {
+            self.stroke_bounds.push(path.clone());
+            if let Brush::Solid(color) = brush {
+                self.stroke_colors.push(*color);
+            }
+        }
+        fn push_transform(&mut self, _t: Affine) {}
+        fn pop_transform(&mut self) {}
+    }
+
+    fn built_button(view: &ButtonView<Counter>) -> ButtonWidget {
+        View::<Counter>::build(view, &mut BuildCtx::new(&mut 0u64))
+    }
+
+    fn go() -> ButtonView<Counter> {
+        button::<Counter, _>("go", |_| {})
+    }
+
+    fn lay_out_themed(w: &mut ButtonWidget, tcx: &mut frust_text::TextContext, theme: &Theme) {
+        let mut lctx = LayoutCtx::with_resources(Some(tcx as &mut dyn Any), Some(theme));
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(300.0, 200.0)));
+    }
+
+    /// The label's laid-out size, shaped directly in `style`.
+    fn shaped_size(style: &TextStyle) -> Size {
+        frust_text::TextContext::new()
+            .layout("go", style, None)
+            .size()
+    }
+
+    /// The style the label was last shaped with.
+    fn shaped_style(w: &mut ButtonWidget) -> TextStyle {
+        // The label is type-erased: the pod holds the boxed text widget.
+        w.label
+            .widget_mut()
+            .downcast_mut::<Box<dyn Widget>>()
+            .and_then(|boxed| boxed.downcast_mut::<crate::TextWidget>())
+            .and_then(|text| text.laid_out_style())
+            .expect("a laid-out text label")
+            .clone()
+    }
+
+    /// `slot`'s five type properties on the default style, inked `color`.
+    fn slot_style(slot: &TextStyle, color: Color) -> TextStyle {
+        let mut style = TextStyle::default().with_color(color);
+        style.size = slot.size;
+        style.weight = slot.weight;
+        style.letter_spacing = slot.letter_spacing;
+        style.line_height = slot.line_height;
+        style.family = slot.family.clone();
+        style
+    }
+
+    fn painted_label(w: &mut ButtonWidget, theme: Option<&Theme>) -> LabelRecorder {
+        let mut rec = LabelRecorder::default();
+        let ctx = PaintCtx::new(Point::ZERO, Size::new(100.0, 40.0));
+        let mut ctx = match theme {
+            Some(t) => ctx.with_theme(t),
+            None => ctx,
+        };
+        w.paint(&mut ctx, &mut rec);
+        rec
+    }
+
+    /// A theme whose two button label slots differ from the neutral ones.
+    fn distinct_label_theme() -> Theme {
+        let mut theme = Theme::neutral();
+        for (slot, size) in [
+            (&mut theme.type_scale.label_large, 27.0),
+            (&mut theme.type_scale.label_medium, 23.0),
+        ] {
+            slot.size = size;
+            slot.line_height = frust_text::LineHeight::Absolute(size + 9.0);
+            slot.letter_spacing = 3.0;
+            slot.weight = frust_text::FontWeight::BOLD;
+            slot.family = frust_text::FontFamily::named("monospace");
+        }
+        theme
+    }
+
+    #[test]
+    fn themed_label_is_shaped_in_the_button_label_slot() {
+        for theme in [Theme::neutral(), distinct_label_theme()] {
+            let scale = &theme.type_scale;
+            for (view, slot) in [
+                (go(), &scale.label_large),
+                (go().small(), &scale.label_medium),
+            ] {
+                let mut w = built_button(&view);
+                lay_out_themed(&mut w, &mut frust_text::TextContext::new(), &theme);
+                assert_eq!(
+                    shaped_style(&mut w),
+                    slot_style(slot, theme.scheme().on_primary)
+                );
+                let run_size = painted_label(&mut w, Some(&theme)).runs[0].0;
+                assert_eq!(run_size, slot.size);
+            }
+        }
+    }
+
+    #[test]
+    fn unthemed_label_keeps_the_default_text_style() {
+        let mut w = built_button(&go().small());
+        layout_with(&mut w, &BoxConstraints::loose(Size::new(200.0, 200.0)));
+        assert_eq!(shaped_style(&mut w), TextStyle::default());
+        assert_eq!(w.label.size(), shaped_size(&TextStyle::default()));
+    }
+
+    #[test]
+    fn label_style_wins_over_the_type_slot_and_keeps_the_role_ink() {
+        let theme = distinct_label_theme();
+        let style = TextStyle::default().with_size(11.0);
+        let mut w = built_button(&go().label_style(style.clone()));
+        lay_out_themed(&mut w, &mut frust_text::TextContext::new(), &theme);
+        assert_eq!(
+            shaped_style(&mut w),
+            style.with_color(theme.scheme().on_primary)
+        );
+        let rec = painted_label(&mut w, Some(&theme));
+        assert_eq!(rec.runs[0].0, 11.0);
+        assert_eq!(rec.runs[0].1, theme.scheme().on_primary);
+    }
+
+    #[test]
+    fn a_label_style_color_wins_on_the_label_and_the_spinner() {
+        let theme = Theme::neutral();
+        let ink = Color::from_rgb8(1, 2, 3);
+        let mut w = built_button(&go().label_style(TextStyle::new(14.0, ink)));
+        lay_out_themed(&mut w, &mut frust_text::TextContext::new(), &theme);
+        assert_eq!(painted_label(&mut w, Some(&theme)).runs[0].1, ink);
+        w.loading = true;
+        assert_eq!(painted_label(&mut w, Some(&theme)).stroke_colors, [ink]);
+    }
+
+    #[test]
+    fn corner_radius_shapes_fill_border_pressed_wash_and_focus_ring() {
+        let theme = Theme::neutral();
+        for theme in [None, Some(&theme)] {
+            for style in [
+                ButtonStyle::Primary,
+                ButtonStyle::Secondary,
+                ButtonStyle::Ghost,
+                ButtonStyle::Danger,
+                ButtonStyle::Icon,
+            ] {
+                let mut w = built_button(&go().style(style).corner_radius(3.0));
+                w.pressed = true;
+                let rec = painted_label(&mut w, theme);
+                assert_eq!(rec.radii, [3.0], "{style:?}");
+                if style.resolve(theme).border.is_some() {
+                    let half = BORDER_WIDTH / 2.0;
+                    let expected = RoundedRect::new(half, half, 99.5, 39.5, 3.0 - half);
+                    assert_eq!(rec.stroke_bounds, [expected.to_path(BORDER_TOLERANCE)]);
+                }
+            }
+        }
+        let size = Size::new(100.0, 40.0);
+        let radius = |r| ButtonWidget::resolve_radius(Some(r), None, size);
+        assert_eq!(radius(f64::INFINITY), 20.0);
+        assert_eq!(radius(-1.0), 0.0);
+
+        // The focus ring follows the radius: two radii draw different rings.
+        let ring = |corner: f64| {
+            let mut root: frust_core::RenderRoot<Counter, crate::FlexView<Counter>> =
+                frust_core::RenderRoot::new();
+            let mut logic =
+                move |_: &mut Counter| crate::column().child(go().corner_radius(corner));
+            let mut state = Counter::default();
+            root.rebuild(&mut logic, &mut state);
+            let mut tcx = frust_text::TextContext::new();
+            root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut frust_core::DiscardScene, FrameTime::ZERO);
+            root.event(
+                &mut state,
+                &InputEvent::Key(frust_core::KeyEvent {
+                    key: frust_core::Key::Named(frust_core::NamedKey::Tab),
+                    modifiers: frust_core::Modifiers::default(),
+                    repeat: false,
+                }),
+            );
+            let mut rec = LabelRecorder::default();
+            root.paint(&mut rec, FrameTime::ZERO);
+            rec.stroke_bounds
+        };
+        let square = ring(0.0);
+        assert!(!square.is_empty(), "keyboard focus draws a ring");
+        assert_ne!(square, ring(12.0));
+    }
+
+    #[test]
+    fn rebuild_reacts_to_label_style_corner_radius_and_small() {
+        let theme = Theme::neutral();
+        let mut tcx = frust_text::TextContext::new();
+        let rebuild = |w: &mut ButtonWidget, prev: &ButtonView<Counter>, next| {
+            View::<Counter>::rebuild(&next, prev, w, &mut BuildCtx::new(&mut 0u64))
+        };
+
+        let mut w = built_button(&go());
+        lay_out_themed(&mut w, &mut tcx, &theme);
+        let flags = rebuild(&mut w, &go(), go().small());
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        lay_out_themed(&mut w, &mut tcx, &theme);
+        assert_eq!(
+            shaped_style(&mut w).size,
+            theme.type_scale.label_medium.size
+        );
+
+        let style = TextStyle::default().with_size(30.0);
+        let flags = rebuild(
+            &mut w,
+            &go().small(),
+            go().small().label_style(style.clone()),
+        );
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        lay_out_themed(&mut w, &mut tcx, &theme);
+        assert_eq!(shaped_style(&mut w).size, style.size);
+
+        let mut w = built_button(&go());
+        let flags = rebuild(&mut w, &go(), go().corner_radius(2.0));
+        assert_eq!(flags, ChangeFlags::PAINT);
+        assert_eq!(w.corner_radius, Some(2.0));
+    }
+
+    #[test]
+    fn a_theme_change_re_resolves_the_label() {
+        let mut tcx = frust_text::TextContext::new();
+        let mut w = built_button(&go());
+        for theme in [Theme::neutral(), distinct_label_theme()] {
+            lay_out_themed(&mut w, &mut tcx, &theme);
+            assert_eq!(
+                shaped_style(&mut w),
+                slot_style(&theme.type_scale.label_large, theme.scheme().on_primary)
+            );
+        }
     }
 
     #[test]
