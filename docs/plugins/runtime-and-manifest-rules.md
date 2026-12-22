@@ -19,11 +19,14 @@ manifest data.
   A gated/platform-answer call (secure-storage's biometric prompt; camera's
   `request_permission`/`take_picture`) fails fast with a typed error (`CameraError::UiThread`) on
   the platform's UI thread instead of parking there. A call that answers without waiting (e.g. an
-  already-decided permission status) is exempt and stays callable from anywhere.
-- **Privacy-sensitive API references compile only behind opt-in cargo features**
-  (`frust-permissions`: `photos`/`camera`/`microphone`/`media-location`, none default), and the
-  registry feature that enables one also adds the app's usage string, so an app never links or
-  declares a capability it does not use (Apple's static analysis of the binary is reported to flag
+  already-decided permission status) is exempt and stays callable from anywhere. iOS notifications
+  are not exempt: reading their state waits for the system, so `frust-permissions`' `status` and
+  `request` both return `PermissionError::UiThread` for them on the main thread.
+- **Privacy-sensitive APIs sit behind opt-in cargo features**
+  (`frust-permissions`: `photos`/`camera`/`microphone`/`media-location`/`notifications`, none
+  default), and the registry feature that enables one also adds what the app must declare for it
+  (usage string, manifest permission, framework link), so an app never declares a capability it does
+  not use (Apple's static analysis of the binary is reported to flag
   unexplained privacy-API references, ITMS-90683:
   <https://developer.apple.com/forums/thread/744965>, a forum report, not Apple documentation).
 

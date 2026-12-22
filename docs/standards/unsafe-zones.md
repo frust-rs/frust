@@ -31,7 +31,10 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     `android_app!`/`ios_app!` exports, and the render-thread split's `unsafe impl Send` for
     `SendableWindowPtr`/`SendableMetalLayer` plus the bare `libc` priority/QoS call
     (`FRUST_NO_THREAD_TUNING` arm) and the `sysctlbyname("hw.memsize")`/`task_info(TASK_VM_INFO)`
-    reads. Android's zone also holds `prepare_overlays`'s one `OverlaySurface::new` call; iOS's
+    reads. iOS's zone also holds the handle-less app-delegate exports: the three
+    `frust_on_remote_notification*` forwarders read the caller's token bytes and C strings for the
+    call only (`frust_did_finish_launching` takes a flag, and its wrapper is safe). Android's zone
+    also holds `prepare_overlays`'s one `OverlaySurface::new` call; iOS's
     holds `take_frame_overlays`'s plus the `ios_app!`-emitted `frust_overlay_*` exports
     (`frust_overlay_take_released` writes `count <= capacity` layer pointers), and the hosted set:
     `take_frame_hosted`'s `OverlaySurface::new` (the same table-order argument, for a hosted view's
@@ -63,6 +66,12 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     muda's `Menu::init_for_hwnd`, and `post_close`'s `PostMessageW(WM_CLOSE)`.
   - `frust-plugin`'s `android` module — rebuilds the raw `JavaVM`/`jobject` handles from
     `ndk-context`, scoped `AttachGuard` per call.
+  - `frust-plugin`'s `apple` module (launch hooks) — the
+    `unsafe(link_section = "__DATA,__frust_launch")` static `launch_hook!` emits into the invoking
+    crate, and in `linked_hooks` (Apple targets) the `unsafe extern` declaration of the section's
+    start and end symbols plus one `slice::from_raw_parts` over the section. Invariant: only
+    `launch_hook!` places anything in that section, and every entry is a `LaunchHook`
+    (`repr(transparent)` over one `fn(&LaunchInfo)`).
   - `frust-assets`'s `android` backend — one `AssetManager::from_ptr` in `install`, `SAFETY`-noted:
     the pointer is the shell's `AAssetManager_fromJava` result over a global reference to the Java
     `AssetManager` that the shell keeps for the life of the process (`jni_glue`'s
@@ -153,8 +162,9 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     completion body under `catch_unwind`. Its `android`, like `frust-iap`'s, holds only a JNI
     `#[unsafe(no_mangle)]`.
   - `frust-permissions`'s `apple` backend — AVFoundation requests, `msg_send!` on `PHPhotoLibrary`,
-    `NSBundle` usage-string reads, `UIApplication` open-settings (`SAFETY`-noted); its `android`: a
-    JNI `#[unsafe(no_mangle)]`.
+    `NSBundle` usage-string reads, `UIApplication` open-settings, and the two derefs in the
+    notification completion blocks (the `UNNotificationSettings` pointer and the nullable
+    `NSError`), each `SAFETY`-noted; its `android`: a JNI `#[unsafe(no_mangle)]`.
   - `frust-hotpatch` — `patch.rs` (`load_patch_library` via `libloading`, so only a library built
     for this process; `apply_patch`; the leaked, Release-published `get_jump_table`), `hot_fn.rs`
     (table address to hot-fn signature), `anchor.rs`, `android.rs` (memfd + `android_dlopen_ext`).

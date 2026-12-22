@@ -56,11 +56,12 @@ pending-edit reporting.
   `NSPhotoLibraryAddUsageDescription` and the `Photos` link, repeating `permissions`' `photos-add`
   lines so both compose without duplicates, and no Android permission; its optional `decode` feature
   adds the Cargo feature and the `ImageIO` link, with no permission or plist entry), then
-  `permissions` (the plugin's own Gradle module plus seven optional features — `photos`,
-  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location` — each
-  carrying its app-side `ManifestPermission`s, Info.plist usage strings, framework links and, for
-  camera/microphone, macOS entitlements; an entry the app already has, such as the `camera` plugin's
-  `NSCameraUsageDescription`, is left alone), then `device-info` (a Cargo-dependency-only entry),
+  `permissions` (the plugin's own Gradle module plus eight optional features — `photos`,
+  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location`,
+  `notifications` — each carrying its app-side `ManifestPermission`s, Info.plist usage strings,
+  framework links and, for camera/microphone, macOS entitlements; an entry the app already has, such
+  as the `camera` plugin's `NSCameraUsageDescription`, is left alone), then `device-info` (a
+  Cargo-dependency-only entry),
   then `material-i18n` and `connectivity`, then `share` (the Cargo dependency plus its own Gradle
   module, which carries the `FileProvider` behind `Share::files`; OS-capability entries), `qr`
   (`CargoDep`-only, like the design systems) and `file-dialogs` (the Cargo dependency, its own
