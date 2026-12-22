@@ -13,6 +13,26 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- `frust-widgets`: under a theme, `button`, `checkbox` and `radio` labels take family, size, weight,
+  tracking and line height from the theme type scale (`label_large` for a button, `label_medium` for
+  a `.small()` button, `body_medium` for a checkbox or radio). Themed apps that use these core
+  widgets are affected: labels, and so the controls around them, can change size. Unthemed output is
+  unchanged. To shape a label in your own style instead, pass `label_style`. A style given there is
+  applied as written and does not follow the theme's text scale (a default color still takes the
+  themed ink), so `label_style(TextStyle::default())` restores the previous type but not text
+  scaling.
+- `frust` (desktop): the stderr logger is now installed before the root component's `init` and the
+  `setup` closure for `run`, `run_with_setup`, `run_desktop_config`, `run_with_setup_and_config` and
+  `app!`, so records logged there are no longer lost. State built by the caller for `App::new` is
+  still created before the logger. An app that installs its own logger from `setup` or `init` now
+  gets an error from `log::set_logger`, because the Frust logger is already installed. An
+  initializer that panics on that error stops the app at startup, and one that ignores it silently
+  leaves the Frust logger in place. Install the app's logger before calling `run`, `run_with_setup`,
+  `run_desktop_config` or `run_with_setup_and_config` (with `app!`, in `main` before
+  `__frust_main`).
+
 ### Added
 
 - `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
@@ -30,23 +50,6 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   carries the debug certificate and must not be distributed. It is refused without `--release`, for
   app bundles, for non-Android targets and with `--watch`
   ([signing](docs/cli/signing-and-desktop-bundles.md)).
-
-### Changed
-
-- `frust-widgets`: under a theme, `button`, `checkbox` and `radio` labels take family, size, weight,
-  tracking and line height from the theme type scale (`label_large` for a button, `label_medium` for
-  a `.small()` button, `body_medium` for a checkbox or radio). Themed apps that use these core
-  widgets are affected: labels, and so the controls around them, can change size. Unthemed output is
-  unchanged. To shape a label in your own style instead, pass `label_style`;
-  `TextStyle::default()` gives the previous type at a text scale of 1.
-
-### Fixed
-
-- `frust` (desktop): the stderr logger is now installed before the root component's `init` and the
-  `setup` closure for `run`, `run_with_setup`, `run_desktop_config` and `app!`, so records logged
-  there are no longer lost. State built by the caller for `App::new` is still created before it. An
-  app that installs its own logger must now do so before those calls (with `app!`, in `main` before
-  `__frust_main`): one installed from `setup` or `init` is refused by `log`.
 
 ## 0.6.10 — 2026-12-21
 
