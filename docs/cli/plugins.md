@@ -35,9 +35,13 @@ pending-edit reporting.
   `AndroidLibcxxShared`), and the Android app theme; a floor below the plugin's is
   `PlatformFloorTooLow` (the floor is never raised; `onnx`, at iOS 15.1, is the first registry entry
   with a `min_ios`) and a registry value that can never apply is `InvalidContribution`. The built-in
-  registry's thirty-two top-level entries include the five design-system plugins (`glyph`/
+  registry's thirty-three top-level entries include the five design-system plugins (`glyph`/
   `material`/`cupertino`/`shadcn`/`beui`) — the TUI's Add Plugin dialog lists the built-in registry
-  plus the plugins a project dependency declares in its own package manifest. The newest are
+  plus the plugins a project dependency declares in its own package manifest. The newest is
+  `notifications` (the Cargo dependency, the plugin's own Gradle module, the `UserNotifications`
+  framework link and the `frust_notifications::ios_exports!` app-crate macro under `cfg(target_os =
+  "ios")`; no permission: Android's comes from `permissions`' `notifications` feature, added with
+  `--feature notifications`). Before it came
   `models` (the Cargo dependency plus the app's own `android.permission.INTERNET`, since the
   scaffold declares it only in its debug and profile manifests) and `onnx` (the dependency,
   `AndroidLibcxxShared`, the same permission, and on iOS `-lc++` as an `IosLibrary` plus the CoreML

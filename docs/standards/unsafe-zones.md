@@ -165,6 +165,14 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     `NSBundle` usage-string reads, `UIApplication` open-settings, and the two derefs in the
     notification completion blocks (the `UNNotificationSettings` pointer and the nullable
     `NSError`), each `SAFETY`-noted; its `android`: a JNI `#[unsafe(no_mangle)]`.
+  - `frust-notifications`'s `apple` backend, `SAFETY`-noted: the `define_class!` delegate and its
+    `unsafe impl`s (`NSObject` base, no ivars or `Drop`; protocol signatures as declared, only
+    thread-safe state touched, each completion handler called once), `msg_send![super(this), init]`
+    (designated initializer, fresh allocation), `setUserInfo` (property-list types only: every key
+    and value is an `NSString`), `Retained::cast_unchecked` of that immutable dictionary (only
+    erases its types), the `NSCalendarIdentifierGregorian` `extern` static read (a Foundation
+    constant), and the `NSError` deref in the completion block (nil or alive for the block; only
+    owned copies leave). Its `android` holds only a JNI `#[unsafe(no_mangle)]`, the tap export.
   - `frust-hotpatch` — `patch.rs` (`load_patch_library` via `libloading`, so only a library built
     for this process; `apply_patch`; the leaked, Release-published `get_jump_table`), `hot_fn.rs`
     (table address to hot-fn signature), `anchor.rs`, `android.rs` (memfd + `android_dlopen_ext`).
