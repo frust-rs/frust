@@ -31,10 +31,12 @@
 //! # Look
 //!
 //! Each button is a square of `button_size` on a raised fill with a hairline
-//! outline. Its hit target is at least [`STEPPER_MIN_TARGET`] square, centred on the
-//! drawn square, so a small button still meets the touch minimum. The value is
-//! centred in the value area at [`VALUE_FONT_SIZE`], and an optional unit
-//! follows it dimmed at [`UNIT_FONT_SIZE`].
+//! outline, its corners rounded to the theme's `shape.medium` unless
+//! [`GlyphStepperView::button_radius`] sets them. Its hit target is at least
+//! [`STEPPER_MIN_TARGET`] square, centred on the drawn square, so a small button
+//! still meets the touch minimum. The value is centred in the value area at
+//! [`VALUE_FONT_SIZE`] (or [`GlyphStepperView::value_size`]), and an optional
+//! unit follows it dimmed at [`UNIT_FONT_SIZE`].
 //!
 //! The value area defaults to [`DEFAULT_WIDTH`], widened when the widest of the
 //! formatted range bounds needs more room. The width is a monospace estimate
@@ -379,6 +381,8 @@ pub struct GlyphStepperView<State: 'static> {
     enabled: bool,
     width: Option<f64>,
     button_size: f64,
+    button_radius: Option<f64>,
+    value_font_size: f32,
 }
 
 /// Create a stepper reflecting `value`. It reports requested values through
@@ -400,6 +404,8 @@ pub fn glyph_stepper<State: 'static>(value: f64) -> GlyphStepperView<State> {
         enabled: true,
         width: None,
         button_size: DEFAULT_BUTTON_SIZE,
+        button_radius: None,
+        value_font_size: VALUE_FONT_SIZE,
     }
 }
 
@@ -480,6 +486,28 @@ impl<State: 'static> GlyphStepperView<State> {
         self
     }
 
+    /// The button's corner radius, in logical px, in place of the theme's
+    /// `shape.medium`. It is clamped to half the drawn button's edge. The focus
+    /// ring around the stepper follows it too: the ring's corners take this
+    /// radius (not clamped to the button's edge) plus half the ring's width.
+    /// A negative or non-finite radius falls back to the theme.
+    pub fn button_radius(mut self, radius: f64) -> Self {
+        self.button_radius = (radius.is_finite() && radius >= 0.0).then_some(radius);
+        self
+    }
+
+    /// The value readout's font size, in logical px, in place of
+    /// [`VALUE_FONT_SIZE`]. The default value area widens with it. A non-finite
+    /// or non-positive size falls back to the default.
+    pub fn value_size(mut self, size: f32) -> Self {
+        self.value_font_size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            VALUE_FONT_SIZE
+        };
+        self
+    }
+
     /// The text the value shows.
     fn text_for(&self, value: f64) -> String {
         match &self.format {
@@ -510,7 +538,8 @@ impl<State: 'static> GlyphStepperView<State> {
             .unit
             .as_ref()
             .map_or(0.0, |u| UNIT_GAP + u.chars().count() as f64 * UNIT_ADVANCE);
-        let needed = widest as f64 * VALUE_ADVANCE + unit_room + VALUE_PAD;
+        let advance = VALUE_ADVANCE * f64::from(self.value_font_size) / f64::from(VALUE_FONT_SIZE);
+        let needed = widest as f64 * advance + unit_room + VALUE_PAD;
         DEFAULT_WIDTH.max(needed)
     }
 }
@@ -527,6 +556,10 @@ pub struct GlyphStepperWidget {
     unit_label: Option<GlyphLabel>,
     value_width: f64,
     button_size: f64,
+    /// The radius override; `None` follows the theme.
+    button_radius: Option<f64>,
+    /// The value readout's font size.
+    value_font_size: f32,
     on_change: Option<ErasedArgCallback<f64>>,
 
     /// The widget's size from the last layout.
@@ -565,6 +598,8 @@ impl<State: 'static> View<State> for GlyphStepperView<State> {
             unit_label: self.unit.as_ref().map(|u| GlyphLabel::new(u.clone())),
             value_width: self.value_width(),
             button_size: self.button_size,
+            button_radius: self.button_radius,
+            value_font_size: self.value_font_size,
             on_change: self
                 .on_change
                 .as_ref()
@@ -597,6 +632,7 @@ impl<State: 'static> View<State> for GlyphStepperView<State> {
             element.unit_label.as_ref().map(|l| l.content.as_str()) != self.unit.as_deref();
         let width_changed = element.value_width != value_width;
         let button_changed = element.button_size != self.button_size;
+        let font_changed = element.value_font_size != self.value_font_size;
         let enabled_changed = element.enabled != self.enabled;
 
         if text_changed {
@@ -611,13 +647,21 @@ impl<State: 'static> View<State> for GlyphStepperView<State> {
         element.step = self.step;
         element.value_width = value_width;
         element.button_size = self.button_size;
+        element.button_radius = self.button_radius;
+        element.value_font_size = self.value_font_size;
         element.enabled = self.enabled;
         if !self.enabled {
             element.end_hold();
         }
 
         let mut flags = ChangeFlags::PAINT;
-        if text_changed || unit_changed || width_changed || button_changed || enabled_changed {
+        if text_changed
+            || unit_changed
+            || width_changed
+            || button_changed
+            || font_changed
+            || enabled_changed
+        {
             flags |= ChangeFlags::LAYOUT;
         }
         flags
@@ -929,7 +973,8 @@ impl Widget for GlyphStepperWidget {
                 with_alpha(colors.muted, DISABLED_ALPHA),
             )
         };
-        let value_style = TextStyle::new(VALUE_FONT_SIZE, value_ink).with_family(family.clone());
+        let value_style =
+            TextStyle::new(self.value_font_size, value_ink).with_family(family.clone());
         let unit_style = TextStyle::new(UNIT_FONT_SIZE, unit_ink).with_family(family);
 
         self.value_size = self.value_label.layout(ctx, &value_style);
@@ -950,7 +995,9 @@ impl Widget for GlyphStepperWidget {
         }
         let theme = Theme::from_paint_ctx(ctx);
         let colors = resolve_colors(theme);
-        let radius = theme.map_or(BUTTON_RADIUS, |t| t.shape.medium);
+        let radius = self
+            .button_radius
+            .unwrap_or_else(|| theme.map_or(BUTTON_RADIUS, |t| t.shape.medium));
         let o = ctx.origin();
         let size = ctx.size();
         let ring = ctx.is_focused_for_ring();
@@ -1101,6 +1148,8 @@ mod tests {
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<Color>,
         glyph_colors: Vec<Color>,
+        /// The font size and paint of each glyph run, in paint order.
+        glyph_runs: Vec<(f32, Color)>,
     }
 
     impl PaintScene for Recorder {
@@ -1117,6 +1166,7 @@ mod tests {
         fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
             if let Brush::Solid(c) = run.brush {
                 self.glyph_colors.push(c);
+                self.glyph_runs.push((run.font_size, c));
             }
         }
     }
@@ -1440,6 +1490,109 @@ mod tests {
         let mut log = Log::new();
         tap(&mut w, &mut log, PLUS);
         assert!(log.is_empty());
+    }
+
+    /// The corner radii of the square button fills, `button_size` on a side.
+    fn button_radii(rec: &Recorder, side: f64) -> Vec<f64> {
+        rec.rrects
+            .iter()
+            .filter(|r| r.1 == Size::new(side, side))
+            .map(|r| r.2)
+            .collect()
+    }
+
+    #[test]
+    fn a_button_radius_override_reaches_the_button_fill() {
+        let mut w = build(&stepper(5.0).button_radius(4.0));
+        layout(&mut w);
+        let (rec, _) = paint_at(&mut w, None, 0.0);
+        let radii = button_radii(&rec, DEFAULT_BUTTON_SIZE);
+        assert!(!radii.is_empty());
+        assert!(radii.iter().all(|&r| r == 4.0), "{radii:?}");
+    }
+
+    #[test]
+    fn the_button_radius_defaults_unthemed_and_rejects_bad_values() {
+        for view in [
+            stepper(5.0),
+            stepper(5.0).button_radius(-2.0),
+            stepper(5.0).button_radius(f64::NAN),
+        ] {
+            let mut w = build(&view);
+            layout(&mut w);
+            let (rec, _) = paint_at(&mut w, None, 0.0);
+            let radii = button_radii(&rec, DEFAULT_BUTTON_SIZE);
+            assert!(!radii.is_empty());
+            assert!(radii.iter().all(|&r| r == BUTTON_RADIUS), "{radii:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_size_override_grows_the_readout_and_the_default_is_unchanged() {
+        let mut default = build(&stepper(5.0));
+        let default_size = layout(&mut default);
+        let mut explicit = build(&stepper(5.0).value_size(VALUE_FONT_SIZE));
+        assert_eq!(layout(&mut explicit), default_size);
+
+        let mut big = build(&stepper(5.0).value_size(30.0));
+        layout(&mut big);
+        assert!(big.value_size.height > default.value_size.height);
+    }
+
+    /// The font size and paint of the value run and the unit run, painted in
+    /// that order.
+    fn value_and_unit_runs(view: GlyphStepperView<Log>, theme: &Theme) -> [(f32, Color); 2] {
+        let mut w = build(&view);
+        layout_in(&mut w, Some(theme));
+        let (rec, _) = paint_at(&mut w, Some(theme), 0.0);
+        rec.glyph_runs
+            .try_into()
+            .expect("one run for the value and one for the unit")
+    }
+
+    #[test]
+    fn a_value_size_override_reaches_the_value_run_and_not_the_unit_run() {
+        let theme = crate::baseline().with_brightness(Brightness::Light);
+        let colors = resolve_colors(Some(&theme));
+
+        let plain = value_and_unit_runs(stepper(5.0).unit("kg"), &theme);
+        assert_eq!(
+            plain,
+            [
+                (VALUE_FONT_SIZE, colors.ink),
+                (UNIT_FONT_SIZE, colors.muted)
+            ]
+        );
+
+        let big = value_and_unit_runs(stepper(5.0).unit("kg").value_size(30.0), &theme);
+        assert_eq!(big, [(30.0, colors.ink), (UNIT_FONT_SIZE, colors.muted)]);
+    }
+
+    #[test]
+    fn a_non_positive_or_non_finite_value_size_falls_back_to_the_default() {
+        let theme = crate::baseline().with_brightness(Brightness::Light);
+        for bad in [0.0, -12.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let view = stepper(5.0).unit("kg").value_size(bad);
+            let [value, unit] = value_and_unit_runs(view, &theme);
+            assert_eq!(value.0, VALUE_FONT_SIZE, "value size {bad}");
+            assert_eq!(unit.0, UNIT_FONT_SIZE, "value size {bad}");
+        }
+    }
+
+    #[test]
+    fn rebuild_reacts_to_the_radius_and_value_size_fields() {
+        let plain = stepper(5.0);
+        let mut w = build(&plain);
+        layout(&mut w);
+
+        let radius = rebuild(&stepper(5.0).button_radius(6.0), &plain, &mut w);
+        assert!(radius.contains(ChangeFlags::PAINT));
+        assert!(!radius.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.button_radius, Some(6.0));
+
+        let font = rebuild(&stepper(5.0).value_size(20.0), &plain, &mut w);
+        assert!(font.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.value_font_size, 20.0);
     }
 
     #[test]

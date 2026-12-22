@@ -44,9 +44,11 @@
 //! # Colours, type and shape
 //!
 //! Every colour comes from the theme's scheme (and its status palette for a
-//! filled success/warning/info tone) with an unthemed constant per value; the
-//! face is [`Theme::monospace_family`] with Glyph's IBM Plex Mono stack
-//! unthemed. A theme swap reshapes the text in the new face.
+//! filled success/warning/info tone) with an unthemed constant per value. The
+//! bar's background is `surface_container` unless [`GlyphStatusBarView::fill`]
+//! sets it; the hairline and segment inks are unchanged. The face is
+//! [`Theme::monospace_family`] with Glyph's IBM Plex Mono stack unthemed. A
+//! theme swap reshapes the text in the new face.
 //!
 //! # Semantics
 //!
@@ -193,6 +195,7 @@ pub struct GlyphStatusBarView<State: 'static> {
     trailing: Vec<StatusSegment<State>>,
     height: f64,
     divider: bool,
+    fill: Option<Color>,
 }
 
 /// Create a status bar whose `leading` segments start at the left edge.
@@ -204,6 +207,7 @@ pub fn glyph_status_bar<State: 'static>(
         trailing: Vec::new(),
         height: DEFAULT_HEIGHT,
         divider: true,
+        fill: None,
     }
 }
 
@@ -223,6 +227,13 @@ impl<State: 'static> GlyphStatusBarView<State> {
     /// Draw (or omit) the hairline on top of the bar. Default `true`.
     pub fn divider(mut self, divider: bool) -> Self {
         self.divider = divider;
+        self
+    }
+
+    /// The bar's background colour, in place of the theme's `surface_container`.
+    /// Unset, the background follows the theme.
+    pub fn fill(mut self, fill: Color) -> Self {
+        self.fill = Some(fill);
         self
     }
 
@@ -398,6 +409,8 @@ pub struct GlyphStatusBarWidget {
     lead_count: usize,
     height: f64,
     divider: bool,
+    /// The background override; `None` follows the theme.
+    fill: Option<Color>,
     /// The segment under the pointer.
     hovered: Option<usize>,
     /// The segment a press is armed on.
@@ -420,6 +433,7 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
             lead_count: self.leading.len(),
             height: self.height,
             divider: self.divider,
+            fill: self.fill,
             hovered: None,
             armed: None,
             pressed: false,
@@ -448,6 +462,10 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
             element.divider = self.divider;
             element.lead_count = self.leading.len();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.fill != self.fill {
+            element.fill = self.fill;
+            flags |= ChangeFlags::PAINT;
         }
         let old: Vec<&StatusSegment<State>> = prev.all().collect();
         let new: Vec<&StatusSegment<State>> = self.all().collect();
@@ -744,7 +762,8 @@ impl Widget for GlyphStatusBarWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (bg, _, divider, _, _, _, _) = resolve_colors(theme);
+        let (themed_bg, _, divider, _, _, _, _) = resolve_colors(theme);
+        let bg = self.fill.unwrap_or(themed_bg);
         let press_base = resolve_press_base(theme);
         let o = ctx.origin();
         let size = ctx.size();
@@ -1365,6 +1384,36 @@ mod tests {
         View::<()>::rebuild(&a, &b, &mut w, &mut BuildCtx::new(&mut counter));
         assert_eq!(w.segs.len(), 5);
         assert_eq!(w.lead_count, 3);
+    }
+
+    #[test]
+    fn the_background_follows_the_theme_unless_filled() {
+        let (themed_bg, ..) = resolve_colors(None);
+        let mut w = build(&sample());
+        let rec = paint(&mut w, Size::new(600.0, 28.0), None);
+        assert_eq!(rec.fills[0].2, themed_bg, "unset: the theme surface");
+    }
+
+    #[test]
+    fn a_fill_overrides_the_background_colour() {
+        let custom = Color::from_rgb8(0x20, 0x24, 0x2e);
+        let view = glyph_status_bar(vec![seg("main")]).fill(custom);
+        let mut w = build(&view);
+        let rec = paint(&mut w, Size::new(600.0, 28.0), None);
+        assert_eq!(rec.fills[0].2, custom, "the bar fill is the override");
+    }
+
+    #[test]
+    fn rebuild_reacts_to_a_fill_change() {
+        let plain = glyph_status_bar(vec![seg("main")]);
+        let filled = glyph_status_bar(vec![seg("main")]).fill(Color::from_rgb8(0x20, 0x24, 0x2e));
+        let mut w = build(&plain);
+        layout_at(&mut w, 600.0, None);
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&filled, &plain, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::PAINT));
+        assert!(!flags.contains(ChangeFlags::LAYOUT));
+        assert_eq!(w.fill, Some(Color::from_rgb8(0x20, 0x24, 0x2e)));
     }
 
     #[test]

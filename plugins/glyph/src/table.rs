@@ -15,8 +15,13 @@
 //! Home/End while the table holds focus, asks [`GlyphTableView::on_select`].
 //! Keys keep the selected row in view through the body's scroll controller.
 //!
-//! Tokens: `surface_container` ground, `outline` header rule, `outline_variant`
-//! row hairlines, `surface_container_high` selected row, header ink
+//! The table is square and unframed by default. [`GlyphTableView::corner_radius`]
+//! rounds it: ground, header and body paint inside one rounded clip.
+//! [`GlyphTableView::border`] strokes a 1 px outline on the same shape. Both are
+//! paint only: layout and hit targets stay rectangular.
+//!
+//! Tokens: `surface_container` ground, `outline` header rule and outer border,
+//! `outline_variant` row hairlines, `surface_container_high` selected row, header ink
 //! `on_surface_variant` (`primary` on the sorted column), cell ink `on_surface`
 //! (`on_surface_variant` when muted), washes over `on_surface`; numeric cells
 //! use the theme's monospace family. Unthemed, each falls back to the Glyph
@@ -33,7 +38,7 @@ use frust::authoring::{
     PointerEvent, PointerPhase, PointerSource, Role, SemanticsCtx, View, Widget,
 };
 use frust::{ChildKey, ListView, ScrollController, Theme};
-use kurbo::{Point, Rect, Shape, Size, Vec2};
+use kurbo::{Point, Rect, RoundedRect, RoundedRectRadii, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
 use crate::list::{
@@ -74,6 +79,10 @@ const HOVER_WASH_ALPHA: f32 = 0.03;
 const STRIPE_ALPHA: f32 = 0.025;
 /// The keyboard focus ring's stroke width.
 const FOCUS_RING_W: f64 = 1.5;
+/// The outer border's stroke width.
+const BORDER_W: f64 = 1.0;
+/// The flattening tolerance of the stroked outlines.
+const PATH_TOLERANCE: f64 = 0.1;
 
 /// Glyph's UI face stack (IBM Plex Mono): the unthemed numeric family.
 fn mono_face() -> FontFamily {
@@ -241,6 +250,8 @@ pub struct GlyphTableView<State: 'static> {
     header_height: f64,
     striped: bool,
     dividers: bool,
+    border: bool,
+    corner_radius: f64,
     empty: Option<AnyView<State>>,
     row_key: Option<Rc<dyn Fn(usize) -> u64>>,
 }
@@ -264,6 +275,8 @@ pub fn glyph_table<State: 'static>(
         header_height: DEFAULT_HEADER_HEIGHT,
         striped: false,
         dividers: true,
+        border: false,
+        corner_radius: 0.0,
         empty: None,
         row_key: None,
     }
@@ -323,6 +336,21 @@ impl<State: 'static> GlyphTableView<State> {
         self
     }
 
+    /// Stroke a 1 px outline round the table, inside its bounds, following
+    /// [`GlyphTableView::corner_radius`]. Default `false`.
+    pub fn border(mut self, border: bool) -> Self {
+        self.border = border;
+        self
+    }
+
+    /// Round the table's corners, in logical px: the header and the body are
+    /// clipped to the rounded shape. Clamped to half the shorter side; a
+    /// negative or NaN radius is square. Default `0.0`.
+    pub fn corner_radius(mut self, radius: f64) -> Self {
+        self.corner_radius = radius;
+        self
+    }
+
     /// Show `view`, centred in the body, while the table has no rows.
     pub fn empty(mut self, view: impl View<State>) -> Self {
         self.empty = Some(AnyView::new(view));
@@ -342,6 +370,11 @@ impl<State: 'static> GlyphTableView<State> {
         } else {
             DEFAULT_ROW_HEIGHT
         }
+    }
+
+    /// The requested corner radius, `0.0` for a negative or NaN one.
+    fn radius(&self) -> f64 {
+        self.corner_radius.max(0.0)
     }
 
     /// The empty view, while it shows.
@@ -1067,6 +1100,9 @@ pub struct GlyphTableWidget {
     row_count: usize,
     row_height: f64,
     header_height: f64,
+    border: bool,
+    /// Never negative or NaN; clamped to the size at paint.
+    corner_radius: f64,
     sort: Option<(usize, TableSort)>,
     on_sort: Option<ErasedArgCallback<(usize, TableSort)>>,
     selected: Option<usize>,
@@ -1102,6 +1138,8 @@ impl<State: 'static> View<State> for GlyphTableView<State> {
             row_count: self.row_count,
             row_height: self.extent(),
             header_height: self.header_height.max(0.0),
+            border: self.border,
+            corner_radius: self.radius(),
             sort: self.sort,
             on_sort: self
                 .on_sort
@@ -1158,6 +1196,11 @@ impl<State: 'static> View<State> for GlyphTableView<State> {
         if prev.selected != self.selected || prev.row_count != self.row_count {
             element.selected = self.selected;
             element.row_count = self.row_count;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.border != self.border || prev.radius() != self.radius() {
+            element.border = self.border;
+            element.corner_radius = self.radius();
             flags |= ChangeFlags::PAINT;
         }
         element.key_cursor = None;
@@ -1382,8 +1425,32 @@ impl GlyphTableWidget {
         );
     }
 
+    /// The corner radius as painted: at most half the shorter side.
+    fn painted_radius(&self, size: Size) -> f64 {
+        self.corner_radius
+            .min(size.width.min(size.height) / 2.0)
+            .max(0.0)
+    }
+
+    /// Stroke the outer border, inset so it stays inside the table's bounds.
+    fn paint_border(&self, ctx: &PaintCtx, scene: &mut dyn PaintScene, radius: f64, color: Color) {
+        let half = BORDER_W / 2.0;
+        let inset = Rect::from_origin_size(Point::ORIGIN, ctx.size()).inflate(-half, -half);
+        if inset.width() <= 0.0 || inset.height() <= 0.0 {
+            return;
+        }
+        // A zero-radius rounded rect still emits its (empty) corner curves.
+        let path = if radius > 0.0 {
+            RoundedRect::from_rect(inset, (radius - half).max(0.0)).to_path(PATH_TOLERANCE)
+        } else {
+            inset.to_path(PATH_TOLERANCE)
+        };
+        scene.stroke_path(ctx.origin(), &path, BORDER_W, &Brush::Solid(color));
+    }
+
     /// The keyboard focus ring: round the selected row while it shows, else
-    /// round the body.
+    /// round the body. Where it meets the table's rounded bottom it follows
+    /// the curve.
     fn paint_focus_ring(&self, ctx: &PaintCtx, scene: &mut dyn PaintScene, accent: Color) {
         let o = ctx.origin();
         let body = Rect::from_origin_size(self.body.origin(), self.body.size());
@@ -1401,8 +1468,21 @@ impl GlyphTableWidget {
         if inset.width() <= 0.0 || inset.height() <= 0.0 {
             return;
         }
+        let radius = self.painted_radius(ctx.size());
+        // A row scrolled partly past the bottom must not reach into the
+        // rounded-off corners.
+        if radius > 0.0 {
+            scene.push_clip_rounded(o, ctx.size(), radius);
+        }
         scene.push_clip(o + body.origin().to_vec2(), body.size());
-        let path = Rect::from_origin_size(Point::ORIGIN, inset.size()).to_path(0.1);
+        let local = Rect::from_origin_size(Point::ORIGIN, inset.size());
+        let path = if radius > 0.0 && (ring.y1 - ctx.size().height).abs() < half {
+            let corner = (radius - half).max(0.0);
+            RoundedRect::from_rect(local, RoundedRectRadii::new(0.0, 0.0, corner, corner))
+                .to_path(PATH_TOLERANCE)
+        } else {
+            local.to_path(PATH_TOLERANCE)
+        };
         scene.stroke_path(
             o + inset.origin().to_vec2(),
             &path,
@@ -1410,6 +1490,9 @@ impl GlyphTableWidget {
             &Brush::Solid(accent),
         );
         scene.pop_clip();
+        if radius > 0.0 {
+            scene.pop_clip();
+        }
     }
 }
 
@@ -1481,16 +1564,27 @@ impl Widget for GlyphTableWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (bg, _, _, _, accent, _, _) = resolve_colors(theme);
+        let (bg, outline, _, _, accent, _, _) = resolve_colors(theme);
         // A pointer that left the table sends no event: self-correct.
         if !ctx.is_hovered() {
             self.hovered_header = None;
+        }
+        let radius = self.painted_radius(ctx.size());
+        if radius > 0.0 {
+            scene.push_clip_rounded(ctx.origin(), ctx.size(), radius);
         }
         scene.fill_rect(ctx.origin(), ctx.size(), bg);
         self.paint_header(ctx, scene);
         self.body.paint_child(ctx, scene);
         if let Some(pod) = self.empty.as_mut() {
             pod.paint_child(ctx, scene);
+        }
+        if radius > 0.0 {
+            scene.pop_clip();
+        }
+        // Over the content's edge, outside its clip.
+        if self.border {
+            self.paint_border(ctx, scene, radius, outline);
         }
         if self.on_select.is_some() && ctx.is_focused_for_ring() && !self.child_holds_focus() {
             self.paint_focus_ring(ctx, scene, accent);
@@ -2489,5 +2583,239 @@ mod tests {
         let flags = View::<()>::rebuild(&next, &view, &mut w, &mut BuildCtx::new(&mut counter));
         assert!(!w.pressed && !w.captured && !w.hovered);
         assert!(flags.contains(ChangeFlags::PAINT));
+    }
+
+    // ---- Border and corner radius -----------------------------------------
+
+    /// One paint call, in order.
+    #[derive(Debug, PartialEq)]
+    enum Op {
+        Fill(Point, Size, Color),
+        Line(Point, Point, Color),
+        Glyphs,
+        Clip(Point, Size),
+        RoundedClip(Point, Size, f64),
+        Pop,
+        Path(Point, Rect, usize, f64, Color),
+    }
+
+    #[derive(Default)]
+    struct OpLog(Vec<Op>);
+
+    impl PaintScene for OpLog {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.0.push(Op::Fill(o, s, c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, c: Color) {
+            self.0.push(Op::Line(p0, p1, c));
+        }
+        fn draw_glyph_run(&mut self, _run: frust::authoring::scene::GlyphRun) {
+            self.0.push(Op::Glyphs);
+        }
+        fn push_clip(&mut self, o: Point, s: Size) {
+            self.0.push(Op::Clip(o, s));
+        }
+        fn push_clip_rounded(&mut self, o: Point, s: Size, r: f64) {
+            self.0.push(Op::RoundedClip(o, s, r));
+        }
+        fn pop_clip(&mut self) {
+            self.0.push(Op::Pop);
+        }
+        fn stroke_path(&mut self, o: Point, path: &kurbo::BezPath, w: f64, brush: &Brush) {
+            let Brush::Solid(c) = brush else {
+                panic!("a solid stroke")
+            };
+            let curves = path
+                .elements()
+                .iter()
+                .filter(|e| matches!(e, kurbo::PathEl::CurveTo(..)))
+                .count();
+            self.0.push(Op::Path(o, path.bounding_box(), curves, w, *c));
+        }
+    }
+
+    fn ops(rig: &mut Rig) -> Vec<Op> {
+        let mut log = OpLog::default();
+        rig.root.paint(&mut log, FrameTime::ZERO);
+        log.0
+    }
+
+    fn framed(
+        rows: usize,
+        border: bool,
+        radius: f64,
+    ) -> impl FnMut(&mut App) -> GlyphTableView<App> + 'static {
+        move |app: &mut App| {
+            let mut view = table(app).border(border).corner_radius(radius);
+            view.row_count = rows;
+            view
+        }
+    }
+
+    fn rounded_clips(ops: &[Op]) -> usize {
+        ops.iter()
+            .filter(|o| matches!(o, Op::RoundedClip(..)))
+            .count()
+    }
+
+    #[test]
+    fn a_default_table_paints_square_and_unframed() {
+        let (bg, outline, ..) = resolve_colors(None);
+        let size = Size::new(WIDTH, HEIGHT);
+        let log = ops(&mut Rig::new(0, table));
+        let y = DEFAULT_HEADER_HEIGHT - DIVIDER_WIDTH / 2.0;
+        // Ground, three header titles, the header rule, then the body's own.
+        assert_eq!(
+            log[..5],
+            [
+                Op::Fill(Point::ORIGIN, size, bg),
+                Op::Glyphs,
+                Op::Glyphs,
+                Op::Glyphs,
+                Op::Line(Point::new(0.0, y), Point::new(WIDTH, y), outline),
+            ]
+        );
+        assert!(
+            log[5..].iter().all(|o| matches!(o, Op::Clip(..) | Op::Pop)),
+            "an empty body draws nothing: {log:?}"
+        );
+
+        let rows = ops(&mut Rig::new(20, table));
+        assert_eq!(rounded_clips(&rows), 0);
+        assert!(!rows.iter().any(|o| matches!(o, Op::Path(..))));
+        assert_eq!(
+            ops(&mut Rig::new(20, framed(20, false, 0.0))),
+            rows,
+            "the explicit defaults change nothing"
+        );
+        for radius in [-4.0, f64::NAN] {
+            assert_eq!(ops(&mut Rig::new(20, framed(20, false, radius))), rows);
+        }
+    }
+
+    #[test]
+    fn a_radius_wraps_the_header_and_body_in_one_rounded_clip() {
+        let size = Size::new(WIDTH, HEIGHT);
+        for rows in [0, 20] {
+            let plain = ops(&mut Rig::new(rows, table));
+            let mut log = ops(&mut Rig::new(rows, framed(rows, false, 12.0)));
+            assert_eq!(rounded_clips(&log), 1);
+            assert_eq!(log.remove(0), Op::RoundedClip(Point::ORIGIN, size, 12.0));
+            assert_eq!(log.pop(), Some(Op::Pop));
+            assert_eq!(log, plain, "everything else paints as before");
+        }
+        // A radius past half the shorter side is clamped.
+        let log = ops(&mut Rig::new(3, framed(3, false, f64::INFINITY)));
+        assert_eq!(log[0], Op::RoundedClip(Point::ORIGIN, size, HEIGHT / 2.0));
+    }
+
+    #[test]
+    fn a_border_strokes_the_outline_over_the_content() {
+        let (_, outline, ..) = resolve_colors(None);
+        let inset = Rect::new(0.5, 0.5, WIDTH - 0.5, HEIGHT - 0.5);
+        let plain = ops(&mut Rig::new(20, table));
+
+        let mut square = ops(&mut Rig::new(20, framed(20, true, 0.0)));
+        assert_eq!(
+            square.pop(),
+            Some(Op::Path(Point::ORIGIN, inset, 0, BORDER_W, outline))
+        );
+        assert_eq!(square, plain);
+
+        let log = ops(&mut Rig::new(20, framed(20, true, 12.0)));
+        assert_eq!(rounded_clips(&log), 1);
+        let [.., Op::Pop, Op::Path(o, bounds, curves, width, ink)] = log.as_slice() else {
+            panic!("the border follows the clip: {log:?}")
+        };
+        assert_eq!((*o, *width, *ink), (Point::ORIGIN, BORDER_W, outline));
+        // Arc bounds carry rounding error.
+        let off = (bounds.x0 - inset.x0)
+            .abs()
+            .max((bounds.y0 - inset.y0).abs())
+            .max((bounds.x1 - inset.x1).abs())
+            .max((bounds.y1 - inset.y1).abs());
+        assert!(off < 1e-9, "{bounds:?}");
+        assert!(*curves >= 4, "four rounded corners");
+    }
+
+    #[test]
+    fn a_framed_table_still_scrolls_sorts_and_selects() {
+        let mut rig = Rig::new(200, framed(200, true, 12.0));
+        let name = rect_of(&header(&rig.root.semantics(), 0).1);
+        rig.tap(name.center());
+        assert_eq!(rig.app.sorts, vec![(0, TableSort::Ascending)]);
+        rig.event(&InputEvent::Scroll {
+            position: Point::new(100.0, 150.0),
+            delta: frust::authoring::ScrollDelta::Pixels(0.0, 400.0),
+        });
+        rig.frame();
+        let update = rig.root.semantics();
+        assert_eq!(rect_of(&header(&update, 0).1), name, "the header stays");
+        let (row, bounds) = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Row && n.row_index() > Some(0))
+            .map(|(_, n)| (n.row_index().unwrap() - 1, rect_of(n)))
+            .find(|(_, r)| r.y0 >= 100.0)
+            .expect("a scrolled row on screen");
+        assert!(row > 5, "the body scrolled");
+        rig.tap(bounds.center());
+        assert_eq!(rig.app.selects, vec![row]);
+    }
+
+    #[test]
+    fn the_focus_ring_follows_the_rounded_bottom() {
+        let (.., accent, _, _) = resolve_colors(None);
+        let ring = |selected: Option<usize>| {
+            let mut rig = Rig::new(3, framed(3, false, 12.0));
+            rig.event(&InputEvent::Key(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }));
+            rig.app.selected = selected;
+            rig.frame();
+            let log = ops(&mut rig);
+            assert_eq!(rounded_clips(&log), 2, "content, then the ring");
+            log.iter()
+                .find_map(|o| match o {
+                    Op::Path(_, _, curves, _, c) if *c == accent => Some(*curves),
+                    _ => None,
+                })
+                .expect("a focus ring")
+        };
+        assert!(ring(None) >= 2, "round the body: curved at the bottom");
+        assert_eq!(ring(Some(0)), 0, "round an upper row: square");
+    }
+
+    #[test]
+    fn rebuild_reacts_to_the_border_and_the_radius() {
+        let mut counter = 0u64;
+        let view = |border: bool, radius: f64| {
+            glyph_table(columns(), 3, proc_cell)
+                .border(border)
+                .corner_radius(radius)
+        };
+        let a = view(false, 0.0);
+        let mut w = View::<App>::build(&a, &mut BuildCtx::new(&mut counter));
+        let mut step =
+            |prev: &GlyphTableView<App>, next: &GlyphTableView<App>, w: &mut GlyphTableWidget| {
+                View::<App>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+            };
+        let same = step(&a, &view(false, 0.0), &mut w);
+        assert!(!same.contains(ChangeFlags::PAINT));
+
+        let b = view(true, 0.0);
+        assert!(step(&a, &b, &mut w).contains(ChangeFlags::PAINT));
+        assert!(w.border);
+        let c = view(true, 8.0);
+        assert!(step(&b, &c, &mut w).contains(ChangeFlags::PAINT));
+        assert_eq!(w.corner_radius, 8.0);
+        assert!(step(&c, &a, &mut w).contains(ChangeFlags::PAINT));
+        assert_eq!((w.border, w.corner_radius), (false, 0.0));
+        // A NaN radius is square, and does not repaint every rebuild.
+        let nan = view(false, f64::NAN);
+        assert!(!step(&nan, &view(false, f64::NAN), &mut w).contains(ChangeFlags::PAINT));
     }
 }

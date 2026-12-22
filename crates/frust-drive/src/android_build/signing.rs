@@ -82,6 +82,14 @@
 //! password on the command line. `[signing] external = true` waives the gate
 //! outright for a project that signs through machinery Frust cannot see, writes
 //! no generated file, and says so on every release build.
+//!
+//! **The debug-key opt-in.** A per-invocation request for a release build signed
+//! with the Android debug key waives the gate the same way: no generated file,
+//! no backstop, one warning. Waiving alone would not be enough, because the
+//! template's fallback still reads `key.properties` and the `ANDROID_*`
+//! variables, so [`debug_key_properties`] also pins the debug keystore through
+//! the Android Gradle plugin's injected-signing properties, which override
+//! every `signingConfig` the project declares.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -182,15 +190,17 @@ pub(crate) struct ResolvedSigning {
 /// resolve nothing. Reads `[signing]` from `<project_root>/frust.toml` (absent
 /// manifest or section == the scaffolded default, `android/key.properties`).
 ///
-/// `Ok(None)` means "no generated file for this build": a non-release mode, or
-/// `[signing] external = true`, whose waiver is announced on `on_line` — this
-/// is a print-free core like the pipelines that call it.
+/// `Ok(None)` means "no generated file for this build": a non-release mode,
+/// `[signing] external = true`, or `debug_signed` (the caller asked for the
+/// Android debug key). Both waivers are announced on `on_line` — this is a
+/// print-free core like the pipelines that call it.
 pub fn check_release_signing(
     project_root: &Path,
     mode: BuildMode,
+    debug_signed: bool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<ResolvedSigning>> {
-    check_with_env(project_root, mode, &RealEnv, on_line)
+    check_with_env(project_root, mode, debug_signed, &RealEnv, on_line)
 }
 
 /// The testable core of [`check_release_signing`], taking an injected
@@ -199,6 +209,7 @@ pub fn check_release_signing(
 fn check_with_env(
     project_root: &Path,
     mode: BuildMode,
+    debug_signed: bool,
     env: &dyn EnvLookup,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<ResolvedSigning>> {
@@ -208,7 +219,119 @@ fn check_with_env(
     let signing = crate::manifest::load_optional(project_root)?
         .and_then(|manifest| manifest.signing)
         .unwrap_or_default();
+    if debug_signed {
+        announce_debug_key(project_root, &signing, env, on_line);
+        return Ok(None);
+    }
     verify(project_root, &signing, env, on_line)
+}
+
+/// The warning the debug-key opt-in earns. It also says when real release
+/// material is configured, since the developer's keystore is then being passed
+/// over on purpose.
+fn announce_debug_key(
+    project_root: &Path,
+    signing: &SigningSection,
+    env: &dyn EnvLookup,
+    on_line: &mut dyn FnMut(&str),
+) {
+    let configured = (!signing.external
+        && matches!(verify(project_root, signing, env, &mut |_| {}), Ok(Some(_))))
+        || gradle_fallback_resolves(&project_root.join("android"), env);
+    let note = if configured {
+        ". The release signing material configured for this project is not used"
+    } else {
+        ""
+    };
+    on_line(&format!(
+        "warning: release build is signed with the Android debug key because --debug-signed was \
+         passed; do not distribute it{note}"
+    ));
+}
+
+/// Whether the generated `build.gradle.kts` would release-sign with no
+/// generated file: all four values from `android/key.properties` (unprefixed)
+/// or the default `ANDROID_*` variables, whatever `[signing]` says.
+fn gradle_fallback_resolves(android_dir: &Path, env: &dyn EnvLookup) -> bool {
+    let properties = read_properties(&android_dir.join(DEFAULT_KEY_PROPERTIES))
+        .ok()
+        .flatten();
+    let defaults = SigningSection::default();
+    Field::ALL
+        .iter()
+        .all(|&field| resolve_field(field, &defaults, properties.as_ref(), env).is_some())
+}
+
+/// The Android debug keystore, where the Android Gradle plugin keeps it.
+fn debug_keystore_candidates(env: &dyn EnvLookup) -> Vec<PathBuf> {
+    let set = |key: &str| env.get(key).filter(|value| !value.trim().is_empty());
+    let mut candidates = Vec::new();
+    if let Some(dir) = set("ANDROID_USER_HOME") {
+        candidates.push(PathBuf::from(dir));
+    }
+    if let Some(dir) = set("ANDROID_SDK_HOME") {
+        candidates.push(Path::new(&dir).join(".android"));
+    }
+    if let Some(home) = crate::host_path::home_dir_from(|key| env.get(key)) {
+        candidates.push(home.join(".android"));
+    }
+    candidates
+        .into_iter()
+        .map(|dir| dir.join("debug.keystore"))
+        .collect()
+}
+
+/// The extra Gradle arguments a release build takes when `debug_signed` asks
+/// for the Android debug key; empty otherwise, and in the other modes.
+///
+/// The arguments are the Android Gradle plugin's injected-signing properties
+/// naming the debug keystore (its credentials are the platform's public ones,
+/// so the command line exposes nothing). With no debug keystore on this
+/// machine the list is empty too, and Gradle's own debug fallback creates one
+/// — unless something here would make Gradle release-sign instead, which is
+/// an error rather than a build that ignores the request.
+pub(crate) fn debug_key_properties(
+    project_root: &Path,
+    mode: BuildMode,
+    debug_signed: bool,
+    env: &dyn EnvLookup,
+) -> Result<Vec<String>> {
+    if !debug_signed || mode != BuildMode::Release {
+        return Ok(Vec::new());
+    }
+    let candidates = debug_keystore_candidates(env);
+    if let Some(keystore) = candidates.iter().find(|candidate| candidate.is_file()) {
+        return Ok(vec![
+            format!(
+                "-Pandroid.injected.signing.store.file={}",
+                absolute(keystore).display()
+            ),
+            "-Pandroid.injected.signing.store.password=android".to_string(),
+            "-Pandroid.injected.signing.key.alias=androiddebugkey".to_string(),
+            "-Pandroid.injected.signing.key.password=android".to_string(),
+        ]);
+    }
+
+    let external = crate::manifest::load_optional(project_root)?
+        .and_then(|manifest| manifest.signing)
+        .is_some_and(|signing| signing.external);
+    let android_dir = project_root.join("android");
+    if external
+        || android_dir.join(GENERATED_PROPERTIES).exists()
+        || gradle_fallback_resolves(&android_dir, env)
+    {
+        let searched: Vec<String> = candidates
+            .iter()
+            .map(|candidate| format!("`{}`", candidate.display()))
+            .collect();
+        bail!(
+            "--debug-signed found no Android debug keystore (looked for {}), and without one \
+             Gradle would sign this release build with the project's own signing setup. Run a \
+             debug build once (`frust build apk --debug`) to create the keystore, then retry.",
+            searched.join(", ")
+        );
+    }
+    Ok(Vec::new())
 }
 
 fn verify(
@@ -750,7 +873,7 @@ mod tests {
 
     fn check_env(project: &Path, mode: BuildMode, env: FakeEnv) -> Result<Checked> {
         let mut lines = Vec::new();
-        let resolved = check_with_env(project, mode, &env, &mut |line| {
+        let resolved = check_with_env(project, mode, false, &env, &mut |line| {
             lines.push(line.to_string())
         })?;
         Ok((resolved, lines))
@@ -1115,6 +1238,119 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("external = true"), "{lines:?}");
         assert!(lines[0].contains("cannot promise"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    const DEBUG_KEY_WARNING: &str = "release build is signed with the Android debug key \
+because --debug-signed was passed; do not distribute it";
+
+    fn check_debug_signed(project: &Path, mode: BuildMode, env: FakeEnv) -> Checked {
+        let mut lines = Vec::new();
+        let resolved = check_with_env(project, mode, true, &env, &mut |line| {
+            lines.push(line.to_string())
+        })
+        .unwrap();
+        (resolved, lines)
+    }
+
+    /// A home directory holding the Android debug keystore, inside `dir`.
+    fn home_with_debug_keystore(dir: &Path) -> FakeEnv {
+        write(dir.join("home/.android/debug.keystore"), "not-a-real-jks");
+        FakeEnv::new().set("HOME", dir.join("home").to_str().unwrap())
+    }
+
+    #[test]
+    fn debug_signed_waives_the_gate_says_so_and_generates_nothing() {
+        let dir = unique_temp_dir("debug-signed");
+        let (resolved, lines) = check_debug_signed(&dir, BuildMode::Release, FakeEnv::new());
+        assert!(resolved.is_none(), "the opt-in must generate no file");
+        assert_eq!(lines, [format!("warning: {DEBUG_KEY_WARNING}")]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_signed_wins_over_configured_release_material_and_says_so() {
+        let dir = unique_temp_dir("debug-signed-configured");
+        write(dir.join("android/upload.jks"), "not-a-real-jks");
+        write(
+            dir.join("android/key.properties"),
+            "storePassword=pw\nkeyPassword=pw\nkeyAlias=upload\nstoreFile=upload.jks\n",
+        );
+        let (resolved, lines) = check_debug_signed(&dir, BuildMode::Release, FakeEnv::new());
+        assert!(resolved.is_none());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(DEBUG_KEY_WARNING), "{lines:?}");
+        assert!(lines[0].contains("is not used"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_signed_does_nothing_outside_release() {
+        let dir = unique_temp_dir("debug-signed-modes");
+        for mode in [BuildMode::Debug, BuildMode::Profile] {
+            let (resolved, lines) = check_debug_signed(&dir, mode, FakeEnv::new());
+            assert!(resolved.is_none());
+            assert!(lines.is_empty(), "{lines:?}");
+            let env = home_with_debug_keystore(&dir);
+            let args = debug_key_properties(&dir, mode, true, &env).unwrap();
+            assert!(args.is_empty(), "{args:?}");
+        }
+        let env = home_with_debug_keystore(&dir);
+        let args = debug_key_properties(&dir, BuildMode::Release, false, &env).unwrap();
+        assert!(args.is_empty(), "{args:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_key_properties_name_the_debug_keystore() {
+        let dir = unique_temp_dir("debug-key-args");
+        let env = home_with_debug_keystore(&dir);
+        let args = debug_key_properties(&dir, BuildMode::Release, true, &env).unwrap();
+        let keystore = absolute(&dir.join("home/.android/debug.keystore"));
+        assert_eq!(
+            args,
+            [
+                format!(
+                    "-Pandroid.injected.signing.store.file={}",
+                    keystore.display()
+                ),
+                "-Pandroid.injected.signing.store.password=android".to_string(),
+                "-Pandroid.injected.signing.key.alias=androiddebugkey".to_string(),
+                "-Pandroid.injected.signing.key.password=android".to_string(),
+            ]
+        );
+
+        // `ANDROID_USER_HOME` is where the Android tools look first.
+        write(dir.join("user-home/debug.keystore"), "not-a-real-jks");
+        let env = home_with_debug_keystore(&dir)
+            .set("ANDROID_USER_HOME", dir.join("user-home").to_str().unwrap());
+        let args = debug_key_properties(&dir, BuildMode::Release, true, &env).unwrap();
+        assert!(args[0].contains("user-home"), "{args:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_debug_keystore_is_left_to_gradle_only_when_nothing_else_would_sign() {
+        let dir = unique_temp_dir("debug-key-missing");
+        let args = debug_key_properties(&dir, BuildMode::Release, true, &FakeEnv::new()).unwrap();
+        assert!(args.is_empty(), "{args:?}");
+
+        let env = FakeEnv::new()
+            .set("HOME", dir.join("home").to_str().unwrap())
+            .set("ANDROID_STORE_FILE", "upload.jks")
+            .set("ANDROID_STORE_PASSWORD", "pw")
+            .set("ANDROID_KEY_ALIAS", "upload")
+            .set("ANDROID_KEY_PASSWORD", "pw");
+        let err = debug_key_properties(&dir, BuildMode::Release, true, &env).unwrap_err();
+        assert!(err.to_string().contains("debug.keystore"), "{err}");
+
+        write(
+            dir.join("frust.toml"),
+            "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\n[signing]\nexternal = true\n",
+        );
+        let err =
+            debug_key_properties(&dir, BuildMode::Release, true, &FakeEnv::new()).unwrap_err();
+        assert!(err.to_string().contains("--debug-signed"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 

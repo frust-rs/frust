@@ -38,6 +38,18 @@ its child.
 | authoring module (`build_child`/`rebuild_child`/`teardown_child` generic over the child view, `rebuild_children`, `route_event`, `VisitPods`/`visit_children!`) | The sanctioned seam for authoring any widget against `frust-core`, including child-introspection |
 | `ButtonStyle`, `ScrollInfo`, `ScrollbarStyle`/`ScrollbarShow`, `IconData`/`IconSource`/`StrokedIconSource`/`IconElement`, `ImageSource`/`ImageFit` | Small per-widget config/state types shared across the baseline widget set (`ScrollbarShow`: `Never`, `WhileScrolling` — the default — `Hover`, `Always`); an icon is a filled `IconSource` or a stroked, multi-element `StrokedIconSource` (round caps/joins, scaled with the icon, inked in the resolved icon colour; an `IconElement` may carry opacity, one dash pattern and its own stroke width, runtime-built through `IconData::from_styled_elements`; `IconData::resolve` returns one fillable outline, each stroke expanded at 0.02 design units, which fill-only slots ink filled, baking the dash and dropping opacity, and ignore `stroke_width` overrides for) |
 
+## Control Overrides
+
+- `button(..).corner_radius(r)` replaces the themed (or fallback) radius under every `ButtonStyle`,
+  focus ring included; it is capped at a pill, and a negative value is square.
+- `checkbox(..).box_size(s)` and `radio(..).indicator_size(s)` set the box side or ring diameter
+  (default 20 px); the marks and focus ring scale with it, and a non-finite or non-positive value
+  keeps the default.
+- Under a theme a button label is shaped in the `label_large` type-scale slot (`label_medium` under
+  `.small()`), and checkbox and radio labels in `body_medium`; unthemed labels are unchanged.
+  `label_style` on all three overrides that slot. See
+  [theme-token-resolution.md](theme-token-resolution.md) for the details.
+
 ## Erasure at the API Boundary
 
 Authoring code rarely names `AnyView`: `AnyView::new`/`any()` is idempotent (an argument already an

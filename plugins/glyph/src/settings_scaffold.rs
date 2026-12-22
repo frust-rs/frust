@@ -26,10 +26,14 @@
 //! [`glyph_list_row`] (leading glyph or icon, `detail` as meta, `badge` as a
 //! trailing [`badge`](crate::badge)), the selected one carrying the list's
 //! selected mark; group captions are [`section_header`]s. Padding is 16 x 10
-//! around the list and the row gap 2. The list scrolls on its own; the detail
-//! gets the pane's bounds and is not wrapped in a scroll view. The optional
-//! `list_header` / `detail_header` are fixed rows above each pane (the detail
-//! header shows with a selected section only).
+//! around the list and the row gap 2. The rows' fill, corner radius and selected
+//! style are the list row's, set with `row_fill` / `row_corner_radius` /
+//! `row_selected_style`. The list scrolls on its own; the detail gets the pane's
+//! bounds and is not wrapped in a scroll view. The optional `list_header` /
+//! `detail_header` are fixed rows above each pane (the detail header shows with
+//! a selected section only). The optional `list_footer` is pinned at the bottom
+//! of the list pane at its natural height; the list scrolls in what is left
+//! between header and footer, so no row ends up covered.
 //!
 //! Input: the widget is one Tab stop; with focus, Up/Down move the selection
 //! through the sections in listed order (groups gathered under their caption),
@@ -39,7 +43,8 @@
 //! key first. A primary mouse press in the list takes focus.
 //!
 //! Semantics: a `List` holding the rows (each a button node with its selected
-//! state) and captions as headings; the detail is a `Region` labelled by the
+//! state) and captions as headings, followed by the footer (outside the `List`,
+//! and after the list in focus order); the detail is a `Region` labelled by the
 //! selected section's title; the back row is a `Button` advertising
 //! `Action::Click` with bounds equal to its hit rect (slot 0 of this widget's
 //! own nodes).
@@ -64,7 +69,7 @@ use crate::list::{
     DIVIDER_WIDTH, GlyphLabel, PRESS_WASH_ALPHA, resolve_colors, resolve_press_base, title_style,
     with_alpha,
 };
-use crate::list_row::{GlyphListRowView, glyph_list_row};
+use crate::list_row::{GlyphListRowView, GlyphRowFill, GlyphRowSelected, glyph_list_row};
 use crate::press::presses;
 use crate::section_header::section_header;
 use crate::slot::reconcile_view_slot;
@@ -163,8 +168,12 @@ pub struct GlyphTwoPaneView<State: 'static> {
     list_width: f64,
     breakpoint: f64,
     list_header: Option<AnyView<State>>,
+    list_footer: Option<AnyView<State>>,
     detail_header: Option<AnyView<State>>,
     empty_detail: Option<AnyView<State>>,
+    row_fill: GlyphRowFill,
+    row_corner_radius: f64,
+    row_selected_style: GlyphRowSelected,
 }
 
 /// Create a two-pane layout over `sections` showing `detail` for the selected
@@ -182,8 +191,12 @@ pub fn glyph_two_pane<State: 'static>(
         list_width: DEFAULT_LIST_WIDTH,
         breakpoint: DEFAULT_BREAKPOINT,
         list_header: None,
+        list_footer: None,
         detail_header: None,
         empty_detail: None,
+        row_fill: GlyphRowFill::default(),
+        row_corner_radius: 0.0,
+        row_selected_style: GlyphRowSelected::default(),
     }
 }
 
@@ -224,6 +237,35 @@ impl<State: 'static> GlyphTwoPaneView<State> {
     /// A fixed row above the list.
     pub fn list_header(mut self, view: impl View<State>) -> Self {
         self.list_header = Some(AnyView::new(view));
+        self
+    }
+
+    /// A view pinned at the bottom of the list pane, full pane width, at its
+    /// natural height. The list gets the height left under the header and above
+    /// it; on a pane too short for both, the footer gets what the header leaves.
+    pub fn list_footer(mut self, view: impl View<State>) -> Self {
+        self.list_footer = Some(AnyView::new(view));
+        self
+    }
+
+    /// What every section row paints behind its content. See
+    /// [`GlyphListRowView::fill`].
+    pub fn row_fill(mut self, fill: GlyphRowFill) -> Self {
+        self.row_fill = fill;
+        self
+    }
+
+    /// Every section row's corner radius, logical px. See
+    /// [`GlyphListRowView::corner_radius`].
+    pub fn row_corner_radius(mut self, radius: f64) -> Self {
+        self.row_corner_radius = radius;
+        self
+    }
+
+    /// How the selected section's row shows it. See
+    /// [`GlyphListRowView::selected_style`].
+    pub fn row_selected_style(mut self, style: GlyphRowSelected) -> Self {
+        self.row_selected_style = style;
         self
     }
 
@@ -285,7 +327,10 @@ impl<State: 'static> GlyphTwoPaneView<State> {
         let s = &self.sections[i];
         let mut row = glyph_list_row::<State>(s.title.clone())
             .selected(selected)
-            .divider(false);
+            .divider(false)
+            .fill(self.row_fill)
+            .corner_radius(self.row_corner_radius)
+            .selected_style(self.row_selected_style);
         if let Some(data) = &s.icon {
             row = row.leading(icon(data.clone()));
         } else if let Some(glyph) = &s.glyph {
@@ -321,6 +366,7 @@ pub struct GlyphTwoPaneWidget {
     list: ChildPod,
     detail: ChildPod,
     list_header: Option<ChildPod>,
+    list_footer: Option<ChildPod>,
     detail_header: Option<ChildPod>,
     empty_detail: Option<ChildPod>,
     titles: Vec<String>,
@@ -352,8 +398,9 @@ pub struct GlyphTwoPaneWidget {
     key_cursor: Option<usize>,
 }
 
-/// Pod slots: list header, list, detail header, detail, empty detail.
-const SLOTS: usize = 5;
+/// Pod slots: list header, list, list footer, detail header, detail, empty
+/// detail.
+const SLOTS: usize = 6;
 
 impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
     type Element = GlyphTwoPaneWidget;
@@ -365,6 +412,7 @@ impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
             list: build(&self.list_view(), ctx),
             detail: build(&self.detail, ctx),
             list_header: self.list_header.as_ref().map(|v| build(v, ctx)),
+            list_footer: self.list_footer.as_ref().map(|v| build(v, ctx)),
             detail_header: self.detail_header.as_ref().map(|v| build(v, ctx)),
             empty_detail: self.empty_detail.as_ref().map(|v| build(v, ctx)),
             titles: self.sections.iter().map(|s| s.title.clone()).collect(),
@@ -409,6 +457,12 @@ impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
             prev.list_header.as_ref(),
             self.list_header.as_ref(),
             &mut element.list_header,
+            ctx,
+        );
+        flags |= reconcile_view_slot(
+            prev.list_footer.as_ref(),
+            self.list_footer.as_ref(),
+            &mut element.list_footer,
             ctx,
         );
         flags |= reconcile_view_slot(
@@ -464,6 +518,9 @@ impl<State: 'static> View<State> for GlyphTwoPaneView<State> {
         if let (Some(v), Some(p)) = (&self.list_header, element.list_header.as_mut()) {
             frust::authoring::teardown_child(v, p, ctx);
         }
+        if let (Some(v), Some(p)) = (&self.list_footer, element.list_footer.as_mut()) {
+            frust::authoring::teardown_child(v, p, ctx);
+        }
         if let (Some(v), Some(p)) = (&self.detail_header, element.detail_header.as_mut()) {
             frust::authoring::teardown_child(v, p, ctx);
         }
@@ -496,6 +553,7 @@ impl GlyphTwoPaneWidget {
         if self.list_visible() {
             v.extend(self.list_header.iter());
             v.push(&self.list);
+            v.extend(self.list_footer.iter());
         }
         if self.detail_visible() {
             v.extend(self.detail_header.iter());
@@ -518,6 +576,7 @@ impl GlyphTwoPaneWidget {
         if list {
             v.extend(self.list_header.iter_mut());
             v.push(&mut self.list);
+            v.extend(self.list_footer.iter_mut());
         }
         if detail {
             v.extend(self.detail_header.iter_mut());
@@ -534,6 +593,7 @@ impl GlyphTwoPaneWidget {
         [
             self.list_header.as_mut(),
             Some(&mut self.list),
+            self.list_footer.as_mut(),
             self.detail_header.as_mut(),
             Some(&mut self.detail),
             self.empty_detail.as_mut(),
@@ -547,7 +607,7 @@ impl GlyphTwoPaneWidget {
             self.detail_visible(),
             self.empty_visible(),
         );
-        [l, l, d, d, e]
+        [l, l, l, d, d, e]
     }
 
     /// End any gesture a pane holds while it is hidden, or was hidden since
@@ -581,6 +641,7 @@ impl GlyphTwoPaneWidget {
         self.list_header
             .iter_mut()
             .chain(std::iter::once(&mut self.list))
+            .chain(self.list_footer.iter_mut())
             .chain(self.detail_header.iter_mut())
             .chain(std::iter::once(&mut self.detail))
             .chain(self.empty_detail.iter_mut())
@@ -700,8 +761,18 @@ impl GlyphTwoPaneWidget {
             header.set_origin(Point::new(x, 0.0));
             y = s.height;
         }
+        let mut footer_height = 0.0;
+        if let Some(footer) = self.list_footer.as_mut() {
+            let s = footer.layout_child(
+                ctx,
+                &BoxConstraints::new(Size::new(w, 0.0), Size::new(w, (h - y).max(0.0))),
+            );
+            footer.set_origin(Point::new(x, (h - s.height).max(y)));
+            footer_height = s.height;
+        }
+        let list_height = (h - y - footer_height).max(0.0);
         self.list
-            .layout_child(ctx, &BoxConstraints::tight(Size::new(w, (h - y).max(0.0))));
+            .layout_child(ctx, &BoxConstraints::tight(Size::new(w, list_height)));
         self.list.set_origin(Point::new(x, y));
     }
 
@@ -933,6 +1004,9 @@ impl Widget for GlyphTwoPaneWidget {
             if focus_here {
                 ctx.set_focused(list);
             }
+            if let Some(p) = &self.list_footer {
+                p.semantics_child(ctx);
+            }
         }
         if self.detail_visible() {
             let title = self.selected.and_then(|i| self.titles.get(i));
@@ -967,6 +1041,7 @@ impl Widget for GlyphTwoPaneWidget {
             .list_header
             .iter()
             .chain(std::iter::once(&self.list))
+            .chain(self.list_footer.iter())
             .chain(self.detail_header.iter())
             .chain(std::iter::once(&self.detail))
             .chain(self.empty_detail.iter())
@@ -1712,5 +1787,253 @@ mod tests {
         // A rebuild confirms the selection and clears the cursor.
         rebuild(&pane(Some(2)), &pane(Some(0)), &mut w);
         assert_eq!(w.key_cursor, None);
+    }
+
+    /// Every fill the whole widget paints, in paint order; `None` radius is a
+    /// plain rect.
+    #[derive(Default)]
+    struct Fills(Vec<(Point, Size, Option<f64>, Color)>);
+
+    impl PaintScene for Fills {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.0.push((o, s, None, c));
+        }
+        fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, c: Color) {
+            self.0.push((o, s, Some(radius), c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_line(&mut self, _p0: Point, _p1: Point, _w: f64, _c: Color) {}
+        fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+    }
+
+    /// The row backgrounds of a wide layout: fills as wide as a row.
+    fn row_fills(w: &mut GlyphTwoPaneWidget) -> Vec<(Point, Size, Option<f64>, Color)> {
+        let size = wide(w);
+        let mut rec = Fills::default();
+        w.paint(&mut PaintCtx::new(Point::ZERO, size), &mut rec);
+        let row_width = DEFAULT_LIST_WIDTH - LIST_PAD_X * 2.0;
+        rec.0.retain(|f| f.1.width == row_width);
+        rec.0
+    }
+
+    /// The unthemed row surface and raised colours.
+    fn surface_and_raised() -> (Color, Color) {
+        let (bg, _, _, raised, _, _, _) = resolve_colors(None);
+        (bg, raised)
+    }
+
+    #[test]
+    fn without_the_new_builders_layout_and_row_paint_are_unchanged() {
+        let view = pane(Some(1)).list_header(SizedBox::<Log>(None, Some(30.0)));
+        let mut w = build(&view);
+        wide(&mut w);
+        assert!(w.list_footer.is_none());
+        assert_eq!(w.list.origin(), Point::new(0.0, 30.0));
+        assert_eq!(w.list.size(), Size::new(DEFAULT_LIST_WIDTH, 570.0));
+
+        // One square surface fill per row, nothing else behind any of them.
+        let fills = row_fills(&mut w);
+        let (surface, _) = surface_and_raised();
+        assert_eq!(fills.len(), 3);
+        assert!(fills.iter().all(|f| f.2.is_none() && f.3 == surface));
+        assert_eq!(fills[0].0, Point::new(LIST_PAD_X, 30.0 + LIST_PAD_Y));
+        assert_eq!(fills[1].0.y, fills[0].0.y + fills[0].1.height + ROW_GAP);
+    }
+
+    #[test]
+    fn the_row_options_reach_every_built_row() {
+        let (surface, raised) = surface_and_raised();
+
+        let mut w = build(&pane(Some(1)).row_corner_radius(8.0));
+        let fills = row_fills(&mut w);
+        assert_eq!(fills.len(), 3);
+        assert!(fills.iter().all(|f| f.2 == Some(8.0) && f.3 == surface));
+
+        let mut w = build(&pane(Some(1)).row_fill(GlyphRowFill::None));
+        assert!(row_fills(&mut w).is_empty());
+
+        let mut w = build(
+            &pane(Some(1))
+                .row_fill(GlyphRowFill::None)
+                .row_selected_style(GlyphRowSelected::Filled),
+        );
+        let fills = row_fills(&mut w);
+        assert_eq!(fills.len(), 1, "only the selected row");
+        assert_eq!(fills[0].3, raised);
+    }
+
+    #[test]
+    fn rebuild_reacts_to_each_row_option() {
+        let plain = || pane(Some(1));
+        let mut w = build(&plain());
+        let before = row_fills(&mut w);
+
+        let next: [fn() -> GlyphTwoPaneView<Log>; 3] = [
+            || pane(Some(1)).row_fill(GlyphRowFill::None),
+            || pane(Some(1)).row_corner_radius(8.0),
+            || pane(Some(1)).row_selected_style(GlyphRowSelected::Filled),
+        ];
+        for next in next {
+            let flags = rebuild(&next(), &plain(), &mut w);
+            assert!(flags.contains(ChangeFlags::PAINT), "{flags:?}");
+            assert_ne!(row_fills(&mut w), before);
+            rebuild(&plain(), &next(), &mut w);
+            assert_eq!(row_fills(&mut w), before, "and back to the default");
+        }
+    }
+
+    fn footed(selected: Option<usize>) -> GlyphTwoPaneView<Log> {
+        pane(selected)
+            .list_header(SizedBox::<Log>(None, Some(30.0)))
+            .list_footer(glyph_list_row::<Log>("Foot").on_press(|s: &mut Log| s.push(CONTROL)))
+    }
+
+    #[test]
+    fn a_footer_is_pinned_under_a_shortened_list() {
+        for (selected, max, pane_width) in [
+            (Some(1), Size::new(900.0, 600.0), DEFAULT_LIST_WIDTH),
+            (None, Size::new(400.0, 600.0), 400.0),
+        ] {
+            let mut w = build(&footed(selected));
+            layout_in(&mut w, max, None);
+            let footer = w.list_footer.as_ref().expect("a pod");
+            let (at, size) = (footer.origin(), footer.size());
+            assert_eq!(size.width, pane_width);
+            assert!(size.height > 0.0 && size.height < 100.0, "natural height");
+            assert_eq!(at, Point::new(0.0, 600.0 - size.height));
+            assert_eq!(w.list.size().height, 600.0 - 30.0 - size.height);
+            assert_eq!(w.list.origin().y + w.list.size().height, at.y);
+            // A tap reaches it.
+            assert_eq!(tap(&mut w, Point::new(40.0, at.y + 10.0)), vec![CONTROL]);
+        }
+        // A hidden list takes its footer with it.
+        let mut w = build(&footed(Some(1)));
+        narrow(&mut w);
+        assert_eq!(w.list_footer.as_ref().unwrap().size(), Size::ZERO);
+        assert_eq!(w.visible_pods().len(), 1);
+    }
+
+    #[test]
+    fn a_pane_shorter_than_header_and_footer_clamps_the_list_at_zero() {
+        let view = pane(Some(0))
+            .list_header(SizedBox::<Log>(None, Some(30.0)))
+            .list_footer(SizedBox::<Log>(None, Some(40.0)));
+        for height in [50.0, 20.0, 0.0] {
+            let mut w = build(&view);
+            let size = layout_in(&mut w, Size::new(900.0, height), None);
+            assert_eq!(w.list.size().height, 0.0);
+            let footer = w.list_footer.as_ref().unwrap();
+            assert!(footer.origin().y + footer.size().height <= height);
+            paint(&mut w, size, None);
+        }
+    }
+
+    fn footed_logic(s: &mut Log) -> GlyphTwoPaneView<Log> {
+        let selected = s.iter().rev().find(|&&i| (0..CONTROL).contains(&i));
+        pane(selected.map(|&i| i as usize))
+            .list_footer(frust::button("Foot", |s: &mut Log| s.push(CONTROL)))
+    }
+
+    #[test]
+    fn the_footer_is_focused_after_the_list_and_published_outside_it() {
+        let mut root: RenderRoot<Log, GlyphTwoPaneView<Log>> = RenderRoot::new();
+        let mut state = vec![1];
+        let mut logic = footed_logic;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(900.0, 600.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+
+        // The scaffold (its list) first, then the footer.
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(
+            state,
+            vec![1],
+            "Enter on the list does not press the footer"
+        );
+        root.event(&mut state, &key(NamedKey::Tab));
+        root.event(&mut state, &key(NamedKey::Enter));
+        assert_eq!(state, vec![1, CONTROL]);
+
+        let update = root.semantics();
+        let (_, list) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::List)
+            .expect("the list");
+        let (foot, _) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Foot"))
+            .expect("the footer button");
+        assert!(!list.children().contains(foot));
+        let network = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Network") && n.role() != Role::Region)
+            .expect("the selected row");
+        assert_eq!(network.1.is_selected(), Some(true));
+    }
+
+    #[test]
+    fn restyled_rows_still_report_the_selection() {
+        fn logic(_: &mut Log) -> GlyphTwoPaneView<Log> {
+            pane(Some(1))
+                .row_fill(GlyphRowFill::None)
+                .row_corner_radius(8.0)
+                .row_selected_style(GlyphRowSelected::Tinted)
+        }
+        let mut root: RenderRoot<Log, GlyphTwoPaneView<Log>> = RenderRoot::new();
+        let mut state = Log::new();
+        let mut logic = logic;
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(900.0, 600.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let selected: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("Network") && n.role() != Role::Region)
+            .map(|(_, n)| n.is_selected())
+            .collect();
+        assert_eq!(selected, vec![Some(true)]);
+    }
+
+    #[test]
+    fn rebuild_adds_updates_and_removes_the_footer() {
+        let builds = Rc::new(Cell::new(0));
+        let teardowns = Rc::new(Cell::new(0));
+        let counted = || {
+            pane(None).list_footer(Counted {
+                builds: builds.clone(),
+                teardowns: teardowns.clone(),
+            })
+        };
+        let bare = pane(None);
+        let mut w = build(&bare);
+        wide(&mut w);
+
+        let flags = rebuild(&counted(), &bare, &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        wide(&mut w);
+        assert_eq!(w.list.size().height, 590.0);
+
+        rebuild(&counted(), &counted(), &mut w);
+        assert_eq!((builds.get(), teardowns.get()), (1, 0), "diffed in place");
+
+        let flags = rebuild(&bare, &counted(), &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        assert!(w.list_footer.is_none());
+        assert_eq!(teardowns.get(), 1);
+        wide(&mut w);
+        assert_eq!(w.list.size().height, 600.0);
+
+        // Teardown of the whole view reaches the footer.
+        let view = counted();
+        let mut w = build(&view);
+        let mut counter = 0u64;
+        View::<Log>::teardown(&view, &mut w, &mut BuildCtx::new(&mut counter));
+        assert_eq!(teardowns.get(), 2);
     }
 }

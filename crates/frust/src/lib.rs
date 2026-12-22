@@ -2978,7 +2978,9 @@ impl<State, Build> App<State, Build> {
     /// Create an app from an initial `state` and its `build` closure.
     ///
     /// `build` is a `FnMut(&mut State) -> impl View<State>` re-run each frame to
-    /// produce the current view tree.
+    /// produce the current view tree. Any `state` built by the caller before
+    /// `run` is created before the desktop logger exists, so logs from that code
+    /// are not captured.
     pub fn new(state: State, build: Build) -> Self {
         Self {
             state,
@@ -3067,9 +3069,19 @@ where
     V: View<State>,
     Build: FnMut(&mut State) -> V + 'static,
 {
+    __install_desktop_logger();
     __install_default_selection_toolbar();
     let extensions = desktop_extensions(&config);
     frust_shell_desktop::run_desktop_with(state, build, config, extensions)
+}
+
+/// Install the desktop stderr logger before the app's own `setup` and `init`
+/// run, so `log::*` calls made there reach it. Idempotent; a logger the app
+/// installed first is kept.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn __install_desktop_logger() {
+    frust_shell_desktop::init_logger_once();
 }
 
 /// The per-OS shell selection: one arm per shell crate this crate's manifest
@@ -3222,6 +3234,7 @@ pub fn run_with_setup_and_config<C: Component>(
     setup: impl FnOnce(),
     config: DesktopConfig,
 ) -> anyhow::Result<()> {
+    __install_desktop_logger();
     let rt = frust_reactive::ReactiveRuntime::init(std::sync::Arc::new(|| {}));
     let state = rt.with_owner(|| {
         setup();

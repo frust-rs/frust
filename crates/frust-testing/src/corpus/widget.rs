@@ -41,17 +41,12 @@
 //! Text this corpus authors itself is pinned with
 //! [`crate::frame::pinned_text_style`]. Text a widget authors INTERNALLY is
 //! pinnable only when the widget resolves its style from the theme's type
-//! scale. In today's baseline set it does not: `frust_widgets::button`,
-//! `checkbox` and `radio` build their label as
-//! `text(label)` — i.e. `TextStyle::default()`, whose family is
-//! [`frust_text::FontFamily::SystemUi`] — and take only the label's COLOR from
-//! the theme. There is no seam to override that from a caller, so those cases
-//! pass an EMPTY label and pin the widget's chrome (fill, border, radius,
-//! state layer, disabled alpha, check/knob geometry) rather than its
-//! typography. Labelled-widget typography is covered by the cases built on
-//! [`frust_widgets::text`] and [`frust_widgets::text_input`], both of which do
-//! take a caller-supplied style. Closing that gap is a `frust-widgets` change
-//! (a label style/child seam), not something a corpus can work around.
+//! scale, or takes one from its caller. `frust_widgets::button`, `checkbox`
+//! and `radio` do both, but their cases here pass an EMPTY label and pin the
+//! widget's chrome (fill, border, radius, state layer, disabled alpha,
+//! check/knob geometry) rather than its typography. Labelled-widget typography
+//! is covered by the cases built on [`frust_widgets::text`] and
+//! [`frust_widgets::text_input`], both of which take a caller-supplied style.
 
 use frust_core::{AnyView, RenderRoot, View, any};
 use frust_scene::Scene;

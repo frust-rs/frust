@@ -390,6 +390,13 @@ pub struct BuildFlags {
     /// `docs/DEVTOOLS_ARCHITECTURE.md`'s Trust model; `run` is unaffected.
     #[arg(long = "features", value_name = "FEATURES")]
     pub features: Vec<String>,
+
+    /// Android release builds only (`run --release` on an Android device,
+    /// `build apk --release`): sign with the Android debug key instead of the
+    /// release keystore, for your own device. The artifact carries the debug
+    /// certificate and must not be distributed. Refused everywhere else.
+    #[arg(long = "debug-signed")]
+    pub debug_signed: bool,
 }
 
 impl BuildFlags {
@@ -900,6 +907,48 @@ mod tests {
             Command::Run { build, .. } => assert!(build.extra_features().is_empty()),
             other => panic!("expected Run, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_debug_signed_on_run_and_build_apk() {
+        let cli = Cli::parse_from(["frust", "run", "--release", "--debug-signed"]);
+        match cli.command {
+            Some(Command::Run { build, .. }) => assert!(build.debug_signed),
+            other => panic!("expected run, got {other:?}"),
+        }
+        let cli = Cli::parse_from(["frust", "build", "apk", "--release", "--debug-signed"]);
+        match cli.command {
+            Some(Command::Build {
+                target: BuildTarget::Apk { build, .. },
+            }) => assert!(build.debug_signed),
+            other => panic!("expected build apk, got {other:?}"),
+        }
+        let cli = Cli::parse_from(["frust", "build", "apk", "--release"]);
+        match cli.command {
+            Some(Command::Build {
+                target: BuildTarget::Apk { build, .. },
+            }) => assert!(!build.debug_signed),
+            other => panic!("expected build apk, got {other:?}"),
+        }
+    }
+
+    /// Every target parses the flag, so the refusal is the command's own
+    /// message rather than clap's "unexpected argument".
+    #[test]
+    fn parses_debug_signed_where_the_commands_refuse_it() {
+        for target in [
+            "appbundle",
+            "aab",
+            "ios",
+            "macos",
+            "windows",
+            "linux",
+            "web",
+        ] {
+            let parsed = Cli::try_parse_from(["frust", "build", target, "--debug-signed"]);
+            assert!(parsed.is_ok(), "{target}: {parsed:?}");
+        }
+        assert!(Cli::try_parse_from(["frust", "run", "--watch", "--debug-signed"]).is_ok());
     }
 
     #[test]

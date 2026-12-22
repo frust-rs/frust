@@ -61,8 +61,9 @@ pub enum ThemeTextColor {
 /// variant per [`TypeScale`] slot (15 baseline roles plus their 15
 /// `_emphasized` siblings).
 ///
-/// Only the family is taken from the role: size, weight, line height and
-/// tracking stay whatever the text view itself set. Resolving it at layout
+/// Through `themed_family` only the family is taken from the role: size,
+/// weight, line height and tracking stay whatever the text view itself set
+/// ([`TextView::themed_type`] takes all five). Resolving it at layout
 /// rather than at build is what lets a text follow a live theme swap — an app
 /// rewriting its type scale's family repaints every opted-in run in the new
 /// face on the next layout, the same way a themed [`ThemeTextColor`] follows a
@@ -198,7 +199,8 @@ pub(crate) enum FamilySource {
 /// [`TextView::line_height`]/[`TextView::align`] builder methods, or in bulk
 /// with [`TextView::style`]. [`TextView::themed_role`] and
 /// [`TextView::themed_family`] instead defer the color and the font family to
-/// the active theme, resolved at layout.
+/// the active theme, resolved at layout; [`TextView::themed_type`] defers the
+/// type-scale metrics with the family.
 ///
 /// [`TextView::align`] positions each wrapped line within the layout's
 /// width (centre/right-aligned paragraphs, not just the block's own
@@ -223,6 +225,18 @@ pub struct TextView {
     /// `Theme::text_scale` at layout. An explicit size is never scaled: catalogs
     /// pass sizes already taken from the scaled type scale.
     size_explicit: bool,
+    /// Whether the app set the weight explicitly (via `.weight()`/`.style()`);
+    /// only consulted when `type_role` is set.
+    weight_explicit: bool,
+    /// Whether the app set the letter spacing explicitly (via
+    /// `.letter_spacing()`/`.style()`); only consulted when `type_role` is set.
+    tracking_explicit: bool,
+    /// Whether the app set the line height explicitly (via
+    /// `.line_height()`/`.style()`); only consulted when `type_role` is set.
+    line_height_explicit: bool,
+    /// The type-scale slot whose metrics and family apply under a theme, set
+    /// via [`Self::themed_type`].
+    type_role: Option<ThemeTextType>,
     /// Where the family resolves from at layout, set via
     /// [`Self::themed_family`] or [`Self::themed_mono_family`]. `None`
     /// (default) keeps the style's own family.
@@ -250,6 +264,10 @@ pub fn text(content: impl Into<String>) -> TextView {
         role: ThemeTextColor::OnSurface,
         family_explicit: false,
         size_explicit: false,
+        weight_explicit: false,
+        tracking_explicit: false,
+        line_height_explicit: false,
+        type_role: None,
         family_source: None,
         max_lines: None,
         overflow: TextOverflow::default(),
@@ -277,6 +295,7 @@ impl TextView {
     /// Set the font weight.
     pub fn weight(mut self, weight: FontWeight) -> Self {
         self.style.weight = weight;
+        self.weight_explicit = true;
         self
     }
 
@@ -297,12 +316,14 @@ impl TextView {
     /// Set the extra spacing between letters, in logical pixels.
     pub fn letter_spacing(mut self, letter_spacing: f32) -> Self {
         self.style.letter_spacing = letter_spacing;
+        self.tracking_explicit = true;
         self
     }
 
     /// Set the line height.
     pub fn line_height(mut self, line_height: LineHeight) -> Self {
         self.style.line_height = line_height;
+        self.line_height_explicit = true;
         self
     }
 
@@ -383,14 +404,28 @@ impl TextView {
     }
 
     /// Replace the whole style in one call. Treated as an explicit color,
-    /// family and size choice (the supplied style carries its own of each), so
-    /// it wins over the themed color default and any [`Self::themed_family`]
+    /// family, size, weight, letter spacing and line height choice (the
+    /// supplied style carries its own of each), so it wins over the themed
+    /// color default and any [`Self::themed_family`] or [`Self::themed_type`]
     /// role, and the theme's text scale does not apply to it.
     pub fn style(mut self, style: TextStyle) -> Self {
         self.style = style;
         self.color_explicit = true;
         self.family_explicit = true;
         self.size_explicit = true;
+        self.weight_explicit = true;
+        self.tracking_explicit = true;
+        self.line_height_explicit = true;
+        self
+    }
+
+    /// [`Self::style`], except that a style still carrying the default color
+    /// ([`TextStyle::default`]'s) leaves the color to the themed role. Used by
+    /// widgets that accept a caller's label style.
+    pub(crate) fn style_keeping_role_color(mut self, style: TextStyle) -> Self {
+        let sets_color = style_sets_color(&style);
+        self = self.style(style);
+        self.color_explicit = sets_color;
         self
     }
 
@@ -446,6 +481,22 @@ impl TextView {
         self
     }
 
+    /// Take size, weight, letter spacing, line height and family from the
+    /// theme's `type_scale` slot `role` at layout; color still resolves through
+    /// [`Self::themed_role`]. With no theme the view's style is used unchanged.
+    ///
+    /// Precedence is per field, in any call order: [`Self::size`],
+    /// [`Self::weight`], [`Self::letter_spacing`], [`Self::line_height`],
+    /// [`Self::family`], [`Self::themed_family`] and
+    /// [`Self::themed_mono_family`] win over the slot for their own field, and
+    /// [`Self::style`] wins for all. A size set alone keeps the slot's line
+    /// height. Slot values already carry `Theme::text_scale` and are not
+    /// scaled again; explicit values are never scaled.
+    pub fn themed_type(mut self, role: ThemeTextType) -> Self {
+        self.type_role = Some(role);
+        self
+    }
+
     /// Resolve the font family from the active theme's monospace family
     /// ([`Theme::monospace_family`]) at layout — the family only; size,
     /// weight, line height and tracking stay as this view sets them.
@@ -474,6 +525,10 @@ impl<State: 'static> View<State> for TextView {
             role: self.role,
             family_explicit: self.family_explicit,
             size_explicit: self.size_explicit,
+            weight_explicit: self.weight_explicit,
+            tracking_explicit: self.tracking_explicit,
+            line_height_explicit: self.line_height_explicit,
+            type_role: self.type_role,
             family_source: self.family_source,
             max_lines: self.max_lines,
             overflow: self.overflow,
@@ -528,6 +583,20 @@ impl<State: 'static> View<State> for TextView {
             element.layout = None;
             flags |= ChangeFlags::LAYOUT;
         }
+        // The type-scale role and the flags deciding which of its fields apply
+        // are resolved at layout too.
+        if prev.type_role != self.type_role
+            || prev.weight_explicit != self.weight_explicit
+            || prev.tracking_explicit != self.tracking_explicit
+            || prev.line_height_explicit != self.line_height_explicit
+        {
+            element.type_role = self.type_role;
+            element.weight_explicit = self.weight_explicit;
+            element.tracking_explicit = self.tracking_explicit;
+            element.line_height_explicit = self.line_height_explicit;
+            element.layout = None;
+            flags |= ChangeFlags::LAYOUT;
+        }
         // Truncation inputs feed into shaping the same way content/style do
         // (`layout_bounded` reshapes on overflow) — a change here must
         // invalidate the cache exactly like those.
@@ -560,6 +629,14 @@ pub struct TextWidget {
     family_explicit: bool,
     /// Whether the app set the font size explicitly — see [`TextView`].
     size_explicit: bool,
+    /// Whether the app set the weight explicitly — see [`TextView`].
+    weight_explicit: bool,
+    /// Whether the app set the letter spacing explicitly — see [`TextView`].
+    tracking_explicit: bool,
+    /// Whether the app set the line height explicitly — see [`TextView`].
+    line_height_explicit: bool,
+    /// The type-scale role — see [`TextView::themed_type`].
+    type_role: Option<ThemeTextType>,
     /// Where the family resolves from when `family_explicit` is `false` —
     /// see [`TextView::themed_family`] and [`TextView::themed_mono_family`].
     family_source: Option<FamilySource>,
@@ -606,6 +683,9 @@ impl TextWidget {
     /// path pixel-identical to a text that never opted in. Resolving here,
     /// during layout, is what lets both follow a live theme swap.
     fn effective_style(&self, theme: Option<&Theme>) -> TextStyle {
+        if let (Some(role), Some(theme)) = (self.type_role, theme) {
+            return self.type_role_style(role, theme);
+        }
         resolve_style(
             &self.style,
             self.color_explicit,
@@ -616,6 +696,48 @@ impl TextWidget {
             theme,
         )
     }
+
+    /// The style the cached layout was shaped with.
+    #[cfg(test)]
+    pub(crate) fn laid_out_style(&self) -> Option<&TextStyle> {
+        self.laid_out_style.as_ref()
+    }
+
+    /// [`Self::effective_style`] for a [`TextView::themed_type`] run under a
+    /// theme: the slot's metrics fill every field the app did not set.
+    fn type_role_style(&self, role: ThemeTextType, theme: &Theme) -> TextStyle {
+        let slot = role.style_in(&theme.type_scale);
+        let mut style = self.style.clone();
+        if !self.size_explicit {
+            style.size = slot.size;
+        }
+        if !self.weight_explicit {
+            style.weight = slot.weight;
+        }
+        if !self.tracking_explicit {
+            style.letter_spacing = slot.letter_spacing;
+        }
+        if !self.line_height_explicit {
+            style.line_height = slot.line_height;
+        }
+        resolve_style(
+            &style,
+            self.color_explicit,
+            self.role,
+            self.family_explicit,
+            self.family_source.or(Some(FamilySource::Role(role))),
+            // The published type scale already carries the text scale, so the
+            // size must not be scaled a second time.
+            true,
+            Some(theme),
+        )
+    }
+}
+
+/// Whether `style` names a color of its own, i.e. one other than
+/// [`TextStyle::default`]'s.
+pub(crate) fn style_sets_color(style: &TextStyle) -> bool {
+    style.color != TextStyle::default().color
 }
 
 /// Resolve the style to shape with from an app style and its explicit-choice
@@ -1002,6 +1124,120 @@ mod tests {
         let plain = laid_out_size(family(), Some(&scaled_theme(1.0)));
         let big = laid_out_size(family(), Some(&scaled_theme(1.5)));
         assert!(big.height > plain.height * 1.3);
+    }
+
+    /// A neutral theme whose `label_large` differs from the text default in
+    /// all five properties `themed_type` takes.
+    fn distinct_type_theme() -> Theme {
+        let mut theme = Theme::neutral();
+        let slot = &mut theme.type_scale.label_large;
+        slot.size = 21.0;
+        slot.weight = FontWeight::BOLD;
+        slot.letter_spacing = 1.5;
+        slot.line_height = LineHeight::Absolute(33.0);
+        slot.family = FontFamily::named("Slot Face");
+        theme
+    }
+
+    fn type_role_text() -> TextView {
+        text("x").themed_type(ThemeTextType::LabelLarge)
+    }
+
+    fn effective(view: TextView, theme: Option<&Theme>) -> TextStyle {
+        built(&view).effective_style(theme)
+    }
+
+    #[test]
+    fn unthemed_themed_type_keeps_the_view_style() {
+        assert_eq!(effective(type_role_text(), None), TextStyle::default());
+        let sized = type_role_text().size(30.0);
+        assert_eq!(effective(sized, None).size, 30.0);
+    }
+
+    #[test]
+    fn themed_type_takes_all_five_slot_properties() {
+        let theme = distinct_type_theme();
+        let style = effective(type_role_text(), Some(&theme));
+        let slot = &theme.type_scale.label_large;
+        assert_eq!(style.size, slot.size);
+        assert_eq!(style.weight, slot.weight);
+        assert_eq!(style.letter_spacing, slot.letter_spacing);
+        assert_eq!(style.line_height, slot.line_height);
+        assert_eq!(style.family, slot.family);
+        assert_eq!(style.color, theme.scheme().on_surface);
+    }
+
+    #[test]
+    fn explicit_fields_win_over_the_type_role_one_by_one() {
+        let theme = distinct_type_theme();
+        let slot = theme.type_scale.label_large.clone();
+
+        // Set before the opt-in: call order does not matter.
+        let sized = effective(
+            text("x").size(40.0).themed_type(ThemeTextType::LabelLarge),
+            Some(&theme),
+        );
+        assert_eq!(sized.size, 40.0);
+        assert_eq!(sized.weight, slot.weight);
+        assert_eq!(sized.line_height, slot.line_height);
+
+        let weighted = effective(type_role_text().weight(FontWeight::LIGHT), Some(&theme));
+        assert_eq!(weighted.weight, FontWeight::LIGHT);
+        assert_eq!(weighted.size, slot.size);
+
+        let spaced = effective(
+            type_role_text()
+                .letter_spacing(4.0)
+                .line_height(LineHeight::Absolute(50.0))
+                .family(FontFamily::named("Own Face")),
+            Some(&theme),
+        );
+        assert_eq!(spaced.letter_spacing, 4.0);
+        assert_eq!(spaced.line_height, LineHeight::Absolute(50.0));
+        assert_eq!(spaced.family, FontFamily::named("Own Face"));
+        assert_eq!(spaced.size, slot.size);
+
+        let own = TextStyle::new(12.0, Color::from_rgb8(1, 2, 3));
+        let styled = effective(type_role_text().style(own.clone()), Some(&theme));
+        assert_eq!(styled, own);
+    }
+
+    #[test]
+    fn themed_family_wins_over_the_type_role_family() {
+        let theme = distinct_type_theme();
+        let view = type_role_text().themed_family(ThemeTextType::BodyLarge);
+        let style = effective(view, Some(&theme));
+        assert_eq!(style.family, theme.type_scale.body_large.family);
+        assert_eq!(style.size, theme.type_scale.label_large.size);
+    }
+
+    #[test]
+    fn themed_type_applies_the_text_scale_once() {
+        let authored = Theme::neutral().type_scale.clone();
+        let theme = Theme::neutral().with_text_scale(&authored, 1.5);
+        let style = effective(type_role_text(), Some(&theme));
+        assert_eq!(style.size, authored.label_large.size * 1.5);
+        assert_eq!(style.size, theme.type_scale.label_large.size);
+        assert_eq!(style.line_height, theme.type_scale.label_large.line_height);
+        let sized = effective(type_role_text().size(20.0), Some(&theme));
+        assert_eq!(sized.size, 20.0);
+    }
+
+    #[test]
+    fn rebuild_reshapes_when_the_type_role_or_an_explicit_flag_changes() {
+        let rebuilt = |prev: TextView, next: TextView| {
+            let mut widget = built(&prev);
+            View::<()>::rebuild(&next, &prev, &mut widget, &mut BuildCtx::new(&mut 0u64))
+        };
+        assert_eq!(rebuilt(text("x"), type_role_text()), ChangeFlags::LAYOUT);
+        // Setting the default weight changes no style field, only the flag.
+        assert_eq!(
+            rebuilt(
+                type_role_text(),
+                type_role_text().weight(FontWeight::default())
+            ),
+            ChangeFlags::LAYOUT
+        );
     }
 
     #[test]

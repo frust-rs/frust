@@ -63,6 +63,8 @@ const LIST_BORDER_WIDTH: f64 = 1.0;
 pub(crate) const DIVIDER_WIDTH: f64 = 1.0;
 /// The pressed-row wash alpha over `on_surface`.
 pub(crate) const PRESS_WASH_ALPHA: f32 = 0.06;
+/// The `primary` wash alpha behind a tinted selected row.
+pub(crate) const SELECTED_TINT_ALPHA: f32 = 0.12;
 /// The narrowest a text column is ever given, in logical px.
 pub(crate) const TEXT_COL_MIN: f64 = 20.0;
 /// The row width when the incoming constraint is unbounded, in logical px.

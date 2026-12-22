@@ -102,6 +102,32 @@ pub fn build(
     )
 }
 
+/// [`build`] for a release build the developer asked to have signed with the
+/// Android debug key, for their own device: the release-signing gate is
+/// waived with a warning on `on_line`, the debug keystore is pinned over any
+/// configured release material, and the debug-signing backstop stays unarmed
+/// (see `signing`'s module doc). Debug and profile modes behave as [`build`].
+/// The artifact carries the debug certificate and must not be distributed.
+pub fn build_debug_signed(
+    runner: &dyn ProcessRunner,
+    project_dir: &Path,
+    info: &BuildInfo,
+    target: &AndroidArtifact,
+    extra_features: &[String],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<BuiltArtifacts> {
+    build_pipeline(
+        runner,
+        project_dir,
+        info,
+        target,
+        extra_features,
+        &RealEnv,
+        on_line,
+        true,
+    )
+}
+
 /// The testable core of [`build`], taking an injected [`EnvLookup`] so
 /// `JAVA_HOME` resolution (`preflight::run_without_device_checks`) can be
 /// exercised with a `crate::doctor::FakeEnv` in tests instead of the real
@@ -115,6 +141,30 @@ fn build_with_env(
     extra_features: &[String],
     env: &dyn EnvLookup,
     on_line: &mut dyn FnMut(&str),
+) -> Result<BuiltArtifacts> {
+    build_pipeline(
+        runner,
+        project_dir,
+        info,
+        target,
+        extra_features,
+        env,
+        on_line,
+        false,
+    )
+}
+
+/// The one pipeline behind [`build`] and [`build_debug_signed`].
+#[allow(clippy::too_many_arguments)] // `build_with_env`'s inputs plus the signing choice
+fn build_pipeline(
+    runner: &dyn ProcessRunner,
+    project_dir: &Path,
+    info: &BuildInfo,
+    target: &AndroidArtifact,
+    extra_features: &[String],
+    env: &dyn EnvLookup,
+    on_line: &mut dyn FnMut(&str),
+    debug_signed: bool,
 ) -> Result<BuiltArtifacts> {
     let android_dir = project_dir.join("android");
 
@@ -165,13 +215,14 @@ fn build_with_env(
     // created) covers the routes `Drop` cannot: a Ctrl-C or SIGTERM during the
     // multi-minute Gradle invocation below, and an abort. So the plaintext
     // passwords never outlive the Gradle invocation that needed them. Non-
-    // release modes and `[signing] external = true` resolve to `None` and write
-    // nothing.
-    let generated = signing::check_release_signing(project_dir, info.mode, on_line)?
+    // release modes, `[signing] external = true` and a debug-key request
+    // resolve to `None` and write nothing.
+    let generated = signing::check_release_signing(project_dir, info.mode, debug_signed, on_line)?
         .map(|resolved| signing::write_resolved(&android_dir, &resolved, on_line))
         .transpose()?;
+    let debug_key = signing::debug_key_properties(project_dir, info.mode, debug_signed, env)?;
     // `Some` iff this is a release build the gate actually vouched for — a
-    // non-release mode and `[signing] external = true` both resolve to `None`.
+    // non-release mode and either waiver resolve to `None`.
     // Recorded before the guard is dropped below, since that is exactly the
     // condition under which Gradle's own verdict has to be checked.
     let signing_promised = generated.is_some();
@@ -219,7 +270,13 @@ fn build_with_env(
 
     let task = tasks::task_name(target, info.mode, route.gradle_flavor());
     let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
-    let props = tasks::gradle_properties(target, &info.defines, &feature_refs);
+    // Empty unless the debug key was asked for.
+    let mut props = debug_key;
+    props.extend(tasks::gradle_properties(
+        target,
+        &info.defines,
+        &feature_refs,
+    ));
 
     // The same leading `--project-cache-dir <project>/build/android/.gradle`
     // `android_run::gradle::assemble` passes, taken from that one place
@@ -1554,6 +1611,63 @@ mod tests {
             lines.iter().any(|l| l.contains("external = true")),
             "the waiver must still announce itself: {lines:?}"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The debug-key opt-in wins over configured release material: nothing is
+    /// generated, the debug keystore is pinned on the Gradle command line, and
+    /// the debug-signing marker does not fail the build.
+    #[test]
+    fn debug_signed_still_passes_when_gradle_reports_debug_signing() {
+        let dir = unique_project_dir("opt-in-debug-signed");
+        write_release_signing(&dir.join("android"));
+        let apk = plant_release_apk(&dir);
+        let keystore = dir.join("home/.android/debug.keystore");
+        fs::create_dir_all(keystore.parent().unwrap()).unwrap();
+        fs::write(&keystore, b"fake").unwrap();
+        let env = fake_env().set("HOME", dir.join("home").to_str().unwrap());
+
+        // The registered argv is exact, so a run without the injected debug
+        // key matches nothing.
+        let props = format!(
+            "assembleRelease \
+             -Pandroid.injected.signing.store.file={} \
+             -Pandroid.injected.signing.store.password=android \
+             -Pandroid.injected.signing.key.alias=androiddebugkey \
+             -Pandroid.injected.signing.key.password=android \
+             -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false",
+            fs::canonicalize(&keystore).unwrap().display()
+        );
+        let runner = preflight_ok_runner().with(
+            gradlew_key(&dir, &props),
+            Output {
+                success: true,
+                stdout: format!("{FALLBACK_WARNING}\nBUILD SUCCESSFUL"),
+                stderr: String::new(),
+            },
+        );
+        let build_info = info(BuildMode::Release, None);
+        let mut lines = Vec::new();
+        let result = build_pipeline(
+            &runner,
+            &dir,
+            &build_info,
+            &arm64_apk(),
+            NO_EXTRA,
+            &env,
+            &mut |l| lines.push(l.to_string()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(result.paths, vec![apk]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("--debug-signed was passed")),
+            "the waiver must announce itself: {lines:?}"
+        );
+        assert!(!dir.join("android/.frust-signing.properties").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -9,6 +9,27 @@
 //! a **controlled** component: it reports the requested index through
 //! `on_select(index)` and never mutates its own `selected`.
 //!
+//! # Shape and size options
+//!
+//! Each is per control; leaving it unset keeps the default geometry.
+//!
+//! - [`SegmentedControlView::container_radius`] /
+//!   [`SegmentedControlView::segment_radius`] replace the theme's
+//!   `shape.small` / `shape.extra_small` (unthemed: 6 / 4). Like the theme
+//!   tokens they are capped at a pill (half the shorter side), so
+//!   `f64::INFINITY` asks for a capsule.
+//! - [`SegmentedControlView::height`] sets the total control height, with the
+//!   labels vertically centred. The segments' vertical padding gives way first;
+//!   the height is clamped so it is never less than the tallest label or count
+//!   pill plus the 3px container padding above and below.
+//! - [`SegmentedControlView::stretch`] makes the control take the whole
+//!   incoming max width, adding an equal share of the spare width to every
+//!   segment (segments with equally wide content therefore come out equal).
+//!   With an unbounded max width, or one narrower than the content, segments
+//!   keep their natural widths.
+//!
+//! The incoming constraints still bound the final size.
+//!
 //! # Per-brightness active treatment (the source's dark/light split)
 //!
 //! The source deliberately treats the active segment differently per
@@ -146,20 +167,21 @@ fn resolve_seg_colors(theme: Option<&Theme>) -> SegColors {
     }
 }
 
-/// Container radius (`--radius-sm`, 6px) — themed `shape.small`, else the
-/// literal fallback.
-fn container_radius(theme: Option<&Theme>, size: Size) -> f64 {
-    match theme {
-        Some(theme) => ShapeScale::resolve(theme.shape.small, size.width, size.height),
+/// Container radius (`--radius-sm`, 6px) — the per-control override, else
+/// themed `shape.small`, else the literal fallback.
+fn container_radius(radius: Option<f64>, theme: Option<&Theme>, size: Size) -> f64 {
+    match radius.or_else(|| theme.map(|t| t.shape.small)) {
+        Some(radius) => ShapeScale::resolve(radius, size.width, size.height),
         None => 6.0,
     }
 }
 
-/// Active-segment radius (`.segmented button{border-radius:4px}`) — themed
-/// `shape.extra_small`, else the literal fallback.
-fn segment_radius(theme: Option<&Theme>, size: Size) -> f64 {
-    match theme {
-        Some(theme) => ShapeScale::resolve(theme.shape.extra_small, size.width, size.height),
+/// Active-segment radius (`.segmented button{border-radius:4px}`) — the
+/// per-control override, else themed `shape.extra_small`, else the literal
+/// fallback.
+fn segment_radius(radius: Option<f64>, theme: Option<&Theme>, size: Size) -> f64 {
+    match radius.or_else(|| theme.map(|t| t.shape.extra_small)) {
+        Some(radius) => ShapeScale::resolve(radius, size.width, size.height),
         None => 4.0,
     }
 }
@@ -173,6 +195,10 @@ pub struct SegmentedControlView<State: 'static> {
     counts: Vec<Option<u32>>,
     selected: usize,
     on_select: OnSelect<State>,
+    container_radius: Option<f64>,
+    segment_radius: Option<f64>,
+    height: Option<f64>,
+    stretch: bool,
 }
 
 /// Create a segmented control over `labels`, with `selected` the current
@@ -188,6 +214,10 @@ pub fn segmented_control<State: 'static, F: Fn(&mut State, usize) + 'static>(
         counts: Vec::new(),
         selected,
         on_select: Rc::new(on_select),
+        container_radius: None,
+        segment_radius: None,
+        height: None,
+        stretch: false,
     }
 }
 
@@ -196,6 +226,37 @@ impl<State: 'static> SegmentedControlView<State> {
     /// segment `i`; a missing entry or `None` shows no pill. Default: none.
     pub fn counts(mut self, counts: Vec<Option<u32>>) -> Self {
         self.counts = counts;
+        self
+    }
+
+    /// Corner radius of the outer container, logical px, capped at a pill;
+    /// negative values count as 0. Default: the theme's `shape.small`
+    /// (unthemed: 6).
+    pub fn container_radius(mut self, radius: f64) -> Self {
+        self.container_radius = Some(radius.max(0.0));
+        self
+    }
+
+    /// Corner radius of the active segment's fill, logical px, capped at a
+    /// pill; negative values count as 0. Default: the theme's
+    /// `shape.extra_small` (unthemed: 4).
+    pub fn segment_radius(mut self, radius: f64) -> Self {
+        self.segment_radius = Some(radius.max(0.0));
+        self
+    }
+
+    /// Total control height, logical px, with labels vertically centred.
+    /// Clamped to at least the tallest label or count pill plus the container
+    /// padding; a non-finite value is ignored. Default: sized from the labels.
+    pub fn height(mut self, height: f64) -> Self {
+        self.height = Some(height).filter(|h| h.is_finite());
+        self
+    }
+
+    /// Fill a finite max width, sharing the spare width equally between the
+    /// segments. Default: `false`.
+    pub fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
         self
     }
 
@@ -298,7 +359,13 @@ pub struct SegmentedControlWidget {
     segments: Vec<Segment>,
     selected: usize,
     on_select: frust::authoring::ErasedArgCallback<usize>,
+    /// The laid-out control height (layout output, read by hit testing).
     height: f64,
+    container_radius: Option<f64>,
+    segment_radius: Option<f64>,
+    /// The requested height, before the content clamp.
+    fixed_height: Option<f64>,
+    stretch: bool,
     pressed: Option<usize>,
     captured: Option<usize>,
 }
@@ -315,6 +382,10 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
             selected: self.selected,
             on_select: frust::authoring::erase_callback_arg(&self.on_select),
             height: 0.0,
+            container_radius: self.container_radius,
+            segment_radius: self.segment_radius,
+            fixed_height: self.height,
+            stretch: self.stretch,
             pressed: None,
             captured: None,
         }
@@ -356,6 +427,18 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
             element.selected = self.selected;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if element.container_radius != self.container_radius
+            || element.segment_radius != self.segment_radius
+        {
+            element.container_radius = self.container_radius;
+            element.segment_radius = self.segment_radius;
+            flags |= ChangeFlags::PAINT;
+        }
+        if element.fixed_height != self.height || element.stretch != self.stretch {
+            element.fixed_height = self.height;
+            element.stretch = self.stretch;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         flags
     }
 }
@@ -388,6 +471,8 @@ impl Widget for SegmentedControlWidget {
 
         let mut x = SEG_PAD;
         let mut content_height = 0.0_f64;
+        // The tallest label or pill, without the segment padding.
+        let mut min_content_height = 0.0_f64;
         for (i, seg) in self.segments.iter_mut().enumerate() {
             let style = if i == self.selected {
                 &active_style
@@ -413,6 +498,8 @@ impl Widget for SegmentedControlWidget {
             seg.width = label_size.width + pill_extra + SEG_BTN_PAD_X * 2.0;
             let seg_height = label_size.height + SEG_BTN_PAD_Y * 2.0;
             content_height = content_height.max(seg_height);
+            let pill_height = seg.pill.as_ref().map_or(0.0, |p| p.size.height);
+            min_content_height = min_content_height.max(label_size.height.max(pill_height));
             x += seg.width + SEG_GAP;
         }
         let inner_width = if self.segments.is_empty() {
@@ -420,10 +507,28 @@ impl Widget for SegmentedControlWidget {
         } else {
             x - SEG_GAP - SEG_PAD
         };
-        let width = inner_width + SEG_PAD * 2.0;
-        let height = content_height + SEG_PAD * 2.0;
-        self.height = height;
-        bc.constrain(Size::new(width, height))
+        let mut width = inner_width + SEG_PAD * 2.0;
+        let max_width = bc.max().width;
+        if self.stretch && max_width.is_finite() {
+            let spare = (max_width - width).max(0.0);
+            if !self.segments.is_empty() {
+                let share = spare / self.segments.len() as f64;
+                let mut shift = 0.0;
+                for seg in &mut self.segments {
+                    seg.x += shift;
+                    seg.width += share;
+                    shift += share;
+                }
+            }
+            width += spare;
+        }
+        let height = match self.fixed_height {
+            Some(h) => h.max(min_content_height + SEG_PAD * 2.0),
+            None => content_height + SEG_PAD * 2.0,
+        };
+        let size = bc.constrain(Size::new(width, height));
+        self.height = size.height;
+        size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -433,7 +538,7 @@ impl Widget for SegmentedControlWidget {
         let size = ctx.size();
 
         // Container: raised fill + hairline border.
-        let radius = container_radius(theme, size);
+        let radius = container_radius(self.container_radius, theme, size);
         scene.fill_rounded_rect(origin, size, radius, colors.container_bg);
         let rr = kurbo::RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, size), radius);
         scene.stroke_path(
@@ -447,7 +552,7 @@ impl Widget for SegmentedControlWidget {
         if let Some(seg) = self.segments.get(self.selected) {
             let seg_origin = origin + Vec2::new(seg.x, SEG_PAD);
             let seg_size = Size::new(seg.width, size.height - SEG_PAD * 2.0);
-            let seg_radius = segment_radius(theme, seg_size);
+            let seg_radius = segment_radius(self.segment_radius, theme, seg_size);
             if let Some(shadow) = colors.active_shadow {
                 scene.draw_shadow(
                     seg_origin + Vec2::new(0.0, 1.0),
@@ -822,6 +927,256 @@ mod tests {
             .collect();
         assert!(tabs.contains(&Some("sessions, 12".to_owned())), "{tabs:?}");
         assert!(tabs.contains(&Some("agents".to_owned())), "{tabs:?}");
+    }
+
+    // ---- Shape and size options -------------------------------------------
+
+    /// Three labels of equal length, so their natural widths match under the
+    /// monospace face.
+    fn even() -> SegmentedControlView<Vec<usize>> {
+        segmented_control(
+            vec!["grid".into(), "list".into(), "zoom".into()],
+            0,
+            |s: &mut Vec<usize>, i| s.push(i),
+        )
+    }
+
+    fn layout_with(
+        w: &mut SegmentedControlWidget,
+        tcx: &mut TextContext,
+        bc: BoxConstraints,
+    ) -> Size {
+        let mut lctx = LayoutCtx::with_text_context(tcx as &mut dyn Any);
+        w.layout(&mut lctx, &bc)
+    }
+
+    fn loose(width: f64) -> BoxConstraints {
+        BoxConstraints::loose(Size::new(width, 100.0))
+    }
+
+    /// Press and release at `(x, y)`; returns the reported indices.
+    fn tap(w: &mut SegmentedControlWidget, size: Size, x: f64, y: f64) -> Vec<usize> {
+        let mut log: Vec<usize> = Vec::new();
+        let state: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(state, Point::ZERO, size);
+        w.event(&mut ctx, &ev(PointerPhase::Down, x, y));
+        w.event(&mut ctx, &ev(PointerPhase::Up, x, y));
+        log
+    }
+
+    #[test]
+    fn default_geometry_and_radii_are_pinned() {
+        let mut tcx = TextContext::new();
+        let mut w = build(&even());
+        layout_with(&mut w, &mut tcx, loose(800.0)); // warm the font state
+        let size = layout_with(&mut w, &mut tcx, loose(800.0));
+        let mut x = SEG_PAD;
+        for seg in &w.segments {
+            assert_eq!(seg.x, x);
+            assert_eq!(seg.width, seg.label_size.width + SEG_BTN_PAD_X * 2.0);
+            x += seg.width + SEG_GAP;
+        }
+        assert_eq!(size.width, x - SEG_GAP + SEG_PAD);
+        let label_h = w.segments[0].label_size.height;
+        assert_eq!(size.height, label_h + SEG_BTN_PAD_Y * 2.0 + SEG_PAD * 2.0);
+
+        let rec = paint(&mut w, size, None);
+        assert_eq!((rec.rrects[0].1, rec.rrects[0].2), (size, 6.0));
+        let (origin, seg_size, radius, _) = rec.rrects[1];
+        assert_eq!(origin, Point::new(SEG_PAD, SEG_PAD));
+        assert_eq!(
+            seg_size,
+            Size::new(w.segments[0].width, size.height - SEG_PAD * 2.0)
+        );
+        assert_eq!(radius, 4.0);
+
+        let theme = crate::baseline();
+        let rec = paint(&mut w, size, Some(&theme));
+        let shape = &theme.shape;
+        assert_eq!(
+            rec.rrects[0].2,
+            ShapeScale::resolve(shape.small, size.width, size.height)
+        );
+        assert_eq!(
+            rec.rrects[1].2,
+            ShapeScale::resolve(shape.extra_small, seg_size.width, seg_size.height)
+        );
+    }
+
+    #[test]
+    fn radius_overrides_reach_the_paint_calls() {
+        let theme = crate::baseline().with_brightness(Brightness::Light);
+        let view = even().container_radius(11.0).segment_radius(9.0);
+        let mut w = build(&view);
+        let size = layout(&mut w, Some(&theme));
+        for theme in [Some(&theme), None] {
+            let rec = paint(&mut w, size, theme);
+            assert_eq!(rec.rrects[0].2, 11.0);
+            assert_eq!(rec.rrects[1].2, 9.0);
+            if theme.is_some() {
+                assert_eq!(rec.shadows[0].2, 9.0);
+            }
+        }
+    }
+
+    #[test]
+    fn radius_overrides_are_capped_at_a_pill_and_at_zero() {
+        let mut w = build(&even().container_radius(f64::INFINITY).segment_radius(-3.0));
+        let size = layout(&mut w, None);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.rrects[0].2, size.height / 2.0);
+        assert_eq!(rec.rrects[1].2, 0.0);
+    }
+
+    #[test]
+    fn a_fixed_height_sizes_the_control_and_centres_the_labels() {
+        let mut tcx = TextContext::new();
+        for height in [28.0, 60.0] {
+            let mut w = build(&even().height(height));
+            let size = layout_with(&mut w, &mut tcx, loose(800.0));
+            assert_eq!(size.height, height);
+            let rec = paint(&mut w, size, None);
+            assert_eq!(rec.rrects[1].1.height, height - SEG_PAD * 2.0);
+            let cx = w.segments[1].x + w.segments[1].width / 2.0;
+            assert_eq!(tap(&mut w, size, cx, height - 1.0), vec![1]);
+        }
+    }
+
+    #[test]
+    fn a_fixed_height_is_clamped_to_the_content() {
+        let mut tcx = TextContext::new();
+        let mut w = build(&even().height(1.0));
+        let size = layout_with(&mut w, &mut tcx, loose(800.0));
+        let label_h = w.segments[0].label_size.height;
+        assert_eq!(size.height, label_h + SEG_PAD * 2.0);
+
+        let mut w = build(&even().counts(vec![Some(3)]).height(1.0));
+        let size = layout_with(&mut w, &mut tcx, loose(800.0));
+        let pill_h = w.segments[0].pill.as_ref().expect("pill").size.height;
+        let label_h = w.segments[0].label_size.height;
+        assert_eq!(size.height, label_h.max(pill_h) + SEG_PAD * 2.0);
+    }
+
+    #[test]
+    fn a_non_finite_height_is_ignored() {
+        let mut tcx = TextContext::new();
+        let mut plain = build(&even());
+        layout_with(&mut plain, &mut tcx, loose(800.0)); // warm the font state
+        let expected = layout_with(&mut plain, &mut tcx, loose(800.0));
+        for height in [f64::NAN, f64::INFINITY] {
+            let mut w = build(&even().height(height));
+            assert_eq!(layout_with(&mut w, &mut tcx, loose(800.0)), expected);
+        }
+    }
+
+    #[test]
+    fn stretch_fills_the_max_width_with_equal_segments() {
+        let mut tcx = TextContext::new();
+        let mut w = build(&even().stretch(true));
+        let size = layout_with(&mut w, &mut tcx, loose(360.0));
+        assert_eq!(size.width, 360.0);
+        let each = (360.0 - SEG_PAD * 2.0 - SEG_GAP * 2.0) / 3.0;
+        for (i, seg) in w.segments.iter().enumerate() {
+            assert!((seg.width - each).abs() < 1e-9, "{}", seg.width);
+            assert!((seg.x - (SEG_PAD + i as f64 * (each + SEG_GAP))).abs() < 1e-9);
+        }
+
+        // Taps just inside both edges of every stretched segment.
+        let spans: Vec<(f64, f64)> = w.segments.iter().map(|s| (s.x, s.width)).collect();
+        for (i, (x, width)) in spans.into_iter().enumerate() {
+            for px in [x + 0.5, x + width - 0.5] {
+                assert_eq!(tap(&mut w, size, px, size.height / 2.0), vec![i]);
+            }
+        }
+
+        // The highlight and the label follow the stretched segment.
+        w.selected = 2;
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.rrects[1].0.x, w.segments[2].x);
+        assert_eq!(rec.rrects[1].1.width, w.segments[2].width);
+    }
+
+    #[test]
+    fn stretch_shares_the_spare_width_equally_between_uneven_segments() {
+        let mut tcx = TextContext::new();
+        let view = counted(vec![None, Some(12), None]);
+        let mut plain = build(&view);
+        layout_with(&mut plain, &mut tcx, loose(800.0)); // warm the font state
+        let natural = layout_with(&mut plain, &mut tcx, loose(800.0));
+        let mut w = build(&view.stretch(true));
+        let size = layout_with(&mut w, &mut tcx, loose(360.0));
+        assert_eq!(size.width, 360.0);
+        let share = (360.0 - natural.width) / 3.0;
+        for (a, b) in seg_widths(&plain).iter().zip(seg_widths(&w)) {
+            assert!((b - a - share).abs() < 1e-9);
+        }
+        let last = &w.segments[2];
+        assert!((last.x + last.width + SEG_PAD - 360.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stretch_with_an_unbounded_width_stays_natural() {
+        let mut tcx = TextContext::new();
+        let mut plain = build(&even());
+        layout_with(&mut plain, &mut tcx, loose(800.0)); // warm the font state
+        let natural = layout_with(&mut plain, &mut tcx, loose(f64::INFINITY));
+        let mut w = build(&even().stretch(true));
+        let size = layout_with(&mut w, &mut tcx, loose(f64::INFINITY));
+        assert_eq!(size, natural);
+        assert_eq!(seg_widths(&w), seg_widths(&plain));
+    }
+
+    #[test]
+    fn a_tight_width_constraint_bounds_the_control() {
+        let mut tcx = TextContext::new();
+        let mut plain = build(&even());
+        layout_with(&mut plain, &mut tcx, loose(800.0)); // warm the font state
+        let natural = layout_with(&mut plain, &mut tcx, loose(800.0));
+        let tight = |w: f64| BoxConstraints::tight(Size::new(w, natural.height));
+
+        // Wider than the content: stretched segments fill it, unstretched ones
+        // keep their natural widths.
+        let mut w = build(&even().stretch(true));
+        assert_eq!(layout_with(&mut w, &mut tcx, tight(360.0)).width, 360.0);
+        assert!(w.segments[0].width > plain.segments[0].width);
+        assert_eq!(layout_with(&mut plain, &mut tcx, tight(360.0)).width, 360.0);
+        assert!(plain.segments[2].x + plain.segments[2].width < natural.width);
+
+        // Narrower than the content: the box follows the constraint and the
+        // segments are not squeezed.
+        assert_eq!(layout_with(&mut w, &mut tcx, tight(80.0)).width, 80.0);
+        assert_eq!(seg_widths(&w), seg_widths(&plain));
+    }
+
+    #[test]
+    fn rebuild_reacts_to_each_shape_and_size_option() {
+        let paint_only = ChangeFlags::PAINT;
+        let relayout = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        let cases = [
+            (even().container_radius(2.0), paint_only),
+            (even().segment_radius(2.0), paint_only),
+            (even().height(40.0), relayout),
+            (even().stretch(true), relayout),
+        ];
+        let mut counter = 0u64;
+        let mut cx = BuildCtx::new(&mut counter);
+        for (next, expected) in cases {
+            let base = even();
+            let mut w = build(&base);
+            // Setting the option, keeping it, then clearing it.
+            for (new, old, want) in [
+                (&next, &base, expected),
+                (&next, &next, ChangeFlags::NONE),
+                (&base, &next, expected),
+            ] {
+                let flags = View::<Vec<usize>>::rebuild(new, old, &mut w, &mut cx);
+                assert_eq!(flags, want);
+                assert_eq!(w.container_radius, new.container_radius);
+                assert_eq!(w.segment_radius, new.segment_radius);
+                assert_eq!(w.fixed_height, new.height);
+                assert_eq!(w.stretch, new.stretch);
+            }
+        }
     }
 
     // ---- Typeface: labels follow their type-scale role --------------------

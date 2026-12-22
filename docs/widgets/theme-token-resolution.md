@@ -13,7 +13,8 @@ colour.
   `set_theme` → `ChangeFlags` contract.** Most themed widgets resolve tokens from `PaintCtx` every
   paint pass and self-refresh on a live theme swap for free. `Text`/`TextInput` instead bake
   resolved glyph color into the shaped layout at LAYOUT time, and `Text` also bakes its font family
-  there when opted in with `.themed_family(..)`; a widget adding layout-time-baked resolution
+  there when opted in with `.themed_family(..)`, and its type metrics with `.themed_type(..)`; a
+  widget adding layout-time-baked resolution
   depends on relayout actually happening, so treat a theme change as forcing `ChangeFlags::LAYOUT`,
   not just `PAINT`.
 
@@ -40,6 +41,17 @@ colour.
   for its content and placeholder, and the theme's family wins over a `text_style` family. A
   build-time `.family(..)` or a hardcoded font stack is a legitimate choice too, but neither a live
   theme swap nor `frust_testing::frame::pin_type_scale` can redirect it.
+
+- **Core control labels take a whole type role.** `TextView::themed_type(ThemeTextType::..)` takes
+  size, weight, letter spacing, line height and family from the slot at layout; color still resolves
+  through `.themed_role(..)`. `.size`, `.weight`, `.letter_spacing`, `.line_height`, `.family`,
+  `.themed_family` and `.themed_mono_family` each win for their own field, and `.style` wins for
+  all. Slot values already carry `Theme::text_scale`; explicit values are never scaled. `Button`
+  uses `label_large` (`label_medium` under `.small()`), `Checkbox` and `Radio` use `body_medium`;
+  with no theme the label is `TextStyle::default()`. `label_style(style)` on the three replaces the
+  slot with `style` as written, so neither the theme family nor the text scale applies. Its color
+  is the exception: `TextStyle::default()`'s opaque black keeps the themed ink, any other color
+  wins (on a button, for the loading spinner too).
 
 - **Token-not-hardcode: a widget authors against a `Theme` field first; a bare local constant is the
   documented fallback, not the default.** A hardcoded metric/color is a defect once a matching

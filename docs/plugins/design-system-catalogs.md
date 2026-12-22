@@ -35,7 +35,10 @@ extension seams.
   decoration that receives no events) and `secondary(text)`. The dialog takes
   `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
   `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
-  `background`.
+  `background`. `glyph_list_row` also takes
+  `fill(GlyphRowFill)` (`Surface`, the default, or `None`), `corner_radius` and
+  `selected_style(GlyphRowSelected)` (`Check`, the default, `Filled` or `Tinted`), and `glyph_card`
+  takes `radius`.
 - **Glyph workbench components** (an editor- or console-style shell; the catalog example's Workbench
   section, its eleventh, demos each). Navigation and chrome: `glyph_rail` over `rail_item` tiles
   (badges, a scrolling item area between fixed leading and trailing slots); `tab_chips` over
@@ -64,6 +67,12 @@ extension seams.
   `secondary_selected(Option<usize>)`, `on_secondary_select` and `secondary_label`; indices are
   positions in that list. `trailing` remains for non-selectable content (a settings button, an
   avatar).
+  Shape and size options: `segmented_control` takes `container_radius`, `segment_radius`, `height`
+  and `stretch`; `glyph_stepper` takes `button_radius` and `value_size`; `glyph_table` takes
+  `border` and `corner_radius`; `glyph_status_bar` takes `fill`; `glyph_two_pane` takes
+  `list_footer` (pinned under the list) and passes `row_fill`, `row_corner_radius` and
+  `row_selected_style` to its list rows. A filter field with a custom height and radius is
+  `glyph_search_field(..).height(..).corner_radius(..)`.
 
 - **Which Glyph toast API.** For a simple message use the string queue (`toast_host` with
   `show`): one toast at a time, a fixed 2.4 s hold, no input, an append-only list. For a duration,

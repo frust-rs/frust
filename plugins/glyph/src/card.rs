@@ -16,7 +16,9 @@
 //!
 //! - **background** = `surface_container` (Glyph `bg-surface`, "cards, inputs").
 //! - **border** = `outline` (Glyph's bright hairline `border-bright`).
-//! - **radius** = `shape.large` (Glyph `--radius-lg` = 16px).
+//! - **radius** = `shape.large` (Glyph `--radius-lg` = 16px), unless
+//!   [`GlyphCardView::radius`] sets it. The fill and the border use the one
+//!   radius; a radius set that way is clamped to half the card's shorter edge.
 //!
 //! Unthemed, each falls back to the literal Glyph **dark** constant.
 
@@ -50,6 +52,7 @@ pub struct GlyphCardView<State: 'static> {
     title: Option<AnyView<State>>,
     desc: Option<AnyView<State>>,
     footer: Option<AnyView<State>>,
+    radius: Option<f64>,
 }
 
 /// Create an empty Glyph card. Chain [`GlyphCardView::title`]/
@@ -59,10 +62,19 @@ pub fn glyph_card<State: 'static>() -> GlyphCardView<State> {
         title: None,
         desc: None,
         footer: None,
+        radius: None,
     }
 }
 
 impl<State: 'static> GlyphCardView<State> {
+    /// The corner radius of the card's fill and border, in logical px, in
+    /// place of the theme's `shape.large`. A negative or non-finite radius
+    /// falls back to the theme.
+    pub fn radius(mut self, radius: f64) -> Self {
+        self.radius = (radius.is_finite() && radius >= 0.0).then_some(radius);
+        self
+    }
+
     /// Set the title slot (the topmost row).
     pub fn title<V: View<State>>(mut self, view: V) -> Self {
         self.title = Some(any(view));
@@ -124,6 +136,8 @@ pub struct GlyphCardWidget<State: 'static> {
     title: Slot,
     desc: Slot,
     footer: Slot,
+    /// The radius override; `None` follows the theme.
+    radius: Option<f64>,
     _state: std::marker::PhantomData<State>,
 }
 
@@ -153,6 +167,7 @@ impl<State: 'static> View<State> for GlyphCardView<State> {
             title: mk(&self.title, ctx),
             desc: mk(&self.desc, ctx),
             footer: mk(&self.footer, ctx),
+            radius: self.radius,
             _state: std::marker::PhantomData,
         }
     }
@@ -167,6 +182,10 @@ impl<State: 'static> View<State> for GlyphCardView<State> {
         flags |= element.title.rebuild(&prev.title, &self.title, ctx);
         flags |= element.desc.rebuild(&prev.desc, &self.desc, ctx);
         flags |= element.footer.rebuild(&prev.footer, &self.footer, ctx);
+        if element.radius != self.radius {
+            element.radius = self.radius;
+            flags |= ChangeFlags::PAINT;
+        }
         flags
     }
 
@@ -193,7 +212,10 @@ fn resolve_chrome(theme: Option<&Theme>) -> (Color, Color) {
     }
 }
 
-fn resolve_radius(theme: Option<&Theme>, size: Size) -> f64 {
+fn resolve_radius(theme: Option<&Theme>, size: Size, explicit: Option<f64>) -> f64 {
+    if let Some(radius) = explicit {
+        return radius.min(size.width.min(size.height) / 2.0);
+    }
     match theme {
         Some(theme) => ShapeScale::resolve(theme.shape.large, size.width, size.height),
         None => CARD_RADIUS_FALLBACK,
@@ -232,7 +254,7 @@ impl<State: 'static> Widget for GlyphCardWidget<State> {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let (bg, border) = resolve_chrome(theme);
-        let radius = resolve_radius(theme, ctx.size());
+        let radius = resolve_radius(theme, ctx.size(), self.radius);
         let o = ctx.origin();
         let size = ctx.size();
 
@@ -306,6 +328,7 @@ mod tests {
     struct Recorder {
         rrects: Vec<(Point, Size, f64, Color)>,
         strokes: Vec<Color>,
+        stroke_paths: Vec<kurbo::BezPath>,
     }
 
     impl PaintScene for Recorder {
@@ -314,7 +337,8 @@ mod tests {
         fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, color: Color) {
             self.rrects.push((o, s, radius, color));
         }
-        fn stroke_path(&mut self, _o: Point, _path: &kurbo::BezPath, _width: f64, brush: &Brush) {
+        fn stroke_path(&mut self, _o: Point, path: &kurbo::BezPath, _width: f64, brush: &Brush) {
+            self.stroke_paths.push(path.clone());
             if let Brush::Solid(c) = brush {
                 self.strokes.push(*c);
             }
@@ -371,6 +395,64 @@ mod tests {
         assert_eq!(rec_d.strokes[0], dark.scheme().outline);
         assert_eq!(rec_l.rrects[0].3, light.scheme().surface_container);
         assert_ne!(rec_d.rrects[0].3, rec_l.rrects[0].3);
+    }
+
+    /// The outline a border of `radius` strokes around a card of `size`.
+    fn border_path(size: Size, radius: f64) -> kurbo::BezPath {
+        RoundedRect::from_rect(Rect::from_origin_size(Point::ORIGIN, size), radius)
+            .to_path(PATH_TOLERANCE)
+    }
+
+    #[test]
+    fn a_radius_override_reaches_the_fill_and_border_in_both_themes() {
+        let view: GlyphCardView<()> = glyph_card().radius(6.0).title(text("Hello"));
+        let mut w = build(&view);
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.rrects[0].2, 6.0, "unthemed");
+        assert_eq!(rec.stroke_paths[0], border_path(rec.rrects[0].1, 6.0));
+
+        let light = crate::baseline().with_brightness(Brightness::Light);
+        let mut wl = build(&view);
+        let rec_l = layout_and_paint(&mut wl, Some(&light));
+        assert_eq!(rec_l.rrects[0].2, 6.0, "the override wins over shape.large");
+        assert_eq!(rec_l.stroke_paths[0], border_path(rec_l.rrects[0].1, 6.0));
+    }
+
+    #[test]
+    fn a_radius_override_clamps_to_half_the_shorter_edge() {
+        // An 80 x 20 title gives a 112 x 52 card: half the shorter edge is 26.
+        let view: GlyphCardView<()> = glyph_card()
+            .radius(1000.0)
+            .title(frust::SizedBox::<()>(Some(80.0), Some(20.0)));
+        let mut w = build(&view);
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.rrects[0].2, 26.0);
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_radius_falls_back_to_the_theme() {
+        for bad in [-4.0, f64::NAN, f64::INFINITY] {
+            let view: GlyphCardView<()> = glyph_card().radius(bad).title(text("Hello"));
+            let mut w = build(&view);
+            let rec = layout_and_paint(&mut w, None);
+            assert_eq!(rec.rrects[0].2, CARD_RADIUS_FALLBACK, "radius {bad}");
+        }
+    }
+
+    #[test]
+    fn rebuild_reacts_to_a_radius_change() {
+        let plain: GlyphCardView<()> = glyph_card().title(text("Hello"));
+        let round: GlyphCardView<()> = glyph_card().radius(8.0).title(text("Hello"));
+        let mut w = build(&plain);
+        let mut counter = 0u64;
+        let flags = <GlyphCardView<()> as View<()>>::rebuild(
+            &round,
+            &plain,
+            &mut w,
+            &mut BuildCtx::new(&mut counter),
+        );
+        assert!(flags.contains(ChangeFlags::PAINT));
+        assert_eq!(w.radius, Some(8.0));
     }
 
     #[test]
