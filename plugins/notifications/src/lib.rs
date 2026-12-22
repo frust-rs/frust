@@ -55,10 +55,18 @@ const HAS_BACKEND: bool = cfg!(any(target_os = "android", target_os = "ios"));
 /// The id to post under. Fails first without a backend: generating an id reads
 /// the clock, which panics on `wasm32-unknown-unknown`.
 fn id_for(notification: &Notification) -> Result<NotificationId, NotificationError> {
+    id_from(notification, NotificationId::generate)
+}
+
+/// [`id_for`] with the generator as a parameter, so a test can see it unused.
+fn id_from(
+    notification: &Notification,
+    generate: impl FnOnce() -> NotificationId,
+) -> Result<NotificationId, NotificationError> {
     if !HAS_BACKEND {
         return Err(NotificationError::Unsupported);
     }
-    Ok(notification.id.unwrap_or_else(NotificationId::generate))
+    Ok(notification.id.unwrap_or_else(generate))
 }
 
 /// Whether this platform can show notifications. It says nothing about
@@ -228,7 +236,7 @@ mod tests {
         }
     }
 
-    /// `id_for` is the only caller of `NotificationId::generate`, the only clock
+    /// `id_for` is the only user of `NotificationId::generate`, the only clock
     /// read of this arm.
     #[test]
     fn the_unsupported_arm_refuses_before_an_id_is_generated() {
@@ -236,7 +244,8 @@ mod tests {
             Notification::new("title", "body"),
             Notification::new("title", "body").id(NotificationId::new(1)),
         ] {
-            assert!(matches!(id_for(&note), Err(NotificationError::Unsupported)));
+            let result = id_from(&note, || panic!("an id was generated"));
+            assert!(matches!(result, Err(NotificationError::Unsupported)));
         }
     }
 

@@ -6,8 +6,8 @@
 //! # Delivery
 //!
 //! Events reach the listener on one thread, `frust-notifications-events`, in
-//! order. An event goes to the listener registered when it is delivered, so
-//! replacing a listener loses nothing queued. A listener panic is caught and
+//! order (one exception below). An event goes to the listener registered when it
+//! is delivered, so replacing a listener loses nothing queued. A listener panic is caught and
 //! logged. The state lock is never held while a listener runs or is dropped.
 //!
 //! # The held tap
@@ -15,7 +15,12 @@
 //! While no listener is registered, the latest tap is held, for whichever comes
 //! first: [`take`] or the next [`register`]. A newer tap replaces it; every
 //! other kind of event is dropped. A tap still queued when its listener goes
-//! away is held too.
+//! away is held too, unless a newer one has been held or handed over since. If
+//! the queue has no room for the held tap at [`register`], it stays held.
+//!
+//! The exception: a tap held again after its listener went away, or kept for
+//! lack of room, can reach a later listener after newer events that were still
+//! queued when that listener was set.
 //!
 //! No state says that the app "has started": an Android process outlives its
 //! app instance, and the tap that starts the next instance arrives before that
@@ -42,6 +47,8 @@ struct State {
     next_id: u64,
     /// The latest tap nobody has received, and its event number.
     held: Option<(u64, LaunchNotification)>,
+    /// The highest number of any tap held or handed over; no older one is held.
+    newest_tap: u64,
 }
 
 impl State {
@@ -50,6 +57,7 @@ impl State {
             listener: None,
             next_id: 1,
             held: None,
+            newest_tap: 0,
         }
     }
 
@@ -59,12 +67,19 @@ impl State {
         number
     }
 
+    /// Record that tap `number` is being handed to a listener, which makes any
+    /// older held tap stale.
+    fn handed_over(&mut self, number: u64) {
+        self.newest_tap = self.newest_tap.max(number);
+        self.held.take_if(|(held, _)| *held < number);
+    }
+
     /// Hold event `number` if it is the latest tap; otherwise drop it.
     fn unheard(&mut self, number: u64, event: NotificationEvent) {
         match event {
-            NotificationEvent::Tapped { id, payload }
-                if self.held.as_ref().is_none_or(|(held, _)| *held < number) =>
-            {
+            // An equal number is this tap, queued for a listener that left.
+            NotificationEvent::Tapped { id, payload } if number >= self.newest_tap => {
+                self.newest_tap = number;
                 self.held = Some((number, LaunchNotification { id, payload }));
             }
             other => log::debug!(
@@ -111,12 +126,15 @@ pub(crate) fn register(listener: Listener) -> ListenerHandle {
     let mut state = state();
     let id = state.number();
     let replaced = state.listener.replace((id, Arc::new(listener)));
-    if let Some((number, LaunchNotification { id, payload })) = state.held.take() {
+    if let Some((number, launch)) = state.held.take() {
+        let event = NotificationEvent::Tapped {
+            id: launch.id,
+            payload: launch.payload.clone(),
+        };
         // Under the lock, so it is queued ahead of every later event.
-        send(Delivery::Event(
-            number,
-            NotificationEvent::Tapped { id, payload },
-        ));
+        if !send(Delivery::Event(number, event)) {
+            state.held = Some((number, launch));
+        }
     }
     drop(state);
     drop(replaced);
@@ -205,19 +223,20 @@ fn queue() -> &'static SyncSender<Delivery> {
     })
 }
 
-/// Queue one item without blocking.
-fn send(delivery: Delivery) {
-    let (reason, dropped) = match queue().try_send(delivery) {
-        Ok(()) => return,
-        Err(TrySendError::Full(dropped)) => ("the event queue is full", dropped),
-        Err(TrySendError::Disconnected(dropped)) => ("the delivery thread is not running", dropped),
+/// Queue one item without blocking; `false` if it was not queued.
+fn send(delivery: Delivery) -> bool {
+    let (reason, refused) = match queue().try_send(delivery) {
+        Ok(()) => return true,
+        Err(TrySendError::Full(refused)) => ("the event queue is full", refused),
+        Err(TrySendError::Disconnected(refused)) => ("the delivery thread is not running", refused),
     };
-    let dropped = match &dropped {
+    let refused = match &refused {
         Delivery::Event(_, event) => kind(event),
         #[cfg(test)]
         Delivery::Barrier(_) => "barrier",
     };
-    log::warn!("frust-notifications: {reason}; a `{dropped}` event was dropped");
+    log::warn!("frust-notifications: {reason}; a `{refused}` event was not queued");
+    false
 }
 
 fn deliver(number: u64, event: NotificationEvent) {
@@ -228,6 +247,9 @@ fn deliver(number: u64, event: NotificationEvent) {
         return;
     };
     let listener = Arc::clone(listener);
+    if matches!(event, NotificationEvent::Tapped { .. }) {
+        state.handed_over(number);
+    }
     drop(state);
     listener(event);
 }
@@ -394,6 +416,70 @@ mod tests {
         flush();
         let (_handle, rx) = listen();
         assert_eq!(received(&rx), [tapped(3)]);
+        assert_eq!(taken_id(), None);
+    }
+
+    #[test]
+    fn a_queued_tap_is_not_held_after_a_later_one_was_taken() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        report(2);
+        drop(handle);
+        report(3);
+        assert_eq!(taken_id(), Some(3));
+        release.wait();
+        flush();
+        assert_eq!(taken_id(), None);
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+    }
+
+    #[test]
+    fn a_new_listener_gets_an_older_queued_tap_before_the_held_one() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        report(2);
+        drop(handle);
+        report(3);
+        let (_handle, rx) = listen();
+        release.wait();
+        assert_eq!(received(&rx), [tapped(2), tapped(3)]);
+        assert_eq!(taken_id(), None);
+    }
+
+    #[test]
+    fn a_held_tap_that_finds_the_queue_full_stays_held() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        let filler = NotificationEvent::TokenRefreshed {
+            provider: PushProvider::Apns,
+            token: "token".to_owned(),
+        };
+        (0..QUEUE_CAPACITY).for_each(|_| emit(filler.clone()));
+        drop(handle);
+        report(2);
+        let (_handle, rx) = listen();
+        release.wait();
+        assert_eq!(received(&rx), vec![filler; QUEUE_CAPACITY]);
+        assert_eq!(taken_id(), Some(2));
+    }
+
+    #[test]
+    fn a_tap_kept_for_lack_of_room_is_stale_once_a_newer_one_is_delivered() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        let filler = NotificationEvent::RegistrationFailed {
+            provider: PushProvider::Apns,
+            message: "failed".to_owned(),
+        };
+        (0..QUEUE_CAPACITY).for_each(|_| emit(filler.clone()));
+        drop(handle);
+        report(2);
+        let (_handle, rx) = listen();
+        release.wait();
+        flush();
+        report(3);
+        assert_eq!(received(&rx).last(), Some(&tapped(3)));
         assert_eq!(taken_id(), None);
     }
 
