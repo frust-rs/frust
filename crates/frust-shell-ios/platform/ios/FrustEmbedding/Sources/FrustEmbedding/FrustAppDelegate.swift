@@ -67,7 +67,7 @@ open class FrustAppDelegate: UIResponder, UIApplicationDelegate {
     /// Forwards a remote notification to the Rust subscribers as JSON, then
     /// always calls `completionHandler` with `.noData`, whether or not anything
     /// subscribed (Flutter's engine never calls it when no plugin takes it). A
-    /// subscriber cannot take over the completion yet; a later change adds that.
+    /// subscriber cannot take over the completion.
     open func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
