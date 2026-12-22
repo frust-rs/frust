@@ -135,7 +135,22 @@ pub fn run(
     info: &BuildInfo,
     extra_features: &[String],
 ) -> Result<u8> {
-    run_with_env(runner, root, device, info, extra_features, &RealEnv)
+    run_with_env(runner, root, device, info, extra_features, &RealEnv, false)
+}
+
+/// [`run`] for a release run the developer asked to have signed with the
+/// Android debug key: the release-signing gate is waived with a warning, the
+/// debug keystore is pinned over any configured release material, and the
+/// debug-signing backstop stays unarmed (see `android_build::signing`'s module
+/// doc). Debug and profile modes behave as [`run`].
+pub fn run_debug_signed(
+    runner: &dyn ProcessRunner,
+    root: &Path,
+    device: &Device,
+    info: &BuildInfo,
+    extra_features: &[String],
+) -> Result<u8> {
+    run_with_env(runner, root, device, info, extra_features, &RealEnv, true)
 }
 
 /// The testable core of [`run`], taking an injected [`EnvLookup`] so
@@ -148,6 +163,7 @@ fn run_with_env(
     info: &BuildInfo,
     extra_features: &[String],
     env: &dyn EnvLookup,
+    debug_signed: bool,
 ) -> Result<u8> {
     // The CLI path never cancels — the shared build/install/launch core is
     // driven to completion, then `run` blocks on logcat under a Ctrl-C
@@ -164,6 +180,7 @@ fn run_with_env(
         env,
         &mut on_line,
         &never,
+        debug_signed,
     )? {
         Some(prepared) => prepared,
         // Unreachable in the CLI path (`never` never sets), but keeps the
@@ -220,8 +237,9 @@ fn prepare_session(
     env: &dyn EnvLookup,
     on_line: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
+    debug_signed: bool,
 ) -> Result<Option<PreparedSession>> {
-    prepare_session_with(
+    prepare_pipeline(
         runner,
         root,
         device,
@@ -232,6 +250,7 @@ fn prepare_session(
         cancel,
         NativeLib::Gradle,
         &mut None,
+        debug_signed,
     )
 }
 
@@ -268,6 +287,36 @@ fn prepare_session_with(
     cancel: &AtomicBool,
     native: NativeLib<'_, '_>,
     launched: &mut Option<String>,
+) -> Result<Option<PreparedSession>> {
+    prepare_pipeline(
+        runner,
+        root,
+        device,
+        info,
+        extra_features,
+        env,
+        on_line,
+        cancel,
+        native,
+        launched,
+        false,
+    )
+}
+
+/// The one pipeline behind [`prepare_session`] and [`prepare_session_with`].
+#[allow(clippy::too_many_arguments)] // `prepare_session_with`'s inputs plus the signing choice
+fn prepare_pipeline(
+    runner: &dyn ProcessRunner,
+    root: &Path,
+    device: &Device,
+    info: &BuildInfo,
+    extra_features: &[String],
+    env: &dyn EnvLookup,
+    on_line: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+    native: NativeLib<'_, '_>,
+    launched: &mut Option<String>,
+    debug_signed: bool,
 ) -> Result<Option<PreparedSession>> {
     let project = project::detect_flavor(root, info.flavor.as_deref())?;
     let android_dir = project::require_android_dir(&project.root)?;
@@ -327,14 +376,22 @@ fn prepare_session_with(
     // path, so the plaintext passwords never outlive the Gradle invocation.
     // The `crate::interrupt` registration it carries covers what `Drop` cannot:
     // a Ctrl-C or SIGTERM during that invocation, and an abort.
-    let generated =
-        crate::android_build::signing::check_release_signing(&project.root, info.mode, on_line)?
-            .map(|resolved| {
-                crate::android_build::signing::write_resolved(&android_dir, &resolved, on_line)
-            })
-            .transpose()?;
+    let generated = crate::android_build::signing::check_release_signing(
+        &project.root,
+        info.mode,
+        debug_signed,
+        on_line,
+    )?
+    .map(|resolved| crate::android_build::signing::write_resolved(&android_dir, &resolved, on_line))
+    .transpose()?;
+    let debug_key = crate::android_build::signing::debug_key_properties(
+        &project.root,
+        info.mode,
+        debug_signed,
+        env,
+    )?;
     // `Some` iff this is a release run the gate actually vouched for — a
-    // non-release mode and `[signing] external = true` both resolve to `None`.
+    // non-release mode and either waiver resolve to `None`.
     // Recorded before the guard is dropped below, since that is exactly the
     // condition under which Gradle's own verdict has to be checked.
     let signing_promised = generated.is_some();
@@ -377,8 +434,13 @@ fn prepare_session_with(
 
     let task = crate::android_build::tasks::task_name(&target, info.mode, route.gradle_flavor());
     let feature_refs: Vec<&str> = features.iter().map(String::as_str).collect();
-    let props =
-        crate::android_build::tasks::gradle_properties(&target, &info.defines, &feature_refs);
+    // Empty unless the debug key was asked for.
+    let mut props = debug_key;
+    props.extend(crate::android_build::tasks::gradle_properties(
+        &target,
+        &info.defines,
+        &feature_refs,
+    ));
 
     on_line(&format!("Building `{}`…", project.app_id));
     let build_start = Instant::now();
@@ -1172,8 +1234,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Debug, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let local_props = fs::read_to_string(android_dir.join("local.properties")).unwrap();
@@ -1212,6 +1282,7 @@ mod tests {
                 &info(BuildMode::Debug, None),
                 NO_EXTRA,
                 &fake_env(),
+                false,
             );
             let props = fs::read_to_string(dir.join("android/local.properties")).unwrap();
             assert!(props.contains("frust.versionName=3.4.5"), "{props}");
@@ -1250,8 +1321,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Debug, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1310,6 +1389,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             );
             let err = match outcome {
                 Err(err) => err,
@@ -1379,6 +1459,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             );
             // The pipeline reached `adb install` with the stale APK (the
             // fixture stops it there): a source-unchanged rerun of an
@@ -1450,6 +1531,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             );
             let err = match outcome {
                 Err(err) => err,
@@ -1492,8 +1574,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Release, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1539,6 +1629,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             )
             .err()
             .expect("expected adb install failure");
@@ -1598,6 +1689,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             )
             .err()
             .expect("expected adb install failure");
@@ -1637,11 +1729,87 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Release, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             let message = err.to_string();
             assert!(message.contains("Gradle debug-signed"), "{message}");
             assert!(message.contains("external = true"), "{message}");
+
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        /// The debug-key opt-in wins over configured release material and the
+        /// marker does not stop the run: it reaches `adb install`.
+        #[test]
+        fn debug_signed_still_proceeds_when_gradle_reports_debug_signing() {
+            let dir = unique_project_dir("opt-in-debug-signed");
+            write_release_signing(&dir.join("android"));
+            let keystore = dir.join("home/.android/debug.keystore");
+            fs::create_dir_all(keystore.parent().unwrap()).unwrap();
+            fs::write(&keystore, b"fake").unwrap();
+            let env = fake_env().set("HOME", dir.join("home").to_str().unwrap());
+            let out_dir = output_dir(&dir, BuildMode::Release, None);
+            fs::create_dir_all(&out_dir).unwrap();
+            fs::write(out_dir.join("app-release.apk"), b"fake").unwrap();
+            let apk_path = out_dir
+                .join("app-release.apk")
+                .to_string_lossy()
+                .into_owned();
+
+            // The registered argv is exact, so a run without the injected debug
+            // key matches nothing.
+            let props = format!(
+                "assembleRelease \
+                 -Pandroid.injected.signing.store.file={} \
+                 -Pandroid.injected.signing.store.password=android \
+                 -Pandroid.injected.signing.key.alias=androiddebugkey \
+                 -Pandroid.injected.signing.key.password=android \
+                 -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false",
+                fs::canonicalize(&keystore).unwrap().display()
+            );
+            let runner = stop_after_install(
+                preflight_ok_runner().with(
+                    gradlew_key(&dir, &props),
+                    ok(
+                        "Frust: release build is debug-signed. [FRUST-SIGNING-FALLBACK]\n\
+                        BUILD SUCCESSFUL",
+                    ),
+                ),
+                &apk_path,
+            );
+
+            let build_info = info(BuildMode::Release, None);
+            let never = AtomicBool::new(false);
+            let mut lines = Vec::new();
+            let err = prepare_session(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &env,
+                &mut |l| lines.push(l.to_string()),
+                &never,
+                true,
+            )
+            .err()
+            .expect("expected the adb install stop fixture, not a signing refusal");
+            assert!(err.to_string().contains("adb install"), "{err}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.contains("--debug-signed was passed")),
+                "{lines:?}"
+            );
+            assert!(!dir.join("android/.frust-signing.properties").exists());
 
             let _ = fs::remove_dir_all(&dir);
         }
@@ -1687,6 +1855,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             )
             .err()
             .expect("expected the adb install stop fixture, not a signing refusal");
@@ -1719,8 +1888,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Profile, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1748,8 +1925,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Release, Some("paid"));
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1763,8 +1948,16 @@ mod tests {
             let runner = preflight_ok_runner();
 
             let build_info = info(BuildMode::Release, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("keytool"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1792,8 +1985,16 @@ mod tests {
             );
 
             let build_info = info(BuildMode::Debug, None);
-            let err = run_with_env(&runner, &dir, &device(), &build_info, NO_EXTRA, &fake_env())
-                .unwrap_err();
+            let err = run_with_env(
+                &runner,
+                &dir,
+                &device(),
+                &build_info,
+                NO_EXTRA,
+                &fake_env(),
+                false,
+            )
+            .unwrap_err();
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
@@ -1873,6 +2074,7 @@ mod tests {
                 &fake_env().set("ANDROID_HOME", &android_home),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             )
             .unwrap()
             .expect("a prepared session, not a cancellation");
@@ -1935,6 +2137,7 @@ mod tests {
                 &fake_env(),
                 &mut |l| lines.push(l.to_string()),
                 &never,
+                false,
             )
             .unwrap()
             .expect("a prepared session, not a cancellation");
@@ -2006,6 +2209,7 @@ mod tests {
                     &fake_env().set("ANDROID_HOME", &android_home),
                     &mut |_| {},
                     &never,
+                    false,
                 )
                 .err()
                 .expect("both fixtures stop the run");
@@ -2689,6 +2893,7 @@ mod tests {
                 &fake_env(),
                 &mut |_| {},
                 &AtomicBool::new(false),
+                false,
             )
             .err()
             .expect("the resolve failure ends the pipeline before Gradle");

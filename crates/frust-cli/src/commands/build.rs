@@ -69,6 +69,12 @@ fn run_in_with_env(
             split_per_abi,
             target_platform,
         } => {
+            // `build apk` defaults to release, but the debug key is only
+            // handed out when the release mode is spelled out beside it.
+            let debug_signed = build.debug_signed;
+            if debug_signed && !build.build.release {
+                bail!("`frust build apk --debug-signed` requires --release");
+            }
             let extra_features = build.extra_features();
             validate_extra_features("build apk", &extra_features)?;
             refuse_devtools_features("build apk", project_dir, &extra_features)?;
@@ -84,12 +90,14 @@ fn run_in_with_env(
                     abis,
                 },
                 &extra_features,
+                debug_signed,
             )
         }
         BuildTarget::Appbundle {
             build,
             target_platform,
         } => {
+            reject_debug_signed("build appbundle", &build)?;
             let extra_features = build.extra_features();
             validate_extra_features("build appbundle", &extra_features)?;
             refuse_devtools_features("build appbundle", project_dir, &extra_features)?;
@@ -105,6 +113,7 @@ fn run_in_with_env(
                 &info,
                 AndroidArtifact::Appbundle,
                 &extra_features,
+                false,
             )
         }
         BuildTarget::Ios {
@@ -112,6 +121,7 @@ fn run_in_with_env(
             simulator,
             no_codesign,
         } => {
+            reject_debug_signed("build ios", &build)?;
             require_macos_host("build ios")?;
             let extra_features = build.extra_features();
             validate_extra_features("build ios", &extra_features)?;
@@ -133,6 +143,7 @@ fn run_in_with_env(
             build,
             export_method,
         } => {
+            reject_debug_signed("build ipa", &build)?;
             require_macos_host("build ipa")?;
             validate_export_method(&export_method)?;
             let extra_features = build.extra_features();
@@ -149,6 +160,7 @@ fn run_in_with_env(
             )
         }
         BuildTarget::Macos { build, installer } => {
+            reject_debug_signed("build macos", &build)?;
             reject_unplumbed_features("build macos", &build)?;
             let info = BuildInfo::from_args(build.build.into_drive(), BuildMode::Release)
                 .map_err(|err| anyhow::anyhow!(err))?;
@@ -162,6 +174,7 @@ fn run_in_with_env(
             )
         }
         BuildTarget::Windows { build, installer } => {
+            reject_debug_signed("build windows", &build)?;
             reject_unplumbed_features("build windows", &build)?;
             let info = BuildInfo::from_args(build.build.into_drive(), BuildMode::Release)
                 .map_err(|err| anyhow::anyhow!(err))?;
@@ -175,6 +188,7 @@ fn run_in_with_env(
             )
         }
         BuildTarget::Linux { build, installer } => {
+            reject_debug_signed("build linux", &build)?;
             reject_unplumbed_features("build linux", &build)?;
             let info = BuildInfo::from_args(build.build.into_drive(), BuildMode::Release)
                 .map_err(|err| anyhow::anyhow!(err))?;
@@ -188,12 +202,27 @@ fn run_in_with_env(
             )
         }
         BuildTarget::Web { build } => {
+            reject_debug_signed("build web", &build)?;
             reject_unplumbed_features("build web", &build)?;
             let info = BuildInfo::from_args(build.build.into_drive(), BuildMode::Release)
                 .map_err(|err| anyhow::anyhow!(err))?;
             build_web(runner, project_dir, &info)
         }
     }
+}
+
+/// Refuses `--debug-signed` on every target but `build apk`: an app bundle is
+/// for store upload, which rejects the debug certificate, and no other
+/// platform has an Android debug key to sign with. Refused before anything is
+/// read or built.
+fn reject_debug_signed(command: &str, build: &BuildFlags) -> Result<()> {
+    if build.debug_signed {
+        bail!(
+            "`frust {command}` does not support --debug-signed; it applies only to Android \
+             release builds via `frust build apk --release` and `frust run --release`"
+        );
+    }
+    Ok(())
 }
 
 /// Refuses `--features` on the three desktop-bundle targets, which are the
@@ -297,6 +326,7 @@ fn build_android(
     info: &BuildInfo,
     target: AndroidArtifact,
     extra_features: &[String],
+    debug_signed: bool,
 ) -> Result<u8> {
     let project = android_run::project::detect_flavor(project_dir, info.flavor.as_deref())?;
     android_run::project::require_android_dir(&project.root)?;
@@ -311,7 +341,12 @@ fn build_android(
     // The drive core is print-free (its `on_line` sink was added by the
     // tty-garbling fix); the CLI restores today's behavior by `println!`ing
     // each streamed line verbatim.
-    let artifacts = android_build::build(
+    let pipeline = if debug_signed {
+        android_build::build_debug_signed
+    } else {
+        android_build::build
+    };
+    let artifacts = pipeline(
         runner,
         project_dir,
         info,
@@ -750,6 +785,93 @@ mod tests {
         };
         let err = run_in(&runner, &dir, target).unwrap_err();
         assert!(err.to_string().contains("mutually exclusive"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn debug_signed_flags(release: bool) -> BuildFlags {
+        BuildFlags {
+            build: BuildArgs {
+                release,
+                ..Default::default()
+            },
+            debug_signed: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn build_apk_rejects_debug_signed_without_release() {
+        let dir = android_project_dir("apk-debug-signed-no-release");
+        let runner = FakeProcessRunner::new();
+        let target = BuildTarget::Apk {
+            build: debug_signed_flags(false),
+            split_per_abi: false,
+            target_platform: None,
+        };
+        let err = run_in(&runner, &dir, target).unwrap_err();
+        assert!(err.to_string().contains("requires --release"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_apk_release_debug_signed_reaches_the_android_build_pipeline() {
+        let dir = android_project_dir("apk-debug-signed");
+        let runner = FakeProcessRunner::new();
+        let target = BuildTarget::Apk {
+            build: debug_signed_flags(true),
+            split_per_abi: false,
+            target_platform: None,
+        };
+        let err = run_in(&runner, &dir, target).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("rustup target add aarch64-linux-android"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_refuses_debug_signed_on_every_target_but_apk() {
+        let dir = unique_project_dir("debug-signed-refused");
+        let runner = FakeProcessRunner::new();
+        let build = || debug_signed_flags(true);
+        let targets = [
+            BuildTarget::Appbundle {
+                build: build(),
+                target_platform: None,
+            },
+            BuildTarget::Ios {
+                build: build(),
+                simulator: true,
+                no_codesign: true,
+            },
+            BuildTarget::Ipa {
+                build: build(),
+                export_method: "debugging".to_string(),
+            },
+            BuildTarget::Macos {
+                build: build(),
+                installer: false,
+            },
+            BuildTarget::Windows {
+                build: build(),
+                installer: false,
+            },
+            BuildTarget::Linux {
+                build: build(),
+                installer: false,
+            },
+            BuildTarget::Web { build: build() },
+        ];
+        for target in targets {
+            let label = format!("{target:?}");
+            let err = run_in(&runner, &dir, target).unwrap_err();
+            assert!(
+                err.to_string().contains("does not support --debug-signed"),
+                "{label}: {err}"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

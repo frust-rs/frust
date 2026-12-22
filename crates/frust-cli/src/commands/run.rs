@@ -96,8 +96,25 @@ fn run_in_with_hooks(
     // (mode/flavor/defines/version), while these features are appended to the
     // mode's own selection at each platform's cargo-argv site.
     let extra_features = build_args.extra_features();
+    // `--debug-signed` travels the same way: it chooses how a release build is
+    // signed, not what is built.
+    let debug_signed = build_args.debug_signed;
     let info = BuildInfo::from_args(build_args.build.into_drive(), BuildMode::Debug)
         .map_err(|err| anyhow::anyhow!(err))?;
+    if debug_signed {
+        if info.mode != BuildMode::Release {
+            bail!("`frust run --debug-signed` requires --release");
+        }
+        if watch {
+            bail!("--debug-signed cannot be combined with --watch");
+        }
+        if device_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case("web"))
+        {
+            bail!(DEBUG_SIGNED_DEVICE_REJECTION);
+        }
+    }
 
     // `--watch` without `-d` always means the desktop preview —
     // short-circuit here, before device discovery runs, so an
@@ -144,15 +161,25 @@ fn run_in_with_hooks(
 
     match android_run::select_device(&found, device_id.as_deref()) {
         DeviceSelection::Desktop => {
+            if debug_signed {
+                bail!(DEBUG_SIGNED_DEVICE_REJECTION);
+            }
             run_desktop_fallback(runner, &info, &extra_features, watch, no_hot, hooks.watch)
         }
-        DeviceSelection::Auto(device) => run_on_device(runner, &device, &info, &extra_features),
+        DeviceSelection::Auto(device) => {
+            run_on_device(runner, &device, &info, &extra_features, debug_signed)
+        }
         DeviceSelection::Ambiguous(candidates) => {
-            select_from_prompt(runner, &candidates, &info, &extra_features)
+            select_from_prompt(runner, &candidates, &info, &extra_features, debug_signed)
         }
         DeviceSelection::Error(message) => bail!(message),
     }
 }
+
+/// The refusal for `--debug-signed` when the run would not reach an Android
+/// device: an iOS or web target, or the desktop preview.
+const DEBUG_SIGNED_DEVICE_REJECTION: &str = "--debug-signed signs with the Android debug key and \
+     needs an Android device; connect one or name it with -d, or drop --debug-signed";
 
 /// Dispatches a resolved [`Device`] to its platform's mode/flavor-aware
 /// drive pipeline for the project in the current directory
@@ -162,9 +189,10 @@ fn run_on_device(
     device: &Device,
     info: &BuildInfo,
     extra_features: &[String],
+    debug_signed: bool,
 ) -> Result<u8> {
     let cwd = std::env::current_dir().context("reading current directory")?;
-    run_on_device_in(runner, &cwd, device, info, extra_features)
+    run_on_device_in(runner, &cwd, device, info, extra_features, debug_signed)
 }
 
 /// [`run_on_device`] for the project at `project_dir`, after
@@ -176,7 +204,11 @@ fn run_on_device_in(
     device: &Device,
     info: &BuildInfo,
     extra_features: &[String],
+    debug_signed: bool,
 ) -> Result<u8> {
+    if debug_signed && device.platform != Platform::Android {
+        bail!(DEBUG_SIGNED_DEVICE_REJECTION);
+    }
     let lane = match device.platform {
         Platform::Android => NativeLane::Android,
         Platform::Ios => NativeLane::Ios,
@@ -189,7 +221,14 @@ fn run_on_device_in(
         &mut |line| eprintln!("{line}"),
     )?;
     match (device.platform, device.kind) {
-        (Platform::Android, _) => run_android(runner, project_dir, device, info, extra_features),
+        (Platform::Android, _) => run_android(
+            runner,
+            project_dir,
+            device,
+            info,
+            extra_features,
+            debug_signed,
+        ),
         (Platform::Ios, Kind::Simulator) => {
             ios_run::run(runner, project_dir, device, info, extra_features)
         }
@@ -2306,6 +2345,7 @@ fn select_from_prompt(
     candidates: &[Device],
     info: &BuildInfo,
     extra_features: &[String],
+    debug_signed: bool,
 ) -> Result<u8> {
     if !android_run::stdout_is_tty() {
         println!("Multiple Android devices connected; pass -d <id> to select one:");
@@ -2329,7 +2369,13 @@ fn select_from_prompt(
     let index = android_run::parse_prompt_selection(&input, candidates.len())
         .map_err(|err| anyhow::anyhow!(err))?;
 
-    run_on_device(runner, &candidates[index], info, extra_features)
+    run_on_device(
+        runner,
+        &candidates[index],
+        info,
+        extra_features,
+        debug_signed,
+    )
 }
 
 /// Drives the full, mode/flavor-aware Android pipeline on `device` —
@@ -2341,8 +2387,13 @@ fn run_android(
     device: &Device,
     info: &BuildInfo,
     extra_features: &[String],
+    debug_signed: bool,
 ) -> Result<u8> {
-    android_run::run(runner, project_dir, device, info, extra_features)
+    if debug_signed {
+        android_run::run_debug_signed(runner, project_dir, device, info, extra_features)
+    } else {
+        android_run::run(runner, project_dir, device, info, extra_features)
+    }
 }
 
 /// `frust run -d web`'s dev-server lane: builds through
@@ -2596,6 +2647,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn run_rejects_debug_signed_on_a_selected_ios_device() {
+        let runner = FakeProcessRunner::new();
+        let err = run_on_device(
+            &runner,
+            &ios_physical_device(),
+            &release_info(),
+            NO_EXTRA,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), DEBUG_SIGNED_DEVICE_REJECTION);
+    }
+
     fn debug_info() -> BuildInfo {
         BuildInfo::from_args(BuildArgs::default().into_drive(), BuildMode::Debug).unwrap()
     }
@@ -2635,8 +2700,14 @@ mod tests {
     #[test]
     fn run_on_device_delegates_physical_ios_device_to_ios_run_run_physical() {
         let runner = FakeProcessRunner::new();
-        let err =
-            run_on_device(&runner, &ios_physical_device(), &debug_info(), NO_EXTRA).unwrap_err();
+        let err = run_on_device(
+            &runner,
+            &ios_physical_device(),
+            &debug_info(),
+            NO_EXTRA,
+            false,
+        )
+        .unwrap_err();
         let message = err.to_string();
         assert!(!message.contains("lands in Phase 5"), "{message}");
         assert!(message.contains("frust.toml"), "{message}");
@@ -4068,6 +4139,51 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("frust-shell-web"), "{err}");
+    }
+
+    /// `frust run --debug-signed` with the given mode, target and watch flag,
+    /// over a runner that lists no devices.
+    fn debug_signed_run_error(release: bool, device: Option<&str>, watch: bool) -> String {
+        let mut build = BuildFlags {
+            debug_signed: true,
+            ..Default::default()
+        };
+        build.build.release = release;
+        run_in_with_hooks(
+            &FakeProcessRunner::new(),
+            build,
+            device.map(str::to_string),
+            watch,
+            false,
+            false,
+            true,
+            RunHooks::fake(),
+        )
+        .unwrap_err()
+        .to_string()
+    }
+
+    #[test]
+    fn run_rejects_debug_signed_without_release() {
+        let err = debug_signed_run_error(false, None, false);
+        assert!(err.contains("requires --release"), "{err}");
+    }
+
+    #[test]
+    fn run_rejects_debug_signed_with_watch() {
+        for device in [None, Some("emulator-5554")] {
+            let err = debug_signed_run_error(true, device, true);
+            assert!(err.contains("cannot be combined with --watch"), "{err}");
+        }
+    }
+
+    #[test]
+    fn run_rejects_debug_signed_without_an_android_device() {
+        // `-d web`, then the desktop fallback discovery lands on with no `-d`.
+        for device in [Some("web"), None] {
+            let err = debug_signed_run_error(true, device, false);
+            assert_eq!(err, DEBUG_SIGNED_DEVICE_REJECTION);
+        }
     }
 
     /// `--watch -d web` is refused by the same pre-discovery bail every other
@@ -6441,8 +6557,15 @@ mod discovered_plugin_tests {
         let fx = Fixture::new("run-pending");
         let before = fx.tracked();
         let runner = fx.runner();
-        let err = run_on_device_in(&runner, &fx.app, &android_emulator(), &debug_info(), &[])
-            .unwrap_err();
+        let err = run_on_device_in(
+            &runner,
+            &fx.app,
+            &android_emulator(),
+            &debug_info(),
+            &[],
+            false,
+        )
+        .unwrap_err();
         let message = err.to_string();
         assert!(
             message.starts_with(
@@ -6466,8 +6589,15 @@ mod discovered_plugin_tests {
         fx.unwire();
         let tracked = fx.tracked();
         let runner = fx.runner();
-        let err = run_on_device_in(&runner, &fx.app, &android_emulator(), &debug_info(), &[])
-            .unwrap_err();
+        let err = run_on_device_in(
+            &runner,
+            &fx.app,
+            &android_emulator(),
+            &debug_info(),
+            &[],
+            false,
+        )
+        .unwrap_err();
         assert!(!err.to_string().contains("is not wired"), "{err}");
         let calls = runner.calls();
         assert_eq!(calls[0], fx.metadata_key());
