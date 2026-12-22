@@ -1295,6 +1295,7 @@ dependencies = [
  "accesskit_ios",
  "anyhow",
  "frust-core",
+ "frust-plugin",
  "frust-reactive",
  "frust-render",
  "frust-scene",
