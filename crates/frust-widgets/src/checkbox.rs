@@ -10,6 +10,14 @@
 //! A checkbox is a Tab stop; while focused, a bare Space or Enter requests the toggle exactly as
 //! a click does. A primary mouse press also takes focus, so the next Tab continues from here; a touch tap never
 //! claims it.
+//!
+//! # Label type and box size
+//!
+//! Under a theme the label takes size, weight, tracking, line height and family from the type
+//! scale's `body_medium` slot, and [`CheckboxView::label_style`] replaces that with an explicit
+//! style. With no theme the label is shaped in `TextStyle::default()`. The box is 20 logical px
+//! square unless [`CheckboxView::box_size`] says otherwise; its corner radius and check mark
+//! scale with it.
 
 use std::rc::Rc;
 
@@ -18,6 +26,7 @@ use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
     PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
 };
+use frust_text::TextStyle;
 use frust_theme::Theme;
 use kurbo::{Point, Size};
 use peniko::Color;
@@ -25,8 +34,10 @@ use peniko::Color;
 use crate::authoring::presses;
 use crate::shortcuts::{activation, press_claims_focus};
 use crate::text;
+use crate::text::ThemeTextType;
 
-/// Side length of the check box, in logical px.
+/// Default side length of the check box, in logical px. [`RADIUS`], [`CHECK_WIDTH`] and the
+/// check-mark points are stated for this side and scale with [`CheckboxView::box_size`].
 const BOX: f64 = 20.0;
 /// Gap between the box and its label, in logical px.
 const GAP: f64 = 8.0;
@@ -57,6 +68,20 @@ fn resolve_colors(theme: Option<&Theme>) -> (Color, Color, Color) {
     }
 }
 
+/// Build the type-erased label view: shaped in `label_style` when given, else in the theme's
+/// `body_medium` slot. Shared by build/rebuild/teardown so the label stays consistent across the
+/// child's whole lifecycle.
+fn label_view<State: 'static>(
+    label: String,
+    label_style: Option<&TextStyle>,
+) -> frust_core::AnyView<State> {
+    let view = text(label);
+    any::<State, _>(match label_style {
+        Some(explicit) => view.style_keeping_role_color(explicit.clone()),
+        None => view.themed_type(ThemeTextType::BodyMedium),
+    })
+}
+
 /// A view-held, typed toggle callback (erased on build).
 type OnToggle<State> = Rc<dyn Fn(&mut State, bool)>;
 
@@ -65,6 +90,9 @@ pub struct CheckboxView<State: 'static> {
     checked: bool,
     label: String,
     on_toggle: OnToggle<State>,
+    /// `None` = the theme's `body_medium` slot.
+    label_style: Option<TextStyle>,
+    box_size: f64,
 }
 
 /// Create a checkbox reflecting `checked`, labelled `label`, that fires
@@ -78,6 +106,8 @@ pub fn checkbox<State: 'static, F: Fn(&mut State, bool) + 'static>(
         checked,
         label: label.into(),
         on_toggle: Rc::new(on_toggle),
+        label_style: None,
+        box_size: BOX,
     }
 }
 
@@ -89,6 +119,36 @@ pub fn Checkbox<State: 'static, F: Fn(&mut State, bool) + 'static>(
     on_toggle: F,
 ) -> CheckboxView<State> {
     checkbox(checked, label, on_toggle)
+}
+
+impl<State: 'static> CheckboxView<State> {
+    /// Shape the label in `style` instead of the theme's `body_medium` slot. The whole style is
+    /// taken as written, so the theme's family and text scale do not apply to it.
+    ///
+    /// The exception is the color: a style still carrying [`TextStyle::default`]'s color (opaque
+    /// black) leaves the ink to the theme's `on_surface`; any other color wins. With no theme
+    /// the style's color is used.
+    pub fn label_style(mut self, style: TextStyle) -> Self {
+        self.label_style = Some(style);
+        self
+    }
+
+    /// Make the box `size` logical px square (default 20). The corner radius, the check mark and
+    /// the focus ring follow it, and the row is at least this tall. A non-finite or non-positive
+    /// `size` keeps the default.
+    pub fn box_size(mut self, size: f64) -> Self {
+        self.box_size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            BOX
+        };
+        self
+    }
+
+    /// This view's label child — see [`label_view`].
+    fn label_child(&self) -> frust_core::AnyView<State> {
+        label_view(self.label.clone(), self.label_style.as_ref())
+    }
 }
 
 /// The retained widget for a [`CheckboxView`].
@@ -106,6 +166,8 @@ pub struct CheckboxWidget {
     /// or fires `on_toggle` without a preceding press.
     captured: bool,
     on_toggle: crate::authoring::ErasedArgCallback<bool>,
+    /// Side length of the box, in logical px.
+    box_size: f64,
 }
 
 fn inside(pos: Point, size: Size) -> bool {
@@ -116,7 +178,7 @@ impl<State: 'static> View<State> for CheckboxView<State> {
     type Element = CheckboxWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> CheckboxWidget {
-        let label_view = any::<State, _>(text(self.label.clone()));
+        let label_view = self.label_child();
         CheckboxWidget {
             checked: self.checked,
             label: crate::authoring::build_child(&label_view, ctx),
@@ -124,6 +186,7 @@ impl<State: 'static> View<State> for CheckboxView<State> {
             pressed: false,
             captured: false,
             on_toggle: crate::authoring::erase_callback_arg(&self.on_toggle),
+            box_size: self.box_size,
         }
     }
 
@@ -140,18 +203,22 @@ impl<State: 'static> View<State> for CheckboxView<State> {
             element.checked = self.checked;
             flags |= ChangeFlags::PAINT;
         }
-        if prev.label != self.label {
+        if prev.label != self.label || prev.label_style != self.label_style {
             element.label_text = self.label.clone();
-            let prev_view = any::<State, _>(text(prev.label.clone()));
-            let next_view = any::<State, _>(text(self.label.clone()));
+            let prev_view = prev.label_child();
+            let next_view = self.label_child();
             flags |=
                 crate::authoring::rebuild_child(&prev_view, &next_view, &mut element.label, ctx);
+        }
+        if prev.box_size != self.box_size {
+            element.box_size = self.box_size;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
     }
 
     fn teardown(&self, element: &mut CheckboxWidget, ctx: &mut BuildCtx<'_>) {
-        let label_view = any::<State, _>(text(self.label.clone()));
+        let label_view = self.label_child();
         crate::authoring::teardown_child(&label_view, &mut element.label, ctx);
     }
 }
@@ -166,7 +233,8 @@ impl Widget for CheckboxWidget {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let label_max = Size::new((bc.max().width - BOX - GAP).max(0.0), bc.max().height);
+        let side = self.box_size;
+        let label_max = Size::new((bc.max().width - side - GAP).max(0.0), bc.max().height);
         let label_size = self
             .label
             .layout_child(ctx, &BoxConstraints::loose(label_max));
@@ -177,28 +245,32 @@ impl Widget for CheckboxWidget {
         } else {
             label_size.height
         };
-        let height = label_height.max(BOX);
+        let height = label_height.max(side);
         // Vertically centre the label against the box.
         self.label
-            .set_origin(Point::new(BOX + GAP, (height - label_height) / 2.0));
-        bc.constrain(Size::new(BOX + GAP + label_size.width, height))
+            .set_origin(Point::new(side + GAP, (height - label_height) / 2.0));
+        bc.constrain(Size::new(side + GAP + label_size.width, height))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let (off_fill, on_fill, check) = resolve_colors(Theme::from_paint_ctx(ctx));
-        let box_y = ctx.origin().y + (ctx.size().height - BOX) / 2.0;
+        let side = self.box_size;
+        // Exactly 1.0 at the default side.
+        let scale = side / BOX;
+        let radius = RADIUS * scale;
+        let box_y = ctx.origin().y + (ctx.size().height - side) / 2.0;
         let box_origin = Point::new(ctx.origin().x, box_y);
         let fill = if self.checked { on_fill } else { off_fill };
-        scene.fill_rounded_rect(box_origin, Size::new(BOX, BOX), RADIUS, fill);
+        scene.fill_rounded_rect(box_origin, Size::new(side, side), radius, fill);
         if self.checked {
             // A two-segment check mark within the box.
-            let p0 = Point::new(box_origin.x + BOX * 0.24, box_origin.y + BOX * 0.52);
-            let p1 = Point::new(box_origin.x + BOX * 0.42, box_origin.y + BOX * 0.70);
-            let p2 = Point::new(box_origin.x + BOX * 0.76, box_origin.y + BOX * 0.30);
-            scene.stroke_line(p0, p1, CHECK_WIDTH, check);
-            scene.stroke_line(p1, p2, CHECK_WIDTH, check);
+            let p0 = Point::new(box_origin.x + side * 0.24, box_origin.y + side * 0.52);
+            let p1 = Point::new(box_origin.x + side * 0.42, box_origin.y + side * 0.70);
+            let p2 = Point::new(box_origin.x + side * 0.76, box_origin.y + side * 0.30);
+            scene.stroke_line(p0, p1, CHECK_WIDTH * scale, check);
+            scene.stroke_line(p1, p2, CHECK_WIDTH * scale, check);
         }
-        crate::focus_ring::paint(ctx, scene, box_origin, Size::new(BOX, BOX), RADIUS);
+        crate::focus_ring::paint(ctx, scene, box_origin, Size::new(side, side), radius);
         self.label.paint_child(ctx, scene);
     }
 
@@ -774,5 +846,176 @@ mod tests {
             "the empty label still lays out"
         );
         assert_eq!(w.baseline(), None);
+    }
+
+    /// The style the label was last shaped with.
+    fn shaped_style(w: &mut CheckboxWidget) -> TextStyle {
+        // The label is type-erased: the pod holds the boxed text widget.
+        w.label
+            .widget_mut()
+            .downcast_mut::<Box<dyn Widget>>()
+            .and_then(|boxed| boxed.downcast_mut::<crate::TextWidget>())
+            .and_then(|text| text.laid_out_style())
+            .expect("a laid-out text label")
+            .clone()
+    }
+
+    /// `slot`'s five type properties on the default style, inked `color`.
+    fn slot_style(slot: &TextStyle, color: Color) -> TextStyle {
+        let mut style = TextStyle::default().with_color(color);
+        style.size = slot.size;
+        style.weight = slot.weight;
+        style.letter_spacing = slot.letter_spacing;
+        style.line_height = slot.line_height;
+        style.family = slot.family.clone();
+        style
+    }
+
+    /// A theme whose `body_medium` slot differs from the neutral one in every property.
+    fn distinct_body_theme() -> Theme {
+        let mut theme = Theme::neutral();
+        let slot = &mut theme.type_scale.body_medium;
+        slot.size = 27.0;
+        slot.line_height = frust_text::LineHeight::Absolute(36.0);
+        slot.letter_spacing = 3.0;
+        slot.weight = frust_text::FontWeight::BOLD;
+        slot.family = frust_text::FontFamily::named("monospace");
+        theme
+    }
+
+    fn lay_out(w: &mut CheckboxWidget, theme: Option<&Theme>) -> Size {
+        let mut tcx = frust_text::TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(300.0, 200.0)))
+    }
+
+    fn agree() -> CheckboxView<ToggleState> {
+        checkbox(false, "agree", |_: &mut ToggleState, _| {})
+    }
+
+    fn built(view: &CheckboxView<ToggleState>) -> CheckboxWidget {
+        View::<ToggleState>::build(view, &mut BuildCtx::new(&mut 0u64))
+    }
+
+    fn rebuild(
+        w: &mut CheckboxWidget,
+        prev: &CheckboxView<ToggleState>,
+        next: &CheckboxView<ToggleState>,
+    ) -> ChangeFlags {
+        View::<ToggleState>::rebuild(next, prev, w, &mut BuildCtx::new(&mut 0u64))
+    }
+
+    /// Records the box, check mark and ring geometry.
+    #[derive(Default)]
+    struct GeometryRecorder {
+        boxes: Vec<(Point, Size, f64)>,
+        lines: Vec<(Point, Point, f64)>,
+    }
+
+    impl PaintScene for GeometryRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, origin: Point, size: Size, radius: f64, _c: Color) {
+            self.boxes.push((origin, size, radius));
+        }
+        fn stroke_line(&mut self, a: Point, b: Point, width: f64, _c: Color) {
+            self.lines.push((a, b, width));
+        }
+    }
+
+    fn geometry(w: &mut CheckboxWidget, size: Size) -> GeometryRecorder {
+        let mut rec = GeometryRecorder::default();
+        w.paint(&mut PaintCtx::new(Point::ZERO, size), &mut rec);
+        rec
+    }
+
+    #[test]
+    fn themed_label_is_shaped_in_the_body_medium_slot() {
+        for theme in [Theme::neutral(), distinct_body_theme()] {
+            let mut w = built(&agree());
+            lay_out(&mut w, Some(&theme));
+            assert_eq!(
+                shaped_style(&mut w),
+                slot_style(&theme.type_scale.body_medium, theme.scheme().on_surface)
+            );
+        }
+    }
+
+    #[test]
+    fn unthemed_label_keeps_the_default_text_style() {
+        let mut w = built(&agree());
+        lay_out(&mut w, None);
+        assert_eq!(shaped_style(&mut w), TextStyle::default());
+    }
+
+    #[test]
+    fn label_style_wins_over_the_type_slot() {
+        let theme = distinct_body_theme();
+        let style = TextStyle::default().with_size(11.0);
+        let mut w = built(&agree().label_style(style.clone()));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(
+            shaped_style(&mut w),
+            style.with_color(theme.scheme().on_surface),
+            "a default color leaves the themed ink"
+        );
+
+        let inked = TextStyle::new(11.0, Color::from_rgb8(1, 2, 3));
+        let mut w = built(&agree().label_style(inked.clone()));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w), inked);
+    }
+
+    #[test]
+    fn box_size_lays_out_and_paints_the_box_and_check_mark() {
+        let view = checkbox::<ToggleState, _>(true, "", |_, _| {}).box_size(18.0);
+        let mut w = built(&view);
+        let size = lay_out(&mut w, None);
+        assert_eq!(size.height, 18.0);
+        assert_eq!(w.label.origin().x, 18.0 + GAP);
+        let rec = geometry(&mut w, Size::new(size.width, 30.0));
+        assert_eq!(
+            rec.boxes,
+            [(Point::new(0.0, 6.0), Size::new(18.0, 18.0), RADIUS * 0.9)]
+        );
+        assert_eq!(rec.lines.len(), 2);
+        assert_eq!(rec.lines[0].0, Point::new(18.0 * 0.24, 6.0 + 18.0 * 0.52));
+        assert_eq!(rec.lines[0].2, CHECK_WIDTH * 0.9);
+    }
+
+    #[test]
+    fn the_default_box_keeps_its_geometry() {
+        let mut w = built(&checkbox(true, "", |_: &mut ToggleState, _| {}));
+        let rec = geometry(&mut w, Size::new(28.0, 20.0));
+        assert_eq!(rec.boxes, [(Point::ZERO, Size::new(20.0, 20.0), 4.0)]);
+        assert_eq!(rec.lines[0].2, 2.5);
+    }
+
+    #[test]
+    fn an_unusable_box_size_keeps_the_default() {
+        for bad in [0.0, -4.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(agree().box_size(bad).box_size, BOX, "{bad}");
+        }
+    }
+
+    #[test]
+    fn rebuild_reacts_to_label_style_and_box_size() {
+        let theme = Theme::neutral();
+        let style = TextStyle::default().with_size(30.0);
+
+        let mut w = built(&agree());
+        lay_out(&mut w, Some(&theme));
+        let styled = agree().label_style(style.clone());
+        assert!(rebuild(&mut w, &agree(), &styled).contains(ChangeFlags::LAYOUT));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w).size, style.size);
+        assert!(rebuild(&mut w, &styled, &agree()).contains(ChangeFlags::LAYOUT));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w).size, theme.type_scale.body_medium.size);
+
+        let flags = rebuild(&mut w, &agree(), &agree().box_size(18.0));
+        assert!(flags.contains(ChangeFlags::LAYOUT) && flags.needs_paint());
+        assert_eq!(w.box_size, 18.0);
     }
 }

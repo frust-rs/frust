@@ -17,6 +17,12 @@
 //! never claims it. There
 //! is no arrow-key movement within a group (there is no group widget, below).
 //!
+//! **Label type and indicator size.** Under a theme the label takes size, weight, tracking, line
+//! height and family from the type scale's `body_medium` slot, and [`RadioView::label_style`]
+//! replaces that with an explicit style. With no theme the label is shaped in
+//! `TextStyle::default()`. The ring is 20 logical px across unless
+//! [`RadioView::indicator_size`] says otherwise; its stroke and dot scale with it.
+//!
 //! **No group container in v1.** A radio group is app-level: a column of
 //! [`radio`] views sharing one piece of app state that records which is
 //! selected (see the module doc example above).
@@ -32,6 +38,7 @@ use frust_core::{
     PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget, any,
 };
 use frust_scene::arc_path;
+use frust_text::TextStyle;
 use frust_theme::Theme;
 use kurbo::{Point, Size};
 use peniko::{Brush, Color};
@@ -39,10 +46,12 @@ use peniko::{Brush, Color};
 use crate::authoring::presses;
 use crate::shortcuts::{activation, press_claims_focus};
 use crate::text;
+use crate::text::ThemeTextType;
 
-/// Outer diameter of the radio ring, in logical px (matches
-/// [`crate::checkbox`]'s box side so a mixed column of checkboxes/radios
-/// lines up).
+/// Default outer diameter of the radio ring, in logical px (matches
+/// [`crate::checkbox`]'s default box side so a mixed column of checkboxes/radios
+/// lines up). [`RING_STROKE`] and [`DOT_RADIUS`] are stated for this diameter
+/// and scale with [`RadioView::indicator_size`].
 const DIAMETER: f64 = 20.0;
 /// Gap between the ring and its label, in logical px.
 const GAP: f64 = 8.0;
@@ -84,6 +93,20 @@ fn resolve_color(theme: Option<&Theme>, selected: bool) -> Color {
     }
 }
 
+/// Build the type-erased label view: shaped in `label_style` when given, else in the theme's
+/// `body_medium` slot. Shared by build/rebuild/teardown so the label stays consistent across the
+/// child's whole lifecycle.
+fn label_view<State: 'static>(
+    label: String,
+    label_style: Option<&TextStyle>,
+) -> frust_core::AnyView<State> {
+    let view = text(label);
+    any::<State, _>(match label_style {
+        Some(explicit) => view.style_keeping_role_color(explicit.clone()),
+        None => view.themed_type(ThemeTextType::BodyMedium),
+    })
+}
+
 /// A view-held, typed select callback (erased on build).
 type OnSelect<State> = Rc<dyn Fn(&mut State)>;
 
@@ -92,6 +115,9 @@ pub struct RadioView<State: 'static> {
     selected: bool,
     label: String,
     on_select: Option<OnSelect<State>>,
+    /// `None` = the theme's `body_medium` slot.
+    label_style: Option<TextStyle>,
+    indicator_size: f64,
 }
 
 /// Create a radio reflecting `selected`, labelled `label`. Attach a callback
@@ -103,6 +129,8 @@ pub fn radio<State: 'static>(selected: bool, label: impl Into<String>) -> RadioV
         selected,
         label: label.into(),
         on_select: None,
+        label_style: None,
+        indicator_size: DIAMETER,
     }
 }
 
@@ -118,6 +146,34 @@ impl<State: 'static> RadioView<State> {
     pub fn on_select<F: Fn(&mut State) + 'static>(mut self, on_select: F) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
+    }
+
+    /// Shape the label in `style` instead of the theme's `body_medium` slot. The whole style is
+    /// taken as written, so the theme's family and text scale do not apply to it.
+    ///
+    /// The exception is the color: a style still carrying [`TextStyle::default`]'s color (opaque
+    /// black) leaves the ink to the theme's `on_surface`; any other color wins. With no theme
+    /// the style's color is used.
+    pub fn label_style(mut self, style: TextStyle) -> Self {
+        self.label_style = Some(style);
+        self
+    }
+
+    /// Make the ring `size` logical px across (default 20). Its stroke, the selected dot and the
+    /// focus ring follow it, and the row is at least this tall. A non-finite or non-positive
+    /// `size` keeps the default.
+    pub fn indicator_size(mut self, size: f64) -> Self {
+        self.indicator_size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            DIAMETER
+        };
+        self
+    }
+
+    /// This view's label child — see [`label_view`].
+    fn label_child(&self) -> frust_core::AnyView<State> {
+        label_view(self.label.clone(), self.label_style.as_ref())
     }
 }
 
@@ -136,6 +192,8 @@ pub struct RadioWidget {
     /// or fires `on_select` without a preceding press.
     captured: bool,
     on_select: Option<crate::authoring::ErasedCallback>,
+    /// Outer diameter of the ring, in logical px.
+    indicator_size: f64,
 }
 
 fn inside(pos: Point, size: Size) -> bool {
@@ -146,7 +204,7 @@ impl<State: 'static> View<State> for RadioView<State> {
     type Element = RadioWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> RadioWidget {
-        let label_view = any::<State, _>(text(self.label.clone()));
+        let label_view = self.label_child();
         RadioWidget {
             selected: self.selected,
             label: crate::authoring::build_child(&label_view, ctx),
@@ -157,6 +215,7 @@ impl<State: 'static> View<State> for RadioView<State> {
                 .on_select
                 .as_ref()
                 .map(crate::authoring::erase_callback),
+            indicator_size: self.indicator_size,
         }
     }
 
@@ -177,18 +236,22 @@ impl<State: 'static> View<State> for RadioView<State> {
             element.selected = self.selected;
             flags |= ChangeFlags::PAINT;
         }
-        if prev.label != self.label {
+        if prev.label != self.label || prev.label_style != self.label_style {
             element.label_text = self.label.clone();
-            let prev_view = any::<State, _>(text(prev.label.clone()));
-            let next_view = any::<State, _>(text(self.label.clone()));
+            let prev_view = prev.label_child();
+            let next_view = self.label_child();
             flags |=
                 crate::authoring::rebuild_child(&prev_view, &next_view, &mut element.label, ctx);
+        }
+        if prev.indicator_size != self.indicator_size {
+            element.indicator_size = self.indicator_size;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
     }
 
     fn teardown(&self, element: &mut RadioWidget, ctx: &mut BuildCtx<'_>) {
-        let label_view = any::<State, _>(text(self.label.clone()));
+        let label_view = self.label_child();
         crate::authoring::teardown_child(&label_view, &mut element.label, ctx);
     }
 }
@@ -204,7 +267,8 @@ impl Widget for RadioWidget {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let label_max = Size::new((bc.max().width - DIAMETER - GAP).max(0.0), bc.max().height);
+        let diameter = self.indicator_size;
+        let label_max = Size::new((bc.max().width - diameter - GAP).max(0.0), bc.max().height);
         let label_size = self
             .label
             .layout_child(ctx, &BoxConstraints::loose(label_max));
@@ -215,37 +279,41 @@ impl Widget for RadioWidget {
         } else {
             label_size.height
         };
-        let height = label_height.max(DIAMETER);
+        let height = label_height.max(diameter);
         // Vertically centre the label against the ring.
         self.label
-            .set_origin(Point::new(DIAMETER + GAP, (height - label_height) / 2.0));
-        bc.constrain(Size::new(DIAMETER + GAP + label_size.width, height))
+            .set_origin(Point::new(diameter + GAP, (height - label_height) / 2.0));
+        bc.constrain(Size::new(diameter + GAP + label_size.width, height))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let color = resolve_color(Theme::from_paint_ctx(ctx), self.selected);
         let brush = Brush::Solid(color);
+        let diameter = self.indicator_size;
+        // Exactly 1.0 at the default diameter.
+        let scale = diameter / DIAMETER;
+        let stroke = RING_STROKE * scale;
         let center = Point::new(
-            ctx.origin().x + DIAMETER / 2.0,
+            ctx.origin().x + diameter / 2.0,
             ctx.origin().y + ctx.size().height / 2.0,
         );
-        let ring_radius = (DIAMETER - RING_STROKE) / 2.0;
+        let ring_radius = (diameter - stroke) / 2.0;
         let ring_path = arc_path(center, ring_radius, 0.0, std::f64::consts::TAU);
-        scene.stroke_path(Point::ZERO, &ring_path, RING_STROKE, &brush);
+        scene.stroke_path(Point::ZERO, &ring_path, stroke, &brush);
         if self.selected {
-            let dot_path = arc_path(center, DOT_RADIUS, 0.0, std::f64::consts::TAU);
+            let dot_path = arc_path(center, DOT_RADIUS * scale, 0.0, std::f64::consts::TAU);
             scene.fill_path(Point::ZERO, &dot_path, &brush);
         }
         let box_origin = Point::new(
             ctx.origin().x,
-            ctx.origin().y + (ctx.size().height - DIAMETER) / 2.0,
+            ctx.origin().y + (ctx.size().height - diameter) / 2.0,
         );
         crate::focus_ring::paint(
             ctx,
             scene,
             box_origin,
-            Size::new(DIAMETER, DIAMETER),
-            DIAMETER / 2.0,
+            Size::new(diameter, diameter),
+            diameter / 2.0,
         );
         self.label.paint_child(ctx, scene);
     }
@@ -874,5 +942,169 @@ mod tests {
             .find(|n| n.type_name.contains("TextWidget"))
             .expect("the sibling text is in the tree");
         assert_eq!(name.bounds.y0, 0.0, "the text sits at the row top");
+    }
+
+    /// The style the label was last shaped with.
+    fn shaped_style(w: &mut RadioWidget) -> TextStyle {
+        // The label is type-erased: the pod holds the boxed text widget.
+        w.label
+            .widget_mut()
+            .downcast_mut::<Box<dyn Widget>>()
+            .and_then(|boxed| boxed.downcast_mut::<crate::TextWidget>())
+            .and_then(|text| text.laid_out_style())
+            .expect("a laid-out text label")
+            .clone()
+    }
+
+    /// `slot`'s five type properties on the default style, inked `color`.
+    fn slot_style(slot: &TextStyle, color: Color) -> TextStyle {
+        let mut style = TextStyle::default().with_color(color);
+        style.size = slot.size;
+        style.weight = slot.weight;
+        style.letter_spacing = slot.letter_spacing;
+        style.line_height = slot.line_height;
+        style.family = slot.family.clone();
+        style
+    }
+
+    /// A theme whose `body_medium` slot differs from the neutral one in every property.
+    fn distinct_body_theme() -> Theme {
+        let mut theme = Theme::neutral();
+        let slot = &mut theme.type_scale.body_medium;
+        slot.size = 27.0;
+        slot.line_height = frust_text::LineHeight::Absolute(36.0);
+        slot.letter_spacing = 3.0;
+        slot.weight = frust_text::FontWeight::BOLD;
+        slot.family = frust_text::FontFamily::named("monospace");
+        theme
+    }
+
+    fn lay_out(w: &mut RadioWidget, theme: Option<&Theme>) -> Size {
+        let mut tcx = frust_text::TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::loose(Size::new(300.0, 200.0)))
+    }
+
+    fn daily() -> RadioView<SelectState> {
+        radio(false, "daily")
+    }
+
+    fn built(view: &RadioView<SelectState>) -> RadioWidget {
+        View::<SelectState>::build(view, &mut BuildCtx::new(&mut 0u64))
+    }
+
+    fn rebuild(
+        w: &mut RadioWidget,
+        prev: &RadioView<SelectState>,
+        next: &RadioView<SelectState>,
+    ) -> ChangeFlags {
+        View::<SelectState>::rebuild(next, prev, w, &mut BuildCtx::new(&mut 0u64))
+    }
+
+    /// Records the ring and dot bounds.
+    #[derive(Default)]
+    struct GeometryRecorder {
+        strokes: Vec<(kurbo::Rect, f64)>,
+        fills: Vec<kurbo::Rect>,
+    }
+
+    impl PaintScene for GeometryRecorder {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn stroke_path(&mut self, _o: Point, path: &kurbo::BezPath, width: f64, _b: &Brush) {
+            self.strokes.push((kurbo::Shape::bounding_box(path), width));
+        }
+        fn fill_path(&mut self, _o: Point, path: &kurbo::BezPath, _b: &Brush) {
+            self.fills.push(kurbo::Shape::bounding_box(path));
+        }
+    }
+
+    #[test]
+    fn themed_label_is_shaped_in_the_body_medium_slot() {
+        for theme in [Theme::neutral(), distinct_body_theme()] {
+            let mut w = built(&daily());
+            lay_out(&mut w, Some(&theme));
+            assert_eq!(
+                shaped_style(&mut w),
+                slot_style(&theme.type_scale.body_medium, theme.scheme().on_surface)
+            );
+        }
+    }
+
+    #[test]
+    fn unthemed_label_keeps_the_default_text_style() {
+        let mut w = built(&daily());
+        lay_out(&mut w, None);
+        assert_eq!(shaped_style(&mut w), TextStyle::default());
+    }
+
+    #[test]
+    fn label_style_wins_over_the_type_slot() {
+        let theme = distinct_body_theme();
+        let style = TextStyle::default().with_size(11.0);
+        let mut w = built(&daily().label_style(style.clone()));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(
+            shaped_style(&mut w),
+            style.with_color(theme.scheme().on_surface),
+            "a default color leaves the themed ink"
+        );
+
+        let inked = TextStyle::new(11.0, Color::from_rgb8(1, 2, 3));
+        let mut w = built(&daily().label_style(inked.clone()));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w), inked);
+    }
+
+    #[test]
+    fn indicator_size_scales_the_ring_dot_and_row() {
+        for (side, view) in [
+            (20.0, radio::<SelectState>(true, "")),
+            (30.0, radio::<SelectState>(true, "").indicator_size(30.0)),
+        ] {
+            let mut w = built(&view);
+            let size = lay_out(&mut w, None);
+            assert_eq!(size.height, side);
+            assert_eq!(w.label.origin().x, side + GAP);
+            let mut rec = GeometryRecorder::default();
+            w.paint(&mut PaintCtx::new(Point::ZERO, size), &mut rec);
+            let scale = side / 20.0;
+            let (ring, width) = rec.strokes[0];
+            assert_eq!(width, 2.0 * scale);
+            assert!((ring.width() - (side - width)).abs() < 1e-6, "{ring:?}");
+            assert!((rec.fills[0].width() - 10.0 * scale).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn an_unusable_indicator_size_keeps_the_default() {
+        for bad in [0.0, -4.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                daily().indicator_size(bad).indicator_size,
+                DIAMETER,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn rebuild_reacts_to_label_style_and_indicator_size() {
+        let theme = Theme::neutral();
+        let style = TextStyle::default().with_size(30.0);
+
+        let mut w = built(&daily());
+        lay_out(&mut w, Some(&theme));
+        let styled = daily().label_style(style.clone());
+        assert!(rebuild(&mut w, &daily(), &styled).contains(ChangeFlags::LAYOUT));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w).size, style.size);
+        assert!(rebuild(&mut w, &styled, &daily()).contains(ChangeFlags::LAYOUT));
+        lay_out(&mut w, Some(&theme));
+        assert_eq!(shaped_style(&mut w).size, theme.type_scale.body_medium.size);
+
+        let flags = rebuild(&mut w, &daily(), &daily().indicator_size(16.0));
+        assert!(flags.contains(ChangeFlags::LAYOUT) && flags.needs_paint());
+        assert_eq!(w.indicator_size, 16.0);
     }
 }
