@@ -1,0 +1,22 @@
+[package]
+name = "frust-notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local notifications for Frust apps: show, schedule and cancel, badge count, and tap events, behind one platform-independent API."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+log = { workspace = true }
+thiserror = { workspace = true }
+
+# `jni` for the plugin's own host calls and exports; `frust-plugin` (the only `frust-*`
+# dependency a platform plugin may have, docs/PLUGINS_CODE_STANDARDS.md) for `with_jni_env`.
+[target.'cfg(target_os = "android")'.dependencies]
+frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.10" }
+jni = { workspace = true }

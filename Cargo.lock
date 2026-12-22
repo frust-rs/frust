@@ -2674,6 +2674,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-notifications"
+version = "0.6.10"
+dependencies = [
+ "frust-plugin",
+ "jni 0.22.4",
+ "log",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "frust-oauth-native"
 version = "0.6.10"
 dependencies = [
