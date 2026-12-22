@@ -209,7 +209,9 @@ impl Channel {
 }
 
 /// What iOS presents for a notification that arrives while the app is in the
-/// foreground. Everything is off by default, as on iOS itself.
+/// foreground. [`ForegroundPresentation::new`] is all off, but until
+/// [`set_foreground_presentation`](crate::set_foreground_presentation) is
+/// called iOS presents with banner, sound and badge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ForegroundPresentation {

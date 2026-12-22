@@ -42,7 +42,11 @@ frust-connectivity = { path = "../../plugins/connectivity" }
 frust-device-info = { path = "../../plugins/device-info" }
 
 # The Photos page: runtime permission status, request and settings for photos, camera, microphone and media location.
-frust-permissions = { path = "../../plugins/permissions", features = ["photos", "camera", "microphone", "media-location"] }
+# `notifications` is the Notifications page's.
+frust-permissions = { path = "../../plugins/permissions", features = ["photos", "camera", "microphone", "media-location", "notifications"] }
+
+# The Notifications page: show, schedule, cancel, badge count and tap events.
+frust-notifications = { path = "../../plugins/notifications" }
 
 # The Photos page: the Picker panel (system photo picker; desktop: native file dialog), the Browse
 # panel (`library`: albums, paged assets, thumbnails), the Originals panel (`save`: export, then save
@@ -88,9 +92,10 @@ frust-charts = { path = "../../plugins/charts" }
 # The Photos page's Folders panel keeps the picked folder's grant token between launches.
 frust-shared-preferences = { path = "../../plugins/shared-preferences" }
 
-# The Images page's on-demand loopback fixture server only (`pages/images_server.rs`); the plugin's
-# own tokio is dev-only, so this row is the playground's. Matches the root's `version = "1"` row.
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util"] }
+# The Images page's on-demand loopback fixture server (`pages/images_server.rs`); the plugin's own
+# tokio is dev-only, so this row is the playground's. `sync` is the Notifications page's channel.
+# Matches the root's `version = "1"` row.
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync"] }
 
 # The Native library page loads the bundled probe library with the platform loader (not on web).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

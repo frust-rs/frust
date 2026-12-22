@@ -315,6 +315,9 @@ dependencies {
     // frust-file-dialogs: the Storage Access Framework host
     // (`FrustFileDialogsHost`) + its process-start init provider.
     implementation(project(":frust-file-dialogs"))
+    // frust-notifications: the notification host (`FrustNotificationsHost`), its
+    // alarm receiver + its process-start init provider.
+    implementation(project(":frust-notifications"))
 }
 
 // Per-ABI versionCode offsets, applied only when splits are enabled so each

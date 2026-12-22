@@ -1519,6 +1519,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-notifications"
+version = "0.6.10"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "frust-plugin",
+ "jni 0.22.4",
+ "log",
+ "objc2 0.6.4",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit 0.3.2",
+ "objc2-user-notifications 0.3.2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "frust-oauth-native"
 version = "0.6.10"
 dependencies = [
@@ -4304,6 +4320,7 @@ dependencies = [
  "frust-material",
  "frust-material-i18n",
  "frust-network-image",
+ "frust-notifications",
  "frust-oauth-native",
  "frust-permissions",
  "frust-photo-library",

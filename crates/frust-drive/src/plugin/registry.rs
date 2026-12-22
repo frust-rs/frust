@@ -1,4 +1,4 @@
-//! The static plugin registry (v1) — thirty-two entries mirroring `plugins/`:
+//! The static plugin registry (v1) — thirty-three entries mirroring `plugins/`:
 //! `shared-preferences` (dependency only), `secure-storage` (dependency plus
 //! an optional `biometric-gate` feature wiring in the plugin's own Android
 //! library module and the iOS plist key its README documents),
@@ -84,7 +84,10 @@
 //! into its iOS staticlib, so there is no Gradle module or Swift package, but
 //! the Android archive needs the NDK's `libc++_shared.so` in the APK and the
 //! iOS one the three lines in the Xcode link; it is also the only entry with a
-//! `min_ios` (15.1, the archive's minimum; see `ONNX_BASE`).
+//! `min_ios` (15.1, the archive's minimum; see `ONNX_BASE`). `notifications` is
+//! the dependency, the plugin's own Android library module, the
+//! `UserNotifications` framework link and an iOS-only app-crate macro; it adds
+//! no permission (see `NOTIFICATIONS_BASE`).
 
 use std::borrow::Cow;
 
@@ -1636,6 +1639,51 @@ const BACKGROUND_TASK: PluginSpec = PluginSpec {
     ..PluginSpec::DEFAULT
 };
 
+/// `notifications`' base contributions: a Cargo dependency, the plugin's own
+/// Android library module, the `UserNotifications` framework link and the iOS
+/// launch hook.
+///
+/// No [`Contribution::ManifestPermission`]: asking for permission is the
+/// `permissions` plugin's job, and its `notifications` feature carries
+/// `POST_NOTIFICATIONS`. iOS needs no plist key and no entitlement for local
+/// notifications.
+const NOTIFICATIONS_BASE: &[Contribution] = &[
+    Contribution::CargoDep {
+        name: Cow::Borrowed("frust-notifications"),
+    },
+    Contribution::GradleModule {
+        gradle_name: Cow::Borrowed(":frust-notifications"),
+        rel_path: Cow::Borrowed("plugins/notifications/platform/android"),
+    },
+    Contribution::IosFramework {
+        name: Cow::Borrowed("UserNotifications"),
+    },
+    // `target_os = "ios"`, not `target_vendor = "apple"`: the macro exists on iOS only.
+    Contribution::AppCrateMacro {
+        invocation: Cow::Borrowed("frust_notifications::ios_exports!();"),
+        cfg: Some(Cow::Borrowed("target_os = \"ios\"")),
+        comment: Cow::Borrowed(
+            "Installs frust-notifications' delegate while the app launches, \
+                  so a tap that started the app is delivered (see \
+                  frust_notifications::ios_exports).",
+        ),
+    },
+];
+
+const NOTIFICATIONS: PluginSpec = PluginSpec {
+    id: Cow::Borrowed("notifications"),
+    summary: Cow::Borrowed(
+        "Local notifications: show, schedule, cancel, badge count and tap events; \
+              add the permissions plugin's `notifications` feature to ask for \
+              permission.",
+    ),
+    crate_dir: Cow::Borrowed("notifications"),
+    base: Cow::Borrowed(NOTIFICATIONS_BASE),
+    optional_features: Cow::Borrowed(&[]),
+    requires_sibling: None,
+    ..PluginSpec::DEFAULT
+};
+
 /// The v1 static plugin registry (Vec-factory convention). A caller (the CLI
 /// or the TUI Add Plugin dialog) enumerates this to drive selection without
 /// hardcoding plugin ids.
@@ -1673,6 +1721,7 @@ pub fn known_plugins() -> Vec<PluginSpec> {
         CHARTS,
         MODELS,
         ONNX,
+        NOTIFICATIONS,
     ]
 }
 
@@ -1693,7 +1742,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
-    fn registry_lists_the_thirty_two_v1_plugins() {
+    fn registry_lists_the_thirty_three_v1_plugins() {
         let plugins = known_plugins();
         let ids: Vec<&str> = plugins.iter().map(|p| &*p.id).collect();
         assert_eq!(
@@ -1731,6 +1780,7 @@ mod tests {
                 "charts",
                 "models",
                 "onnx",
+                "notifications",
             ]
         );
     }
@@ -3877,6 +3927,78 @@ mod tests {
             snapshot_tree(&root),
             "a re-apply must leave a byte-identical tree"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `notifications` carries no permission of its own, and its macro is
+    /// iOS-only: `frust_notifications::ios_exports!` exists on no other target.
+    #[test]
+    fn notifications_base_contributions_match_the_final_accounting() {
+        let spec = find_plugin("notifications").unwrap();
+        assert_eq!(spec.crate_dir, "notifications");
+        assert!(spec.optional_features.is_empty());
+        assert_eq!(spec.requires_sibling, None);
+        assert_eq!(spec.base.len(), 4, "{:?}", spec.base);
+        assert!(matches!(&spec.base[0], Contribution::CargoDep { name }
+            if name == "frust-notifications"));
+        assert!(
+            matches!(&spec.base[1], Contribution::GradleModule { gradle_name, rel_path }
+            if gradle_name == ":frust-notifications"
+                && rel_path == "plugins/notifications/platform/android")
+        );
+        assert!(matches!(&spec.base[2], Contribution::IosFramework { name }
+            if name == "UserNotifications"));
+        assert!(
+            matches!(&spec.base[3], Contribution::AppCrateMacro { invocation, cfg, .. }
+            if invocation == "frust_notifications::ios_exports!();"
+                && cfg.as_deref() == Some("target_os = \"ios\""))
+        );
+    }
+
+    /// `notifications` next to the `permissions` feature its summary names: both
+    /// link `UserNotifications`, so the flag must land once per configuration.
+    #[test]
+    fn notifications_and_permissions_notifications_compose_without_duplicates() {
+        let root = scaffold_project("notifications-compose");
+        let first = add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(
+            first.items.iter().all(|i| i.outcome == AddOutcome::Applied),
+            "{first:?}"
+        );
+        let manifest_path = root.join("android/app/src/main/AndroidManifest.xml");
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        assert!(!manifest.contains("POST_NOTIFICATIONS"), "{manifest}");
+
+        add_plugin(&root, "permissions", &["notifications"]).unwrap();
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        assert_eq!(manifest.matches("POST_NOTIFICATIONS").count(), 1);
+        let pbxproj =
+            fs::read_to_string(root.join("ios/Runner.xcodeproj/project.pbxproj")).unwrap();
+        assert_eq!(
+            pbxproj
+                .matches("\"-framework\",\n\t\t\t\t\tUserNotifications,\n")
+                .count(),
+            pbxproj.matches("OTHER_LDFLAGS = (").count(),
+            "{pbxproj}"
+        );
+        assert_pbxproj_well_formed(&pbxproj);
+        let lib_rs = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        assert!(
+            lib_rs.contains("#[cfg(target_os = \"ios\")]\nfrust_notifications::ios_exports!();"),
+            "{lib_rs}"
+        );
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
 
         let _ = fs::remove_dir_all(&root);
     }
