@@ -1316,3 +1316,21 @@ fn the_launch_event_is_dispatched_after_the_hooks() {
     );
     assert!(hooks < event);
 }
+
+/// A panic or a line logged inside a guarded export is lost unless the logger is
+/// installed before the guard is entered.
+#[test]
+fn each_app_delegate_export_installs_the_logger_before_its_guard() {
+    let glue = code(&read(GLUE));
+    for signature in [
+        "pub fn did_finish_launching(remote_notification: bool)",
+        "pub unsafe fn on_remote_notification_token(",
+        "pub unsafe fn on_remote_notification_registration_failed(",
+        "pub unsafe fn on_remote_notification(",
+    ] {
+        let export = body(&glue, signature);
+        let logger = position(export, "init_logger_once()", signature);
+        let guarded = position(export, "guard(", signature);
+        assert!(logger < guarded, "{signature}: {export}");
+    }
+}

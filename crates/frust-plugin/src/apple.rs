@@ -11,10 +11,12 @@
 //! `UNUserNotificationCenter` delegate), and may subscribe.
 //!
 //! On Apple targets the macro emits a `#[used]` pointer in the Mach-O section
-//! `__DATA,__frust_launch`, which survives LTO and dead stripping. It demands the
-//! crate root because an unoptimized static library holds one object per module
-//! and the linker takes only those defining a symbol it needs (the root's defines
-//! the app's C exports), so an entry in a plugin's own rlib may not be linked.
+//! `__DATA,__frust_launch`, which survives LTO and dead stripping. It belongs in
+//! the app crate's root: an unoptimized static library holds one object per
+//! module and the linker takes only those defining a symbol it needs (the root's
+//! defines the app's C exports). The macro rejects only non-root modules: at the
+//! root of a plugin crate it compiles, but the entry is not certain to be linked
+//! and nothing reports it.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -161,10 +163,10 @@ pub const fn is_crate_root(module_path: &str) -> bool {
     true
 }
 
-/// Register a `fn(&LaunchInfo)` to run when UIKit finishes launching the app,
-/// before the frust runtime starts (no signals, no UI). Invoke it in the
-/// **root module of the app crate** (elsewhere fails to compile); a plugin wraps
-/// it in a macro of its own for the app to invoke.
+/// Register a `fn(&LaunchInfo)` to run at UIKit's end of launch, before the
+/// frust runtime starts (no signals, no UI). Invoke it in the **app crate's root
+/// module** (a plugin wraps it in a macro for the app). Only non-root modules are
+/// rejected: at a plugin crate's root it compiles but may silently not link.
 /// ```
 /// # fn at_launch(_: &frust_plugin::apple::LaunchInfo) {}
 /// # fn main() {}

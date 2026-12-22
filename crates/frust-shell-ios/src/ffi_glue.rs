@@ -2865,9 +2865,7 @@ pub fn did_finish_launching(remote_notification: bool) {
         info.remote_notification = remote_notification;
         let hooks = launch_hook_count();
         let panicked = run_launch_hooks(&info);
-        if hooks > 0 {
-            log::debug!("frust_did_finish_launching: ran {hooks} launch hook(s)");
-        }
+        log::debug!("frust_did_finish_launching: ran {hooks} launch hook(s)");
         if panicked > 0 {
             log::error!("frust_did_finish_launching: {panicked} launch hook(s) panicked");
         }
