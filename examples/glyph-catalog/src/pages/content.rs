@@ -3,7 +3,9 @@
 //! sortable `glyph_table`, the `glyph_two_pane` settings scaffold, an
 //! accordion trio, an `empty_state`, the `term_block` (staggered, with a
 //! replay button), and a `tooltip` that opens on a mouse hover as well as a
-//! long press.
+//! long press. A few shape options follow the picker rows: transparent
+//! rounded list rows, a stretched segmented control, and a custom card radius
+//! and table frame.
 //!
 //! Every demo below is purely local interactivity (which row was last
 //! pressed, which accordion panel is open, the term block's replay epoch) —
@@ -22,10 +24,11 @@ use frust::{
     icons, row, text, use_context,
 };
 use frust_glyph::{
-    BadgeVariant, StatDelta, TableSort, TableWidth, TermLine, accordion, badge, count_pill_n,
-    empty_state, glyph_card, glyph_list, glyph_list_item, glyph_list_row, glyph_table,
-    glyph_two_pane, menu_header, menu_item, pane_section, section_header, show_glyph_menu,
-    stat_card, status_dot, table_column, table_text, table_view, tag, term_block, tooltip,
+    BadgeVariant, GlyphRowFill, GlyphRowSelected, StatDelta, TableSort, TableWidth, TermLine,
+    accordion, badge, count_pill_n, empty_state, glyph_card, glyph_list, glyph_list_item,
+    glyph_list_row, glyph_table, glyph_two_pane, menu_header, menu_item, pane_section,
+    section_header, segmented_control, show_glyph_menu, stat_card, status_dot, table_column,
+    table_text, table_view, tag, term_block, tooltip,
 };
 
 use super::anchor::{anchor_reporter, named_anchor};
@@ -119,6 +122,8 @@ struct ContentDemoState {
     pane: Option<usize>,
     /// How many times the section header's trailing button was pressed.
     header_presses: u32,
+    /// The stretched segmented control's selected segment.
+    range: usize,
 }
 
 /// The content page's own [`Component`] (see the [module docs](self)).
@@ -142,6 +147,7 @@ impl Component for ContentDemo {
             table_row: None,
             pane: Some(0),
             header_presses: 0,
+            range: 0,
         }
     }
 
@@ -155,6 +161,13 @@ impl Component for ContentDemo {
                 "List rows (picker)",
                 picker_demo(state, self.nav.clone()),
             ))
+            .child(section("List rows (transparent)", transparent_rows_demo()))
+            .child(section(
+                "Segmented control (stretched)",
+                stretched_segmented_demo(state),
+            ))
+            .child(section("Card radius", rounded_card_demo()))
+            .child(section("Table frame", framed_table_demo()))
             .child(section("Section headers", section_header_demo(state)))
             .child(section("Data table", table_demo(state)))
             .child(section("Two-pane settings", two_pane_demo(state)))
@@ -334,6 +347,68 @@ fn picker_demo(
             format!("last row action: {action}")
         })
         .size(11.0),
+    )
+}
+
+/// Transparent rounded `glyph_list_row`s: no background of their own, one
+/// selected with the filled style and one with the tinted style.
+fn transparent_rows_demo() -> impl View<ContentDemoState> {
+    let row_of = |title: &str| {
+        glyph_list_row::<ContentDemoState>(title)
+            .fill(GlyphRowFill::None)
+            .corner_radius(10.0)
+    };
+    column()
+        .child(
+            row_of("Production")
+                .selected(true)
+                .selected_style(GlyphRowSelected::Filled),
+        )
+        .child(
+            row_of("Staging")
+                .selected(true)
+                .selected_style(GlyphRowSelected::Tinted),
+        )
+        .child(row_of("Preview"))
+}
+
+/// A `segmented_control` that fills the page width at an explicit height.
+fn stretched_segmented_demo(state: &ContentDemoState) -> impl View<ContentDemoState> {
+    segmented_control(
+        vec!["Hour".to_string(), "Day".to_string(), "Week".to_string()],
+        state.range,
+        |state: &mut ContentDemoState, i| state.range = i,
+    )
+    .height(40.0)
+    .stretch(true)
+}
+
+/// A `glyph_card` with its own corner radius in place of the theme's.
+fn rounded_card_demo() -> impl View<ContentDemoState> {
+    glyph_card::<ContentDemoState>()
+        .radius(20.0)
+        .title(text("Rounded card"))
+        .desc(text("This card sets a 20 px corner radius."))
+}
+
+/// A small `glyph_table` with an outer border and rounded corners that clip
+/// the header.
+fn framed_table_demo() -> impl View<ContentDemoState> {
+    SizedBox(None, Some(120.0)).child(
+        glyph_table::<ContentDemoState>(
+            vec![
+                table_column("Key").width(TableWidth::Flex(1.0)),
+                table_column("Value").width(TableWidth::Flex(1.0)),
+            ],
+            3,
+            |row, column| {
+                let cells = [("branch", "main"), ("target", "release"), ("jobs", "6")];
+                let (key, value) = cells[row];
+                table_text(if column == 0 { key } else { value })
+            },
+        )
+        .border(true)
+        .corner_radius(12.0),
     )
 }
 
