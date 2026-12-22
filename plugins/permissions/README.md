@@ -3,7 +3,7 @@
 One runtime-permission API for frust apps: `status(Permission)`,
 `request(Permission)` and `open_settings()` over Android runtime permissions
 and Apple authorization. Covers photos (read/write or add-only), camera,
-microphone and media location.
+microphone, media location and notifications.
 
 Like every frust **platform plugin**, this crate is added to your app's own
 `Cargo.toml` alongside `frust` — the `frust` facade does not re-export it.
@@ -15,15 +15,15 @@ More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 | Platform | Backend |
 |---|---|
 | Android | runtime permissions through the plugin's host module |
-| iOS | `AVCaptureDevice` and `PHPhotoLibrary` authorization |
-| macOS | `AVCaptureDevice` for camera and microphone; photos and media location answer `PermissionError::Unsupported` |
+| iOS | `AVCaptureDevice`, `PHPhotoLibrary` and `UNUserNotificationCenter` authorization |
+| macOS | `AVCaptureDevice` for camera and microphone; photos, media location and notifications answer `PermissionError::Unsupported` |
 | Linux, Windows, web | none: every call returns `PermissionError::Unsupported` |
 
 ## Add the dependency
 
 Every permission is an opt-in cargo feature (`photos`, `camera`, `microphone`,
-`media-location`); none is on by default, so you only ship and declare what
-you use.
+`media-location`, `notifications`); none is on by default, so you only ship and
+declare what you use.
 
 ```toml
 # app Cargo.toml — [dependencies]
@@ -92,9 +92,33 @@ Writes to signals happen in event handlers or task completions, never in
 `build`. A status of `Blocked` means the OS will not prompt again: offer
 `open_settings()`.
 
+## Notifications
+
+Enable the `notifications` feature, then ask with
+`request(Permission::Notifications)` at the moment your app needs it: nothing
+prompts on its own.
+
+| Platform | `status` | `request` |
+|---|---|---|
+| Android 13 (API 33) and later | the `POST_NOTIFICATIONS` permission | the system prompt |
+| Android 12L and earlier | `Granted` while the app's notifications are enabled, otherwise `Denied` | returns the status, no prompt |
+| iOS | the notification authorization | the system prompt, asking for alerts, badges and sounds |
+| macOS, Linux, Windows, web | `Unsupported` | `Unsupported` |
+
+On iOS, provisional (quiet delivery) and ephemeral (App Clip) authorization
+read as `Granted`, so `request` does not prompt on top of either. A refusal
+reads `Blocked`. Below Android 13, `Denied` can only be changed in Settings
+(`open_settings()`).
+
+Your app declares `android.permission.POST_NOTIFICATIONS` in its own manifest
+and, on iOS, links the `UserNotifications` framework; the plugin's
+`notifications` feature in the `frust` tooling does both. iOS needs no
+Info.plist usage string.
+
 ## Threading
 
-`status` never blocks and runs on any thread. `request` blocks until the OS
+`status` runs on any thread and never waits on the user (on iOS, the
+notifications status waits for the system's reply, normally milliseconds). `request` blocks until the OS
 answers and returns `PermissionError::UiThread` on the UI thread (use
 `frust::spawn_blocking`); an already-decided permission returns immediately and
 is exempt. `open_settings` is fire-and-forget.
@@ -103,7 +127,7 @@ is exempt. `open_settings` is fire-and-forget.
 
 - **Android:** the manifest permissions for each enabled feature
   (`CAMERA`, `RECORD_AUDIO`, `READ_MEDIA_*` / `READ_EXTERNAL_STORAGE`,
-  `ACCESS_MEDIA_LOCATION`) must be declared by your app.
+  `ACCESS_MEDIA_LOCATION`, `POST_NOTIFICATIONS`) must be declared by your app.
 - **Android photo manifest lines (API 33+):** declare only the media types your
   app uses. Photos read-write checks and requests the declared subset of
   `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO`:
@@ -155,6 +179,8 @@ is exempt. `open_settings` is fire-and-forget.
 | Pixel 5, Android 14 | passed; the API 30 (`READ_EXTERNAL_STORAGE`) path is not yet run |
 | macOS 27, Apple M4 | passed unbundled: camera and microphone status, missing usage string reported, photos `Unsupported` |
 | Linux, Windows, web | every call returns `Unsupported` (host tests) |
+
+The notification permission has not been run on a device yet.
 
 Accepted limitations are recorded in the repository's `docs/LIMITATIONS.md`
 (`permissions-android-asked-flag-local`, `permissions-request-lost-on-process-death`,

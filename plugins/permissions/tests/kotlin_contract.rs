@@ -24,6 +24,8 @@
 //!   rationale is read before the flag, and a fast denial is recorded as a
 //!   system refusal (never for MediaLocation);
 //! - MediaLocation reads Denied unless photo access is full;
+//! - notifications below API 33 follow the app's enabled switch and never
+//!   prompt;
 //! - one request is in flight at a time, on both sides.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,6 +163,7 @@ fn kotlin_codes_equal_their_rust_twins() {
         ("CAMERA", __contract::CAMERA),
         ("MICROPHONE", __contract::MICROPHONE),
         ("MEDIA_LOCATION", __contract::MEDIA_LOCATION),
+        ("NOTIFICATIONS", __contract::NOTIFICATIONS),
     ];
     for (name, value) in rust {
         assert_eq!(
@@ -192,7 +195,7 @@ fn kotlin_permission_sets_equal_codes_rs() {
     let sets = kotlin_permission_sets(&read(KOTLIN_HOST));
     let rw = Permission::Photos(PhotoAccess::ReadWrite);
     let all_sdks = 29..=36;
-    let expected: [(&str, Permission, Vec<i32>); 7] = [
+    let expected: [(&str, Permission, Vec<i32>); 9] = [
         ("PHOTOS_READ_WRITE_SDK29", rw, (29..=32).collect()),
         ("PHOTOS_READ_WRITE_SDK33", rw, vec![33]),
         ("PHOTOS_READ_WRITE_SDK34", rw, (34..=36).collect()),
@@ -211,6 +214,16 @@ fn kotlin_permission_sets_equal_codes_rs() {
             "MEDIA_LOCATION_ALL",
             Permission::MediaLocation,
             all_sdks.collect(),
+        ),
+        (
+            "NOTIFICATIONS_SDK29",
+            Permission::Notifications,
+            (29..=32).collect(),
+        ),
+        (
+            "NOTIFICATIONS_SDK33",
+            Permission::Notifications,
+            (33..=36).collect(),
         ),
     ];
     assert_eq!(
@@ -237,6 +250,7 @@ fn kotlin_names_no_permission_outside_codes_rs() {
         Permission::Camera,
         Permission::Microphone,
         Permission::MediaLocation,
+        Permission::Notifications,
     ];
     let known: BTreeSet<String> = all
         .iter()
@@ -430,6 +444,33 @@ fn media_location_is_denied_without_full_photos_access() {
         !mapping.contains("wasAsked") && !mapping.contains("markAsked"),
         "the photo-access decision must not use the asked flag"
     );
+}
+
+#[test]
+fn notifications_below_api_33_follow_the_enabled_switch() {
+    let kotlin = read(KOTLIN_HOST);
+    assert!(
+        kotlin.contains(
+            "notificationsCode(enabled: Boolean): Int = if (enabled) GRANTED else DENIED"
+        )
+    );
+    assert!(
+        kotlin.contains(
+            "NOTIFICATIONS -> if (sdk >= 33) NOTIFICATIONS_SDK33 else NOTIFICATIONS_SDK29"
+        )
+    );
+    let current = kotlin_fn(&kotlin, "currentCode");
+    assert!(
+        current.contains(
+            "notificationsCode(NotificationManagerCompat.from(ctx).areNotificationsEnabled())"
+        ),
+        "an empty notifications set must read the enabled switch, not GRANTED"
+    );
+    // `request` must not answer GRANTED for every empty set.
+    let request = kotlin_fn(&kotlin, "request");
+    assert!(request.contains("if (perms.isEmpty()) return currentCode("));
+    // No prompt exists there, so the Rust side skips the UI-thread guard.
+    assert!(read(RUST_ANDROID).contains("is_decided(current) || never_prompts(p)?"));
 }
 
 /// The byte offset of `needle` in `haystack`, failing with `what`.

@@ -18,6 +18,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -126,6 +127,14 @@ import androidx.core.content.ContextCompat
  * for a system refusal: it must not become [BLOCKED] when full photo access
  * would let a new request succeed.
  *
+ * ## Notifications
+ *
+ * `POST_NOTIFICATIONS` is a runtime permission from API 33, requested like any
+ * other. Before that there is no permission: the set is empty, and the code is
+ * [GRANTED] while the app's notifications are enabled
+ * (`NotificationManagerCompat.areNotificationsEnabled`), otherwise [DENIED]
+ * ([notificationsCode]). [request] then returns that code without a prompt.
+ *
  * ## Delivering the answer
  *
  * [request] registers a one-shot `RequestMultiplePermissions` launcher on the
@@ -180,6 +189,8 @@ object FrustPermissionsHost {
     const val MICROPHONE = 3
     /** Media location. */
     const val MEDIA_LOCATION = 4
+    /** Notifications. */
+    const val NOTIFICATIONS = 5
 
     // --- openSettings codes: mirror `src/android.rs`.
 
@@ -221,6 +232,8 @@ object FrustPermissionsHost {
     private val CAMERA_ALL = listOf("android.permission.CAMERA")
     private val MICROPHONE_ALL = listOf("android.permission.RECORD_AUDIO")
     private val MEDIA_LOCATION_ALL = listOf("android.permission.ACCESS_MEDIA_LOCATION")
+    private val NOTIFICATIONS_SDK29 = emptyList<String>()
+    private val NOTIFICATIONS_SDK33 = listOf("android.permission.POST_NOTIFICATIONS")
 
     private const val READ_EXTERNAL_STORAGE = "android.permission.READ_EXTERNAL_STORAGE"
     private const val READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES"
@@ -302,7 +315,8 @@ object FrustPermissionsHost {
 
     /**
      * Ask for [kind]. Any thread. Returns a final code when no prompt is
-     * needed ([GRANTED], [NO_ACTIVITY], [NOT_DECLARED]), else launches the
+     * needed ([GRANTED], [NO_ACTIVITY], [NOT_DECLARED], or [DENIED] for
+     * notifications below API 33), else launches the
      * prompt on the main thread and returns [PENDING]; the answer then
      * arrives through [nativeOnPermissionResult] carrying [requestId].
      *
@@ -315,7 +329,7 @@ object FrustPermissionsHost {
         val ctx = appContext ?: return NO_ACTIVITY
         val perms = declaredPermissionsFor(ctx, kind, Build.VERSION.SDK_INT) ?: return UNKNOWN_KIND
         if (firstUndeclared(ctx, perms) != null) return NOT_DECLARED
-        if (perms.isEmpty()) return GRANTED
+        if (perms.isEmpty()) return currentCode(ctx, kind, perms, resumedActivity)
         if (currentCode(ctx, kind, perms, resumedActivity) == GRANTED) return GRANTED
         val activity = resumedActivity as? ComponentActivity ?: return NO_ACTIVITY
         if (!claimInFlight(requestId, activity)) {
@@ -420,6 +434,7 @@ object FrustPermissionsHost {
         CAMERA -> CAMERA_ALL
         MICROPHONE -> MICROPHONE_ALL
         MEDIA_LOCATION -> MEDIA_LOCATION_ALL
+        NOTIFICATIONS -> if (sdk >= 33) NOTIFICATIONS_SDK33 else NOTIFICATIONS_SDK29
         else -> null
     }
 
@@ -462,6 +477,9 @@ object FrustPermissionsHost {
         return if (photos != GRANTED) DENIED else null
     }
 
+    /** The notifications code where no runtime permission exists (below API 33). */
+    internal fun notificationsCode(enabled: Boolean): Int = if (enabled) GRANTED else DENIED
+
     /**
      * The status code for [kind] right now, derived from live grants.
      *
@@ -477,7 +495,10 @@ object FrustPermissionsHost {
      * blocked one (class doc).
      */
     private fun currentCode(ctx: Context, kind: Int, perms: List<String>, activity: Activity?): Int {
-        if (perms.isEmpty()) return GRANTED
+        if (perms.isEmpty()) {
+            if (kind != NOTIFICATIONS) return GRANTED
+            return notificationsCode(NotificationManagerCompat.from(ctx).areNotificationsEnabled())
+        }
         val sdk = Build.VERSION.SDK_INT
         if (kind == PHOTOS_READ_WRITE) {
             photosCode(ctx, sdk)?.let { return it }
