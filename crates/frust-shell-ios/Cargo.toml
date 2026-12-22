@@ -29,6 +29,9 @@ frust-shell-common = { workspace = true }
 # The C-ABI runtime and render/text stack compile only for iOS; the host build keeps the macro and pure helpers.
 [target.'cfg(target_os = "ios")'.dependencies]
 frust-core = { workspace = true }
+# The shell forwards app-delegate callbacks through `frust_plugin::apple`; plugins subscribe there. A shell -> leaf edge:
+# `frust-plugin` has no `frust-*` deps of its own.
+frust-plugin = { workspace = true }
 frust-scene = { workspace = true }
 frust-text = { workspace = true }
 frust-reactive = { workspace = true }

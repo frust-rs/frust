@@ -5,15 +5,16 @@
 //! platform APIs directly through FFI crates (`jni` on Android, `objc2` on
 //! Apple) — no Kotlin/Swift wrapper, no message-channel bridge (the thing
 //! Flutter's Dart VM forces and Rust doesn't need). This crate publishes the
-//! one thing a plugin can't get for free: the Android `(JavaVM, application
-//! Context)` pair. On Apple the ObjC runtime is globally reachable via `objc2`
-//! with nothing to publish, so this crate has no Apple surface.
+//! things a plugin can't get for free: the Android `(JavaVM, application
+//! Context)` pair, and on iOS the callbacks UIKit delivers only to the
+//! application delegate. The ObjC runtime itself is globally reachable via
+//! `objc2`, so there is no Apple handle to publish.
 //!
-//! # Charter: a leaf crate, two meeting points, opposite write/read direction
+//! # Charter: a leaf crate where shells and plugins meet
 //!
 //! `frust-plugin` is a **leaf** (like `frust-reactive`): it has **no
-//! `frust-*` dependencies** and no `objc2`. It publishes two independent
-//! substrate halves:
+//! `frust-*` dependencies** and no `objc2`. It publishes three independent
+//! meeting points:
 //!
 //! - [`android`] — the Android **platform-handle slot**: the shell *writes*
 //!   the `(JavaVM, application Context)` pair into `ndk-context`'s
@@ -29,6 +30,8 @@
 //!   the native view a slot names. std-only, no `cfg` gate — compiled on
 //!   every target — even though only a desktop shell (today: macOS) ever
 //!   calls [`desktop::lookup_view_factory`].
+//! - [`apple`] — the **app-delegate event** list: the iOS shell *dispatches*
+//!   each forwarded callback; a plugin *subscribes*. std-only, no `cfg` gate.
 //!
 //! Beside them, [`texture`] is the producer half of the external-texture
 //! frame bus: a [`texture::TextureSink`] latest-frame mailbox a plugin pushes
@@ -42,6 +45,7 @@
 //! cycles.
 
 pub mod android;
+pub mod apple;
 pub mod desktop;
 pub mod texture;
 
