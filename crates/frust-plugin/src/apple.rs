@@ -1,28 +1,20 @@
-//! App-delegate callback forwarding: the iOS shell publishes each callback,
-//! plugins subscribe.
+//! App-delegate callback forwarding: the iOS shell publishes, plugins subscribe.
 //!
-//! UIKit hands some results only to the application delegate (the APNs device
-//! token is one), and an app has exactly one delegate, owned by the shell. The
-//! shell's delegate forwards those callbacks here as [`AppDelegateEvent`]s and
-//! knows nothing about what a plugin does with them, the way Flutter's engine
-//! fans app-delegate callbacks out to its plugins.
-//!
-//! std-only and compiled on every target. Off iOS no shell calls
-//! [`dispatch_app_delegate`], so a subscriber there is simply never called.
+//! UIKit hands some results (the APNs token) only to the application delegate,
+//! which the shell owns and forwards here as [`AppDelegateEvent`]s, knowing
+//! nothing of what a plugin does with them. std-only; only iOS dispatches.
 //!
 //! # Launch hooks
 //!
-//! No Rust app code has run when UIKit launches the app, so nothing can have
-//! subscribed yet. A function registered with [`launch_hook!`] is called at that
-//! point, from `application(_:didFinishLaunchingWithOptions:)`; it is where a
-//! plugin sets what UIKit wants set before launch ends (the
-//! `UNUserNotificationCenter` delegate is one) and where it may subscribe.
+//! No Rust app code has run at launch, so a [`launch_hook!`] function is called
+//! then: a plugin sets there what UIKit wants set before launch ends (the
+//! `UNUserNotificationCenter` delegate), and may subscribe.
 //!
-//! # Thread
-//!
-//! Subscribers run on the thread that dispatches: the **main thread** on iOS.
-//! Each one must return quickly, because UIKit waits for the callback; hand
-//! real work to another thread.
+//! On Apple targets the macro emits a `#[used]` pointer in the Mach-O section
+//! `__DATA,__frust_launch`, which survives LTO and dead stripping. It demands the
+//! crate root because an unoptimized static library holds one object per module
+//! and the linker takes only those defining a symbol it needs (the root's defines
+//! the app's C exports), so an entry in a plugin's own rlib may not be linked.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,36 +22,51 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// One callback UIKit delivered to the application delegate.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AppDelegateEvent {
-    /// `application(_:didFinishLaunchingWithOptions:)`, after every launch hook
-    /// ran. Only code that subscribed from a [`launch_hook!`] can hear it.
+    /// Launch finished and every hook ran; only a hook's subscriber can hear it.
     DidFinishLaunching,
-    /// `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`: the
-    /// raw APNs device token. Its length is not fixed; never assume one.
+    /// The raw APNs device token, of no fixed length.
     RemoteNotificationToken(Vec<u8>),
-    /// `application(_:didFailToRegisterForRemoteNotificationsWithError:)`: the
-    /// error's localized description, for a log rather than for matching.
+    /// The registration error's description, for a log rather than matching.
     RemoteNotificationRegistrationFailed(String),
-    /// `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`.
     RemoteNotification {
-        /// The notification's `userInfo` as a JSON object. Values JSON cannot
-        /// represent are left out.
+        /// `userInfo` as a JSON object, without values JSON cannot represent.
         payload_json: String,
     },
+}
+
+/// Token and payload are printed as lengths only: both may reach a log.
+impl fmt::Debug for AppDelegateEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DidFinishLaunching => f.write_str("DidFinishLaunching"),
+            Self::RemoteNotificationToken(token) => f
+                .debug_struct("RemoteNotificationToken")
+                .field("len", &token.len())
+                .finish(),
+            Self::RemoteNotificationRegistrationFailed(message) => f
+                .debug_tuple("RemoteNotificationRegistrationFailed")
+                .field(message)
+                .finish(),
+            Self::RemoteNotification { payload_json } => f
+                .debug_struct("RemoteNotification")
+                .field("payload_json_len", &payload_json.len())
+                .finish(),
+        }
+    }
 }
 
 type Callback = Box<dyn Fn(&AppDelegateEvent) + Send + Sync>;
 
 struct Subscriber {
     id: u64,
-    /// Cleared on unsubscribe, so a dispatch already under way skips it.
+    /// Cleared on unsubscribe: a dispatch under way skips it.
     active: AtomicBool,
     callback: Callback,
 }
 
-/// In subscription order.
 static SUBSCRIBERS: Mutex<Vec<Arc<Subscriber>>> = Mutex::new(Vec::new());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -67,9 +74,8 @@ fn subscribers() -> MutexGuard<'static, Vec<Arc<Subscriber>>> {
     SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Keeps a subscriber registered; dropping it unsubscribes.
-///
-/// A drop on another thread does not wait for a call already in progress.
+/// Keeps a subscriber registered; dropping it unsubscribes, without waiting for
+/// a call in progress on another thread.
 #[must_use = "dropping an AppDelegateSubscription unsubscribes; keep it while the callback should run"]
 pub struct AppDelegateSubscription {
     subscriber: Arc<Subscriber>,
@@ -78,8 +84,7 @@ pub struct AppDelegateSubscription {
 impl Drop for AppDelegateSubscription {
     fn drop(&mut self) {
         self.subscriber.active.store(false, Ordering::Release);
-        // `self` still holds the callback here, so its captures (which may own
-        // another subscription) are never dropped under the lock.
+        // `self` keeps the callback, so its captures never drop under the lock.
         subscribers().retain(|s| s.id != self.subscriber.id);
     }
 }
@@ -92,12 +97,9 @@ impl fmt::Debug for AppDelegateSubscription {
     }
 }
 
-/// Call `callback` for every [`AppDelegateEvent`] until the returned
-/// subscription is dropped. Works on any thread.
-///
-/// The callback runs on the dispatching thread (the main thread on iOS) and
-/// must return quickly. It may itself subscribe or unsubscribe. Events are not
-/// kept: one dispatched before this call is not replayed.
+/// Call `callback` for every [`AppDelegateEvent`] until the subscription drops;
+/// earlier events are not replayed. It runs on the dispatching thread (main on
+/// iOS), must return quickly, and may subscribe or unsubscribe.
 pub fn subscribe_app_delegate(callback: Callback) -> AppDelegateSubscription {
     let subscriber = Arc::new(Subscriber {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -109,33 +111,32 @@ pub fn subscribe_app_delegate(callback: Callback) -> AppDelegateSubscription {
 }
 
 /// Call every subscriber with `event`, in subscription order, on the calling
-/// thread. **Shell-facing**: a plugin subscribes and never calls this.
+/// thread, and return how many panicked. **Shell-facing**: never a plugin's call.
 ///
 /// No lock is held while a callback runs. A subscriber added by a callback
 /// first hears the next event; one removed by a callback is not called again.
-pub fn dispatch_app_delegate(event: AppDelegateEvent) {
+/// Each panic is contained so later subscribers still hear the event, except in
+/// release builds, which abort on panic.
+pub fn dispatch_app_delegate(event: AppDelegateEvent) -> usize {
     let snapshot = subscribers().clone();
-    for subscriber in snapshot {
-        if subscriber.active.load(Ordering::Acquire) {
-            (subscriber.callback)(&event);
-        }
-    }
+    snapshot
+        .iter()
+        .filter(|subscriber| subscriber.active.load(Ordering::Acquire))
+        .filter(|subscriber| {
+            catch_unwind(AssertUnwindSafe(|| (subscriber.callback)(&event))).is_err()
+        })
+        .count()
 }
 
 /// What UIKit said about the launch, passed to every launch hook.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LaunchInfo {
-    /// Whether the launch options carried a remote notification. `false` does not
-    /// rule one out: in a scene-based app UIKit can hand a tapped notification to
-    /// the scene or the `UNUserNotificationCenter` delegate instead.
+    /// Launched with a remote notification; `false` does not rule one out.
     pub remote_notification: bool,
 }
 
-/// One registered launch hook. Made by [`launch_hook!`] only.
-///
-/// `repr(transparent)`: the linker section is read as an array of these, so each
-/// must be exactly one function pointer.
+/// `repr(transparent)`: the linker section is read as an array of these.
 #[doc(hidden)]
 #[repr(transparent)]
 pub struct LaunchHook(fn(&LaunchInfo));
@@ -147,7 +148,6 @@ impl LaunchHook {
     }
 }
 
-/// Whether `module_path` (a `module_path!()`) names a crate root.
 #[doc(hidden)]
 pub const fn is_crate_root(module_path: &str) -> bool {
     let bytes = module_path.as_bytes();
@@ -161,36 +161,18 @@ pub const fn is_crate_root(module_path: &str) -> bool {
     true
 }
 
-/// Register a `fn(&LaunchInfo)` to be called when UIKit finishes launching the
-/// app, before any other Rust app code runs.
-///
-/// Invoke it in the **root module of the app crate**, beside `frust::app!`;
-/// anywhere else in the crate is a compile error. A plugin wraps it in a macro of
-/// its own for the app to invoke, because an entry in the plugin's own rlib is
-/// not certain to be linked:
-///
+/// Register a `fn(&LaunchInfo)` to run when UIKit finishes launching the app,
+/// before the frust runtime starts (no signals, no UI). Invoke it in the
+/// **root module of the app crate** (elsewhere fails to compile); a plugin wraps
+/// it in a macro of its own for the app to invoke.
 /// ```
-/// # mod my_plugin { pub fn at_launch(_: &frust_plugin::apple::LaunchInfo) {} }
+/// # fn at_launch(_: &frust_plugin::apple::LaunchInfo) {}
 /// # fn main() {}
-/// frust_plugin::apple::launch_hook!(my_plugin::at_launch);
+/// frust_plugin::apple::launch_hook!(at_launch);
 /// ```
-///
-/// The hook runs on the main thread with the frust runtime **not started**: no
-/// signals, no UI, no logger. It must return quickly, since the launch waits for
-/// it. Hooks from several plugins all run; their order is the same at every
-/// launch of one build but otherwise unspecified. A panicking hook does not stop
-/// the others, except under `panic = "abort"`, where it ends the process.
-///
-/// Only the iOS shell calls hooks. Elsewhere the invocation type-checks and the
-/// hook is never called.
-///
-/// # How it is linked
-///
-/// On Apple targets this emits a `#[used]` pointer in the Mach-O section
-/// `__DATA,__frust_launch`, which survives LTO and dead stripping. The root
-/// module matters because an unoptimized static library holds one object per
-/// module, and the linker takes only those that define a symbol it needs: the
-/// root's defines the app's C exports.
+/// Only iOS calls it, on the main thread; launch waits, so return quickly. Order
+/// is fixed per build but unspecified. A panic does not stop the other hooks,
+/// except in release builds (`panic = "abort"`).
 #[macro_export]
 macro_rules! launch_hook {
     ($hook:path $(,)?) => {
@@ -215,12 +197,9 @@ macro_rules! launch_hook {
 #[doc(inline)]
 pub use crate::launch_hook;
 
-/// Every hook linked into this binary, read from the section [`launch_hook!`]
-/// fills. Empty when there is none.
 #[cfg(target_vendor = "apple")]
 fn linked_hooks() -> &'static [LaunchHook] {
-    // The linker defines both symbols, for an absent section too (start == end).
-    // Zero-sized, so the compiler may not assume their addresses differ.
+    // Linker-defined even for an absent section; zero-sized, so may be equal.
     unsafe extern "C" {
         #[link_name = "\x01section$start$__DATA$__frust_launch"]
         static START: [u8; 0];
@@ -253,11 +232,13 @@ fn linked_hooks() -> &'static [LaunchHook] {
     &[]
 }
 
-/// Call every hook registered with [`launch_hook!`] once, on the calling thread,
-/// and return how many panicked. **Shell-facing**: the iOS shell calls this once,
-/// at launch; a plugin never does.
-///
-/// Each panic is contained, so the remaining hooks still run.
+/// How many hooks [`launch_hook!`] linked into this binary. **Shell-facing**.
+pub fn launch_hook_count() -> usize {
+    linked_hooks().len()
+}
+
+/// Call every registered hook once, on the calling thread, and return how many
+/// panicked; a panic does not stop the rest. **Shell-facing**: once, at launch.
 pub fn run_launch_hooks(info: &LaunchInfo) -> usize {
     run_hooks(linked_hooks(), info)
 }
@@ -347,6 +328,35 @@ mod tests {
         let _second = subscribe_app_delegate(recorder(&log, "second"));
         dispatch_app_delegate(token());
         assert_eq!(names(&log), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_panicking_subscriber_is_counted_and_the_rest_still_hear() {
+        let _serial = serial();
+        let log = Log::default();
+        let _first = subscribe_app_delegate(recorder(&log, "first"));
+        let _panicking = subscribe_app_delegate(Box::new(|_| panic!("simulated panic")));
+        let _last = subscribe_app_delegate(recorder(&log, "last"));
+        assert_eq!(dispatch_app_delegate(token()), 1);
+        assert_eq!(names(&log), ["first", "last"]);
+    }
+
+    #[test]
+    fn debug_output_carries_lengths_and_never_contents() {
+        let token = AppDelegateEvent::RemoteNotificationToken(vec![171, 205, 239]);
+        assert_eq!(format!("{token:?}"), "RemoteNotificationToken { len: 3 }");
+        let notification = AppDelegateEvent::RemoteNotification {
+            payload_json: r#"{"secret":"body"}"#.into(),
+        };
+        assert_eq!(
+            format!("{notification:?}"),
+            "RemoteNotification { payload_json_len: 17 }"
+        );
+        let failed = AppDelegateEvent::RemoteNotificationRegistrationFailed("offline".into());
+        assert_eq!(
+            format!("{failed:?}"),
+            r#"RemoteNotificationRegistrationFailed("offline")"#
+        );
     }
 
     #[test]
@@ -479,6 +489,7 @@ mod tests {
         let mut names: Vec<_> = first_run.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         assert_eq!(names, ["linked", "other linked"]);
+        assert_eq!(launch_hook_count(), 2);
         run_launch_hooks(&from_notification());
         assert_eq!(take_hook_calls(), first_run, "the order must not change");
     }
@@ -487,6 +498,7 @@ mod tests {
     #[test]
     fn off_apple_the_macro_registers_nothing() {
         let _serial = serial();
+        assert_eq!(launch_hook_count(), 0);
         assert_eq!(run_launch_hooks(&LaunchInfo::default()), 0);
         assert!(take_hook_calls().is_empty());
     }
