@@ -103,6 +103,8 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// `frust_set_text_scale` (the Dynamic Type content-size export, a third
 /// sensor on the same transport),
 /// `frust_on_deep_link` (cold-start/running deep-link delivery),
+/// `frust_did_finish_launching` (runs the plugins' launch hooks, before any
+/// `frust_init`; it takes no handle),
 /// `frust_on_remote_notification_token`, `frust_on_remote_notification_registration_failed`
 /// and `frust_on_remote_notification` (the app-delegate callbacks forwarded to
 /// `frust_plugin::apple` subscribers; they take no handle),
@@ -984,6 +986,14 @@ macro_rules! ios_app {
             unsafe {
                 $crate::ffi_glue::on_deep_link(handle, url)
             }
+        }
+
+        /// `frust_did_finish_launching`: run the launch hooks linked into the app
+        /// (see `ffi_glue::did_finish_launching`). Takes no handle.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn frust_did_finish_launching(remote_notification: u8) {
+            $crate::ffi_glue::did_finish_launching(remote_notification != 0)
         }
 
         /// `frust_on_remote_notification_token`: forward the APNs device token to

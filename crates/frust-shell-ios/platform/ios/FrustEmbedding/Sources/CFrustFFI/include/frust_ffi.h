@@ -245,6 +245,13 @@ void  frust_set_text_scale(void *handle, float scale);
 // frust_init has returned a handle — see FrustViewController).
 void  frust_on_deep_link(void *handle, const char *url);
 
+// Launch: FrustAppDelegate calls this from didFinishLaunchingWithOptions, before
+// it returns, and the Rust side runs the launch hooks linked into the app (none
+// in most apps, then it does nothing). No handle: it comes before frust_init and
+// starts nothing itself. Call once, on the main thread. `remote_notification` is
+// 0/1: whether the launch options carried a remote notification.
+void  frust_did_finish_launching(uint8_t remote_notification);
+
 // App-delegate callbacks: FrustAppDelegate forwards the remote-notification
 // callbacks UIKit delivers only to the application delegate, and the Rust side
 // calls every plugin subscribed to them before returning. No handle: they can

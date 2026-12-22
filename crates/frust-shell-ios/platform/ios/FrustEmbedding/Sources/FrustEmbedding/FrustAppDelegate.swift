@@ -17,12 +17,18 @@ import UIKit
 //
 // The remote-notification callbacks reach only the application delegate, so
 // they are forwarded to Rust, where any plugin can subscribe to them
-// (`frust_plugin::apple`). Nothing here interprets them.
+// (`frust_plugin::apple`). Nothing here interprets them. A plugin's launch hook
+// runs from `didFinishLaunchingWithOptions`, so an override that skips `super`
+// also skips every hook.
 open class FrustAppDelegate: UIResponder, UIApplicationDelegate {
+    /// Runs the launch hooks the app's Rust plugins registered. They must have
+    /// run when this returns: UIKit delivers the notification that launched the
+    /// app only to a delegate set by then.
     open func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        frust_did_finish_launching(launchOptions?[.remoteNotification] != nil ? 1 : 0)
         return true
     }
 
