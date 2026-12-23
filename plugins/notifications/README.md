@@ -99,9 +99,9 @@ plain text and an Android backup may copy it, so do not put secrets in a
 scheduled notification.
 
 **Threading.** Every call crosses JNI on the caller's thread, and `schedule`,
-`cancel`, `cancel_all`, `set_categories` and showing a tagged notification write a
-file synchronously. Call them off the UI
-thread, for example with `frust::spawn_blocking`, when that matters.
+`cancel`, `cancel_all`, `set_categories` and the first show of a new id or tag
+write a small file synchronously. Call them off the UI thread, for example with
+`frust::spawn_blocking`, when that matters.
 
 **Channel.** A notification that names no channel is posted on a default channel
 called "Notifications". A named channel must be created first, or the call
@@ -119,7 +119,13 @@ does nothing.
 
 **Taps.** A tap brings the launcher activity to the front and closes activities
 above it. Treat a tap's id and payload as untrusted input, like a deep link:
-another app can start the launcher activity with forged extras.
+another app can start the launcher activity with forged extras. A foreground
+action is stricter: it is accepted only with this install's token and an action
+that its category declares as foreground.
+
+**Background actions.** The notification is cancelled only after the headless
+handler returned in time. It stays if the handler failed, timed out or is
+missing, and if the handler posted it again.
 
 **Actions, tags and threads.** At most the first three actions of a category are
 shown. `.destructive()` has no Android style, and `.authentication_required()` is
@@ -174,8 +180,14 @@ foreground shows with banner, sound and badge until
 **Tags and threads.** A tag becomes the request identifier, so iOS itself
 replaces the earlier notification. A thread is the request's
 `threadIdentifier`. Because a tag hides the id from the identifier,
-`cancel(id)` also searches the pending and delivered notifications for the id:
-off the main thread it waits for those lists, on it the removal happens later.
+`cancel(id)` also searches the pending and delivered notifications for the id,
+once this install has used a tag: off the main thread it waits for those lists,
+on it the removal happens later.
+
+**Privacy manifest.** The plugin stores a few flags in `NSUserDefaults`, an Apple
+required-reason API, and contributes no privacy manifest entry. Declare
+`NSPrivacyAccessedAPICategoryUserDefaults` with reason `CA92.1` in the app's
+`PrivacyInfo.xcprivacy`.
 
 **Actions.** iOS removes a notification when one of its buttons is tapped, so
 `.keeps_notification()` has no effect. The system stores the categories, and a
@@ -465,7 +477,7 @@ frust_notifications::show(note)?;
 | `.foreground()` | the app opens, and the listener gets `ActionTapped` |
 | `.destructive()` | shown as destructive, where the OS has such a style |
 | `.authentication_required()` | the device must be unlocked first, where the OS supports that; not a security boundary |
-| `.keeps_notification()` | the notification stays; by default it is cancelled when the action is tapped |
+| `.keeps_notification()` | the notification stays; by default it is cancelled once the action is handled (no effect on iOS) |
 
 An empty id or title, or an id used twice, is `NotificationError::Invalid`.
 

@@ -7,6 +7,9 @@ platform plugins, `frust-assets`, `frust-text`, `frust-hotpatch`)
 
 Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# Safety` note.
 
+The zones inside the platform plugin crates under `plugins/` are in
+[unsafe-zones-plugins.md](unsafe-zones-plugins.md). Every other zone is here.
+
 ## Language Idioms
 
 - **`unsafe` is confined to a small set of sanctioned platform-FFI boundaries.** Every other crate
@@ -33,7 +36,11 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     (`FRUST_NO_THREAD_TUNING` arm) and the `sysctlbyname("hw.memsize")`/`task_info(TASK_VM_INFO)`
     reads. iOS's zone also holds the handle-less app-delegate exports: the three
     `frust_on_remote_notification*` forwarders read the caller's token bytes and C strings for the
-    call only (`frust_did_finish_launching` takes a flag, and its wrapper is safe). Android's zone
+    call only (`frust_did_finish_launching` takes a flag, and its wrapper is safe). The fetch
+    completion pair is there too: `frust_offer_fetch_completion` (`unsafe extern "C"`, forwards to
+    `ffi_glue::offer_fetch`) keeps the caller's context pointer in `FetchContext` (`unsafe impl
+    Send`; Rust never dereferences it) and hands it back to the C callback at most once, from any
+    thread; `frust_withdraw_fetch_completion` takes nothing and its wrapper is safe. Android's zone
     also holds `prepare_overlays`'s one `OverlaySurface::new` call; iOS's
     holds `take_frame_overlays`'s plus the `ios_app!`-emitted `frust_overlay_*` exports
     (`frust_overlay_take_released` writes `count <= capacity` layer pointers), and the hosted set:
@@ -76,34 +83,6 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     the pointer is the shell's `AAssetManager_fromJava` result over a global reference to the Java
     `AssetManager` that the shell keeps for the life of the process (`jni_glue`'s
     `nativeInitPlatform` makes that call inside its zone).
-  - `frust-shared-preferences`'s `apple` backend — two `setObject:forKey:` calls;
-    `frust-secure-storage`'s — a confined `as_cf` objc→`CFType` Keychain bridge.
-  - `frust-clipboard`'s `apple` backend — `UIPasteboard` calls plus one `extern` static read, `#
-    Safety`-noted.
-  - `frust-share`'s `apple` backend — `SAFETY`-noted `MainThreadMarker::new_unchecked()`,
-    `UIActivityViewController` init and the `respondsToSelector`-guarded subject `setValue_forKey`;
-    its `macos` arm the same for `NSSharingServicePicker`.
-  - `frust-photo-library`'s `apple` backend — `new_unchecked()`, the `define_class!`
-    picker/delegate, item-provider `msg_send!`/`NSProgress`; `apple_library`: PhotoKit fetches,
-    three hand-sent messages, `CGBitmapContext`, `TargetSize` `Encode`; `apple_originals`:
-    resource-manager export, hand-sent change requests; `apple_decode`: the hand-declared ImageIO
-    `extern` block, the bitmap-context draw, CF casts; `android`, and `android_changes`
-    (`nativeOnLibraryChanged`, the change-observer wake): JNI `#[unsafe(no_mangle)]` exports;
-    `apple_metadata`: PhotoKit fetch, resource-data request, `cancelDataRequest:`; `android_decode`:
-    one `NewDirectByteBuffer` over a Rust `Vec`; `apple_changes`: the PhotoKit persistent-change
-    fetch and enumeration, keyed archiving, the `define_class!` change observer with its
-    `Send`/`Sync` impls, the cloud-identifier mapping; `apple_library`'s fetch-result `Snapshot`
-    wrapper (`Send`/`Sync`, read-only use).
-  - `frust-file-dialogs`' `ios`/`ios_bookmark` backends — the `define_class!` picker delegate,
-    `msg_send!` calls, `new_unchecked()` and the security-scoped bookmark resolve; its `android`
-    holds JNI `#[unsafe(no_mangle)]` exports. `frust-connectivity`'s `apple` backend — the
-    `nw_path_monitor_*` `extern` block and path reads (`SAFETY`-noted), and JNI exports on
-    Android. `frust-device-info`'s `apple` (`sysctl`, `os_proc_available_memory`) and `windows`
-    (`GlobalMemoryStatusEx`) reads.
-  - `frust-url-launcher`'s `apple` backend (`new_unchecked()`, one `openURL:` call; `desktop`:
-    `ShellExecuteW`) and `frust-haptics`'s (`new_unchecked()`).
-  - `frust-models`' `apple` module — one `SAFETY`-noted `setResourceValue_forKey_error` (backup
-    exclusion); `frust-onnx` is `#![forbid(unsafe_code)]`.
   - `frust-gpu`'s Android `import` zone — the hand-opened Vulkan device (`open_with_callback` +
     `create_device_from_hal`, `context.rs`), `import_hardware_buffer` (`create_texture_from_hal`,
     raw `ash`) and the `dlsym`-resolved `AHardwareBuffer_*` entries, each `# Safety`-noted, behind
@@ -135,47 +114,6 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
   - `frust-drive`'s `process` `kill(2)` shim (group-kill a child); `frust-devtools`'s Windows-only
     `token::os_random_bytes` — one `BCryptGenRandom` call (non-zero yields `TokenSource::Fallback`,
     refused).
-  - `frust-camera`'s `apple` backend — AVFoundation message sends behind one `QueueBound<T>` `unsafe
-    impl Send/Sync` (serial-queue confinement, one `# Safety` note), and
-    `frust_camera_session_handle`'s raw-pointer C export (retain contract **+1**); its Android
-    backend keeps its single `plane_data` direct-buffer block, texture preview included.
-  - `frust-native-widgets`'s Android backend — cached `JMethodID` + `call_method_unchecked` for hot
-    per-frame setters, confined to one `# Safety` helper (`call_void_cached`); cold setters use the
-    checked `NativeCtx::call_void`. Its Apple backend closes objc2's nullability-unannotated
-    `unsafe` behind **safe** property wrappers, plus the `define_class!`/`extern_protocol!`
-    registrations, `addTarget:action:` attach/detach, `apple_host::on_main`'s
-    `MainThreadMarker::new_unchecked()`, and the alert/sheet controllers and `block2` handlers —
-    each site `SAFETY`-noted. The sheet arm also resolves the shell's `FrustViewHost` class by
-    name at runtime and sends it the untyped `acquireHostedSurface:` / `releaseHostedSurface:`
-    class messages (selectors checked first, main thread).
-  - `frust-iap`'s `apple` backend — one untyped `msg_send![class, shared]` resolving the Swift
-    glue's singleton by runtime-only class name, plus two `RcBlock` completion blocks receiving raw
-    `NSString` pointers whose validity only the glue's contract establishes; each site is
-    `SAFETY`-noted and `catch_unwind`-wrapped. Its `android` holds only two JNI
-    `#[unsafe(no_mangle)]`.
-  - `frust-background-task`'s `apple` backend reads `UIBackgroundTaskInvalid`; its `android` holds
-    only a JNI `#[unsafe(no_mangle)]`.
-  - `frust-auth-session`'s `apple` backend — the `objc2-authentication-services` calls (the
-    deprecated `ASWebAuthenticationSession` initializer, its setters, `-start`), the completion
-    handler's raw `NSURL`/`NSError` derefs and error-domain `extern` static, the `define_class!`
-    presentation-anchor class, one `MainThreadMarker::new_unchecked()`; each is `SAFETY`-noted, the
-    completion body under `catch_unwind`. Its `android`, like `frust-iap`'s, holds only a JNI
-    `#[unsafe(no_mangle)]`.
-  - `frust-permissions`'s `apple` backend — AVFoundation requests, `msg_send!` on `PHPhotoLibrary`,
-    `NSBundle` usage-string reads, `UIApplication` open-settings, and the two derefs in the
-    notification completion blocks (the `UNNotificationSettings` pointer and the nullable
-    `NSError`), each `SAFETY`-noted; its `android`: a JNI `#[unsafe(no_mangle)]`.
-  - `frust-notifications`'s `apple` backend, `SAFETY`-noted: the `define_class!` delegate and its
-    `unsafe impl`s (`NSObject` base, no ivars or `Drop`; protocol signatures as declared, only
-    thread-safe state touched, each completion handler called once), `msg_send![super(this), init]`
-    (designated initializer, fresh allocation), `setUserInfo` (property-list types only: every key
-    and value is an `NSString`), `Retained::cast_unchecked` of that immutable dictionary (only
-    erases its types), the `NSCalendarIdentifierGregorian` `extern` static read (a Foundation
-    constant), the `NSError` deref in the completion block (nil or alive for the block; only
-    owned copies leave), and `userInfo`-to-JSON's `msg_send!`s (`UTF8String`, `isValidJSONObject:`,
-    `dataWithJSONObject:options:error:`, `initWithData:encoding:`). Its `android` holds only JNI
-    `#[unsafe(no_mangle)]`s: the tap export and, with `fcm`, `FrustNotificationsFcm`'s
-    `nativeOnToken`, `nativeOnFailure` and `nativeOnTap`.
   - `frust-hotpatch` — `patch.rs` (`load_patch_library` via `libloading`, so only a library built
     for this process; `apply_patch`; the leaked, Release-published `get_jump_table`), `hot_fn.rs`
     (table address to hot-fn signature), `anchor.rs`, `android.rs` (memfd + `android_dlopen_ext`).

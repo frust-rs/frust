@@ -41,8 +41,10 @@ pending-edit reporting.
   `notifications` (the Cargo dependency, the plugin's own Gradle module, the `UserNotifications`
   framework link and the `frust_notifications::ios_exports!` app-crate macro under `cfg(target_os =
   "ios")`; no permission: Android's comes from `permissions`' `notifications` feature, added with
-  `--feature notifications`; optional features `push`, the iOS `aps-environment` entitlement, and
-  `fcm`, the cargo feature plus a second Gradle module). Before it came
+  `--feature notifications`; optional features `push`, the iOS `aps-environment` entitlement;
+  `push-background`, that entitlement plus `remote-notification` in Info.plist `UIBackgroundModes`
+  (an existing `UIBackgroundModes` key is left as it is); and `fcm`, the cargo feature plus a
+  second Gradle module). Before it came
   `models` (the Cargo dependency plus the app's own `android.permission.INTERNET`, since the
   scaffold declares it only in its debug and profile manifests) and `onnx` (the dependency,
   `AndroidLibcxxShared`, the same permission, and on iOS `-lc++` as an `IosLibrary` plus the CoreML
