@@ -1183,6 +1183,47 @@ const APP_DELEGATE: &str =
     "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift";
 const MACRO: &str = "src/lib.rs";
 
+/// UIKit warns at launch when the background remote-notification method is
+/// implemented without its background mode, so the delegate only answers for it
+/// when the app declares that mode.
+#[test]
+fn the_background_notification_method_needs_its_background_mode() {
+    let delegate = code(&read(APP_DELEGATE));
+    let responds = squash(body(
+        &delegate,
+        "override func responds(to aSelector: Selector!) -> Bool",
+    ));
+    assert!(
+        responds.contains(
+            "#selector( UIApplicationDelegate.application(_:didReceiveRemoteNotification:fetchCompletionHandler:) )"
+        ),
+        "{responds}"
+    );
+    assert!(
+        responds.contains("return Self.declaresRemoteNotificationMode"),
+        "{responds}"
+    );
+    assert!(
+        responds.contains("return super.responds(to: aSelector)"),
+        "{responds}"
+    );
+    // The registration methods are answered as usual: the token path needs them.
+    assert!(!responds.contains("RemoteNotifications"), "{responds}");
+
+    let declared = body(
+        &delegate,
+        "static let declaresRemoteNotificationMode: Bool =",
+    );
+    assert!(
+        declared.contains("object(forInfoDictionaryKey: \"UIBackgroundModes\")"),
+        "{declared}"
+    );
+    assert!(
+        declared.contains("contains(\"remote-notification\") ?? false"),
+        "{declared}"
+    );
+}
+
 #[test]
 fn the_app_delegate_exports_agree_across_header_macro_and_glue() {
     let header = squash(&read(HEADER));
