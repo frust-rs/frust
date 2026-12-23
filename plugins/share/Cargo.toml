@@ -54,9 +54,8 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # The error a closed activity sheet reports has no caller to return to.
 log = { workspace = true }
 
-# macOS only: the file-share `NSSharingServicePicker` (`src/macos.rs`). `NSSharingService`
-# gates the picker, `NSView`/`NSResponder` its `showRelativeToRect:ofView:`; the rest is the
-# key-window walk. `NSSharingService` also gates the picker's delegate protocol.
+# macOS only: the file-share picker (`src/macos.rs`). `NSSharingService` gates it and its delegate;
+# `NSView`/`NSResponder` its `showRelativeToRect:ofView:`; `NSWindow`/`NSApplication` the key-window walk.
 # `dispatch2` repeats its features for the same `default-features` reason.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
