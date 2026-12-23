@@ -39,6 +39,22 @@
 //! [`desktop`]; the consumer side lives in the renderer, and the two meet
 //! only through a closure written by code that depends on both.
 //!
+//! # Code that runs with no frust runtime
+//!
+//! The OS can start an app's process without any UI: an Android receiver or
+//! service, an iOS background notification. A plugin reaches Rust there through
+//! its own JNI native (after `dev.frust.FrustNativeLibrary.ensureLoaded`) or
+//! through [`apple`]. The function it calls is **plain Rust**, and the same one
+//! whether or not a UI is also running:
+//!
+//! - No runtime, signals, executors or UI: nothing from `frust-reactive` or a
+//!   widget crate. `push_deep_link`, for one, panics off the UI thread and
+//!   drops the link before the runtime starts.
+//! - Allowed: std and its threads, this crate's handles, `frust-paths` and the
+//!   platform plugins built on them.
+//! - It may run on any thread, concurrently with itself, inside the OS's time
+//!   limit, and must not let a panic cross the FFI boundary.
+//!
 //! A **platform plugin** (e.g. `frust-shared-preferences`) may depend on this
 //! crate plus `frust-paths` and FFI crates, and must NOT depend on any
 //! `frust-*` framework crate — that keeps plugins tiny and free of framework
@@ -59,8 +75,10 @@ pub mod texture;
 pub enum PlatformHandleError {
     /// The host shell never installed the platform handles.
     ///
-    /// On Android this means the app was scaffolded before the plugin platform
-    /// bridge existed (or its generated `FrustSurfaceView` is missing the
+    /// On Android this means either no surface has been created yet and no
+    /// component called `FrustNativeLibrary.ensureLoaded` (a process started
+    /// without UI), or the app was scaffolded before the plugin platform bridge
+    /// existed (its generated `FrustSurfaceView` is missing the
     /// `nativeInitPlatform` call); on any non-Android target it is the
     /// permanent state of the inert stub. The message names the exact fix so a
     /// user hitting it in a log knows what to do — never a panic (Design

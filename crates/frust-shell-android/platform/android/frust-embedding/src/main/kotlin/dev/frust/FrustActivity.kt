@@ -109,7 +109,7 @@ open class FrustActivity : ComponentActivity() {
      * constructor-time value) so the override runs against a live `Context`.
      */
     open val nativeLibraryName: String
-        get() = manifestNativeLibraryName()
+        get() = FrustNativeLibrary.manifestLibraryName(this)
 
     /**
      * Host opt-in for a **translucent** (Mode B) render surface — see
@@ -183,6 +183,9 @@ open class FrustActivity : ComponentActivity() {
         // from a static initializer inside FrustSurfaceView — strictly before
         // the view, whose construction can reach a native method.
         FrustSurfaceView.loadNativeLibrary(nativeLibraryName)
+        // Only after a component loaded the library with no Activity: that
+        // load left the GPU and font warm-up to this one.
+        FrustNativeLibrary.warmUpIfDeferred()
         surfaceView = FrustSurfaceView(this, resolvedTranslucentSurface())
         surfaceView.onSystemUiModeChanged = ::applySystemUiMode
         // FrameLayout root: the render surface fills it, and FrustViewHost adds
@@ -214,26 +217,6 @@ open class FrustActivity : ComponentActivity() {
                 }
             },
         )
-    }
-
-    /**
-     * Resolve the app's native library name from the
-     * `dev.frust.nativeLibrary` `<meta-data>` entry in its
-     * `AndroidManifest.xml` (written by `frust create`). A missing entry is a
-     * hard, named error rather than the opaque `UnsatisfiedLinkError` a wrong
-     * guess would produce later.
-     */
-    private fun manifestNativeLibraryName(): String {
-        @Suppress("DEPRECATION") // The ApplicationInfoFlags overload is API 33+; minSdk is 24.
-        val appInfo = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
-        val name = appInfo.metaData?.getString(NATIVE_LIBRARY_META_DATA)
-        check(!name.isNullOrEmpty()) {
-            "Frust: no <meta-data android:name=\"$NATIVE_LIBRARY_META_DATA\" " +
-                "android:value=\"<your-crate-name>\"/> inside <application> in " +
-                "AndroidManifest.xml. `frust create` writes it; add it back, or " +
-                "override FrustActivity.nativeLibraryName."
-        }
-        return name
     }
 
     /**
@@ -421,8 +404,8 @@ open class FrustActivity : ComponentActivity() {
         /**
          * The `<meta-data>` key carrying the app's native library name — LAW,
          * like the JNI export names: `frust create` writes it into the
-         * generated `AndroidManifest.xml` and [manifestNativeLibraryName] reads
-         * it back. Do not rename on one side only.
+         * generated `AndroidManifest.xml` and
+         * [FrustNativeLibrary.manifestLibraryName] reads it back. Do not rename on one side only.
          */
         const val NATIVE_LIBRARY_META_DATA = "dev.frust.nativeLibrary"
 

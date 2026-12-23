@@ -4,6 +4,16 @@
 //! which the shell owns and forwards here as [`AppDelegateEvent`]s, knowing
 //! nothing of what a plugin does with them. std-only; only iOS dispatches.
 //!
+//! # Completion handlers
+//!
+//! Some callbacks arrive with a handler the OS waits on. A [`CompletionToken`]
+//! is that handler as a one-shot value: whoever holds it completes it, and it
+//! answers [`CompletionResult::NoData`] by itself when its cap runs out or it
+//! is dropped. For a remote notification a subscriber takes one with
+//! [`AppDelegateEvent::take_completion`]; a subscriber that does not changes
+//! nothing, and when none does the shell answers as soon as dispatch ends. A
+//! plugin wraps its own OS handlers with [`CompletionToken::new`].
+//!
 //! # Launch hooks
 //!
 //! No Rust app code has run at launch, so a [`launch_hook!`] function is called
@@ -18,10 +28,12 @@
 //! root of a plugin crate it compiles, but the entry is not certain to be linked
 //! and nothing reports it.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// One callback UIKit delivered to the application delegate.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +70,191 @@ impl fmt::Debug for AppDelegateEvent {
                 .finish(),
         }
     }
+}
+
+impl AppDelegateEvent {
+    /// Take over the OS completion handler of the remote notification being
+    /// dispatched: the caller then completes it, within
+    /// [`BACKGROUND_COMPLETION_CAP`] of its delivery.
+    ///
+    /// Call it inside the subscriber callback, on its thread; the token may
+    /// then move anywhere. `None` for every other event, outside the dispatch,
+    /// when the shell offered no handler, and after another subscriber took it
+    /// (the first in subscription order wins).
+    pub fn take_completion(&self) -> Option<CompletionToken> {
+        if !matches!(self, Self::RemoteNotification { .. }) {
+            return None;
+        }
+        let offer = OFFER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            match std::mem::replace(&mut *slot, Offer::Taken) {
+                Offer::Open { deadline, finish } => Some((deadline, finish)),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        });
+        // Built outside the borrow: a failed timer answers in this call.
+        offer.map(|(deadline, finish)| CompletionToken::until(deadline, finish))
+    }
+}
+
+/// How an OS completion handler is answered. [`Self::code`] carries the values
+/// of UIKit's `UIBackgroundFetchResult`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionResult {
+    NewData,
+    NoData,
+    Failed,
+}
+
+impl CompletionResult {
+    /// The `UIBackgroundFetchResult` raw value.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::NewData => 0,
+            Self::NoData => 1,
+            Self::Failed => 2,
+        }
+    }
+}
+
+/// How long the shell lets a taker of a background fetch completion run before
+/// answering for it: Apple allows 30 seconds.
+pub const BACKGROUND_COMPLETION_CAP: Duration = Duration::from_secs(25);
+
+/// A cap longer than this is shortened to it, which keeps the deadline
+/// representable.
+const LONGEST_CAP: Duration = Duration::from_secs(24 * 60 * 60);
+
+type Finish = Box<dyn FnOnce(CompletionResult) + Send>;
+
+/// The handler until it is answered, shared by the token and its timer.
+struct Pending {
+    finish: Mutex<Option<Finish>>,
+    answered: Condvar,
+}
+
+impl Pending {
+    fn slot(&self) -> MutexGuard<'_, Option<Finish>> {
+        self.finish.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Answer with `result`; `false` when it was already answered.
+    fn answer(&self, result: CompletionResult) -> bool {
+        // The guard is gone before the handler runs.
+        let finish = self.slot().take();
+        self.answered.notify_all();
+        finish.map(|finish| finish(result)).is_some()
+    }
+
+    /// Wait for the answer until `deadline`, then give it.
+    fn answer_at(&self, deadline: Instant) {
+        let mut slot = self.slot();
+        while slot.is_some() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            slot = self
+                .answered
+                .wait_timeout(slot, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(slot);
+        self.answer(CompletionResult::NoData);
+    }
+}
+
+/// An OS completion handler that is answered exactly once.
+///
+/// [`complete`](Self::complete) answers it. It answers
+/// [`CompletionResult::NoData`] by itself when dropped uncompleted, and when
+/// its cap runs out while still held; a later `complete` then does nothing.
+///
+/// The handler runs on the completing, dropping or timer thread, so one that
+/// belongs to a particular thread hops there itself.
+#[must_use = "dropping a CompletionToken answers it with NoData at once"]
+pub struct CompletionToken {
+    pending: Arc<Pending>,
+}
+
+impl CompletionToken {
+    /// Wrap `finish`, giving the holder `cap` from now to complete it. Each
+    /// token waits on a thread of its own; if none can start, `finish` is
+    /// answered with [`CompletionResult::NoData`] before this returns.
+    pub fn new(cap: Duration, finish: impl FnOnce(CompletionResult) + Send + 'static) -> Self {
+        Self::until(Instant::now() + cap.min(LONGEST_CAP), Box::new(finish))
+    }
+
+    fn until(deadline: Instant, finish: Finish) -> Self {
+        let pending = Arc::new(Pending {
+            finish: Mutex::new(Some(finish)),
+            answered: Condvar::new(),
+        });
+        let timer = Arc::clone(&pending);
+        let spawned = std::thread::Builder::new()
+            .name("frust-completion-cap".into())
+            .spawn(move || timer.answer_at(deadline));
+        if spawned.is_err() {
+            pending.answer(CompletionResult::NoData);
+        }
+        Self { pending }
+    }
+
+    /// Answer the handler. `false` when the cap had already answered it.
+    pub fn complete(self, result: CompletionResult) -> bool {
+        self.pending.answer(result)
+    }
+}
+
+impl Drop for CompletionToken {
+    fn drop(&mut self) {
+        self.pending.answer(CompletionResult::NoData);
+    }
+}
+
+impl fmt::Debug for CompletionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompletionToken")
+            .field("answered", &self.pending.slot().is_none())
+            .finish()
+    }
+}
+
+/// The fetch completion on offer to this thread's subscribers.
+enum Offer {
+    None,
+    Open { deadline: Instant, finish: Finish },
+    Taken,
+}
+
+thread_local! {
+    static OFFER: RefCell<Offer> = const { RefCell::new(Offer::None) };
+}
+
+/// Put a completion handler on offer to the subscribers of the remote
+/// notification about to be dispatched on this thread; `cap` counts from now.
+/// **Shell-facing**: always followed by [`withdraw_fetch_completion`].
+pub fn offer_fetch_completion(
+    cap: Duration,
+    finish: impl FnOnce(CompletionResult) + Send + 'static,
+) {
+    let offer = Offer::Open {
+        deadline: Instant::now() + cap.min(LONGEST_CAP),
+        finish: Box::new(finish),
+    };
+    // The replaced offer drops after the borrow ends.
+    drop(OFFER.with(|slot| slot.replace(offer)));
+}
+
+/// End the offer. `true` when a subscriber took it and will answer; on `false`
+/// the handler given to [`offer_fetch_completion`] is dropped uncalled and the
+/// shell answers the OS itself. **Shell-facing**.
+pub fn withdraw_fetch_completion() -> bool {
+    matches!(OFFER.with(|slot| slot.replace(Offer::None)), Offer::Taken)
 }
 
 type Callback = Box<dyn Fn(&AppDelegateEvent) + Send + Sync>;
@@ -530,5 +727,133 @@ mod tests {
         assert!(is_crate_root("my_app"));
         assert!(!is_crate_root("my_app::pages"));
         assert!(!is_crate_root(module_path!()));
+    }
+
+    type Answers = std::sync::mpsc::Receiver<CompletionResult>;
+
+    /// A handler that reports each call on a channel.
+    fn handler() -> (impl FnOnce(CompletionResult) + Send + 'static, Answers) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (move |result| tx.send(result).unwrap(), rx)
+    }
+
+    /// Every answer the handler ever got: waits until it has been consumed.
+    fn answers(rx: Answers) -> Vec<CompletionResult> {
+        let mut got = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(result) => got.push(result),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return got,
+                Err(err) => panic!("the handler was neither called nor dropped: {err}"),
+            }
+        }
+    }
+
+    fn notification() -> AppDelegateEvent {
+        AppDelegateEvent::RemoteNotification {
+            payload_json: r#"{"aps":{}}"#.into(),
+        }
+    }
+
+    type Taken = Arc<Mutex<Vec<CompletionToken>>>;
+
+    fn taker(taken: &Taken) -> Callback {
+        let taken = Arc::clone(taken);
+        Box::new(move |event| taken.lock().unwrap().extend(event.take_completion()))
+    }
+
+    const LONG: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn a_taken_completion_goes_to_one_subscriber_and_answers_once() {
+        let _serial = serial();
+        let (first, second) = (Taken::default(), Taken::default());
+        let _first = subscribe_app_delegate(taker(&first));
+        let _second = subscribe_app_delegate(taker(&second));
+        let (finish, rx) = handler();
+        offer_fetch_completion(LONG, finish);
+        dispatch_app_delegate(notification());
+        assert!(withdraw_fetch_completion());
+        assert!(second.lock().unwrap().is_empty());
+        let token = first.lock().unwrap().pop().expect("the first taker");
+        assert!(rx.try_recv().is_err(), "the taker has not completed yet");
+        std::thread::spawn(move || assert!(token.complete(CompletionResult::NewData)))
+            .join()
+            .unwrap();
+        assert_eq!(answers(rx), [CompletionResult::NewData]);
+    }
+
+    #[test]
+    fn a_completion_nobody_took_is_left_to_the_shell() {
+        let _serial = serial();
+        let log = Log::default();
+        let _ignoring = subscribe_app_delegate(recorder(&log, "ignoring"));
+        let (finish, rx) = handler();
+        offer_fetch_completion(LONG, finish);
+        dispatch_app_delegate(notification());
+        assert!(!withdraw_fetch_completion());
+        assert_eq!(names(&log), ["ignoring"]);
+        assert!(answers(rx).is_empty(), "dropped uncalled");
+        assert!(notification().take_completion().is_none());
+    }
+
+    #[test]
+    fn the_cap_answers_for_a_taker_that_never_completes() {
+        let _serial = serial();
+        let taken = Taken::default();
+        let _sub = subscribe_app_delegate(taker(&taken));
+        let (finish, rx) = handler();
+        let cap = Duration::from_millis(50);
+        let offered = Instant::now();
+        offer_fetch_completion(cap, finish);
+        dispatch_app_delegate(notification());
+        assert!(withdraw_fetch_completion());
+        let token = taken.lock().unwrap().pop().expect("taken");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Ok(CompletionResult::NoData)
+        );
+        assert!(offered.elapsed() >= cap);
+        assert!(!token.complete(CompletionResult::NewData), "too late");
+        assert!(answers(rx).is_empty());
+    }
+
+    #[test]
+    fn a_dropped_token_answers_no_data() {
+        let (finish, rx) = handler();
+        drop(CompletionToken::new(Duration::MAX, finish));
+        assert_eq!(answers(rx), [CompletionResult::NoData]);
+    }
+
+    #[test]
+    fn a_token_of_a_plugins_own_reports_the_result_given() {
+        let (finish, rx) = handler();
+        assert!(CompletionToken::new(LONG, finish).complete(CompletionResult::Failed));
+        assert_eq!(answers(rx), [CompletionResult::Failed]);
+    }
+
+    #[test]
+    fn only_a_remote_notification_hands_out_the_offer() {
+        let _serial = serial();
+        let (finish, rx) = handler();
+        offer_fetch_completion(LONG, finish);
+        assert!(token().take_completion().is_none());
+        assert!(
+            AppDelegateEvent::DidFinishLaunching
+                .take_completion()
+                .is_none()
+        );
+        let elsewhere = std::thread::spawn(|| notification().take_completion().is_none());
+        assert!(elsewhere.join().unwrap());
+        assert!(!withdraw_fetch_completion());
+        assert!(answers(rx).is_empty());
+    }
+
+    #[test]
+    fn result_codes_match_the_uikit_fetch_result() {
+        assert_eq!(CompletionResult::NewData.code(), 0);
+        assert_eq!(CompletionResult::NoData.code(), 1);
+        assert_eq!(CompletionResult::Failed.code(), 2);
+        assert_eq!(BACKGROUND_COMPLETION_CAP, Duration::from_secs(25));
     }
 }

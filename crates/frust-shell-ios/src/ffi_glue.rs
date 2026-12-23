@@ -78,7 +78,8 @@ use anyhow::{Context, Result, bail};
 use frust_core::event::{EditCommand, EditingState, ImeHints, ImeState, KeyboardType};
 use frust_core::selection_toolbar::{SelectionToolbarPolicy, lock_selection_toolbar_policy};
 use frust_plugin::apple::{
-    AppDelegateEvent, LaunchInfo, dispatch_app_delegate, launch_hook_count, run_launch_hooks,
+    AppDelegateEvent, BACKGROUND_COMPLETION_CAP, LaunchInfo, dispatch_app_delegate,
+    launch_hook_count, offer_fetch_completion, run_launch_hooks, withdraw_fetch_completion,
 };
 use frust_reactive::thread_policy::{ThreadClass, ThreadClassOutcome, set_current_thread_class};
 use frust_reactive::{
@@ -2933,6 +2934,58 @@ pub unsafe fn on_remote_notification_registration_failed(error: *const c_char) {
             );
         },
     );
+}
+
+/// `frust_offer_fetch_completion`: offer the fetch completion handler of the
+/// remote notification about to be forwarded on this thread to its
+/// subscribers. One that takes it ([`AppDelegateEvent::take_completion`]) has
+/// `completion` called with `context` exactly once, on any thread, by
+/// [`BACKGROUND_COMPLETION_CAP`] at the latest. A null `completion` offers
+/// nothing.
+///
+/// # Safety
+///
+/// `completion` must be callable from any thread with `context`, which must
+/// stay valid until it is called or [`withdraw_fetch_offer`] returns `0`.
+pub unsafe fn offer_fetch(
+    completion: Option<extern "C" fn(*mut c_void, u8)>,
+    context: *mut c_void,
+) {
+    init_logger_once();
+    guard("frust_offer_fetch_completion", (), || {
+        let Some(completion) = completion else {
+            log::error!("frust_offer_fetch_completion: null completion; ignored");
+            return;
+        };
+        let context = FetchContext(context);
+        offer_fetch_completion(BACKGROUND_COMPLETION_CAP, move |result| {
+            completion(context.into_raw(), result.code())
+        });
+    });
+}
+
+/// The opaque pointer handed back to the fetch completion callback.
+struct FetchContext(*mut c_void);
+
+// SAFETY: Rust never dereferences the pointer; `offer_fetch`'s contract lets it
+// be handed back to the callback from any thread.
+unsafe impl Send for FetchContext {}
+
+impl FetchContext {
+    /// By value, so a closure captures the whole wrapper rather than the field.
+    fn into_raw(self) -> *mut c_void {
+        self.0
+    }
+}
+
+/// `frust_withdraw_fetch_completion`: end [`offer_fetch`]'s offer. `1` when a
+/// subscriber took it and will answer; on `0` the callback is never called and
+/// the caller answers the OS itself.
+pub fn withdraw_fetch_offer() -> u8 {
+    init_logger_once();
+    guard("frust_withdraw_fetch_completion", 0, || {
+        u8::from(withdraw_fetch_completion())
+    })
 }
 
 /// `frust_on_remote_notification`: forward a received remote notification's
