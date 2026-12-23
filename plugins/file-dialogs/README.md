@@ -174,7 +174,10 @@ with `pick_folder_for_writing()`. Two cases differ:
 
 A write fails with `AccessLost` when the grant is no longer honoured (on desktop
 and iOS, also when the folder is gone). A folder that refuses new files is
-`NotWritable` on Android and iOS and `Io` on desktop.
+`NotWritable` on iOS. On Android it is `NotWritable` when the app holds no
+persisted write grant for the folder or the system raises a security error; a
+provider that creates nothing, does not support creating, or fails the copy is
+`Io`. On desktop it is `Io`.
 
 On Android 11 and later the system folder picker refuses the storage root,
 `Download`, `Android/data` and `Android/obb`, so the user cannot grant those.
