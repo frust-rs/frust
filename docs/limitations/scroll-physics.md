@@ -294,7 +294,7 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 ### `scroll-physics-slider-in-same-axis-scroll-loses-drag` — a built-in slider inside an overflowing scroll surface on its own axis loses the drag to the surface
 
-**Observed**: the built-in sliders (core and the design-system plugins) declare a plain `claim_drag`. Inside a scroll surface that overflows along the slider's axis, the value jumps on the `Down`, then the surface takes the drag over at the slop and cancels the slider.
+**Observed**: the built-in sliders (core and the design-system plugins) declare a plain `claim_drag`. Inside a scroll surface that overflows along the slider's axis, a slider that jumps to the press does so on the `Down` (the beUI ruler is grabbed and does not jump), then the surface takes the drag over at the slop and cancels the slider.
 
 **Applies to**: sliders in a same-axis scroll surface with content to scroll, for example a horizontal slider in a horizontal `item_strip` or `page_view`. The behaviour predates the exclusive claim.
 

@@ -1011,7 +1011,7 @@ pub mod authoring {
     /// itself: [`claim_drag`] ORs a [`DragAxes`] set into the nearest enclosing cell, so a
     /// nested drag resolves against the axes its ancestors and descendants claimed.
     /// [`claim_drag_exclusive`] claims the same way and also keeps the press from a scroll surface
-    /// along a claimed axis. All at `frust_widgets`' crate root too, and flat at
+    /// at rest along a claimed axis. All at `frust_widgets`' crate root too, and flat at
     /// [`frust::claim_drag`](crate::claim_drag) and
     /// [`frust::claim_drag_exclusive`](crate::claim_drag_exclusive).
     pub use frust_widgets::{DragAxes, claim_drag, claim_drag_exclusive};
