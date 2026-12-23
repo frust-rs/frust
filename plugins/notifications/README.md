@@ -131,11 +131,14 @@ delegate replaces a `UNUserNotificationCenter` delegate set earlier by other
 code.
 
 **Threading.** Called off the main thread, `show`, `schedule` and
-`set_badge_count` wait for the system (up to 5 seconds) and return its error,
-for example `NotificationError::PermissionDenied`. Called on the main thread
-they return `Ok` at once, and a later failure is only logged. Use
-`frust::spawn_blocking` to see the error. After a timeout error the system may
-still post the notification, so pass an explicit id if you retry.
+`set_badge_count` wait for the system (up to 5 seconds) and return its error.
+Called on the main thread they return `Ok` at once, and a later failure is only
+logged. Use `frust::spawn_blocking` to see the error. After a timeout error the
+system may still post the notification, so pass an explicit id if you retry.
+
+**Without permission**, `show` and `schedule` return
+`NotificationError::PermissionDenied` on both Android and iOS. On iOS a call
+made on the main thread returns `Ok` and logs the denial.
 
 **Badge.** Below iOS 16 `set_badge_count` sets the badge through the application
 object on the main queue, and returns `Ok` without waiting.
@@ -390,10 +393,6 @@ made by a later app instance in the same process.
 Not run on any device: an APNs token and a real remote push, the whole Firebase
 path, the badge number on the app icon, and a tap delivered after Android
 destroyed the Activity while the process stayed alive.
-
-On iOS, `show` without permission returns `NotificationError::Platform` with the
-system's message. On Android it returns `PermissionDenied`. Check the permission
-first if you need to tell the cases apart.
 
 ## License
 

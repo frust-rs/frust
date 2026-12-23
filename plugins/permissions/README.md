@@ -184,12 +184,10 @@ every state. `open_settings` is fire-and-forget.
 
 | Platform | Result |
 |---|---|
-| iPhone 13 mini, iOS 27 | passed (photos limited and add-only, camera, microphone, media location) |
-| Pixel 5, Android 14 | passed; the API 30 (`READ_EXTERNAL_STORAGE`) path is not yet run |
+| iPhone 13 mini, iOS 27 | passed (photos limited and add-only, camera, microphone, media location); notifications: deny gives `Blocked`, a grant in Settings gives `Granted` |
+| Pixel 5, Android 14 | passed; the API 30 (`READ_EXTERNAL_STORAGE`) path is not yet run; notifications: deny gives `Denied`, grant gives `Granted`, dismissing the prompt leaves `NotDetermined` |
 | macOS 27, Apple M4 | passed unbundled: camera and microphone status, missing usage string reported, photos `Unsupported` |
 | Linux, Windows, web | every call returns `Unsupported` (host tests) |
-
-The notification permission has not been run on a device yet.
 
 Accepted limitations are recorded in the repository's `docs/LIMITATIONS.md`
 (`permissions-android-asked-flag-local`, `permissions-request-lost-on-process-death`,
