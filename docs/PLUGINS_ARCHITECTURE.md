@@ -17,7 +17,7 @@ The overview prose of each plugin sits in the Overview section of its topic file
 - [notifications.md](plugins/notifications.md) — `notifications`: local notifications, actions, remote data and push tokens. Read when changing them.
 - [charts-and-qr.md](plugins/charts-and-qr.md), [facade-plugins.md](plugins/facade-plugins.md), [i18n.md](plugins/i18n.md) — facade-tier and pure plugins.
 - [design-system-charter.md](plugins/design-system-charter.md) — the five design-system plugins.
-- [unsafe-zones-plugins.md](standards/unsafe-zones-plugins.md) — the sanctioned `unsafe` zones of the plugin crates. Read when adding or touching `unsafe` in a plugin.
+- The sanctioned `unsafe` zones of the plugin crates are indexed from [CODE_STANDARDS.md](CODE_STANDARDS.md) § Language Idioms.
 
 ## Module Structure
 

@@ -87,6 +87,8 @@ Each gate or pin group below lives in a topic file under `docs/plugins/`; read o
 ## Notifications manual test (Android + iOS)
 
 [notifications-gates.md](plugins/notifications-gates.md) — the playground's Notifications page and the dated record. Read when verifying notifications.
+Send a test push to the Simulator with `xcrun simctl push booted <bundle id> push.apns`; example
+payloads are in the plugin's [README](../plugins/notifications/README.md).
 
 ## Reaching the JavaVM and Context from an app crate (Android)
 

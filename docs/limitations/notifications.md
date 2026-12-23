@@ -130,7 +130,7 @@ Local notifications, actions, the headless handler, push tokens, and remote-noti
 
 ### `notifications-apns-not-run` — an APNs token and a real remote push have never run
 
-**Observed**: no APNs device token has been obtained and no real remote push has been received. Only a simulated remote notification, on the Simulator, has been tapped.
+**Observed**: no APNs device token has been obtained and no real remote push has been received. Only simulated remote notifications, on the Simulator, have run.
 
 **Applies to**: iOS.
 
@@ -170,17 +170,17 @@ Local notifications, actions, the headless handler, push tokens, and remote-noti
 
 **Evidence**: `crates/frust-drive/src/plugin/apply.rs` (`prepare_add`, `add_entry_with`).
 
-### `notifications-actions-headless-not-device-run` — actions, remote data and the headless handler have not run on a device
+### `notifications-actions-headless-not-device-run` — some action, remote-data and headless paths have not run on a device
 
-**Observed**: no action button, tag or thread, `ActionTapped` or `RemoteReceived` event, headless handler delivery or component-started Android process has been run on a device. These paths are built and covered by host and source-contract tests.
+**Observed**: action buttons, tags and the headless handler ran on an iPhone and a Pixel 5 in debug builds, and remote data only as simulated pushes on the iOS Simulator. These have not run: an `authentication_required` action on a locked device, an app built without the plugin, a silent `content-available` push, notification threads (grouping), a release build, the action and remote-data rows on the Android emulator, and every real remote path (an APNs or Firebase token, a real push in any app state, an app force-stopped on Android).
 
 **Applies to**: Android and iOS.
 
-**Workaround**: check every such path an app relies on, on a device, before shipping.
+**Workaround**: check each such path an app relies on, on a device and in a release build, before shipping.
 
-**Why accepted**: the recorded gate predates these paths.
+**Why accepted**: the main paths passed the device gate. The Pixel has no secure lock and the test driver cannot lock and unlock the iPhone, `simctl` refuses a push with no visible content, and the other rows were not part of the run.
 
-**Trigger for removal**: a recorded device gate that covers them.
+**Trigger for removal**: a recorded result for each path listed.
 
 **Evidence**: `docs/plugins/notifications-gates.md`; `plugins/notifications/README.md`.
 
