@@ -60,7 +60,7 @@ Local notifications, push tokens, and remote-notification forwarding and launch 
 
 ### `notifications-local-not-device-run` — some local-notification paths have not run on a device
 
-**Observed**: local notifications ran on an iPhone, a Pixel 5, a Simulator and an emulator in a debug build, but these have not run: the badge number on the app icon (the calls returned `Ok`), an Android tap after the Activity was destroyed while the process stayed alive, an app built without the plugin, a reboot on a physical phone, and any release build. The iOS `PermissionDenied` result of a denied `show` is covered by unit tests only.
+**Observed**: local notifications ran on an iPhone, a Pixel 5, a Simulator and an emulator in a debug build, but these have not run: the badge number on the app icon (the calls returned `Ok`), an Android tap after the Activity was destroyed while the process stayed alive, an app built without the plugin, a reboot on a physical phone, and any release build.
 
 **Applies to**: Android and iOS.
 
@@ -68,7 +68,7 @@ Local notifications, push tokens, and remote-notification forwarding and launch 
 
 **Why accepted**: the main paths passed the manual gate; these rows were not part of the run.
 
-**Trigger for removal**: a recorded result for each: the badge on the icon, a tap after a restart in a surviving process, a build without the plugin, a reboot on a phone, a release build and a denied `show` on iOS.
+**Trigger for removal**: a recorded result for each: the badge on the icon, a tap after a restart in a surviving process, a build without the plugin, a reboot on a phone and a release build.
 
 **Evidence**: `docs/plugins/notifications-gates.md`.
 

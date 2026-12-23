@@ -39,15 +39,16 @@ the background and a tap that starts the app both deliver `NotificationId::REMOT
 **Launch hook:** the console printed `frust_did_finish_launching: ran 1 launch hook(s)` on the
 Simulator and on the iPhone.
 
-### Re-check after two iOS fixes, 2026-12-23 (Simulator only)
+### Re-check after two iOS fixes, 2026-12-23
 
 The fixes: the shell answers the background remote-notification callback only when
 `UIBackgroundModes` lists `remote-notification`, and `show` and `schedule` return
 `PermissionDenied` when notifications are not allowed.
 
-- **Passed:** the UIKit launch notice is no longer printed, the launch hook line still prints, and a
-  simulated remote tap from the background still delivers.
-- **Not re-run on a device:** the `PermissionDenied` result of a denied `show`; unit tests cover it.
+- **Passed on the Simulator:** the UIKit launch notice is no longer printed, the launch hook line
+  still prints, and a simulated remote tap from the background still delivers.
+- **Passed on the iPhone:** with Allow Notifications off, `show` and `schedule` each return
+  `PermissionDenied`.
 
 ### Not run
 
