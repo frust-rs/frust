@@ -1,8 +1,8 @@
 //! The macOS file-share backend: `NSSharingServicePicker` shown relative to
 //! the key window's content view.
 //!
-//! macOS text/URL shares keep the clipboard path (`desktop.rs`); only files
-//! come here.
+//! macOS text/URL shares keep the clipboard path (`desktop.rs`); of them only
+//! [`share_text_with_result`] passes through here.
 //!
 //! # Main-thread dispatch
 //!
@@ -27,7 +27,8 @@ use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSSharingServicePicker, NSView};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
 
-use crate::{ShareAnchor, ShareError, ShareOutcome};
+use crate::oneshot::Sender;
+use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult};
 
 /// Enqueue the picker on the main queue (module doc's *Main-thread dispatch*).
 ///
@@ -52,6 +53,22 @@ pub(crate) fn share_files(
         present_on_main(mtm, &paths, anchor.as_ref());
     });
     Ok(ShareOutcome::Presented)
+}
+
+/// Copy `text` as the desktop backend does.
+pub(crate) fn share_text_with_result(text: &str, anchor: Option<&ShareAnchor>, sender: Sender) {
+    crate::desktop::share_text_with_result(text, anchor, sender);
+}
+
+/// Enqueue the picker and resolve `sender` at once: [`ShareResult::Unknown`],
+/// or the error of [`share_files`].
+pub(crate) fn share_files_with_result(
+    paths: Vec<PathBuf>,
+    _subject: Option<&str>,
+    anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    sender.send(share_files(paths, anchor).map(|_| ShareResult::Unknown));
 }
 
 /// Build and show the picker; a miss is dropped (no caller is left).

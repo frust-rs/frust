@@ -6,10 +6,13 @@
 //! Exceptions are mapped to the exception class name only: messages can echo
 //! the intent extras, i.e. the shared payload.
 
+use std::path::PathBuf;
+
 use jni::objects::{JObject, JValue};
 use jni::{Env, jni_sig, jni_str};
 
-use crate::{ShareError, ShareOutcome};
+use crate::oneshot::Sender;
+use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult};
 
 /// `android.content.Intent.ACTION_SEND`.
 const ACTION_SEND: &str = "android.intent.action.SEND";
@@ -243,6 +246,23 @@ pub(crate) fn share_files(
             Err(host_error(code))
         }
     })
+}
+
+/// Start a text chooser and resolve `sender` at once: [`ShareResult::Unknown`],
+/// or the error of [`share`].
+pub(crate) fn share_text_with_result(text: &str, _anchor: Option<&ShareAnchor>, sender: Sender) {
+    sender.send(share(text, None).map(|_| ShareResult::Unknown));
+}
+
+/// Enqueue a file share and resolve `sender` at once: [`ShareResult::Unknown`],
+/// or the error of [`share_files`]. The host may still be copying the files.
+pub(crate) fn share_files_with_result(
+    paths: Vec<PathBuf>,
+    subject: Option<&str>,
+    _anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    sender.send(share_files(&paths, subject).map(|_| ShareResult::Unknown));
 }
 
 #[cfg(test)]

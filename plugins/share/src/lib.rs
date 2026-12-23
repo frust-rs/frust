@@ -10,10 +10,12 @@
 //! `frust-clipboard` on desktop only (see `Cargo.toml`). An app adds this
 //! crate to its own `Cargo.toml` alongside `frust`.
 //!
-//! # Fire-and-forget
+//! # Outcomes
 //!
-//! `Ok` means the platform call was enqueued; what the user then picks in the
-//! sheet is unobservable. No `Display` message echoes the shared payload.
+//! From the synchronous calls `Ok` means the platform call was enqueued, and
+//! what the user then picks is not reported. [`Share::files_with_result`] and
+//! [`Share::text_with_result`] return a future resolving to a [`ShareResult`].
+//! No `Display` message echoes the shared payload.
 
 #[cfg(target_os = "android")]
 mod android;
@@ -24,8 +26,10 @@ mod desktop;
 mod files;
 #[cfg(target_os = "macos")]
 mod macos;
+mod oneshot;
 mod url;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 /// Where an iOS popover should anchor, in logical points (ignored on other
@@ -44,6 +48,26 @@ pub enum ShareOutcome {
     Presented,
     /// No share sheet exists here; the payload was copied to the clipboard.
     CopiedToClipboard,
+}
+
+/// How a share ended, from [`Share::files_with_result`] and
+/// [`Share::text_with_result`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShareResult {
+    /// The user chose a destination.
+    Completed {
+        /// The destination where the platform names it: an opaque platform
+        /// string, for display or logs.
+        activity: Option<String>,
+    },
+    /// The share sheet was closed with no choice.
+    Cancelled,
+    /// No share sheet for text exists here; the text was copied to the
+    /// clipboard.
+    CopiedToClipboard,
+    /// The share ended and the platform did not say how.
+    Unknown,
 }
 
 /// Errors from a [`Share`] call. No variant's message echoes the payload.
@@ -162,6 +186,64 @@ impl Share {
         let paths = crate::files::validate(paths)?;
         dispatch_files(paths, subject, anchor)
     }
+
+    /// As [`Self::files_anchored`], returning a future of how the share ended.
+    ///
+    /// The sheet is presented by this call, not on first poll, under the same
+    /// thread rules. Dropping the future does not dismiss the sheet.
+    ///
+    /// # File lifetime
+    /// On every platform, keep the source files until the future resolves.
+    /// Until the platform backends report real outcomes it may resolve
+    /// [`ShareResult::Unknown`] as soon as the share is handed to the platform,
+    /// so a caller that must be certain a receiver has the content keeps the
+    /// files for as long as the receiver may still read them.
+    ///
+    /// # Errors
+    /// The future resolves to the validation and presentation errors of
+    /// [`Self::files`].
+    pub fn files_with_result(
+        paths: &[&Path],
+        subject: Option<&str>,
+        anchor: Option<&ShareAnchor>,
+    ) -> impl Future<Output = Result<ShareResult, ShareError>> + Send + 'static + use<> {
+        let (sender, receiver) = oneshot::channel();
+        match crate::files::validate(paths) {
+            Ok(paths) => dispatch_files_with_result(paths, subject, anchor, sender),
+            Err(error) => sender.send(Err(error)),
+        }
+        receiver
+    }
+
+    /// Share `text`, returning a future of how the share ended; `anchor` is as
+    /// in [`Self::text_anchored`].
+    ///
+    /// The sheet is presented (or the text copied) by this call, not on first
+    /// poll, under the same thread rules as [`Self::text`]. Dropping the future
+    /// does not dismiss the sheet.
+    ///
+    /// # File lifetime
+    /// This call takes no files. For any files an app holds for a share, the
+    /// rule of [`Self::files_with_result`] applies on every platform: keep them
+    /// until the future resolves. Until the platform backends report real
+    /// outcomes it may resolve [`ShareResult::Unknown`] as soon as the share is
+    /// handed to the platform, so a caller that must be certain a receiver has
+    /// the content keeps its files while the receiver may still read them.
+    ///
+    /// # Errors
+    /// The future resolves to the errors of [`Self::text`].
+    pub fn text_with_result(
+        text: &str,
+        anchor: Option<&ShareAnchor>,
+    ) -> impl Future<Output = Result<ShareResult, ShareError>> + Send + 'static + use<> {
+        let (sender, receiver) = oneshot::channel();
+        if text.is_empty() {
+            sender.send(Err(ShareError::EmptyPayload));
+        } else {
+            dispatch_text_with_result(text, anchor, sender);
+        }
+        receiver
+    }
 }
 
 /// Which `Share` entry point a payload came from (iOS hands a URL over as an
@@ -271,9 +353,79 @@ fn dispatch_files(
     }
 }
 
+/// Route non-empty `text` to the platform's result-reporting backend.
+fn dispatch_text_with_result(text: &str, anchor: Option<&ShareAnchor>, sender: oneshot::Sender) {
+    #[cfg(target_os = "ios")]
+    {
+        apple::share_text_with_result(text, anchor, sender)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::share_text_with_result(text, anchor, sender)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::share_text_with_result(text, anchor, sender)
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        desktop::share_text_with_result(text, anchor, sender)
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
+    {
+        let _ = (text, anchor);
+        sender.send(Err(ShareError::Platform(
+            "unsupported platform".to_string(),
+        )))
+    }
+}
+
+/// Route validated, canonical `paths` to the platform's result-reporting backend.
+fn dispatch_files_with_result(
+    paths: Vec<PathBuf>,
+    subject: Option<&str>,
+    anchor: Option<&ShareAnchor>,
+    sender: oneshot::Sender,
+) {
+    #[cfg(target_os = "ios")]
+    {
+        apple::share_files_with_result(paths, subject, anchor, sender)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::share_files_with_result(paths, subject, anchor, sender)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::share_files_with_result(paths, subject, anchor, sender)
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        desktop::share_files_with_result(paths, subject, anchor, sender)
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
+    {
+        let _ = (paths, subject, anchor);
+        sender.send(Err(ShareError::Unsupported))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oneshot::tests::block_on;
 
     #[test]
     fn empty_payload_is_refused() {
@@ -345,6 +497,50 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn with_result_reports_the_errors_of_the_sync_calls() {
+        let missing = std::env::temp_dir().join(format!(
+            "frust-share-missing-{}/absent.bin",
+            std::process::id()
+        ));
+        for paths in [&[][..], &[missing.as_path()][..]] {
+            let sync = Share::files(paths, None).unwrap_err();
+            let awaited = block_on(Share::files_with_result(paths, None, None)).unwrap_err();
+            assert_eq!(sync.to_string(), awaited.to_string());
+        }
+        assert!(matches!(
+            block_on(Share::text_with_result("", None)),
+            Err(ShareError::EmptyPayload)
+        ));
+    }
+
+    /// Compiles only if the futures are `Send + 'static` and borrow nothing:
+    /// they outlive every argument. The arguments are invalid, so running it
+    /// presents and copies nothing.
+    #[test]
+    fn with_result_futures_are_send_static_and_borrow_nothing() {
+        type Boxed =
+            std::pin::Pin<Box<dyn Future<Output = Result<ShareResult, ShareError>> + Send>>;
+        fn futures() -> [Boxed; 2] {
+            let text = String::new();
+            let path = PathBuf::from("relative.bin");
+            let anchor = ShareAnchor {
+                rect: kurbo::Rect::ZERO,
+            };
+            [
+                Box::pin(Share::text_with_result(&text, Some(&anchor))),
+                Box::pin(Share::files_with_result(
+                    &[path.as_path()],
+                    Some(&text),
+                    Some(&anchor),
+                )),
+            ]
+        }
+        let [text, files] = futures();
+        assert!(matches!(block_on(text), Err(ShareError::EmptyPayload)));
+        assert!(matches!(block_on(files), Err(ShareError::InvalidFile)));
+    }
+
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn files_are_unsupported_on_linux_and_windows() {
@@ -352,8 +548,10 @@ mod tests {
             std::env::temp_dir().join(format!("frust-share-unsupported-{}", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         let result = Share::files(&[file.as_path()], None);
+        let awaited = block_on(Share::files_with_result(&[file.as_path()], None, None));
         std::fs::remove_file(&file).ok();
         assert!(matches!(result, Err(ShareError::Unsupported)));
+        assert!(matches!(awaited, Err(ShareError::Unsupported)));
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

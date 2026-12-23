@@ -46,7 +46,8 @@ use objc2_ui_kit::{
     UIWindowScene,
 };
 
-use crate::{PayloadKind, ShareAnchor, ShareError, ShareOutcome, popover_source};
+use crate::oneshot::Sender;
+use crate::{PayloadKind, ShareAnchor, ShareError, ShareOutcome, ShareResult, popover_source};
 
 /// Enqueue the activity sheet on the main queue (module doc's *Main-thread
 /// dispatch*).
@@ -74,6 +75,24 @@ pub(crate) fn share_files(
     anchor: Option<&ShareAnchor>,
 ) -> Result<ShareOutcome, ShareError> {
     enqueue(Items::Files(paths), subject, anchor)
+}
+
+/// Enqueue a text sheet and resolve `sender` at once: [`ShareResult::Unknown`],
+/// or the error of [`share`].
+pub(crate) fn share_text_with_result(text: &str, anchor: Option<&ShareAnchor>, sender: Sender) {
+    let presented = share(text, PayloadKind::Text, None, anchor);
+    sender.send(presented.map(|_| ShareResult::Unknown));
+}
+
+/// As [`share_text_with_result`], for files.
+pub(crate) fn share_files_with_result(
+    paths: Vec<PathBuf>,
+    subject: Option<&str>,
+    anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    let presented = share_files(paths, subject, anchor);
+    sender.send(presented.map(|_| ShareResult::Unknown));
 }
 
 /// What the activity sheet carries; owned so it can cross to the main queue.
