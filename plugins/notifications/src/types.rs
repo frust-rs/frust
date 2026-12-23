@@ -20,7 +20,8 @@ pub struct NotificationId(i32);
 
 impl NotificationId {
     /// The id every tapped remote notification carries. This crate never
-    /// generates it, and cancelling it does nothing.
+    /// generates it. Cancelling it does nothing, except on Android with the
+    /// feature `fcm`, where it removes the message shown in the foreground.
     pub const REMOTE: Self = Self(i32::MIN);
 
     /// An id chosen by the app.
@@ -313,6 +314,80 @@ pub enum PushProvider {
     Fcm,
 }
 
+/// The Firebase project [`configure_fcm`](crate::configure_fcm) uses, with the
+/// values of the app's `google-services.json`.
+///
+/// `Debug` leaves the API key out.
+#[cfg(feature = "fcm")]
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FcmOptions {
+    /// The Android app's id, `1:<number>:android:<hex>` (`mobilesdk_app_id`).
+    pub application_id: String,
+    /// The Firebase project's id (`project_id`).
+    pub project_id: String,
+    /// The API key (`current_key`).
+    pub api_key: String,
+    /// The sender id (`project_number`); `None` uses the number in the
+    /// application id.
+    pub sender_id: Option<String>,
+}
+
+#[cfg(feature = "fcm")]
+impl FcmOptions {
+    /// Options without a sender id.
+    #[must_use]
+    pub fn new(
+        application_id: impl Into<String>,
+        project_id: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            application_id: application_id.into(),
+            project_id: project_id.into(),
+            api_key: api_key.into(),
+            sender_id: None,
+        }
+    }
+
+    /// Set [`FcmOptions::sender_id`].
+    #[must_use]
+    pub fn sender_id(mut self, sender_id: impl Into<String>) -> Self {
+        self.sender_id = Some(sender_id.into());
+        self
+    }
+
+    /// Refuse an empty value, which Firebase would refuse later.
+    pub(crate) fn check(&self) -> Result<(), NotificationError> {
+        let values = [
+            ("application id", Some(&self.application_id)),
+            ("project id", Some(&self.project_id)),
+            ("API key", Some(&self.api_key)),
+            ("sender id", self.sender_id.as_ref()),
+        ];
+        for (name, value) in values {
+            if value.is_some_and(|value| value.trim().is_empty()) {
+                return Err(NotificationError::Invalid(format!(
+                    "the Firebase {name} is empty"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "fcm")]
+impl fmt::Debug for FcmOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FcmOptions")
+            .field("application_id", &self.application_id)
+            .field("project_id", &self.project_id)
+            .field("api_key_len", &self.api_key.len())
+            .field("sender_id", &self.sender_id)
+            .finish()
+    }
+}
+
 /// What the listener receives.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -321,22 +396,26 @@ pub enum NotificationEvent {
     Tapped {
         /// The tapped notification; [`NotificationId::REMOTE`] for a remote one.
         id: NotificationId,
-        /// Its [`Notification::payload`]; for a remote notification its whole
-        /// `userInfo` as a JSON object, without values JSON cannot represent.
+        /// Its [`Notification::payload`]; for a remote notification a JSON
+        /// object: on iOS its whole `userInfo`, without values JSON cannot
+        /// represent; from Firebase its `data`.
         /// Untrusted input, like a deep link: on Android another app can start
         /// the launcher activity with forged extras.
         payload: Option<String>,
     },
     /// A push service issued a device token, after
-    /// [`register_for_push`](crate::register_for_push). iOS only for now.
+    /// [`register_for_push`](crate::register_for_push). iOS, and Android with
+    /// the feature `fcm`.
     TokenRefreshed {
         /// The issuing service.
         provider: PushProvider,
         /// The device token; treat it as a secret. From APNs: its bytes in
-        /// lower-case hex, of no fixed length.
+        /// lower-case hex, of no fixed length. From Firebase: the registration
+        /// token as issued.
         token: String,
     },
-    /// Registering with a push service failed. iOS only for now.
+    /// Registering with a push service failed. iOS, and Android with the
+    /// feature `fcm`.
     RegistrationFailed {
         /// The service that refused.
         provider: PushProvider,
@@ -407,6 +486,11 @@ pub enum NotificationError {
     /// The platform cannot accept a value in the request.
     #[error("notifications: invalid request: {0}")]
     Invalid(String),
+
+    /// [`configure_fcm`](crate::configure_fcm) has not been called.
+    #[cfg(feature = "fcm")]
+    #[error("notifications: call `configure_fcm` before using push on Android")]
+    FcmNotConfigured,
 
     /// A platform failure not covered above.
     #[error("notifications: platform error: {0}")]
@@ -516,6 +600,35 @@ mod tests {
         for printed in values {
             assert!(!printed.contains(SECRET), "{printed}");
             assert!(printed.contains("12"), "the length is printed: {printed}");
+        }
+    }
+
+    #[cfg(feature = "fcm")]
+    #[test]
+    fn fcm_options_print_everything_but_the_api_key() {
+        let options = FcmOptions::new("app-id", "project-id", SECRET).sender_id("sender-id");
+        let printed = format!("{options:?}");
+        assert!(!printed.contains(SECRET), "{printed}");
+        for shown in ["app-id", "project-id", "sender-id", "api_key_len: 12"] {
+            assert!(printed.contains(shown), "{shown} in {printed}");
+        }
+    }
+
+    #[cfg(feature = "fcm")]
+    #[test]
+    fn fcm_options_refuse_an_empty_value_and_allow_no_sender_id() {
+        assert!(FcmOptions::new("a", "p", "k").check().is_ok());
+        for (options, name) in [
+            (FcmOptions::new("", "p", "k"), "application id"),
+            (FcmOptions::new("a", " ", "k"), "project id"),
+            (FcmOptions::new("a", "p", ""), "API key"),
+            (FcmOptions::new("a", "p", "k").sender_id(""), "sender id"),
+        ] {
+            assert!(
+                matches!(options.check(), Err(NotificationError::Invalid(detail))
+                    if detail.contains(name)),
+                "{name}"
+            );
         }
     }
 

@@ -17,6 +17,14 @@ const MANIFEST: &str = "platform/android/src/main/AndroidManifest.xml";
 const GRADLE: &str = "platform/android/build.gradle.kts";
 const CONSUMER_RULES: &str = "platform/android/consumer-rules.pro";
 const RUST_ANDROID: &str = "src/android.rs";
+const RUST_TYPES: &str = "src/types.rs";
+
+const FCM_HOST: &str =
+    "platform/android-fcm/src/main/kotlin/dev/frust/notifications/fcm/FrustNotificationsFcm.kt";
+const FCM_SERVICE: &str = "platform/android-fcm/src/main/kotlin/dev/frust/notifications/fcm/FrustNotificationsMessagingService.kt";
+const FCM_MANIFEST: &str = "platform/android-fcm/src/main/AndroidManifest.xml";
+const FCM_GRADLE: &str = "platform/android-fcm/build.gradle.kts";
+const FCM_CONSUMER_RULES: &str = "platform/android-fcm/consumer-rules.pro";
 
 fn read(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -320,6 +328,188 @@ fn keep_rules_cover_every_class_reached_by_name() {
         "FrustNotificationsReceiver",
     ] {
         let rule = format!("-keep class dev.frust.notifications.{class} {{ *; }}");
+        assert!(rules.contains(&rule), "{rule}");
+    }
+}
+
+/// The `fcm` module of the Rust side, and what precedes it.
+fn rust_fcm_split(rust: &str) -> (&str, &str) {
+    rust.split_at(index_of(rust, "#[cfg(feature = \"fcm\")]\nmod fcm {"))
+}
+
+#[test]
+fn every_fcm_jni_method_has_the_agreed_name_and_signature() {
+    let kotlin = kotlin_signatures(&code(FCM_HOST));
+    let expected = [
+        (
+            "configure",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+        ),
+        ("deleteToken", "(Landroid/content/Context;)I"),
+        ("nativeOnFailure", "(Ljava/lang/String;)V"),
+        ("nativeOnTap", "(Ljava/lang/String;)V"),
+        ("nativeOnToken", "(Ljava/lang/String;)V"),
+        ("requestToken", "(Landroid/content/Context;)I"),
+    ];
+    let found: Vec<_> = kotlin
+        .iter()
+        .map(|(name, sig)| (name.as_str(), sig.as_str()))
+        .collect();
+    assert_eq!(found, expected);
+
+    let rust = code(RUST_ANDROID);
+    let (_, fcm) = rust_fcm_split(&rust);
+    for (method, signature) in expected {
+        if let Some(event) = method.strip_prefix("nativeOn") {
+            let export = &fcm[index_of(
+                fcm,
+                &format!("Java_dev_frust_notifications_fcm_FrustNotificationsFcm_nativeOn{event}<"),
+            )..];
+            let params = &export[index_of(export, "(")..index_of(export, "{")];
+            let strings = params.matches("JString<'local>").count();
+            assert_eq!(strings, 1, "{method}");
+            assert_eq!(params.matches(": ").count(), 3, "{method}: {params}");
+        } else {
+            assert_eq!(rust_signature(fcm, method), signature, "{method}");
+        }
+    }
+}
+
+/// The signature cannot tell the four strings apart, so the order is pinned by name.
+#[test]
+fn the_firebase_options_are_in_the_same_order_on_both_sides() {
+    let host = code(FCM_HOST);
+    let rust = code(RUST_ANDROID);
+    let ordered = |src: &str, names: [&str; 4]| {
+        let at = names.map(|name| index_of(src, name));
+        assert!(at.is_sorted(), "{names:?} are at {at:?}");
+    };
+    ordered(
+        &host[index_of(&host, "fun configure(")..],
+        ["applicationId:", "projectId:", "apiKey:", "senderId:"],
+    );
+    ordered(
+        &rust[index_of(&rust, "jni_str!(\"configure\")")..],
+        ["&application_id", "&project_id", "&api_key", "&sender_id"],
+    );
+}
+
+#[test]
+fn the_fcm_class_name_and_status_codes_match() {
+    let host = code(FCM_HOST);
+    let rust = code(RUST_ANDROID);
+    assert!(host.contains("package dev.frust.notifications.fcm\n"));
+    assert!(host.contains("\nobject FrustNotificationsFcm {"));
+    assert!(code(FCM_GRADLE).contains("namespace = \"dev.frust.notifications.fcm\""));
+    assert!(rust.contains(
+        "const FCM_HOST_CLASS_BINARY: &str = \"dev.frust.notifications.fcm.FrustNotificationsFcm\";"
+    ));
+    let (kotlin, base, rust) = (int_consts(&host), code(HOST), int_consts(&rust));
+    let base = int_consts(&base);
+    assert_eq!(kotlin["OK"], rust["OK"]);
+    assert_eq!(kotlin["FAILED"], base["FAILED"]);
+    assert!(!rust.values().any(|code| *code == kotlin["FAILED"]));
+}
+
+/// Without the feature the library exports no Firebase symbol and looks no class up.
+#[test]
+fn everything_firebase_is_behind_the_feature() {
+    let rust = code(RUST_ANDROID);
+    let (base, fcm) = rust_fcm_split(&rust);
+    assert!(!base.contains("_fcm_") && !base.contains(".fcm."));
+    assert_eq!(fcm.matches("pub extern \"system\" fn ").count(), 3);
+    for rel in [HOST, PROVIDER, RECEIVER, GRADLE] {
+        assert!(!read(rel).to_lowercase().contains("firebase"), "{rel}");
+    }
+}
+
+/// Firebase may call before a surface installs `frust_plugin`'s handles.
+#[test]
+fn the_fcm_exports_do_not_use_the_platform_handles() {
+    let rust = code(RUST_ANDROID);
+    let (_, fcm) = rust_fcm_split(&rust);
+    let exports = &fcm[index_of(fcm, "fn receive<")..];
+    for call in ["event::fcm_token", "event::fcm_failed", "event::tap("] {
+        assert!(exports.contains(call), "{call}");
+    }
+    assert!(!exports.contains("frust_plugin") && !exports.contains("FCM_HOST"));
+}
+
+/// Creating the default Firebase app twice throws.
+#[test]
+fn an_existing_firebase_app_is_reused_and_auto_init_is_left_alone() {
+    let host = code(FCM_HOST);
+    let configure = body(&host, "guarded(\"configure\")");
+    assert!(
+        index_of(configure, "FirebaseApp.getApps(context)")
+            < index_of(configure, "FirebaseApp.initializeApp(")
+    );
+    for source in [&host, &code(FCM_SERVICE), &read(FCM_MANIFEST)] {
+        assert!(!source.contains("setAutoInitEnabled"));
+        assert!(!source.contains("isAutoInitEnabled"));
+        assert!(!source.contains("auto_init_enabled"));
+    }
+}
+
+#[test]
+fn a_firebase_tap_is_reported_once_and_carries_the_remote_id() {
+    let host = code(FCM_HOST);
+    let deliver = body(&host, "fun deliverTap(");
+    assert!(deliver.contains("FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY"));
+    // Marked after the report, so a missing library leaves the tap for the resume.
+    assert!(index_of(deliver, "nativeOnTap(") < index_of(deliver, "putExtra(EXTRA_TAP_SEEN"));
+
+    let rust = code(RUST_ANDROID);
+    assert!(rust.contains("crate::event::tap(NotificationId::REMOTE, Some(payload))"));
+    assert!(code(RUST_TYPES).contains("const REMOTE: Self = Self(i32::MIN);"));
+    assert!(code(FCM_SERVICE).contains("const val REMOTE_ID = Int.MIN_VALUE"));
+}
+
+#[test]
+fn the_fcm_manifest_declares_an_unexported_service_and_no_permission() {
+    let manifest = read(FCM_MANIFEST);
+    for forbidden in [
+        "uses-permission",
+        "<meta-data",
+        "tools:node",
+        "android:priority",
+    ] {
+        assert!(!manifest.contains(forbidden), "{forbidden}");
+    }
+    let service = &manifest[index_of(&manifest, "<service")..index_of(&manifest, "</service>")];
+    assert!(service.contains(
+        "android:name=\"dev.frust.notifications.fcm.FrustNotificationsMessagingService\""
+    ));
+    assert!(service.contains("<action android:name=\"com.google.firebase.MESSAGING_EVENT\" />"));
+    assert_eq!(manifest.matches("android:exported=").count(), 2);
+    assert_eq!(manifest.matches("android:exported=\"false\"").count(), 2);
+    assert!(service.contains("android:exported=\"false\""));
+    assert!(
+        code(FCM_SERVICE)
+            .contains("class FrustNotificationsMessagingService : FirebaseMessagingService()")
+    );
+    assert!(code(FCM_HOST).contains("class FrustNotificationsFcmInitProvider : ContentProvider()"));
+    assert!(manifest.contains(
+        "android:name=\"dev.frust.notifications.fcm.FrustNotificationsFcmInitProvider\""
+    ));
+}
+
+#[test]
+fn the_firebase_library_is_pinned_exactly() {
+    let gradle = code(FCM_GRADLE);
+    assert!(gradle.contains("implementation(\"com.google.firebase:firebase-messaging:26.0.3\")"));
+    assert!(!gradle.contains("google-services") && !gradle.contains("platform("));
+}
+
+#[test]
+fn fcm_keep_rules_cover_every_class_reached_by_name() {
+    let rules = read(FCM_CONSUMER_RULES);
+    for class in [
+        "FrustNotificationsFcm",
+        "FrustNotificationsFcmInitProvider",
+        "FrustNotificationsMessagingService",
+    ] {
+        let rule = format!("-keep class dev.frust.notifications.fcm.{class} {{ *; }}");
         assert!(rules.contains(&rule), "{rule}");
     }
 }

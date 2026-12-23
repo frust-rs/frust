@@ -215,10 +215,28 @@ pub(crate) fn emit(event: NotificationEvent) {
     allow(dead_code, reason = "called by the iOS backend")
 )]
 pub(crate) fn apns_token(token: &[u8]) {
-    let event = NotificationEvent::TokenRefreshed {
-        provider: PushProvider::Apns,
-        token: token_hex(token),
-    };
+    push_token(PushProvider::Apns, token_hex(token));
+}
+
+/// [`apns_token`] for the registration token Firebase issued.
+#[cfg(feature = "fcm")]
+#[cfg_attr(
+    not(any(test, target_os = "android")),
+    allow(dead_code, reason = "called by the Android backend")
+)]
+pub(crate) fn fcm_token(token: String) {
+    push_token(PushProvider::Fcm, token);
+}
+
+#[cfg_attr(
+    not(any(test, target_os = "ios", all(target_os = "android", feature = "fcm"))),
+    allow(
+        dead_code,
+        reason = "called by the platform backends that report tokens"
+    )
+)]
+fn push_token(provider: PushProvider, token: String) {
+    let event = NotificationEvent::TokenRefreshed { provider, token };
     let mut state = state();
     let number = state.number();
     state.newest_token = number;
@@ -240,10 +258,26 @@ pub(crate) fn apns_failed(message: &str) {
     });
 }
 
+/// Report that registering with Firebase failed.
+#[cfg(feature = "fcm")]
+#[cfg_attr(
+    not(any(test, target_os = "android")),
+    allow(dead_code, reason = "called by the Android backend")
+)]
+pub(crate) fn fcm_failed(message: String) {
+    emit(NotificationEvent::RegistrationFailed {
+        provider: PushProvider::Fcm,
+        message,
+    });
+}
+
 /// Never replay a token reported so far: the app has unregistered.
 #[cfg_attr(
-    not(any(test, target_os = "ios")),
-    allow(dead_code, reason = "called by the iOS backend")
+    not(any(test, target_os = "ios", all(target_os = "android", feature = "fcm"))),
+    allow(
+        dead_code,
+        reason = "called by the platform backends that report tokens"
+    )
 )]
 pub(crate) fn forget_token() {
     let mut state = state();
@@ -746,6 +780,31 @@ mod tests {
         forget_token();
         release.wait();
         flush();
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+    }
+
+    #[cfg(feature = "fcm")]
+    #[test]
+    fn a_firebase_token_is_held_and_forgotten_like_an_apns_one() {
+        let _guard = test_guard();
+        let token = |token: &str| NotificationEvent::TokenRefreshed {
+            provider: PushProvider::Fcm,
+            token: token.to_owned(),
+        };
+        fcm_token("first".to_owned());
+        fcm_token("Second:x_Y-z".to_owned());
+        let (handle, rx) = listen();
+        assert_eq!(received(&rx), [token("Second:x_Y-z")]);
+        fcm_failed("no Google Play services".to_owned());
+        let failed = NotificationEvent::RegistrationFailed {
+            provider: PushProvider::Fcm,
+            message: "no Google Play services".to_owned(),
+        };
+        assert_eq!(received(&rx), [failed]);
+        drop(handle);
+        fcm_token("third".to_owned());
+        forget_token();
         let (_handle, rx) = listen();
         assert_eq!(received(&rx), []);
     }
