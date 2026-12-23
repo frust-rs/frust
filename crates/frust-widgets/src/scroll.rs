@@ -108,25 +108,22 @@
 //! cross-axis part always passes up to the drag host above; the own-axis part
 //! only when this press's takeover will not fire
 //! ([`ScrollSurfaceCore::takes_no_drag`], decided once at the `Down` and read
-//! again at the takeover site, so the two cannot disagree): the physics
-//! refuses the drag, or every direction is deferred or yielded. Under a
-//! `GestureDetector` built with `defer_to_nested_drags()` — the cell carries
-//! that opt-in down, through detectors without it and through other scroll
-//! surfaces — a surface with nothing to scroll that was neither moving nor
-//! displaced at the `Down` also does not take a press whose content claimed
-//! its own axis: even on `Bouncing` or `RubberBand`, which would otherwise
-//! rubber-band content that fits, it sends no `Cancel`, pulls no edge, fires
-//! no refresh, keeps forwarding, and passes the claim up, so the claimant
-//! drags alone. A press on content that claimed nothing, content that can
-//! scroll, or no opted-in detector above leaves the surface taking the press
-//! as before.
+//! again at the takeover site, so the two cannot disagree):
 //!
-//! Content that claims the surface's own axis exclusively
-//! (`claim_drag_exclusive`) keeps the press from any surface at rest at the
-//! `Down`, long content included: no takeover and no `Cancel`, and no
-//! deferring detector is needed. A surface moving or displaced when the press
-//! lands keeps the rules above. Wheel, trackpad and keyboard scrolling are
-//! unaffected.
+//! - the physics refuses the drag, or every direction is deferred or yielded;
+//! - the content claimed the surface's own axis exclusively
+//!   (`claim_drag_exclusive`) and the surface was neither moving nor displaced
+//!   at the `Down`, long content included and with no detector above needed;
+//! - under a `GestureDetector` built with `defer_to_nested_drags()` (the cell
+//!   carries that opt-in down, through detectors without it and through other
+//!   scroll surfaces), a surface with nothing to scroll, neither moving nor
+//!   displaced at the `Down`, whose content claimed its own axis, even on
+//!   `Bouncing` or `RubberBand`, which would otherwise rubber-band it.
+//!
+//! For such a press the surface sends no `Cancel`, pulls no edge, fires no
+//! refresh, keeps forwarding and passes the claim up to the hosts above.
+//! Otherwise the surface takes the press as before. Wheel, trackpad and
+//! keyboard scrolling are unaffected.
 //!
 //! A surface whose own `Down`-time report registers nothing (content that
 //! fits, under a physics with no pull to report) has nothing to tell the

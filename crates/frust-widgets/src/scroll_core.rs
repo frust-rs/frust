@@ -252,7 +252,8 @@ pub struct ScrollSurfaceCore {
     pub(crate) yielding: bool,
     /// The one per-press decision that this press's takeover will not fire,
     /// taken once at the primary `Down` after its forward
-    /// ([`ScrollSurface::takes_no_drag_at_down`]) and **sticky** until the
+    /// ([`ScrollSurface::takes_no_drag_at_down`], which holds every reason,
+    /// an exclusive claim included) and **sticky** until the
     /// next one. The `Down`'s own-axis drag-claim pass-up and
     /// [`ScrollSurface::pointer_move`]'s takeover both read it, so the claim
     /// passed up and the surface's own behaviour cannot disagree. Cleared
@@ -910,14 +911,22 @@ pub(crate) trait ScrollSurface {
 
     /// The per-press decision stored in [`ScrollSurfaceCore::takes_no_drag`]:
     /// whether this press's takeover will not fire, judged once at the
-    /// primary `Down` after its forward. `host_defers` is the ambient
-    /// drag-claim cell's `host_defers` as the `Down` arrived and `collected`
-    /// the axes claimed below this surface's own forward. Either the surface
-    /// leaves the press to an own-axis claimant
-    /// ([`ScrollSurface::leaves_press_to_claimant`]) or its takeover cannot
-    /// fire anyway ([`ScrollSurface::cannot_take_drag_this_press`]).
-    fn takes_no_drag_at_down(&self, host_defers: bool, collected: DragAxes) -> bool {
-        self.leaves_press_to_claimant(host_defers, collected) || self.cannot_take_drag_this_press()
+    /// primary `Down` after its forward. `host_defers` is the ambient cell's
+    /// flag as the `Down` arrived; `collected` and `exclusive` are the axes
+    /// claimed, and claimed exclusively, below this surface's forward. The
+    /// surface leaves the press to an exclusive claimant
+    /// ([`ScrollSurface::leaves_press_to_exclusive_claimant`]) or to one under
+    /// a deferring host ([`ScrollSurface::leaves_press_to_claimant`]), or its
+    /// takeover cannot fire ([`ScrollSurface::cannot_take_drag_this_press`]).
+    fn takes_no_drag_at_down(
+        &self,
+        host_defers: bool,
+        collected: DragAxes,
+        exclusive: DragAxes,
+    ) -> bool {
+        self.leaves_press_to_exclusive_claimant(exclusive)
+            || self.leaves_press_to_claimant(host_defers, collected)
+            || self.cannot_take_drag_this_press()
     }
 
     /// Whether this surface leaves the press to content that claimed its own
@@ -1624,8 +1633,7 @@ pub(crate) trait ScrollSurface {
         let DragClaim {
             axes, exclusive, ..
         } = drag_claim.get();
-        let takes_no_drag = self.leaves_press_to_exclusive_claimant(exclusive)
-            || self.takes_no_drag_at_down(host_defers, axes);
+        let takes_no_drag = self.takes_no_drag_at_down(host_defers, axes, exclusive);
         self.core_mut().takes_no_drag = takes_no_drag;
         if takes_no_drag {
             claim_drag_up(axes, exclusive);

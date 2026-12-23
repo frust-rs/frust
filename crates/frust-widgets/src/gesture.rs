@@ -413,8 +413,6 @@ use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
     presses,
 };
-#[cfg(test)]
-use crate::drag_claim::claim_drag;
 use crate::drag_claim::{DragAxes, DragClaim, claim_drag_up, with_drag_claim};
 use crate::scroll::{InnerScrollState, ambient_scroll_claim, with_scroll_claim};
 
@@ -2496,6 +2494,7 @@ impl SliverWidget for GestureDetectorWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drag_claim::claim_drag;
     use frust_core::RenderRoot;
     use std::any::Any;
 

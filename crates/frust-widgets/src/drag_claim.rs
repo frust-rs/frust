@@ -20,15 +20,8 @@
 //! under such a host leaves a press whose content claimed the surface's own
 //! axis to that content: it takes nothing over and passes the claim up.
 //!
-//! A claim can also be exclusive ([`claim_drag_exclusive`]): the widget keeps
-//! the press on those axes even from a surface that could scroll. A scroll
-//! surface at rest at the `Down` whose own axis is claimed exclusively takes
-//! nothing over for that press, whether or not its content fits and with no
-//! deferring host, and passes the claim up with its mark, so every surface
-//! along that axis above decides the same. A surface moving or displaced when
-//! the press lands keeps its ordinary rule; where that rule takes the press,
-//! the surface drops its own axis, mark included, from what it passes up. A
-//! detector forwards the marks it collected and adds its own axes unmarked.
+//! [`claim_drag_exclusive`] marks a claim so that scroll surfaces at rest
+//! leave the press to the claimant: see its docs and `docs/widgets/gestures.md`.
 
 use std::cell::Cell;
 use std::ops::{BitOr, BitOrAssign};
@@ -178,14 +171,17 @@ pub fn claim_drag(axes: DragAxes) {
     claim_drag_up(axes, DragAxes::NONE);
 }
 
-/// Claim `axes` for this press exclusively: as [`claim_drag`], and every
-/// scroll surface above also leaves the press to the caller when its own
-/// scroll axis is among `axes`, even though its content could scroll.
+/// Claim `axes` for this press exclusively: as [`claim_drag`], and a scroll
+/// surface above whose scroll axis is among them leaves the press to the
+/// caller. Call it on the primary `Down`, only for axes the widget handles.
 ///
-/// Call it while handling the primary pointer `Down`, only for axes the widget
-/// really handles. A surface that is moving or displaced (overscrolled) when
-/// the press lands still takes it. The claim lasts one press, affects no
-/// wheel, trackpad or keyboard scrolling, and with no host above does nothing.
+/// The mark holds off scroll surfaces only. A `GestureDetector` above without
+/// `defer_to_nested_drags()` still starts its drag (both act), and edge pan,
+/// back swipe, sheet or dismissible drags and other drag engines do not read
+/// it. A surface moving or displaced at the `Down` keeps its ordinary rule,
+/// which normally takes the press, so handle `Cancel` (undo or recentre): it
+/// can follow the first moves. It lasts one press, leaves wheel, trackpad and
+/// keyboard scrolling alone, and does nothing with no host above.
 pub fn claim_drag_exclusive(axes: DragAxes) {
     claim_drag_up(axes, axes);
 }
@@ -549,6 +545,70 @@ mod tests {
         let long = |axes: DragAxes| claimed_above(move |_| scroll_view(content(axes, 1000.0)));
         assert!(long(DragAxes::VERTICAL).is_empty());
         assert_eq!(long(DragAxes::BOTH), DragAxes::HORIZONTAL);
+    }
+
+    /// A surface that takes the press over an exclusive claimant drops its own
+    /// axis, mark included, and still passes the cross-axis mark up.
+    #[test]
+    fn a_surface_that_takes_the_press_passes_no_own_axis_mark_up() {
+        let claimant = Recorder {
+            axes: DragAxes::BOTH,
+            exclusive: true,
+        };
+        let unclaimed = Recorder {
+            axes: DragAxes::NONE,
+            exclusive: false,
+        };
+        // Flinging after a finger-up drag, and springing back after a
+        // finger-down drag past the leading edge.
+        for (travel, bouncing) in [(-10.0, false), (10.0, true)] {
+            let leaf = Rc::new(Cell::new(unclaimed));
+            let shown = Rc::clone(&leaf);
+            let mut build = move |_: &mut Vec<PointerPhase>| {
+                let leaf = shown.get();
+                let view = scroll_view(column().child(leaf).child(leaf).child(leaf));
+                if bouncing {
+                    view.physics(Bouncing::new())
+                } else {
+                    view.physics(Clamping::new())
+                }
+            };
+            let mut root: RenderRoot<Vec<PointerPhase>, _> = RenderRoot::new();
+            let mut phases = Vec::new();
+            let mut clock_ms = 0;
+            let mut frame = |root: &mut RenderRoot<_, _>, phases: &mut Vec<PointerPhase>| {
+                root.rebuild(&mut build, phases);
+                root.layout(Size::new(200.0, 400.0));
+                root.paint(&mut NullScene, FrameTime::from_nanos(clock_ms * 1_000_000));
+                clock_ms += 16;
+            };
+            frame(&mut root, &mut phases);
+            let pointer = |phase, y| {
+                InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(50.0, y),
+                    button: PointerButton::Primary,
+                })
+            };
+            root.event(&mut phases, &pointer(PointerPhase::Down, 200.0));
+            for n in 1..=10 {
+                let y = 200.0 + travel * f64::from(n);
+                root.event(&mut phases, &pointer(PointerPhase::Move, y));
+                frame(&mut root, &mut phases);
+            }
+            let y = 200.0 + travel * 10.0;
+            root.event(&mut phases, &pointer(PointerPhase::Up, y));
+            leaf.set(claimant);
+            frame(&mut root, &mut phases);
+
+            let host = Rc::new(Cell::new(DragClaim::for_host(false)));
+            with_drag_claim(&host, || {
+                root.event(&mut phases, &pointer(PointerPhase::Down, 200.0))
+            });
+            let claim = host.get();
+            assert_eq!(claim.axes, DragAxes::HORIZONTAL, "bouncing {bouncing}");
+            assert_eq!(claim.exclusive, DragAxes::HORIZONTAL, "bouncing {bouncing}");
+        }
     }
 
     #[test]
