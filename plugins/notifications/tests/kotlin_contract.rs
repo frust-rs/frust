@@ -18,6 +18,7 @@ const GRADLE: &str = "platform/android/build.gradle.kts";
 const CONSUMER_RULES: &str = "platform/android/consumer-rules.pro";
 const RUST_ANDROID: &str = "src/android.rs";
 const RUST_TYPES: &str = "src/types.rs";
+const RUST_EVENT: &str = "src/event.rs";
 
 const FCM_HOST: &str =
     "platform/android-fcm/src/main/kotlin/dev/frust/notifications/fcm/FrustNotificationsFcm.kt";
@@ -495,18 +496,92 @@ fn a_failed_token_deletion_is_reported_although_the_app_unregistered() {
     assert!(report.contains("nativeOnFailure(") && !report.contains("unregistered"));
 }
 
+/// Rust tells a failed deletion from a failed registration by this prefix.
+#[test]
+fn the_deletion_failure_prefix_is_the_same_on_both_sides() {
+    let rust = code(RUST_EVENT);
+    let declaration = "const FCM_DELETE_FAILED_PREFIX: &str = \"";
+    let value = &rust[index_of(&rust, declaration) + declaration.len()..];
+    let prefix = &value[..index_of(value, "\";")];
+    let host = code(FCM_HOST);
+    let delete = body(&host, "guarded(\"deleteToken\")");
+    assert!(delete.contains(&format!("report(context, \"{prefix}\", error)")));
+    // `report` starts the message with that text, and nothing else uses it.
+    assert!(host.contains("nativeOnFailure(\"$what: "));
+    assert_eq!(host.matches(prefix).count(), 1);
+}
+
+/// The arguments of every `Log` call in `source`, split at the top-level commas.
+fn log_calls(source: &str) -> Vec<Vec<String>> {
+    let mut calls = Vec::new();
+    for (start, _) in source.match_indices("Log.") {
+        let call = &source[start..];
+        let mut args = vec![String::new()];
+        let (mut depth, mut quoted, mut escaped) = (0_u32, false, false);
+        for c in call[index_of(call, "(") + 1..].chars() {
+            if quoted {
+                quoted = escaped || c != '"';
+                escaped = !escaped && c == '\\';
+            } else if c == '"' {
+                quoted = true;
+            } else if matches!(c, '(' | '[' | '{') {
+                depth += 1;
+            } else if matches!(c, ')' | ']' | '}') {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            } else if c == ',' && depth == 0 {
+                args.push(String::new());
+                continue;
+            }
+            if let Some(arg) = args.last_mut() {
+                arg.push(c);
+            }
+        }
+        let args = args.iter().map(|arg| arg.trim().to_owned());
+        // A trailing comma leaves an empty last piece.
+        calls.push(args.filter(|arg| !arg.is_empty()).collect());
+    }
+    calls
+}
+
 /// The text of an exception may quote an option or a token.
 #[test]
 fn the_fcm_module_logs_no_exception_text() {
     let host = code(FCM_HOST);
     assert_eq!(host.matches("reason(context, error)").count(), 1);
     assert!(host.contains("nativeOnFailure(\"$what: ${reason(context, error)}\")"));
+    // All a message may interpolate: a fixed text, a status code, a class name.
+    const ALLOWED: [&str; 4] = [
+        "$what",
+        "$status",
+        "${e.javaClass.name}",
+        "${error?.javaClass?.name}",
+    ];
     for source in [&host, &code(FCM_SERVICE)] {
-        for line in source.lines().filter(|line| line.contains("Log.")) {
-            assert!(line.contains('"'), "a log call is on one line: {line}");
-            for text in ["message}", "$message", "reason(", "$e", "$error"] {
-                assert!(!line.contains(text), "{line}");
-            }
+        for forbidden in ["printStackTrace", "println(", "android.util.Log."] {
+            assert!(!source.contains(forbidden), "{forbidden}");
+        }
+        let calls = log_calls(source);
+        assert!(!calls.is_empty());
+        for args in calls {
+            // A tag and one string literal, so no `Throwable` can be passed.
+            let [tag, message] = args.as_slice() else {
+                panic!("a log call takes a tag and a message: {args:?}");
+            };
+            assert!(tag == "LOG_TAG" || tag == "\"frust\"", "{args:?}");
+            let text = message
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .filter(|text| !text.contains('"'));
+            let Some(text) = text else {
+                panic!("a log message is one string literal: {message}");
+            };
+            let rest = ALLOWED
+                .iter()
+                .fold(text.to_owned(), |text, allowed| text.replace(allowed, ""));
+            assert!(!rest.contains('$'), "{message}");
         }
     }
 }

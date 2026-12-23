@@ -247,6 +247,7 @@ frust_notifications::configure_fcm(
 let handle = frust_notifications::set_listener(Box::new(|event| match event {
     NotificationEvent::TokenRefreshed { provider, token } => { /* send both to your server */ }
     NotificationEvent::RegistrationFailed { message, .. } => { /* log it, retry later */ }
+    NotificationEvent::UnregistrationFailed { .. } => { /* server: stop using the token */ }
     _ => {}
 }));
 frust_notifications::register_for_push()?;
@@ -258,9 +259,10 @@ Android `register_for_push()` before `configure_fcm` returns
 initialisation is *(unproven)*.
 
 **Unregister.** `unregister_for_push()` deletes the token in the background. If
-that fails, for example without a network, the listener gets `RegistrationFailed`
-with `PushProvider::Fcm` and a message that says the token could not be deleted.
-The token may then still work, so your own server should stop using it.
+that fails, for example without a network, the listener gets
+`UnregistrationFailed` with `PushProvider::Fcm`. The token may then still work,
+so your own server should stop using it. Do not call `register_for_push()` in
+response: that would take the token back into use.
 
 **The token.** It belongs to one Firebase project: only a server with that
 project's credentials can send to it. Your app sends the token to your own

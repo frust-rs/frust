@@ -352,7 +352,7 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
 /// before a surface exists.
 #[cfg(feature = "fcm")]
 mod fcm {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use super::*;
     use crate::FcmOptions;
@@ -367,12 +367,23 @@ mod fcm {
 
     static OPTIONS: Mutex<Option<FcmOptions>> = Mutex::new(None);
 
+    /// Held by a push call from marking the token gate until the Kotlin host has
+    /// the request, so that both agree on the latest call. The natives that the
+    /// host calls, also from inside that request, never take it.
+    fn push_calls() -> MutexGuard<'static, ()> {
+        static PUSH_CALLS: Mutex<()> = Mutex::new(());
+        PUSH_CALLS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn configure_fcm(options: FcmOptions) {
         *OPTIONS.lock().unwrap_or_else(PoisonError::into_inner) = Some(options);
     }
 
     pub(crate) fn register_for_push() -> Result<(), NotificationError> {
         initialise()?;
+        let _calls = push_calls();
+        // Before the host, which may report a token while it takes the request.
+        crate::event::mark_registered();
         let status = FCM_HOST.call(|env, context, class| {
             env.call_static_method(
                 class,
@@ -387,6 +398,9 @@ mod fcm {
 
     pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
         initialise()?;
+        let _calls = push_calls();
+        // Before the host: the app gave the token up even if the call fails.
+        crate::event::mark_unregistered();
         let status = FCM_HOST.call(|env, context, class| {
             env.call_static_method(
                 class,
@@ -396,10 +410,7 @@ mod fcm {
             )?
             .i()
         })?;
-        outcome(status, None)?;
-        // After the host stopped reporting, so nothing is held again.
-        crate::event::forget_token();
-        Ok(())
+        outcome(status, None)
     }
 
     /// Create the Firebase app from the configured options, unless it exists.

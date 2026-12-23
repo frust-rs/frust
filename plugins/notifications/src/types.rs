@@ -414,10 +414,22 @@ pub enum NotificationEvent {
         /// token as issued.
         token: String,
     },
-    /// Registering with a push service failed. iOS, and Android with the
-    /// feature `fcm`.
+    /// Registering with a push service failed, after
+    /// [`register_for_push`](crate::register_for_push). iOS, and Android with
+    /// the feature `fcm`. A token that could not be deleted is
+    /// [`UnregistrationFailed`](Self::UnregistrationFailed) instead.
     RegistrationFailed {
         /// The service that refused.
+        provider: PushProvider,
+        /// Its error description, for a log rather than matching.
+        message: String,
+    },
+    /// The push token could not be deleted, after
+    /// [`unregister_for_push`](crate::unregister_for_push), and may still work.
+    /// Your server should stop using it; do not register again in response.
+    /// Only Android with the feature `fcm` reports this.
+    UnregistrationFailed {
+        /// The service that holds the token.
         provider: PushProvider,
         /// Its error description, for a log rather than matching.
         message: String,
@@ -439,6 +451,11 @@ impl fmt::Debug for NotificationEvent {
                 .finish(),
             Self::RegistrationFailed { provider, message } => f
                 .debug_struct("RegistrationFailed")
+                .field("provider", provider)
+                .field("message", message)
+                .finish(),
+            Self::UnregistrationFailed { provider, message } => f
+                .debug_struct("UnregistrationFailed")
                 .field("provider", provider)
                 .field("message", message)
                 .finish(),
