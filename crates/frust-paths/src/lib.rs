@@ -92,6 +92,13 @@
 //!   `dev-native-library-dir` feature, which the `frust` tool compiles in for `frust run` and the
 //!   workbench, and only when it holds an absolute path. A built or installed app ignores it.
 //!
+//! - **Temporary directory** ([`temp_dir`]): an absolute directory for files
+//!   the caller removes itself. The OS temp directory, except on Android
+//!   (`<installed cache dir>/tmp`) and the web (`None`).
+//! - **Free space** ([`available_bytes`]): the bytes an unprivileged process
+//!   can still write on the volume holding a path (`statvfs` on Unix,
+//!   `GetDiskFreeSpaceExW` on Windows, `Unsupported` elsewhere).
+//!
 //! # Compat contract
 //!
 //! **This crate only resolves base directories and writes bytes
@@ -316,6 +323,161 @@ pub fn legacy_cache_dir() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         None
+    }
+}
+
+/// Resolve a directory for temporary files.
+///
+/// - Android: `<installed cache dir>/tmp` (`Context.getCacheDir()`, see
+///   [`install_android_dirs`]), created if it does not exist. `None` before the
+///   host shell has installed the directories, or if it cannot be created.
+/// - Web (`wasm32-unknown-unknown`): `None`; there is no filesystem.
+/// - Every other target: [`std::env::temp_dir`] (on Unix and Apple platforms
+///   `$TMPDIR` when set, else a platform default; on Windows the `GetTempPath`
+///   family). Only Android creates the directory here.
+///
+/// The result is never a relative path: an empty or relative OS value (such as
+/// a relative `TMPDIR`) resolves to `None`.
+///
+/// The system may empty the directory while the app is not running, so keep
+/// nothing there that must survive. Do not count on the system to empty it
+/// either: callers remove their own files. The directory can be shared with
+/// other apps and users, so create files under unique names.
+pub fn temp_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        android_temp_dir_from(android_dirs())
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        None
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
+    {
+        absolute_temp_dir(std::env::temp_dir())
+    }
+}
+
+/// `dir` when it is absolute, else `None` (logging one `debug` line).
+#[cfg(not(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
+fn absolute_temp_dir(dir: PathBuf) -> Option<PathBuf> {
+    if dir.is_absolute() {
+        return Some(dir);
+    }
+    log::debug!(
+        "frust-paths: ignoring empty or non-absolute temporary directory ({})",
+        dir.display()
+    );
+    None
+}
+
+/// Slot-parameterized body of [`temp_dir`]'s Android branch: `tmp` under the
+/// installed cache directory, created on each call because the system may
+/// have removed it since the last one.
+#[cfg(any(target_os = "android", test))]
+fn android_temp_dir_from(installed: Option<&AndroidDirs>) -> Option<PathBuf> {
+    let dir = android_cache_dir_from(installed)?.join("tmp");
+    match fs::create_dir_all(&dir) {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            log::debug!("frust-paths: cannot create {}: {e}", dir.display());
+            None
+        }
+    }
+}
+
+/// Bytes an unprivileged process can still write on the volume holding `path`,
+/// which must exist (a file or a directory).
+///
+/// - Unix (Linux, macOS, iOS, Android): `statvfs`, the blocks available to
+///   unprivileged processes times the fragment size. On Apple platforms the
+///   block count is 32 bits wide, so a very large volume can be under-reported.
+/// - Windows: `GetDiskFreeSpaceExW`, the number of bytes available to the
+///   caller (which honours per-user quotas).
+/// - Every other target, the web included: `Unsupported`.
+///
+/// The value is a snapshot: other processes can use or free space at any
+/// moment. On iOS it excludes space the system could purge to make room, so it
+/// is conservative. Whatever it says, still handle a failed write.
+///
+/// # Errors
+///
+/// `InvalidInput` when `path` contains a NUL; `Unsupported` on a target with
+/// no implementation; otherwise the underlying I/O error (`NotFound` for a
+/// missing path).
+pub fn available_bytes(path: &Path) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "available_bytes: path contains a NUL byte",
+            )
+        })?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call, and
+        // `stat` is writable memory of the size and alignment of one
+        // `libc::statvfs`. `statvfs` keeps neither pointer.
+        let status = unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `statvfs` returned 0, so it filled `stat`.
+        let stat = unsafe { stat.assume_init() };
+        // The field widths differ between Unix targets.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        let (blocks, block_size) = (stat.f_bavail as u64, stat.f_frsize as u64);
+        Ok(blocks.saturating_mul(block_size))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        // The call takes a directory only, so a file is asked about through
+        // the directory holding it (the target's, for a symlink).
+        let file_parent;
+        let dir = if fs::metadata(path)?.is_dir() {
+            path
+        } else {
+            file_parent = fs::canonicalize(path)?;
+            file_parent.parent().unwrap_or(&file_parent)
+        };
+        // A UNC share root is only accepted with a trailing separator.
+        let mut wide: Vec<u16> = dir.join("").as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut available = 0u64;
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the
+        // call (`fs::metadata` has rejected an interior NUL), `available` is a
+        // writable `u64`, and the two totals are optional and passed as null.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(available)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "available_bytes: not supported on this target",
+        ))
     }
 }
 
@@ -1334,6 +1496,77 @@ mod tests {
     fn data_and_cache_dir_resolve_without_panicking() {
         let _ = data_dir();
         let _ = cache_dir();
+    }
+
+    // --- temp_dir ---------------------------------------------------------
+
+    #[test]
+    fn temp_dir_is_some_and_absolute() {
+        let dir = temp_dir().expect("a host has a temporary directory");
+        assert!(dir.is_absolute(), "{}", dir.display());
+    }
+
+    #[test]
+    fn empty_or_relative_temp_dir_is_none() {
+        for bad in ["", "rel/tmp"] {
+            assert_eq!(absolute_temp_dir(PathBuf::from(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn android_temp_dir_is_created_under_the_cache_dir() {
+        let scratch = scratch_path("android-temp");
+        let root = scratch.parent().unwrap().parent().unwrap();
+        let dirs = AndroidDirs {
+            data_dir: root.join("files"),
+            cache_dir: root.join("cache"),
+        };
+        let tmp = root.join("cache").join("tmp");
+
+        assert_eq!(android_temp_dir_from(Some(&dirs)), Some(tmp.clone()));
+        assert!(tmp.is_dir());
+
+        // A plain file in the way: the directory cannot be created.
+        fs::remove_dir(&tmp).unwrap();
+        fs::write(&tmp, b"in the way").unwrap();
+        assert_eq!(android_temp_dir_from(Some(&dirs)), None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn android_temp_dir_uninstalled_is_none() {
+        assert_eq!(android_temp_dir_from(None), None);
+    }
+
+    // --- available_bytes --------------------------------------------------
+
+    #[test]
+    fn available_bytes_of_the_temp_dir_is_positive() {
+        assert!(available_bytes(&std::env::temp_dir()).unwrap() > 0);
+    }
+
+    #[test]
+    fn available_bytes_accepts_a_file() {
+        let scratch = scratch_path("space-of-file");
+        atomic_write(&scratch, b"x").unwrap();
+        assert!(available_bytes(&scratch).unwrap() > 0);
+        let _ = fs::remove_dir_all(scratch.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn available_bytes_of_a_missing_path_is_an_error() {
+        let scratch = scratch_path("space-missing");
+        let err = available_bytes(&scratch).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        let _ = fs::remove_dir_all(scratch.parent().unwrap().parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn available_bytes_rejects_an_interior_nul() {
+        let err = available_bytes(Path::new("a\0b")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     // --- app_stem ---------------------------------------------------------

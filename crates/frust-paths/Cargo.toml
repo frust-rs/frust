@@ -12,8 +12,16 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
-# Debug-logs an ignored relative XDG var; the only dependency of this leaf crate (no `frust-*` deps).
+# Debug-logs an ignored relative XDG var. This is a leaf crate: no `frust-*` deps.
 log = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# `statvfs` for `available_bytes`.
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# `GetDiskFreeSpaceExW` for `available_bytes`.
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [features]
 # Opt-in, never default: compiles in `native_library`'s read of `FRUST_NATIVE_LIBRARY_DIR`. The `frust`

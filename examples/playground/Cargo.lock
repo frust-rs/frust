@@ -1552,7 +1552,9 @@ dependencies = [
 name = "frust-paths"
 version = "0.6.10"
 dependencies = [
+ "libc",
  "log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

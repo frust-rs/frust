@@ -4193,7 +4193,7 @@ mod glass_reexport {
     }
 }
 
-/// Build-time proof that `frust::paths` re-exports the three `frust-paths` items, plus a
+/// Build-time proof that `frust::paths` re-exports the `frust-paths` items, plus a
 /// round-trip of the atomic write.
 #[cfg(test)]
 mod paths_reexport {
@@ -4212,6 +4212,8 @@ mod paths_reexport {
             crate::paths::cache_dir as fn() -> Option<std::path::PathBuf>,
             crate::paths::atomic_write as fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
             crate::paths::native_library as fn(&str) -> Option<std::path::PathBuf>,
+            crate::paths::temp_dir as fn() -> Option<std::path::PathBuf>,
+            crate::paths::available_bytes as fn(&std::path::Path) -> std::io::Result<u64>,
         );
     }
 

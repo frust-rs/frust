@@ -1,4 +1,5 @@
-//! Where an app keeps its files: the platform data and cache directories, and an atomic write.
+//! Where an app keeps its files: the platform data, cache and temporary directories, an atomic
+//! write, and the free space on a volume.
 //!
 //! These are the CORE `frust-paths` leaf, re-exported so an app that depends on `frust` alone can
 //! place caches, sidecars and export staging.
@@ -39,6 +40,14 @@
 //! The Android shell installs both directories when the first surface is created
 //! (`nativeInitPlatform`), so both functions return `None` before that. Code that runs earlier,
 //! such as `Database::open` in `frust-database`, has the same rule.
+//!
+//! # Temporary files and free space
+//!
+//! - [`temp_dir`] is an absolute directory for files the app removes itself: the OS temp directory,
+//!   except `<cache dir>/tmp` on Android, and `None` on the web. The system may empty it.
+//! - [`available_bytes`] is the space an unprivileged process can still write on the volume holding
+//!   an existing path: a snapshot, and `Unsupported` outside Unix and Windows. An Apple app that
+//!   calls it must declare a required-reason API in its privacy manifest.
 //!
 //! # What gets backed up
 //!
@@ -95,4 +104,6 @@
 //! `install_android_dirs` / `android_dirs` belong to the platform shell. They stay in
 //! `frust-paths`.
 
-pub use frust_paths::{atomic_write, cache_dir, data_dir, native_library};
+pub use frust_paths::{
+    atomic_write, available_bytes, cache_dir, data_dir, native_library, temp_dir,
+};
