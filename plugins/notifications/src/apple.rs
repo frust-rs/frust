@@ -72,6 +72,10 @@ const UTF8: usize = 4;
 const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 /// Mirrors `UNErrorDomain`; a literal for the same reason.
 const ERROR_DOMAIN: &str = "UNErrorDomain";
+/// The center's "Source is not authorized" code, what an add request can report
+/// after the user chose Don't Allow. It is private: `UNErrorCode`, and so the
+/// binding, has no name for it.
+const SOURCE_NOT_AUTHORIZED: isize = 2003;
 
 const _: () = assert!(
     un_error::NOT_ALLOWED == UNErrorCode::NotificationsNotAllowed.0
@@ -573,6 +577,9 @@ fn submit(
         // duration of this block; only owned copies leave it.
         let result = unsafe { error.as_ref() }.map_or(Ok(()), |error| Err(refusal(error)));
         match result {
+            Err(NotificationError::PermissionDenied) if on_main => {
+                log::warn!("frust-notifications: could not {what}: permission denied");
+            }
             Err(error) if on_main => {
                 log::warn!("frust-notifications: could not {what}: {error}");
             }
@@ -594,9 +601,43 @@ fn submit(
 
 /// The typed form of the center's error.
 fn refusal(error: &NSError) -> NotificationError {
-    let detail = error.localizedDescription().to_string();
-    if error.domain().to_string() != ERROR_DOMAIN {
-        return NotificationError::Platform(detail);
+    typed_error(
+        &error.domain().to_string(),
+        error.code(),
+        error.localizedDescription().to_string(),
+    )
+}
+
+/// [`refusal`] on the parts of an `NSError`.
+fn typed_error(domain: &str, code: isize, message: String) -> NotificationError {
+    match (domain, code) {
+        (ERROR_DOMAIN, SOURCE_NOT_AUTHORIZED) => NotificationError::PermissionDenied,
+        (ERROR_DOMAIN, _) => NotificationError::from_un_error(code, message),
+        _ => NotificationError::Platform(message),
     }
-    NotificationError::from_un_error(error.code(), detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_not_allowed_request_is_permission_denied() {
+        for code in [un_error::NOT_ALLOWED, SOURCE_NOT_AUTHORIZED] {
+            let error = typed_error(ERROR_DOMAIN, code, "why".to_owned());
+            assert!(matches!(error, NotificationError::PermissionDenied));
+        }
+    }
+
+    #[test]
+    fn other_errors_stay_platform_errors() {
+        for (domain, code) in [
+            (ERROR_DOMAIN, 2000),
+            ("NSCocoaErrorDomain", un_error::NOT_ALLOWED),
+            ("NSCocoaErrorDomain", SOURCE_NOT_AUTHORIZED),
+        ] {
+            let error = typed_error(domain, code, "why".to_owned());
+            assert!(matches!(error, NotificationError::Platform(message) if message == "why"));
+        }
+    }
 }
