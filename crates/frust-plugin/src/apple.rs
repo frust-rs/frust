@@ -6,27 +6,22 @@
 //!
 //! # Completion handlers
 //!
-//! Some callbacks arrive with a handler the OS waits on. A [`CompletionToken`]
-//! is that handler as a one-shot value: whoever holds it completes it, and it
-//! answers [`CompletionResult::NoData`] by itself when its cap runs out or it
-//! is dropped. For a remote notification a subscriber takes one with
-//! [`AppDelegateEvent::take_completion`]; a subscriber that does not changes
-//! nothing, and when none does the shell answers as soon as dispatch ends. A
-//! plugin wraps its own OS handlers with [`CompletionToken::new`].
+//! A handler the OS waits on is a one-shot [`CompletionToken`]: it answers
+//! [`CompletionResult::NoData`] by itself when its cap runs out or it is
+//! dropped. A subscriber takes a remote notification's with
+//! [`AppDelegateEvent::take_completion`]; when none does, the shell answers as
+//! soon as dispatch ends. A plugin wraps its own OS handlers with
+//! [`CompletionToken::new`].
 //!
 //! # Launch hooks
 //!
 //! No Rust app code has run at launch, so a [`launch_hook!`] function is called
-//! then: a plugin sets there what UIKit wants set before launch ends (the
-//! `UNUserNotificationCenter` delegate), and may subscribe.
-//!
-//! On Apple targets the macro emits a `#[used]` pointer in the Mach-O section
-//! `__DATA,__frust_launch`, which survives LTO and dead stripping. It belongs in
-//! the app crate's root: an unoptimized static library holds one object per
-//! module and the linker takes only those defining a symbol it needs (the root's
-//! defines the app's C exports). The macro rejects only non-root modules: at the
-//! root of a plugin crate it compiles, but the entry is not certain to be linked
-//! and nothing reports it.
+//! then, to set what UIKit wants set before launch ends. The macro emits a
+//! `#[used]` pointer in the Mach-O section `__DATA,__frust_launch` (it survives
+//! LTO and dead stripping) and belongs in the app crate's root: an unoptimized
+//! static library holds one object per module, and the linker takes only those
+//! defining a symbol it needs. At a plugin crate's root it compiles, but may
+//! silently not be linked.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
