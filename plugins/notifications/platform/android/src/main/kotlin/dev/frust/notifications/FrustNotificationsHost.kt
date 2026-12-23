@@ -50,7 +50,9 @@ object FrustNotificationsHost {
     private const val EXTRA_SLOT_TAG = "dev.frust.notifications.action.slot.tag"
     private const val EXTRA_SLOT_ID = "dev.frust.notifications.action.slot.id"
     private const val EXTRA_KEEPS = "dev.frust.notifications.action.keeps"
-    private const val EXTRA_CATEGORY = "dev.frust.notifications.action.category"
+
+    /** Only on a foreground action's intent: it was built as one, whatever is stored now. */
+    private const val EXTRA_FOREGROUND = "dev.frust.notifications.action.foreground"
 
     /**
      * On every pending intent: this install's secret. The launcher Activity is exported,
@@ -96,13 +98,25 @@ object FrustNotificationsHost {
 
     /** Clock rounding allowed before a firing alarm counts as early. */
     private const val EARLY_SLACK_MS = 1_000L
+
+    /**
+     * How long after a post a slot counts as shown although the system does not list it
+     * yet: `notify` is asynchronous in the system server.
+     */
+    private const val JUST_POSTED_MS = 5_000L
     private const val LOG_TAG = "frust"
 
     private val lock = Any()
     private var started = false
 
-    /** By [codeKey], how often this process has posted to a slot. Guarded by [lock]. */
-    private val posts = HashMap<String, Long>()
+    /** By [codeKey], the latest post of this process to a slot. Guarded by [lock]. */
+    private val posts = HashMap<String, Post>()
+
+    /** Numbers every post of this process, so no [Post.sequence] repeats. Guarded by [lock]. */
+    private var lastSequence = 0L
+
+    /** [at] is `elapsedRealtime` milliseconds. */
+    private class Post(val sequence: Long, val at: Long)
 
     private class Note(
         val title: String,
@@ -333,9 +347,8 @@ object FrustNotificationsHost {
             .setAutoCancel(true)
         if (note.thread != null) builder.setGroup(GROUP_PREFIX + note.thread)
         buttons(context, note.category).forEachIndexed { index, button ->
-            val intent =
-                actionIntent(context, slot, index + 1, button, id, note.payload, note.category)
-                    ?: return@forEachIndexed
+            val intent = actionIntent(context, slot, index + 1, button, id, note.payload)
+                ?: return@forEachIndexed
             builder.addAction(
                 NotificationCompat.Action.Builder(0, button.title, intent)
                     // Honoured from API 31; below that the action runs on a locked device.
@@ -351,9 +364,9 @@ object FrustNotificationsHost {
             }
         }
         manager(context).notify(slot.tag, slot.id, builder.build())
-        posts[codeKey(slot)] = postsTo(slot) + 1
+        posts[codeKey(slot)] = Post(++lastSequence, SystemClock.elapsedRealtime())
         try {
-            prune(context, posting = slot)
+            prune(context)
         } catch (e: RuntimeException) {
             Log.w(LOG_TAG, "frust-notifications: a cleanup failed (${e.javaClass.name})")
         }
@@ -363,14 +376,17 @@ object FrustNotificationsHost {
         tag?.let { Slot("$TAG.tag:$it", 0) } ?: Slot(TAG, id)
 
     /**
-     * Forgets the slots that hold no shown notification and await no schedule, so that
-     * the tag index and the request codes stay as small as what can still be shown or
-     * cancelled. A slot forgotten too early only gets a new code: codes are not reused.
+     * Forgets the slots that hold no shown notification, await no schedule and were not
+     * posted within [JUST_POSTED_MS], so that the tag index, the request codes and
+     * [posts] stay as small as what can still be shown or cancelled. A slot that can
+     * still appear must not be forgotten: [cancel] and a re-post under another tag find
+     * a tagged notification through the index alone.
      */
-    private fun prune(context: Context, posting: Slot) {
+    private fun prune(context: Context) {
         val index = prefs(context)
         val identity = identity(context)
-        val live = mutableSetOf(codeKey(posting))
+        val now = SystemClock.elapsedRealtime()
+        val live = posts.filterValues { now - it.at < JUST_POSTED_MS }.keys.toMutableSet()
         for (shown in manager(context).activeNotifications) {
             val tag = shown.tag ?: continue
             live.add(codeKey(Slot(tag, shown.id)))
@@ -390,7 +406,7 @@ object FrustNotificationsHost {
         if (codes.isNotEmpty()) {
             identity.edit().apply { codes.forEach { remove(it) } }.apply()
         }
-        posts.keys.retainAll(live)
+        posts.keys.removeAll { it !in live }
     }
 
     // Identity
@@ -480,10 +496,6 @@ object FrustNotificationsHost {
         }
     }
 
-    /** Whether the category [category] declares [action] as a foreground action. */
-    private fun isForegroundAction(context: Context, category: String?, action: String): Boolean =
-        buttons(context, category).any { it.id == action && it.foreground }
-
     private fun smallIcon(context: Context, name: String?): Int {
         val named = name?.let {
             context.resources.getIdentifier(it, "drawable", context.packageName)
@@ -544,10 +556,9 @@ object FrustNotificationsHost {
         button: Button,
         id: Int,
         payload: String?,
-        category: String?,
     ): PendingIntent? {
         val intent = if (button.foreground) {
-            launchIntent(context, id, payload) ?: return null
+            launchIntent(context, id, payload)?.putExtra(EXTRA_FOREGROUND, true) ?: return null
         } else {
             Intent(context, FrustNotificationsActionReceiver::class.java)
                 // Part of the intent's identity, which extras are not.
@@ -560,7 +571,6 @@ object FrustNotificationsHost {
             .putExtra(EXTRA_SLOT_TAG, slot.tag)
             .putExtra(EXTRA_SLOT_ID, slot.id)
             .putExtra(EXTRA_KEEPS, button.keeps)
-            .putExtra(EXTRA_CATEGORY, category)
         val code = requestCode(context, slot, number)
         return if (button.foreground) {
             PendingIntent.getActivity(
@@ -602,7 +612,8 @@ object FrustNotificationsHost {
         actedOn(intent)?.let { postsTo(it) } ?: 0L
     }
 
-    private fun postsTo(slot: Slot): Long = posts[codeKey(slot)] ?: 0L
+    /** The number of the latest post to [slot], or 0. */
+    private fun postsTo(slot: Slot): Long = posts[codeKey(slot)]?.sequence ?: 0L
 
     private fun actedOn(intent: Intent): Slot? {
         val tag = intent.getStringExtra(EXTRA_SLOT_TAG) ?: return null
@@ -771,7 +782,8 @@ object FrustNotificationsHost {
      * Reports the tap in [activity]'s intent, once: the extras are removed from it.
      *
      * An action is reported, and its notification cancelled, only from an intent with
-     * this install's token and an action its category declares as a foreground one.
+     * this install's token that was built for a foreground action. The categories stored
+     * now are not asked: the app may have replaced them since the notification was posted.
      *
      * The system keeps its own copy of the intent and hands it back, extras included,
      * when it recreates the Activity after its process died or starts it from Recents.
@@ -791,7 +803,7 @@ object FrustNotificationsHost {
                     nativeOnTap(id, payload)
                 } else if (
                     hasToken(activity, intent) &&
-                    isForegroundAction(activity, intent.getStringExtra(EXTRA_CATEGORY), action)
+                    intent.getBooleanExtra(EXTRA_FOREGROUND, false)
                 ) {
                     // `setAutoCancel` covers a tap on the notification only.
                     cancelActedOn(activity, intent)
@@ -806,7 +818,7 @@ object FrustNotificationsHost {
             intent.removeExtra(EXTRA_SLOT_TAG)
             intent.removeExtra(EXTRA_SLOT_ID)
             intent.removeExtra(EXTRA_KEEPS)
-            intent.removeExtra(EXTRA_CATEGORY)
+            intent.removeExtra(EXTRA_FOREGROUND)
             intent.removeExtra(EXTRA_TOKEN)
         } catch (_: UnsatisfiedLinkError) {
             // The library is not loaded yet; the extras stay for the next callback.
