@@ -102,6 +102,9 @@ jobs:
         run: cargo clippy -p frust-shell-desktop --features gpu --all-targets --locked -- -D warnings
       - name: Clippy beUI with gpu-effects
         run: cargo clippy -p frust-beui --features gpu-effects --all-targets --locked -- -D warnings
+      # No workspace member enables the notifications plugin's `fcm` feature.
+      - name: Clippy notifications with fcm
+        run: cargo clippy -p frust-notifications --features fcm --all-targets --locked -- -D warnings
 
   test:
     if: github.event_name != 'schedule'
@@ -149,6 +152,9 @@ jobs:
         run: cargo test -p frust-shell-common --features gpu --locked
       - name: Facade gpu tests
         run: cargo test -p frust-ui --features gpu --locked
+      # The workspace run leaves the feature `fcm` off here too.
+      - name: Notifications fcm tests
+        run: cargo test -p frust-notifications --features fcm --locked
       - name: Disk after the build
         if: always()
         run: |
@@ -582,6 +588,17 @@ jobs:
           so="$(find . -path '*aarch64-linux-android/debug/libfrustbench.so' | head -n 1)"
           [ -n "$so" ] || { echo "::error::libfrustbench.so was not built"; exit 1; }
           "$GITHUB_WORKSPACE/scripts/ci/page-size-check.sh" "$so"
+      - name: Check notifications with fcm for Android
+        # The feature's JNI module compiles only for Android, so the host steps of the
+        # clippy and test jobs never see it. It is here because this job has the target
+        # and the NDK.
+        run: |
+          set -euo pipefail
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android29-clang"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo check -p frust-notifications --features fcm --target aarch64-linux-android --locked
 
   kotlin-compile:
     if: github.event_name != 'schedule'
@@ -600,10 +617,10 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
         run: |
-          # Every plugin's Android module (a wildcard pathspec matches the whole path, so it
+          # Every plugin's Android modules (a wildcard pathspec matches the whole path, so it
           # needs the trailing /*), the embedding, the app template, the plugin
           # add engine and the scaffold that write the app's Android files, and the script.
-          paths=('plugins/*/platform/android/*' crates/frust-shell-android/platform crates/frust-drive/templates/app/android.tmpl crates/frust-drive/src/plugin crates/frust-drive/src/scaffold scripts/ci/kotlin-compile.sh)
+          paths=('plugins/*/platform/android/*' 'plugins/*/platform/android-*/*' crates/frust-shell-android/platform crates/frust-drive/templates/app/android.tmpl crates/frust-drive/src/plugin crates/frust-drive/src/scaffold scripts/ci/kotlin-compile.sh)
           # An unusable base (a new branch's all-zero `before`) runs the leg.
           if changed="$(git diff --name-only "$BASE" HEAD -- "${paths[@]}" 2>/dev/null)" && [ -z "$changed" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -630,7 +647,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-kotlin-${{ hashFiles('crates/frust-drive/templates/app/android.tmpl/**', 'plugins/*/platform/android/**/*.kts') }}
+          key: gradle-kotlin-${{ hashFiles('crates/frust-drive/templates/app/android.tmpl/**', 'plugins/*/platform/android/**/*.kts', 'plugins/*/platform/android-*/**/*.kts') }}
           restore-keys: gradle-kotlin-
       - name: Compile the plugins' Kotlin
         if: steps.scope.outputs.run == 'true'

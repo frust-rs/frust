@@ -26,7 +26,8 @@ import org.json.JSONObject
  * (`plugins/notifications/src/android.rs`, feature `fcm`).
  *
  * The `@JvmStatic` calls may come from any thread, do not wait for the network and answer
- * [OK] or [FAILED]. Nothing here logs a token, an API key or message content.
+ * [OK] or [FAILED]. Nothing here logs a token, an API key, message content or the text of
+ * an exception, which may quote any of them.
  *
  * `getToken` and `deleteToken` are deprecated for `register` and `unregister`, but those
  * yield a Firebase installation id instead of a registration token, and fail unless the
@@ -53,6 +54,9 @@ object FrustNotificationsFcm {
 
     /** The app gave its token up: one still on its way is not reported. */
     private var unregistered = false
+
+    internal val isUnregistered: Boolean
+        get() = synchronized(lock) { unregistered }
 
     /** The token reported since the latest request: Firebase announces a new one twice. */
     private var reported: String? = null
@@ -93,22 +97,22 @@ object FrustNotificationsFcm {
             if (task.isSuccessful) {
                 onToken(task.result)
             } else {
-                onFailure(reason(context, task.exception))
+                onRequestFailed(context, task.exception)
             }
         }
     }
 
-    /** No token is reported after this returns, until the next [requestToken]. */
+    /**
+     * No token is reported after this returns, until the next [requestToken]. A failure to
+     * delete it is, with [nativeOnFailure]: messages may still be sent to that token.
+     */
     @JvmStatic
     @Suppress("DEPRECATION")
     fun deleteToken(context: Context): Int = guarded("deleteToken") {
         unregistered = true
         enqueue { FirebaseMessaging.getInstance().deleteToken() }
             .addOnFailureListener(direct) { error ->
-                Log.w(
-                    LOG_TAG,
-                    "frust-notifications: the FCM token was not deleted: ${reason(context, error)}",
-                )
+                report(context, "the FCM token could not be deleted", error)
             }
     }
 
@@ -136,12 +140,17 @@ object FrustNotificationsFcm {
         }
     }
 
-    private fun onFailure(message: String) = synchronized(lock) {
-        if (unregistered) return@synchronized
+    private fun onRequestFailed(context: Context, error: Throwable?) = synchronized(lock) {
+        if (!unregistered) report(context, "FCM registration failed", error)
+    }
+
+    /** The app gets the text of [error]; the log gets its class name only. */
+    private fun report(context: Context, what: String, error: Throwable?) {
+        Log.w(LOG_TAG, "frust-notifications: $what (${error?.javaClass?.name})")
         try {
-            nativeOnFailure(message)
+            nativeOnFailure("$what: ${reason(context, error)}")
         } catch (_: UnsatisfiedLinkError) {
-            Log.w(LOG_TAG, "frust-notifications: FCM registration failed: $message")
+            Log.d(LOG_TAG, "frust-notifications: a failure came before the native library")
         }
     }
 

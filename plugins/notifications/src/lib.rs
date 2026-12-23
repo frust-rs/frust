@@ -226,9 +226,14 @@ pub fn register_for_push() -> Result<(), NotificationError> {
     platform::register_for_push()
 }
 
-/// Stop receiving remote notifications on this device, and drop a token that is
-/// still held for a listener. Callable from any thread, without waiting. On
-/// Android this deletes the Firebase token; a failure to do so is only logged.
+/// Stop receiving remote notifications on this device. No push token is
+/// delivered after this returns `Ok`, until the next [`register_for_push`],
+/// except by a delivery already under way. Callable from any thread, without
+/// waiting.
+///
+/// On Android this deletes the Firebase token. If that fails, the listener gets
+/// a [`NotificationEvent::RegistrationFailed`] that says so, and your server
+/// should stop using the token.
 ///
 /// # Errors
 ///
