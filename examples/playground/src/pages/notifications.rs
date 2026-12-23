@@ -113,7 +113,7 @@ fn describe_tap(what: &str, id: NotificationId, payload: Option<&str>) -> String
 
 fn describe_event(event: &NotificationEvent) -> String {
     match event {
-        NotificationEvent::Tapped { id, payload } => {
+        NotificationEvent::Tapped { id, payload, .. } => {
             describe_tap("event tapped", *id, payload.as_deref())
         }
         // `Debug` prints a token's length, never the token.

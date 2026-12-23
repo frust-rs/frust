@@ -85,6 +85,7 @@ impl fmt::Debug for BackgroundEvent {
 
 /// How one [`dispatch_background`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BackgroundOutcome {
     /// The handler returned within the budget.
     Completed,
