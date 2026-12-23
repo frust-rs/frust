@@ -23,6 +23,7 @@
 //! | `exportOriginal` | `(long requestId, String uri, String destPath) -> int` | [`PENDING`] after queuing the copy (answered through `nativeOnExportDone`); [`NOT_INITIALIZED`]; `NOT_FOUND` for an id that is not a `MediaStore` content URI |
 //! | `cancelExport` | `(long requestId) -> void` | nothing; an unknown or already-answered id is ignored |
 //! | `saveToLibrary` | `(long requestId, String sourcePath, boolean isVideo, String displayName, String album) -> int` | [`PENDING`] after queuing the save (answered through `nativeOnSaveDone`); [`NOT_INITIALIZED`] |
+//! | `cancelSave` | `(long requestId) -> void` | nothing; an unknown or already-answered id is ignored |
 //!
 //! `filter` is [`FILTER_IMAGES`], [`FILTER_VIDEOS`] or
 //! [`FILTER_IMAGES_AND_VIDEOS`]; `limit` is [`PickOptions::limit`] (0 = the

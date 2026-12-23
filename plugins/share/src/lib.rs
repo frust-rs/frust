@@ -193,11 +193,33 @@ impl Share {
     /// thread rules. Dropping the future does not dismiss the sheet.
     ///
     /// # File lifetime
-    /// On every platform, keep the source files until the future resolves.
-    /// Until the platform backends report real outcomes it may resolve
-    /// [`ShareResult::Unknown`] as soon as the share is handed to the platform,
-    /// so a caller that must be certain a receiver has the content keeps the
-    /// files for as long as the receiver may still read them.
+    /// On every platform, keep the source files until the future resolves. A
+    /// resolved future does not show that a receiver has read the content, so
+    /// a caller that must be certain of that keeps the files for as long as
+    /// the receiver may still read them.
+    ///
+    /// # Resolution
+    /// - iOS: when UIKit calls the activity sheet's completion handler:
+    ///   [`ShareResult::Completed`] with the activity type if it reports
+    ///   completion, otherwise [`ShareResult::Cancelled`] (a reported error is
+    ///   logged). [`ShareResult::Unknown`] if UIKit releases the handler
+    ///   without calling it.
+    /// - Android: [`ShareResult::Completed`] when the chooser reports a choice,
+    ///   with the chosen component's flattened name, `copy`, `edit` or no
+    ///   `activity`. [`ShareResult::Unknown`] when the app has been back in
+    ///   front for 500 ms with no such report, which is also how a dismissed
+    ///   chooser ends: [`ShareResult::Cancelled`] is not reported. It does not
+    ///   resolve while the files are still being copied, and a failure to copy
+    ///   them or to start the chooser resolves [`ShareError::Platform`].
+    /// - macOS: at the moment of choice in the picker:
+    ///   [`ShareResult::Completed`] with the service's title, or
+    ///   [`ShareResult::Cancelled`] when AppKit reports no service. Whether the
+    ///   service then finishes sharing is not reported.
+    /// - Linux, Windows and other targets: at once, with
+    ///   [`ShareError::Unsupported`] for files that pass validation.
+    ///
+    /// On iOS and macOS a sheet or picker that cannot be presented resolves
+    /// [`ShareError::NoPresenter`], whichever thread made the call.
     ///
     /// # Errors
     /// The future resolves to the validation and presentation errors of
@@ -225,10 +247,20 @@ impl Share {
     /// # File lifetime
     /// This call takes no files. For any files an app holds for a share, the
     /// rule of [`Self::files_with_result`] applies on every platform: keep them
-    /// until the future resolves. Until the platform backends report real
-    /// outcomes it may resolve [`ShareResult::Unknown`] as soon as the share is
-    /// handed to the platform, so a caller that must be certain a receiver has
-    /// the content keeps its files while the receiver may still read them.
+    /// until the future resolves. A resolved future does not show that a
+    /// receiver has read the content, so a caller that must be certain of that
+    /// keeps its files while the receiver may still read them.
+    ///
+    /// # Resolution
+    /// - iOS and Android: as [`Self::files_with_result`] describes for the
+    ///   activity sheet and the chooser; no file is copied. An iOS sheet that
+    ///   cannot be presented resolves [`ShareError::NoPresenter`], and on
+    ///   Android a failure to start the chooser resolves
+    ///   [`ShareError::Platform`].
+    /// - macOS, Linux and Windows: this call copies the text to the clipboard,
+    ///   so the future is resolved when it returns:
+    ///   [`ShareResult::CopiedToClipboard`], or [`ShareError::Platform`] if the
+    ///   copy failed.
     ///
     /// # Errors
     /// The future resolves to the errors of [`Self::text`].

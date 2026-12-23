@@ -118,12 +118,22 @@ impl FolderGrant {
 
     /// Whether [`write_file`](Self::write_file) may write into the folder. Does not block.
     ///
-    /// This is fixed when the folder is picked and survives [`token`](Self::token) and
-    /// [`restore`](Self::restore). A grant from
+    /// The answer is taken when this grant is made, by a pick or by
+    /// [`restore`](Self::restore), and is not asked again. A grant from
     /// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing) is
-    /// writable. On desktop, where a grant is a plain path, one from
-    /// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder) is too. It says nothing
-    /// about the folder's filesystem permissions, which a write can still fail on.
+    /// writable, and so is one restored from its [`token`](Self::token) while the grant is
+    /// still honoured. It says nothing about the folder's filesystem permissions, which a
+    /// write can still fail on.
+    ///
+    /// For a folder picked with [`FileDialog::pick_folder`](crate::FileDialog::pick_folder):
+    ///
+    /// - On desktop a grant is a plain path, so it is writable too.
+    /// - On iOS it is read-only, and so is one restored from its token.
+    /// - On Android write access is a permission the app persists per folder. While the app
+    ///   holds it for a folder already picked for writing, a later `pick_folder()` of that
+    ///   folder returns a writable grant. [Releasing](Self::release) any grant on the folder
+    ///   ends write access for it: another grant made earlier still answers `true` here, but
+    ///   its `write_file` fails with [`FileDialogError::AccessLost`].
     pub fn is_writable(&self) -> bool {
         backend::is_writable(self)
     }
@@ -132,9 +142,11 @@ impl FolderGrant {
     /// name it was written under. Blocks, and refuses the Android and iOS UI thread with
     /// [`FileDialogError::UiThread`] as [`FolderGrant::list`] does.
     ///
-    /// Nothing is ever overwritten: when `name` is taken, the file is written under a free
-    /// numbered name (`photo-1.png`), so use [`WrittenFile::name`] rather than `name`
-    /// afterwards. A cancelled or failed write leaves no partial file.
+    /// Nothing is ever overwritten. On desktop and iOS, when `name` is taken, the file is
+    /// written under a free numbered name (`photo-1.png`). On Android the document provider
+    /// chooses the new document's name and the plugin reads it back. On every platform, use
+    /// [`WrittenFile::name`] rather than `name` afterwards. A cancelled or failed write
+    /// leaves no partial file.
     ///
     /// `name` is one file name: not empty, `.` or `..`, and without a path separator or NUL.
     /// Anything else is refused with [`FileDialogError::Io`] before any platform call, as
@@ -313,7 +325,8 @@ impl WriteOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WrittenFile {
-    /// The name in the folder, which differs from the requested one when that was taken.
+    /// The name in the folder, which can differ from the requested one (see
+    /// [`FolderGrant::write_file`]).
     pub name: String,
 }
 

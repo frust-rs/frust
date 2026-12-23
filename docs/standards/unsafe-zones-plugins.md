@@ -13,9 +13,18 @@ Read when: adding or touching `unsafe` in a plugin crate, or changing `backgroun
   `frust-secure-storage`'s — a confined `as_cf` objc→`CFType` Keychain bridge.
 - `frust-clipboard`'s `apple` backend — `UIPasteboard` calls plus one `extern` static read, `#
   Safety`-noted.
-- `frust-share`'s `apple` backend — `SAFETY`-noted `MainThreadMarker::new_unchecked()`,
-  `UIActivityViewController` init and the `respondsToSelector`-guarded subject `setValue_forKey`;
-  its `macos` arm the same for `NSSharingServicePicker`.
+- `frust-share`'s `apple` backend — `SAFETY`-noted `MainThreadMarker::new_unchecked()` (in a
+  main-queue block), `UIActivityViewController` init (`NSString`/`NSURL` items), the
+  `respondsToSelector`-guarded subject `setValue_forKey`, `setCompletionWithItemsHandler` (a live
+  block of the handler's signature, copied by the property) and that block's `activity`/`error`
+  derefs (each null or alive for the call; body under `catch_unwind`). Its `macos` arm:
+  `new_unchecked()`, the `NSSharingServicePicker` init (`NSURL` items) and the `define_class!`
+  picker delegate (`NSObject` superclass: no subclassing requirements, no manual `Drop`; the
+  `NSObjectProtocol` and `NSSharingServicePickerDelegate` impls; the one method registered with
+  the binding's argument and return types, body under `catch_unwind`; `msg_send![super(this),
+  init]`, designated initializer on a fresh allocation with ivars set). Its `android`: the JNI
+  `#[unsafe(no_mangle)]` export `Java_dev_frust_share_FrustShareHost_nativeOnShareResult` (name
+  and parameters match the Kotlin `external fun`; body inside `with_env`, which catches unwinds).
 - `frust-photo-library`'s `apple` backend — `new_unchecked()`, the `define_class!`
   picker/delegate, item-provider `msg_send!`/`NSProgress`; `apple_library`: PhotoKit fetches,
   three hand-sent messages, `CGBitmapContext`, `TargetSize` `Encode`; `apple_originals`:

@@ -1,8 +1,10 @@
 // `frust-share`'s Android side: a `com.android.library` module holding the
-// plugin's file-share host (`FrustShareHost`) and the `FileProvider` subclass
+// plugin's share host (`FrustShareHost`), the receiver of the chooser's report
+// (`FrustShareResultReceiver`) and the `FileProvider` subclass
 // (`FrustShareFileProvider`) that serves the copies it shares. Text and URL
-// sharing stay plain JNI in `plugins/share/src/android.rs`; only file sharing
-// needs this module. It is wired into a generated app like
+// sharing with no awaited result stay plain JNI in
+// `plugins/share/src/android.rs`; file sharing, and every share that awaits a
+// result (text included), needs this module. It is wired into a generated app like
 // `plugins/permissions/platform/android` (`frust tui` -> Add Plugin, or by
 // hand):
 //
