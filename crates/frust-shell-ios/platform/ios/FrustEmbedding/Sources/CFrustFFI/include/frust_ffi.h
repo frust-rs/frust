@@ -267,6 +267,16 @@ void  frust_on_remote_notification_registration_failed(const char *error);
 // frust_on_remote_notification: a remote notification arrived; `payload_json`
 // is its userInfo as a UTF-8 JSON object. A null or empty one is ignored.
 void  frust_on_remote_notification(const char *payload_json);
+// The fetch completion of a background remote notification. Offer it on the
+// main thread before frust_on_remote_notification and withdraw it right after.
+// withdraw returns 1 when a subscriber took the offer: `completion` is then
+// called with `context` exactly once, on any thread, within 25 seconds. It
+// returns 0 when nobody did: `completion` is never called and the caller
+// answers the OS. `result` is a UIBackgroundFetchResult raw value
+// (0 = new data, 1 = no data, 2 = failed). uint8_t, not C _Bool, as above.
+typedef void (*frust_fetch_completion_fn)(void *context, uint8_t result);
+void  frust_offer_fetch_completion(frust_fetch_completion_fn completion, void *context);
+uint8_t frust_withdraw_fetch_completion(void);
 
 // Insets. The eight floats are `view_padding` (vp_*: system-bar/notch/cutout
 // occlusion, from the view's safeAreaInsets) then `view_insets` (vi_*: the

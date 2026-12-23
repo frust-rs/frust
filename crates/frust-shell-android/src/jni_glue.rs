@@ -100,6 +100,7 @@ use crate::ffi_support::{
     write_pipeline_cache_recording,
 };
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
+use crate::warm_up::DeferredWarmUp;
 
 /// Startup-span name: the persisted pipeline-cache blob has been read
 /// from disk (or found absent) and handed to the renderer, recorded just before
@@ -168,6 +169,11 @@ static FONT_PREINIT: OnceLock<Mutex<Option<JoinHandle<PreinitText>>>> = OnceLock
 /// `TextContext::new` split (font-system scan, app-font sync) for the
 /// `font_system_ms`/`font_app_sync_ms` stamps.
 type PreinitText = (TextContext, Duration, Duration);
+
+/// Set when [`JNI_OnLoad`] skipped both pre-inits because a component with no
+/// Activity was loading the library; spent by
+/// [`Java_dev_frust_FrustNativeLibrary_nativeWarmUp`].
+static WARM_UP: DeferredWarmUp = DeferredWarmUp::new();
 
 /// The process [`JavaVM`](jni::JavaVM) pointer, captured at [`JNI_OnLoad`].
 /// The JVM hands `JNI_OnLoad` the `JavaVM` before any
@@ -240,6 +246,10 @@ fn surface_alpha_request() -> frust_render::SurfaceAlphaRequest {
 /// own Activity/Surface bring-up, plus the font-preload pre-init
 /// so the `TextContext`/font-DB build overlaps the same window.
 ///
+/// Neither pre-init starts when `FrustNativeLibrary.ensureLoaded` is what
+/// loads the library ([`load_defers_warm_up`]): a receiver or service has no
+/// surface to draw, so the first Activity starts them instead.
+///
 /// Defined here in the shell crate (not in the [`crate::android_app!`] macro)
 /// deliberately: `JNI_OnLoad` is a single, process-wide symbol — a per-app
 /// macro-emitted copy would collide. The macro-generated `nativeInit` references
@@ -262,10 +272,69 @@ pub extern "system" fn JNI_OnLoad(vm: *mut c_void, _reserved: *mut c_void) -> ji
     // never dereferenced here. `Release` pairs with the `Acquire` load there.
     JAVA_VM.store(vm, Ordering::Release);
     guard("JNI_OnLoad", (), || {
-        spawn_gpu_preinit();
-        spawn_font_preinit();
+        if load_defers_warm_up(vm) {
+            WARM_UP.defer();
+        } else {
+            spawn_gpu_preinit();
+            spawn_font_preinit();
+        }
     });
     JNI_VERSION_1_6
+}
+
+/// Whether the Kotlin `FrustNativeLibrary` asked for this load, read from its
+/// static `deferWarmUp`. Any failure answers `false` and leaves no pending
+/// exception, so the load warms up as an Activity's does.
+fn load_defers_warm_up(vm: *mut c_void) -> bool {
+    if vm.is_null() {
+        return false;
+    }
+    // SAFETY: `vm` is non-null and is the live process `JavaVM` the runtime
+    // passed to `JNI_OnLoad`, which is the only caller.
+    let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let read = read_defer_warm_up(env);
+        if read.is_err() && env.exception_check() {
+            env.exception_clear();
+        }
+        Ok(read.unwrap_or(false))
+    })
+    .unwrap_or(false)
+}
+
+fn read_defer_warm_up(env: &mut Env) -> jni::errors::Result<bool> {
+    let class = env.find_class(jni_str!("dev/frust/FrustNativeLibrary"))?;
+    env.get_static_field(class, jni_str!("deferWarmUp"), jni_sig!("Z"))?
+        .z()
+}
+
+/// `FrustNativeLibrary.nativeWarmUp`: start the pre-inits a component's load
+/// left out. Called by the first Activity, before its surface exists; a no-op
+/// when the load already started them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustNativeLibrary_nativeWarmUp<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) {
+    guard("nativeWarmUp", (), || {
+        if WARM_UP.take() {
+            spawn_gpu_preinit();
+            spawn_font_preinit();
+        }
+    });
+}
+
+/// `FrustNativeLibrary.nativeInitPlatform`: the entry a receiver or service
+/// reaches the platform-handle install by. It is
+/// [`Java_dev_frust_FrustSurfaceView_nativeInitPlatform`]'s installer, so
+/// whichever path runs first installs and the other does nothing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustNativeLibrary_nativeInitPlatform<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    context: JObject<'local>,
+) {
+    native_init_platform(env, context)
 }
 
 /// `nativeInitPlatform`: install the `(JavaVM, application Context)` pair into
@@ -273,8 +342,9 @@ pub extern "system" fn JNI_OnLoad(vm: *mut c_void, _reserved: *mut c_void) -> ji
 /// `frust-plugin`-backed platform plugins — can make JNI calls with zero
 /// per-plugin native code.
 ///
-/// Kotlin's generated `FrustSurfaceView` calls this with
-/// `context.applicationContext` right before `nativeInit`. The **application**
+/// Kotlin's `FrustSurfaceView` calls this with `context.applicationContext`
+/// right before `nativeInit`; `FrustNativeLibrary.ensureLoaded` reaches the
+/// same body from a component with no Activity, on any thread. The **application**
 /// context (not the Activity) is stored deliberately: it is stable across
 /// activity recreation, so retaining it can't leak an Activity.
 ///
@@ -298,10 +368,10 @@ pub extern "system" fn JNI_OnLoad(vm: *mut c_void, _reserved: *mut c_void) -> ji
 /// per-`AppHandle` state. Routed through [`guard`] like every export so a panic
 /// (e.g. a failed `new_global_ref`) can never unwind across the JNI boundary.
 ///
-/// Idempotent via [`PLATFORM_INIT`]: [`frust_plugin::android::initialize`]
-/// (wrapping `ndk_context::initialize_android_context`) panics if called twice,
-/// and Kotlin re-runs this after activity recreation, so only the first call
-/// installs the handles; the rest are no-ops.
+/// Idempotent via [`PLATFORM_INIT`]: Kotlin re-runs this after activity
+/// recreation and from either entry, so only the first call installs the
+/// handles, directories and assets; the rest are no-ops, and a concurrent
+/// caller waits until the first has finished.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeInitPlatform<'local>(
     env: EnvUnowned<'local>,

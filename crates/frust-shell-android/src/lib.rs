@@ -86,6 +86,75 @@ mod adpf;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod lifecycle;
 
+// Whether library load left the GPU and font warm-up to the first Activity:
+// host-tested; the JNI glue that sets and spends it is Android-only.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod warm_up {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Set by a load with no Activity, spent once by the first Activity.
+    pub(crate) struct DeferredWarmUp(AtomicBool);
+
+    impl DeferredWarmUp {
+        pub(crate) const fn new() -> Self {
+            Self(AtomicBool::new(false))
+        }
+
+        pub(crate) fn defer(&self) {
+            self.0.store(true, Ordering::Release);
+        }
+
+        /// `true` for the one caller that now owes the warm-up.
+        pub(crate) fn take(&self) -> bool {
+            self.0.swap(false, Ordering::AcqRel)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::DeferredWarmUp;
+
+        /// An ordinary launch warms up at load, so an Activity owes nothing.
+        #[test]
+        fn nothing_is_owed_unless_a_load_deferred() {
+            assert!(!DeferredWarmUp::new().take());
+        }
+
+        /// JNI binds these by name, so a rename on one side only is silent.
+        #[test]
+        fn the_component_loader_and_the_glue_agree_on_names() {
+            let kotlin = include_str!(
+                "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustNativeLibrary.kt"
+            );
+            let glue = include_str!("jni_glue.rs");
+            assert!(kotlin.contains("private var deferWarmUp = false"));
+            assert!(glue.contains("jni_str!(\"deferWarmUp\")"));
+            assert!(glue.contains("jni_str!(\"dev/frust/FrustNativeLibrary\")"));
+            for (declared, export) in [
+                (
+                    "private external fun nativeInitPlatform(context: Context)",
+                    "fn Java_dev_frust_FrustNativeLibrary_nativeInitPlatform<'local>(",
+                ),
+                (
+                    "private external fun nativeWarmUp()",
+                    "fn Java_dev_frust_FrustNativeLibrary_nativeWarmUp<'local>(",
+                ),
+            ] {
+                assert!(kotlin.contains(declared), "{declared}");
+                assert!(glue.contains(export), "{export}");
+            }
+        }
+
+        #[test]
+        fn a_deferred_warm_up_is_owed_once() {
+            let warm_up = DeferredWarmUp::new();
+            warm_up.defer();
+            assert!(warm_up.take());
+            assert!(!warm_up.take(), "a recreated Activity owes nothing");
+        }
+    }
+}
+
 // The logger level: the `debug.frust.log` property, else the build's default — the parser is
 // host-tested; the property read inside it is Android-only.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]

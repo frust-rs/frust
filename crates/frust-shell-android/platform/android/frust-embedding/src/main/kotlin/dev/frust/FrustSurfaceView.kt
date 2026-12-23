@@ -137,6 +137,10 @@ class FrustSurfaceView(
          */
         private var libraryLoaded = false
 
+        /** Whether [loadNativeLibrary] has succeeded in this process. */
+        internal val isNativeLibraryLoaded: Boolean
+            @Synchronized get() = libraryLoaded
+
         /**
          * How long a URI-backed clipboard resolution's answer stays wanted,
          * in milliseconds of `SystemClock.uptimeMillis` (which does not
@@ -176,7 +180,8 @@ class FrustSurfaceView(
          * implemented.
          *
          * Must run before any native method on this view is reached;
-         * [FrustActivity.onCreate] calls it before constructing the view.
+         * [FrustActivity.onCreate] calls it before constructing the view, and
+         * [FrustNativeLibrary.ensureLoaded] for components with no Activity.
          * `@Synchronized` so a concurrent second caller cannot return while the
          * first is still inside `System.loadLibrary`.
          */
@@ -723,8 +728,9 @@ class FrustSurfaceView(
 
     // Plugin platform initialization: deliver the
     // application Context to the native side so `frust-plugin`'s handles
-    // can be initialized. Called once from [surfaceCreated] with the
-    // application context (never the Activity), strictly before `nativeInit`.
+    // can be initialized. Called from [surfaceCreated] with the application
+    // context (never the Activity), strictly before `nativeInit`; a no-op when
+    // [FrustNativeLibrary.ensureLoaded] installed them first.
     private external fun nativeInitPlatform(context: Context)
 
     // Platform views: latch a translucent (Mode B)
