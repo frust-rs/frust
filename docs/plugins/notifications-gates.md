@@ -8,7 +8,7 @@ Read when: verifying notifications, or checking what has run on which device and
 
 ## Notifications manual test (Android + iOS)
 
-Run it from the playground's Notifications page (section 33). Limitations named below are in
+Run it from the playground's Notifications page. Limitations named below are in
 [LIMITATIONS.md](../LIMITATIONS.md).
 
 ### Record, 2026-12-23 (debug build of the playground)

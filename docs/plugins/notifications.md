@@ -29,12 +29,12 @@ with the cargo feature `fcm`. The API is `is_supported`, `show`, `schedule`, `ca
 | `platform/android-fcm` | Optional second Gradle module, the only part that depends on Firebase |
 
 **Android.** A content provider starts the host at process start: it registers Activity lifecycle
-callbacks that read a tap from the launcher intent, and re-arms stored schedules. The receiver, for
-the module's own alarms, is not exported. Alarms are inexact, pending schedules persist in an
-app-private preferences file, and the module manifest declares no permission. The `android-fcm`
-module adds `firebase-messaging`, a messaging service and its own init provider; it initialises the
-default Firebase app by hand from `configure_fcm`'s values (an existing default app is reused) and
-takes tokens from `getToken` and `onNewToken`.
+callbacks that read a tap from the launcher intent, and re-arms stored schedules, dropping any from
+an earlier boot. The receiver, for the module's own alarms, is not exported. Alarms are inexact,
+pending schedules persist in an app-private preferences file, and the module manifest declares no
+permission. The `android-fcm` module adds `firebase-messaging`, a messaging service and its own init
+provider; it initialises the default Firebase app by hand from `configure_fcm`'s values (an existing
+default app is reused) and takes tokens from `getToken` and `onNewToken`.
 
 **iOS.** The plugin installs its own `UNUserNotificationCenter` delegate from the launch hook
 (`frust_notifications::ios_exports!()` in the app crate's root module), or on first use, when the

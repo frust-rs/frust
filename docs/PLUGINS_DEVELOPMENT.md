@@ -86,7 +86,7 @@ Each gate or pin group below lives in a topic file under `docs/plugins/`; read o
 
 ## Notifications manual test (Android + iOS)
 
-[notifications-gates.md](plugins/notifications-gates.md) — the playground's Notifications page (section 33) and the dated record. Read when verifying notifications.
+[notifications-gates.md](plugins/notifications-gates.md) — the playground's Notifications page and the dated record. Read when verifying notifications.
 
 ## Reaching the JavaVM and Context from an app crate (Android)
 
