@@ -24,7 +24,13 @@ re-export it.
 
 `frust plugin add notifications` adds the dependency and the native pieces: the
 Android Gradle module, the iOS `UserNotifications` framework, and the
-`ios_exports!` line described under [iOS](#ios).
+`ios_exports!` line described under [iOS](#ios). Three features add more:
+`push` and `push-background` (iOS, see [what each capability
+needs](#what-each-capability-needs-on-ios)) and `fcm` (Android).
+
+**Action buttons, tags, remote data and the headless handler have not been run on
+a device.** What this README says about them is what the code does; check it on a
+device before you ship.
 
 ## Permission
 
@@ -68,8 +74,8 @@ frust_notifications::cancel(id)?;
 | `set_foreground_presentation` | iOS banner, sound and badge in the foreground; `Ok` elsewhere |
 | `register_for_push`, `unregister_for_push` | start and stop remote notifications: iOS, and Android with `fcm`; `Unsupported` elsewhere |
 | `configure_fcm` | feature `fcm`: the Firebase project to use on Android; `Ok` elsewhere |
-| `set_categories` | replace the set of action buttons ([not on a device yet](#categories-and-actions)) |
-| `background_handler!` | register the function that runs with no UI ([not called yet](#the-headless-handler)) |
+| `set_categories` | replace the set of [action buttons](#categories-and-actions) |
+| `background_handler!` | register the [function that runs with no UI](#the-headless-handler) |
 | `set_listener` | receive events |
 | `take_launch_notification` | take the tap that started the app, once |
 
@@ -93,7 +99,8 @@ plain text and an Android backup may copy it, so do not put secrets in a
 scheduled notification.
 
 **Threading.** Every call crosses JNI on the caller's thread, and `schedule`,
-`cancel` and `cancel_all` write that file synchronously. Call them off the UI
+`cancel`, `cancel_all`, `set_categories` and showing a tagged notification write a
+file synchronously. Call them off the UI
 thread, for example with `frust::spawn_blocking`, when that matters.
 
 **Channel.** A notification that names no channel is posted on a default channel
@@ -114,6 +121,18 @@ does nothing.
 above it. Treat a tap's id and payload as untrusted input, like a deep link:
 another app can start the launcher activity with forged extras.
 
+**Actions, tags and threads.** At most the first three actions of a category are
+shown. `.destructive()` has no Android style, and `.authentication_required()` is
+not enforced below API 31: there the action runs on a locked device. A thread sets
+the notification's group key, and no group summary is posted. A tagged scheduled
+notification replaces the earlier one with its tag only when it fires.
+
+**A start with no UI.** A background action or a data-only push may start the
+process. The plugin then loads your library by the
+`<meta-data android:name="dev.frust.nativeLibrary">` entry of the manifest, which
+`frust create` writes. Your manifest needs no other entry for actions: the
+module declares the non-exported receiver.
+
 ## iOS
 
 **The launch hook.** Invoke the macro in the app crate's root module
@@ -129,8 +148,9 @@ root of another crate, such as a library the app uses, it compiles but may
 silently not be linked.
 
 It installs the plugin's notification delegate while the app launches. Without
-it everything works except that a tap which launched the app is lost, because
-the delegate is then installed on the first call into the plugin. The plugin's
+it a tap which launched the app is lost, and a process the system started in the
+background gets neither actions nor pushes, because the delegate is then
+installed on the first call into the plugin. The plugin's
 delegate replaces a `UNUserNotificationCenter` delegate set earlier by other
 code.
 
@@ -150,6 +170,36 @@ object on the main queue, and returns `Ok` without waiting.
 **Foreground presentation.** A notification that arrives while the app is in the
 foreground shows with banner, sound and badge until
 `set_foreground_presentation` is called.
+
+**Tags and threads.** A tag becomes the request identifier, so iOS itself
+replaces the earlier notification. A thread is the request's
+`threadIdentifier`. Because a tag hides the id from the identifier,
+`cancel(id)` also searches the pending and delivered notifications for the id:
+off the main thread it waits for those lists, on it the removal happens later.
+
+**Actions.** iOS removes a notification when one of its buttons is tapped, so
+`.keeps_notification()` has no effect. The system stores the categories, and a
+remote push shows the buttons of the one its `aps.category` names. A background
+action runs the [headless handler](#the-headless-handler) under a background task,
+also while the app is open.
+
+### What each capability needs on iOS
+
+| Capability | Needs |
+|---|---|
+| categories, actions, tag, thread | no Info.plist key, no entitlement |
+| background actions | `ios_exports!` and `background_handler!`, both in the app crate root |
+| a remote push with an alert, sound or badge, in the foreground | `aps-environment` (the `push` feature) |
+| a silent remote push, and any push to the headless handler | `aps-environment`, and `UIBackgroundModes` with `remote-notification` |
+| remote data with no UI | the two above, `ios_exports!`, `background_handler!`, and a sender that sets `content-available: 1` |
+
+```sh
+frust plugin add notifications --feature push-background
+```
+
+adds `UIBackgroundModes` `remote-notification` and the `aps-environment`
+entitlement. An `Info.plist` that already has `UIBackgroundModes` is not changed:
+add `<string>remote-notification</string>` to its array by hand.
 
 **Scheduling.** `Schedule::At` is rounded up to a whole second. iOS keeps at
 most 64 pending notifications per app and drops the rest.
@@ -207,9 +257,46 @@ out, as is anything nested more than 128 levels deep.
 
 - a server library, or anything else that talks to APNs;
 - a notification service or content extension (rich notifications);
-- Firebase on iOS: the token is an APNs token, not an FCM one;
-- background data handling: only the tap is reported, and a silent push reaches
-  no listener and no [headless handler](#the-headless-handler).
+- Firebase on iOS: the token is an APNs token, not an FCM one.
+
+**Where a push goes.** Besides the tap, a push that arrives is reported once, to
+the listener (`RemoteReceived`) or to the [headless
+handler](#the-headless-handler). A push is *silent* when its `aps` has no
+`alert`, `sound` or `badge`.
+
+| App state | Silent | Not silent |
+|---|---|---|
+| active | listener | listener |
+| inactive | headless handler | listener |
+| background | headless handler | headless handler |
+
+A push that is not silent reaches the listener when the system asks how to present
+it, so without the notification permission it may reach nothing while the app is
+in the foreground. A silent push, and any push in the background, arrives only
+with `UIBackgroundModes` `remote-notification`, and in the background only when it
+carries `content-available`. See [what each capability
+needs](#what-each-capability-needs-on-ios).
+
+**Example payloads.** An alert with a category's buttons, which the Simulator
+takes with `xcrun simctl push booted <bundle id> push.apns`:
+
+```json
+{
+  "aps": {
+    "alert": { "title": "Ada", "body": "Are we still on?" },
+    "category": "message"
+  },
+  "message_id": "42"
+}
+```
+
+A silent push for data alone:
+
+```json
+{ "aps": { "content-available": 1 }, "sync": "inbox" }
+```
+
+Send it with the APNs headers `apns-push-type: background` and `apns-priority: 5`.
 
 ## Push notifications (Android, with Firebase)
 
@@ -294,7 +381,17 @@ Registration API.
   `unregister_for_push()` nothing is posted until the app registers again or
   restarts.
 - *App in the background:* the Firebase library displays the notification itself.
-- *A message with data alone* is ignored, and reaches no listener.
+- *A message with data alone* is drawn by the plugin only if it carries the
+  reserved title or body key (see [Categories and
+  actions](#categories-and-actions)), in the foreground and in the background.
+  Without a key nothing is shown. All such notifications use
+  `NotificationId::REMOTE`; different tags keep them apart.
+- *Data reaches your code:* with an Activity resumed, every message (none after
+  `unregister_for_push()`) reaches the
+  listener as `RemoteReceived` (`title` and `body` come from a notification block,
+  so they are `None` for data alone). With none resumed, a message with data alone
+  goes to the [headless handler](#the-headless-handler), with `title` and `body`
+  `None`.
 - *A tap* on either arrives as `Tapped` with `NotificationId::REMOTE` and the
   message's `data` as a JSON object string, `{}` if there is none *(unproven for
   a notification Firebase displayed)*. Treat it as untrusted input, like any tap.
@@ -336,10 +433,9 @@ again or restarts.
 A category is a named set of buttons. A notification chooses one with
 `Notification::category`.
 
-**Status:** the API and its platform-independent core are here, but neither
-Android nor iOS shows action buttons yet: `set_categories` returns
-`NotificationError::Unsupported`, `category`, `tag` and `thread` are ignored, and
-no `ActionTapped` arrives. The rest of this section is how the API behaves.
+The set persists across launches: iOS stores it, and Android keeps it in the
+app's preferences, where `cancel_all` leaves it. Where the platforms differ, see
+[Android](#android) and [iOS](#ios).
 
 ```rust
 use frust_notifications::{Notification, NotificationAction, NotificationCategory};
@@ -380,9 +476,10 @@ which button started it.
 **Remote pushes on Android.** A remote notification gets buttons only when the
 plugin draws it itself, from a **data-only** message that carries these reserved
 keys. A message with a notification block is drawn by Firebase while the app is
-in the background, without buttons. (Drawing from data is not implemented yet: a
-data-only message is still ignored.) Each key is a constant in the crate, and all
-start with `DATA_KEY_PREFIX`, `frust.notifications.`:
+in the background, without buttons. The plugin draws a data-only message only when
+it carries the title or the body key, and needs the `fcm` feature. Each key is a
+constant in the crate, and all start with `DATA_KEY_PREFIX`,
+`frust.notifications.`:
 
 | Constant | Key | Meaning |
 |---|---|---|
@@ -391,6 +488,24 @@ start with `DATA_KEY_PREFIX`, `frust.notifications.`:
 | `DATA_KEY_CATEGORY` | `frust.notifications.category` | the category id |
 | `DATA_KEY_TAG` | `frust.notifications.tag` | as `Notification::tag` |
 | `DATA_KEY_CHANNEL` | `frust.notifications.channel` | as `Notification::channel` |
+
+A channel your app has not created falls back to the default one. A data-only
+message in FCM's HTTP v1 form:
+
+```json
+{
+  "message": {
+    "token": "DEVICE_TOKEN",
+    "data": {
+      "frust.notifications.title": "Ada",
+      "frust.notifications.body": "Are we still on?",
+      "frust.notifications.category": "message",
+      "frust.notifications.tag": "chat/ada",
+      "message_id": "42"
+    }
+  }
+}
+```
 
 ## Remote data
 
@@ -407,7 +522,8 @@ object in `payload`. All of it is untrusted input.
 
 `NotificationEvent::RemoteReceived { data, title, body }` is for a push that
 arrives while the app is in the foreground. It is not held: with no listener it
-is dropped. **Neither platform reports it yet.**
+is dropped. Which pushes count is described for [iOS](#push-notifications-ios) and
+[Android](#push-notifications-android-with-firebase).
 
 ## The headless handler
 
@@ -438,8 +554,10 @@ fn on_background(event: BackgroundEvent) {
 frust_notifications::background_handler!(on_background);
 ```
 
-**Status:** the macro and the dispatcher work, but no platform code calls them
-yet.
+On Android it is called for a background action and, with `fcm`, for a data-only
+message that arrives with no Activity resumed. On iOS it is called for a
+background action and for the pushes in the [routing
+table](#push-notifications-ios).
 
 The macro registers the function at link time, so it exists before any app code
 runs, also in a process the system started only to deliver. A second invocation
@@ -452,7 +570,7 @@ time, in order. Its limits:
 - **no frust runtime, no signals, no UI**, and no promise that other frust plugins
   work; `std`, networking and the app's own storage are fine;
 - it must return within the platform's budget: about 9 seconds on Android; on iOS
-  at most 20 seconds for an action and under 30 for a remote push. The time spent
+  20 seconds for an action and 22 for a remote push. The time spent
   waiting behind an earlier event counts. A handler that is too slow is not
   stopped, but the system may suspend or end the process;
 - a panic is caught, except in a build with `panic = "abort"`;
@@ -524,7 +642,8 @@ made by a later app instance in the same process.
 | Android emulator, API 36 | passed: the same rows, and a pending schedule is lost on reboot as documented |
 | macOS, Linux, Windows, web | every call returns `Unsupported` (host tests) |
 
-Not run on any device: an APNs token and a real remote push, the whole Firebase
+Not run on any device: action buttons, tags and threads, remote data, the
+headless handler, an APNs token and a real remote push, the whole Firebase
 path, the badge number on the app icon, and a tap delivered after Android
 destroyed the Activity while the process stayed alive.
 
