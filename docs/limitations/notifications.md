@@ -1,11 +1,6 @@
 # Limitations: Notifications
 
-Local notifications, and remote-notification forwarding and launch hooks on iOS.
-
-Owning crates: `frust-notifications`, `frust-shell-ios`, `frust-plugin`
-
-Read when: using local notifications, handling a remote notification, registering a launch hook or
-changing `FrustAppDelegate`.
+Local notifications, push tokens, and remote-notification forwarding and launch hooks on iOS.
 
 ### `notifications-ios-fetch-completion-immediate` — a remote-notification subscriber gets no background time
 
@@ -21,17 +16,17 @@ changing `FrustAppDelegate`.
 
 **Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift` (`didReceiveRemoteNotification`); `crates/frust-plugin/src/apple.rs` (`subscribe_app_delegate`).
 
-### `notifications-ios-delegate-methods-always-implemented` — every iOS app implements the remote-notification delegate methods
+### `notifications-ios-delegate-methods-always-implemented` — every iOS app implements the remote-notification registration methods
 
-**Observed**: every iOS app built on the shell implements the three remote-notification application-delegate methods through `FrustAppDelegate`, whether or not it uses notifications. This may produce a UIKit console notice in an app without the `remote-notification` background mode, and an App Store notice about a missing push-notification entitlement. Neither has been observed or ruled out in this repository.
+**Observed**: every iOS app built on the shell implements the two remote-notification registration methods of the application delegate through `FrustAppDelegate`, whether or not it uses notifications. This may produce an App Store notice about a missing push-notification entitlement, which has been neither observed nor ruled out in this repository. The third method, the background callback, is hidden from UIKit unless the app lists `remote-notification` in `UIBackgroundModes`.
 
 **Applies to**: iOS.
 
-**Workaround**: none in the shell. An app that receives either notice and uses push adds the background mode or the entitlement it names.
+**Workaround**: none in the shell. An app that receives the notice and uses push adds the entitlement it names.
 
 **Why accepted**: UIKit delivers these callbacks only to the application delegate, which the shell owns, and no plugin can add a method to it from Rust.
 
-**Trigger for removal**: the methods are added only to apps that use notifications, or a store upload and a device console log show that neither notice appears.
+**Trigger for removal**: the methods are added only to apps that use notifications, or a store upload shows that no notice appears.
 
 **Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift`.
 
@@ -49,33 +44,33 @@ changing `FrustAppDelegate`.
 
 **Evidence**: `crates/frust-plugin/src/apple.rs` (module doc *Launch hooks*, `launch_hook!`, `run_launch_hooks`); `crates/frust-shell-ios/src/ffi_glue.rs` (`did_finish_launching`).
 
-### `notifications-ios-forwarding-not-device-run` — launch hooks and app-delegate forwarding have not run on iOS
+### `notifications-ios-forwarding-not-device-run` — app-delegate forwarding of remote-notification events has not run on iOS
 
-**Observed**: neither the launch hooks nor the app-delegate forwarding has been run on a device or a simulator. They are verified by build, link inspection and source-contract tests only.
+**Observed**: the launch hooks ran in a debug build on an iPhone and on the Simulator, but none of the three forwarded app-delegate events (token, registration failure, received remote notification) has a recorded run. They are verified by build and source-contract tests only.
 
 **Applies to**: iOS.
 
 **Workaround**: check the path on a device before relying on it.
 
-**Why accepted**: the code is verified as far as a host can verify it, and the first consumer of the events exercises the rest.
+**Why accepted**: a run needs a push-capable signing profile or an app that declares the background mode, which the gate's playground run did not record.
 
-**Trigger for removal**: a recorded device run covering a launch hook, the token callback and a received remote notification.
+**Trigger for removal**: a recorded run covering the token callback, the failure callback and a received remote notification in the background callback.
 
-**Evidence**: `crates/frust-shell-ios/tests/swift_contract.rs`; `crates/frust-plugin/src/apple.rs` (tests).
+**Evidence**: `docs/plugins/notifications-gates.md`; `crates/frust-shell-ios/tests/swift_contract.rs`; `crates/frust-plugin/src/apple.rs` (tests).
 
-### `notifications-local-not-device-run` — local notifications have not run on a device or a simulator
+### `notifications-local-not-device-run` — some local-notification paths have not run on a device
 
-**Observed**: neither backend of `frust-notifications` has been run on a device or a simulator. Verification so far is host tests of the shared core, source-contract tests, target clippy and check, and the Kotlin compile.
+**Observed**: local notifications ran on an iPhone, a Pixel 5, a Simulator and an emulator in a debug build, but these have not run: the badge number on the app icon (the calls returned `Ok`), an Android tap after the Activity was destroyed while the process stayed alive, an app built without the plugin, a reboot on a physical phone, and any release build. The iOS `PermissionDenied` result of a denied `show` is covered by unit tests only.
 
 **Applies to**: Android and iOS.
 
-**Workaround**: check the paths an app relies on, on a device, before shipping.
+**Workaround**: check the paths an app relies on, on a device and in a release build, before shipping.
 
-**Why accepted**: the code is verified as far as a host can verify it; the device behavior waits for a manual gate.
+**Why accepted**: the main paths passed the manual gate; these rows were not part of the run.
 
-**Trigger for removal**: a recorded manual device gate covering a cold-start tap, a warm tap, a scheduled delivery with the app not running, cancel and the badge.
+**Trigger for removal**: a recorded result for each: the badge on the icon, a tap after a restart in a surviving process, a build without the plugin, a reboot on a phone, a release build and a denied `show` on iOS.
 
-**Evidence**: `plugins/notifications/src/event.rs` (tests); `plugins/notifications/tests/kotlin_contract.rs`.
+**Evidence**: `docs/plugins/notifications-gates.md`.
 
 ### `notifications-android-schedules-inexact` — Android schedules are inexact and do not survive a restart
 
@@ -132,3 +127,45 @@ changing `FrustAppDelegate`.
 **Trigger for removal**: the plugin reports the limit with a typed error or a pending-schedule query.
 
 **Evidence**: `plugins/notifications/src/apple.rs` (`add`); `plugins/notifications/platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsHost.kt` (`schedule`, `guarded`).
+
+### `notifications-apns-not-run` — an APNs token and a real remote push have never run
+
+**Observed**: no APNs device token has been obtained and no real remote push has been received. Only a simulated remote notification, on the Simulator, has been tapped.
+
+**Applies to**: iOS.
+
+**Workaround**: check registration, delivery and the tap on a device before shipping push.
+
+**Why accepted**: it needs a push-capable signing profile and a server, which the plugin does not ship.
+
+**Trigger for removal**: a recorded result from an app that uses it.
+
+**Evidence**: `docs/plugins/notifications-gates.md`; `plugins/notifications/README.md`.
+
+### `notifications-fcm-not-run` — the Firebase path has never run
+
+**Observed**: the `fcm` feature has not been run against a Firebase project or on a device: no token, message delivery or tray tap has been observed. It compiles, and source-contract tests cover its JNI surface.
+
+**Applies to**: Android, with the feature `fcm`.
+
+**Workaround**: check the whole path in the app's own Firebase project before shipping.
+
+**Why accepted**: it needs a real Firebase project, which this repository does not have.
+
+**Trigger for removal**: a recorded result from an app that uses it.
+
+**Evidence**: `docs/plugins/notifications-gates.md`; `plugins/notifications/tests/kotlin_contract.rs`.
+
+### `notifications-push-feature-without-ios-partial-write` — adding the `push` feature to an app without `ios/` fails after writing
+
+**Observed**: `frust plugin add notifications --feature push` in an app without an `ios/` directory fails at the entitlement step, after the base plugin was already written.
+
+**Applies to**: `frust plugin add` in a project without `ios/`.
+
+**Workaround**: leave out `--feature push` until the app has an iOS project; review the files the failed run changed.
+
+**Why accepted**: the preflight plans an entitlement only when `ios/` exists and leaves the missing-project case to the applier.
+
+**Trigger for removal**: the applier validates all operations before writing.
+
+**Evidence**: `crates/frust-drive/src/plugin/apply.rs` (`prepare_add`, `add_entry_with`).

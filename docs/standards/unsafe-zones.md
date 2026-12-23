@@ -171,8 +171,11 @@ Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# 
     (designated initializer, fresh allocation), `setUserInfo` (property-list types only: every key
     and value is an `NSString`), `Retained::cast_unchecked` of that immutable dictionary (only
     erases its types), the `NSCalendarIdentifierGregorian` `extern` static read (a Foundation
-    constant), and the `NSError` deref in the completion block (nil or alive for the block; only
-    owned copies leave). Its `android` holds only a JNI `#[unsafe(no_mangle)]`, the tap export.
+    constant), the `NSError` deref in the completion block (nil or alive for the block; only
+    owned copies leave), and `userInfo`-to-JSON's `msg_send!`s (`UTF8String`, `isValidJSONObject:`,
+    `dataWithJSONObject:options:error:`, `initWithData:encoding:`). Its `android` holds only JNI
+    `#[unsafe(no_mangle)]`s: the tap export and, with `fcm`, `FrustNotificationsFcm`'s
+    `nativeOnToken`, `nativeOnFailure` and `nativeOnTap`.
   - `frust-hotpatch` — `patch.rs` (`load_patch_library` via `libloading`, so only a library built
     for this process; `apply_patch`; the leaked, Release-published `get_jump_table`), `hot_fn.rs`
     (table address to hot-fn signature), `anchor.rs`, `android.rs` (memfd + `android_dlopen_ext`).

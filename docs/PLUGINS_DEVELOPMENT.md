@@ -84,6 +84,10 @@ Each gate or pin group below lives in a topic file under `docs/plugins/`; read o
 
 [device-services-gates.md](plugins/device-services-gates.md) — guarded write legs on Android and iPhone. Read when verifying the background task.
 
+## Notifications manual test (Android + iOS)
+
+[notifications-gates.md](plugins/notifications-gates.md) — the playground's Notifications page (section 33) and the dated record. Read when verifying notifications.
+
 ## Reaching the JavaVM and Context from an app crate (Android)
 
 [android-host-access.md](plugins/android-host-access.md) — `frust_plugin::android` from an app crate, and the TLS trust store. Read when writing app-side JNI or network code.

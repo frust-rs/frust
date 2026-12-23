@@ -53,6 +53,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   presentation, tap events and the tap that started the app. Add it with
   `frust plugin add notifications`; ask for permission with the `permissions` plugin's
   `notifications` feature.
+- `frust-notifications`: push device tokens through `register_for_push` and `unregister_for_push`
+  (APNs on iOS; Firebase on Android with the cargo feature `fcm` and `configure_fcm`), taps on remote
+  notifications, and `UnregistrationFailed` when a Firebase token cannot be deleted. The registry
+  features `push` (the iOS `aps-environment` entitlement) and `fcm` wire them. No APNs or Firebase
+  token has been obtained on a device yet.
 - `examples/playground`: a Notifications page that exercises `frust-notifications`.
 - `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
   family from a theme type-scale role at layout; a value set on the view wins for its own field.

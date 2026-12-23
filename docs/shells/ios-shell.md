@@ -24,7 +24,10 @@ startup span recorder or iOS frame pacing.
 `didFinishLaunchingWithOptions` runs the linked launch hooks and then dispatches
 `AppDelegateEvent::DidFinishLaunching`, all before `frust_init`. None of the four starts the frust
 runtime; each installs the shell's logger first. The delegate calls the remote-notification fetch
-completion with `.noData` at once, whether or not anything subscribed. A panicking subscriber or
+completion with `.noData` at once, whether or not anything subscribed. UIKit gets that background
+callback only when Info.plist `UIBackgroundModes` lists `remote-notification` (the delegate's
+`responds(to:)`, which covers a subclass override too). Plugins hear these events through
+`frust_plugin::apple::subscribe_app_delegate`. A panicking subscriber or
 hook is contained, counted and logged, except in release builds, which abort on panic. An app's
 `AppDelegate` override of any of these methods must call `super`, or the event is not forwarded and,
 for `didFinishLaunchingWithOptions`, no hook runs. See

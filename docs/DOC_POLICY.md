@@ -72,13 +72,13 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 
 | Directory | Files | Directory | Files |
 |-----------|------:|-----------|------:|
-| `ai` | 5 | `plugins` | 40 |
+| `ai` | 5 | `plugins` | 42 |
 | `architecture` | 2 | `releasing` | 1 |
 | `cli` | 17 | `render` | 19 |
 | `core` | 18 | `shells` | 24 |
 | `development` | 10 | `standards` | 13 |
 | `devtools` | 4 | `testing` | 11 |
-| `limitations` | 30 | `tui` | 7 |
+| `limitations` | 31 | `tui` | 7 |
 | `native-widgets` | 6 | `widgets` | 20 |
 | `performance` | 6 | | |
 
@@ -92,7 +92,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `RENDER` | crates/frust-render, frust-text | A D | `docs/render/` |
 | `WIDGETS` | crates/frust-widgets, frust-theme | A C | `docs/widgets/` |
 | `SHELLS` | crates/frust-shell-{common,desktop,macos,windows,linux,android,ios,web} | A D | `docs/shells/` |
-| `PLUGINS` | crates/frust-plugin, plugins/{shared-preferences,secure-storage,camera,clipboard,haptics,url-launcher,auth-session,oauth-native,share,file-dialogs,qr,charts,iap,video-player,clean-signals-frust,database,i18n,network-image,glyph,material,cupertino,shadcn,beui,connectivity,material-i18n,device-info,permissions,photo-library,background-task} | A D C | `docs/plugins/` |
+| `PLUGINS` | crates/frust-plugin, plugins/{shared-preferences,secure-storage,camera,clipboard,haptics,url-launcher,auth-session,oauth-native,share,file-dialogs,qr,charts,iap,video-player,clean-signals-frust,database,i18n,network-image,glyph,material,cupertino,shadcn,beui,connectivity,material-i18n,device-info,permissions,photo-library,background-task,notifications} | A D C | `docs/plugins/` |
 | `NATIVE_WIDGETS` | plugins/native-widgets | A | `docs/native-widgets/` |
 | `AI` | plugins/models, plugins/onnx | A | `docs/ai/` |
 | `CLI` | crates/frust-cli, frust-drive, frust-mcp, frust-dap | A D | `docs/cli/` |

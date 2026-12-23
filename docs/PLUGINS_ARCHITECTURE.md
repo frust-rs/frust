@@ -14,6 +14,7 @@ The overview prose of each plugin sits in the Overview section of its topic file
 
 - [substrate-and-charter.md](plugins/substrate-and-charter.md) — the tier, `frust-plugin`, the charter. Read when adding a plugin.
 - [storage.md](plugins/storage.md), [device-services.md](plugins/device-services.md), [camera-and-video.md](plugins/camera-and-video.md), [iap.md](plugins/iap.md), [photo-library.md](plugins/photo-library.md), [file-dialogs-and-share.md](plugins/file-dialogs-and-share.md), [auth-and-url-launcher.md](plugins/auth-and-url-launcher.md) — OS-capability plugins.
+- [notifications.md](plugins/notifications.md) — `notifications`: local notifications and push tokens. Read when changing them.
 - [charts-and-qr.md](plugins/charts-and-qr.md), [facade-plugins.md](plugins/facade-plugins.md), [i18n.md](plugins/i18n.md) — facade-tier and pure plugins.
 - [design-system-charter.md](plugins/design-system-charter.md) — the five design-system plugins.
 
@@ -26,6 +27,7 @@ Each plugin is a row in the Module Structure section of the topic file for its f
 - [camera-and-video.md](plugins/camera-and-video.md) — `camera`, `video-player`. Read when changing capture, playback or textures.
 - [device-services.md](plugins/device-services.md) — `clipboard`, `haptics`, `connectivity`, `device-info`, `permissions`, `background-task`.
 - [iap.md](plugins/iap.md) — `iap`. Read when changing purchases.
+- `notifications` — its topic file, listed above.
 - [photo-library.md](plugins/photo-library.md) — `photo-library`. Read when changing the picker or the browse, export, save and decode tiers.
 - [file-dialogs-and-share.md](plugins/file-dialogs-and-share.md) — `file-dialogs`, `share`.
 - [auth-and-url-launcher.md](plugins/auth-and-url-launcher.md) — `url-launcher`, `auth-session`, `oauth-native`.
@@ -44,6 +46,7 @@ Each topic file holds the dependency edges of its own family under this heading;
 [substrate-and-charter.md](plugins/substrate-and-charter.md) (read when adding a dependency edge).
 
 - [storage.md](plugins/storage.md), [camera-and-video.md](plugins/camera-and-video.md), [device-services.md](plugins/device-services.md), [iap.md](plugins/iap.md), [photo-library.md](plugins/photo-library.md), [file-dialogs-and-share.md](plugins/file-dialogs-and-share.md), [auth-and-url-launcher.md](plugins/auth-and-url-launcher.md), [charts-and-qr.md](plugins/charts-and-qr.md), [facade-plugins.md](plugins/facade-plugins.md), [i18n.md](plugins/i18n.md) — per-family edges.
+- `notifications` — edges in its topic file, listed above.
 - [design-system-charter.md](plugins/design-system-charter.md) — why a catalog needs no `frust-plugin` and a direct `frust` edge.
 
 ## Design-System Plugins
@@ -62,6 +65,7 @@ Flows sit beside the plugin they drive, in the Data Flow section of:
 - [substrate-and-charter.md](plugins/substrate-and-charter.md) — Android platform-handle init, the one public API per plugin, blocking-call guards.
 - [plugin-catalog-and-distribution.md](plugins/plugin-catalog-and-distribution.md) — the plugin catalog, native-module location and wiring, Add Plugin kinds.
 - [storage.md](plugins/storage.md) — database engines and transactions. [camera-and-video.md](plugins/camera-and-video.md) — preview slots, barcode decode, video sessions.
+- `notifications` — event delivery, in its topic file.
 - [iap.md](plugins/iap.md) — the two-phase purchase flow. [i18n.md](plugins/i18n.md) — `locales!`, detection, negotiation, formatting.
 - [photo-library.md](plugins/photo-library.md) — see [photo-library-browsing.md](plugins/photo-library-browsing.md) for details, thumbnails and the change feed.
 - [facade-plugins.md](plugins/facade-plugins.md) — `clean-signals-frust` component builds.
