@@ -38,6 +38,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSError",
     "NSObject",
+    "NSSet",
     "NSString",
     "NSTimeZone",
 ] }
@@ -53,6 +54,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "bitflags",
     "UNError",
     "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
     "UNNotificationContent",
     "UNNotificationRequest",
     "UNNotificationResponse",
@@ -63,6 +66,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 # The badge count below iOS 16.
 objc2-ui-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "block2",
     "UIApplication",
     "UIResponder",
 ] }
