@@ -159,9 +159,10 @@ pub fn schedule(
 
 /// Remove the notification `id`, whether pending or already shown.
 ///
-/// iOS files a tagged notification under its tag, so this also searches the
-/// pending and delivered notifications for `id`: off the main thread it waits for
-/// the system's lists, on it the removal happens later.
+/// iOS files a tagged notification under its tag, so once this install has used
+/// a tag this also searches the pending and delivered notifications for `id`:
+/// off the main thread it waits for the system's lists, on it the removal
+/// happens later.
 ///
 /// # Errors
 ///
