@@ -1,7 +1,8 @@
 //! An outer `GestureDetector` with a vertical (or horizontal) drag wired
 //! around a widget that takes drags of its own: another detector, a
 //! `pan_zoom`, a scroll view, or a custom widget that claims the drag
-//! through `claim_drag`.
+//! through `claim_drag`. The later tests cover `claim_drag_exclusive`, which
+//! also holds off a scroll surface along the claimed axis.
 //!
 //! By default the outer detector starts its drag once, whatever sits below
 //! it and whatever that widget claims. Built with `defer_to_nested_drags()`
@@ -11,15 +12,17 @@
 
 use frust_core::event::PointerId;
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, FrameTime, InputEvent,
-    LONG_PRESS_MS, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    RenderRoot, View, Widget, any,
+    AnyView, BoxConstraints, BuildCtx, ChangeFlags, Curve, EventCtx, EventResult, FrameTime,
+    InputEvent, LONG_PRESS_MS, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent,
+    PointerPhase, RenderRoot, ScrollAxis, ScrollDelta, View, Widget, any,
 };
 use frust_widgets::{
-    Bouncing, Clamping, DragAxes, GestureDetector, GestureDetectorView, ScrollController,
-    ScrollView, SizedBox, claim_drag, column, item_strip, pan_zoom, scroll_view,
+    AnimateTo, Bouncing, Clamping, DragAxes, GestureDetector, GestureDetectorView, PageController,
+    ScrollController, ScrollView, SizedBox, claim_drag, claim_drag_exclusive, column,
+    custom_scroll_view, item_strip, list_view, page_view, pan_zoom, scroll_view, sliver_box,
 };
-use kurbo::{Point, Size};
+use kurbo::{Point, Size, Vec2};
+use std::rc::Rc;
 
 const WINDOW: Size = Size::new(200.0, 400.0);
 /// Where a drag's `Down` lands.
@@ -114,6 +117,12 @@ struct Log {
     middle_starts: u32,
     pans: u32,
     long_presses: u32,
+    /// The pointer phases a [`Steer`] received, in order.
+    phases: Vec<PointerPhase>,
+    /// Makes a [`Steer`] claim nothing on the presses that follow.
+    unclaimed: bool,
+    /// Where a [`Steer`] saw its last `Down`, in its own coordinates.
+    pressed_at: Point,
 }
 
 /// A fixed-height leaf that paints nothing. With `claims` set it claims a
@@ -805,4 +814,796 @@ fn a_non_opted_middle_detector_still_starts_when_the_outer_defers_to_a_nested_cl
         harness.log.outer_starts, 0,
         "the opted-in outer stands down: the non-opted middle forwards the claim up"
     );
+}
+
+// An exclusive claim keeps a press from a scroll surface along the claimed
+// axis, however long its content. Most run a surface as the root view; some put
+// a detector around the surface or around the claimant.
+
+/// What a [`Steer`] claims on a primary `Down`.
+#[derive(Clone, Copy, Debug)]
+enum Claim {
+    Plain(DragAxes),
+    Exclusive(DragAxes),
+}
+
+/// A window-sized custom drag widget: it captures the pointer on `Down`, makes
+/// its claim and records every pointer phase it receives.
+#[derive(Clone, Copy)]
+struct Steer(Claim);
+
+impl View<Log> for Steer {
+    type Element = Steer;
+
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> Steer {
+        *self
+    }
+
+    fn rebuild(&self, _prev: &Self, element: &mut Steer, _: &mut BuildCtx<'_>) -> ChangeFlags {
+        *element = *self;
+        ChangeFlags::NONE
+    }
+}
+
+impl Widget for Steer {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(WINDOW)
+    }
+
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Ignored;
+        };
+        ctx.state_mut::<Log>().phases.push(p.phase);
+        if p.phase == PointerPhase::Down {
+            ctx.capture_pointer();
+            ctx.state_mut::<Log>().pressed_at = p.position;
+            if !ctx.state_mut::<Log>().unclaimed {
+                match self.0 {
+                    Claim::Plain(axes) => claim_drag(axes),
+                    Claim::Exclusive(axes) => claim_drag_exclusive(axes),
+                }
+            }
+        }
+        EventResult::Handled
+    }
+}
+
+/// A scroll surface kind and the axis it scrolls along. `ScrollView` and
+/// `ListView` are vertical only.
+#[derive(Clone, Copy, Debug)]
+enum Surface {
+    Scroll,
+    List,
+    Strip(ScrollAxis),
+    Custom(ScrollAxis),
+}
+
+const SURFACES: [Surface; 6] = [
+    Surface::Scroll,
+    Surface::List,
+    Surface::Strip(ScrollAxis::Horizontal),
+    Surface::Strip(ScrollAxis::Vertical),
+    Surface::Custom(ScrollAxis::Horizontal),
+    Surface::Custom(ScrollAxis::Vertical),
+];
+
+const HORIZONTAL_STRIP: Surface = Surface::Strip(ScrollAxis::Horizontal);
+
+#[derive(Clone, Copy, Debug)]
+enum Feel {
+    Clamping,
+    Bouncing,
+}
+
+const FEELS: [Feel; 2] = [Feel::Clamping, Feel::Bouncing];
+
+/// `view`, erased, with the physics `feel` names.
+macro_rules! with_feel {
+    ($feel:expr, $view:expr) => {
+        match $feel {
+            Feel::Clamping => any($view.physics(Clamping::new())),
+            Feel::Bouncing => any($view.physics(Bouncing::new())),
+        }
+    };
+}
+
+impl Surface {
+    fn axis(self) -> ScrollAxis {
+        match self {
+            Surface::Scroll | Surface::List => ScrollAxis::Vertical,
+            Surface::Strip(axis) | Surface::Custom(axis) => axis,
+        }
+    }
+
+    fn drag_axes(self) -> DragAxes {
+        match self.axis() {
+            ScrollAxis::Horizontal => DragAxes::HORIZONTAL,
+            ScrollAxis::Vertical => DragAxes::VERTICAL,
+        }
+    }
+
+    /// This surface over three window-sized copies of `child`, so its content
+    /// overflows along its axis.
+    fn over<V: View<Log> + Clone + 'static>(
+        self,
+        feel: Feel,
+        child: V,
+        controller: &ScrollController,
+    ) -> AnyView<Log> {
+        macro_rules! finish {
+            ($view:expr) => {
+                with_feel!(feel, $view.controller(controller.clone()))
+            };
+        }
+        match self {
+            Surface::Scroll => finish!(scroll_view(
+                column()
+                    .child(child.clone())
+                    .child(child.clone())
+                    .child(child)
+            )),
+            Surface::List => finish!(list_view(3, WINDOW.height, move |_| child.clone())),
+            Surface::Strip(axis) => {
+                finish!(item_strip((0u32..3).map(|key| (key, child.clone()))).axis(axis))
+            }
+            Surface::Custom(axis) => finish!(
+                custom_scroll_view((
+                    sliver_box(child.clone()),
+                    sliver_box(child.clone()),
+                    sliver_box(child),
+                ))
+                .axis(axis)
+            ),
+        }
+    }
+}
+
+/// A view tree of its own with a frame clock, as [`Harness`] is for the outer
+/// detector.
+struct Rig {
+    root: RenderRoot<Log, AnyView<Log>>,
+    view: Box<dyn Fn() -> AnyView<Log>>,
+    log: Log,
+    clock_ms: f64,
+}
+
+impl Rig {
+    fn new(view: impl Fn() -> AnyView<Log> + 'static) -> Self {
+        let mut rig = Self {
+            root: RenderRoot::new(),
+            view: Box::new(view),
+            log: Log::default(),
+            clock_ms: 0.0,
+        };
+        rig.frame();
+        rig.frame();
+        rig
+    }
+
+    /// `surface` over [`Steer`]s making `claim`.
+    fn steering(surface: Surface, feel: Feel, claim: Claim) -> (Self, ScrollController) {
+        let controller = ScrollController::new();
+        let driven = controller.clone();
+        let rig = Self::new(move || surface.over(feel, Steer(claim), &driven));
+        (rig, controller)
+    }
+
+    fn frame(&mut self) {
+        let view = &self.view;
+        self.root.rebuild(&mut |_: &mut Log| view(), &mut self.log);
+        self.root.layout(WINDOW);
+        self.root.paint(
+            &mut NullScene,
+            FrameTime::from_nanos((self.clock_ms * 1_000_000.0) as u64),
+        );
+        self.clock_ms += 16.0;
+    }
+
+    fn pointer(&mut self, phase: PointerPhase, at: Point) {
+        let event = InputEvent::Pointer(PointerEvent {
+            phase,
+            position: at,
+            button: PointerButton::Primary,
+        });
+        self.root.event(&mut self.log, &event);
+        self.frame();
+    }
+
+    /// A drag of ten equal steps from `from` by `by`.
+    fn drag(&mut self, from: Point, by: Vec2) {
+        self.pointer(PointerPhase::Down, from);
+        for step in 1..=10 {
+            self.pointer(PointerPhase::Move, from + by * (f64::from(step) / 10.0));
+        }
+        self.pointer(PointerPhase::Up, from + by);
+    }
+
+    /// A 100 px drag toward the content's end along `axis`.
+    fn drag_along(&mut self, axis: ScrollAxis) {
+        match axis {
+            ScrollAxis::Horizontal => self.drag(Point::new(150.0, 200.0), Vec2::new(-100.0, 0.0)),
+            ScrollAxis::Vertical => self.drag(Point::new(100.0, 250.0), Vec2::new(0.0, -100.0)),
+        }
+    }
+
+    /// What the child received since the last call.
+    fn take_phases(&mut self) -> Vec<PointerPhase> {
+        std::mem::take(&mut self.log.phases)
+    }
+}
+
+/// The child had the whole press: `Down`, the ten moves and `Up`.
+fn assert_whole_press(phases: &[PointerPhase], context: &str) {
+    let mut whole = vec![PointerPhase::Down];
+    whole.extend([PointerPhase::Move; 10]);
+    whole.push(PointerPhase::Up);
+    assert_eq!(phases, whole, "{context}");
+}
+
+/// The surface took the press over: one `Cancel`, and no `Up`.
+fn assert_taken_over(phases: &[PointerPhase], context: &str) {
+    assert_eq!(phases.first(), Some(&PointerPhase::Down), "{context}");
+    assert_eq!(phases.last(), Some(&PointerPhase::Cancel), "{context}");
+    assert!(!phases.contains(&PointerPhase::Up), "{context}");
+}
+
+#[test]
+fn an_exclusive_claim_keeps_the_drag_from_an_overflowing_horizontal_strip() {
+    for feel in FEELS {
+        for axes in [DragAxes::HORIZONTAL, DragAxes::BOTH] {
+            let (mut rig, controller) =
+                Rig::steering(HORIZONTAL_STRIP, feel, Claim::Exclusive(axes));
+            rig.drag_along(ScrollAxis::Horizontal);
+            let context = format!("{feel:?} {axes:?}");
+            assert!(controller.max_offset() > 0.0, "{context}: it overflows");
+            assert_eq!(controller.offset(), 0.0, "{context}");
+            assert_whole_press(&rig.take_phases(), &context);
+        }
+    }
+}
+
+#[test]
+fn every_scroll_surface_stands_down_for_an_exclusive_claim_on_its_axis() {
+    for surface in SURFACES {
+        for feel in FEELS {
+            let claim = Claim::Exclusive(surface.drag_axes());
+            let (mut rig, controller) = Rig::steering(surface, feel, claim);
+            rig.drag_along(surface.axis());
+            let context = format!("{surface:?} {feel:?}");
+            assert_eq!(controller.offset(), 0.0, "{context}");
+            assert_whole_press(&rig.take_phases(), &context);
+        }
+    }
+}
+
+#[test]
+fn a_plain_claim_still_loses_the_drag_to_the_surface() {
+    for surface in SURFACES {
+        for feel in FEELS {
+            let claim = Claim::Plain(surface.drag_axes());
+            let (mut rig, controller) = Rig::steering(surface, feel, claim);
+            rig.drag_along(surface.axis());
+            let context = format!("{surface:?} {feel:?}");
+            assert!(controller.offset() > 0.0, "{context}: it scrolls");
+            assert_taken_over(&rig.take_phases(), &context);
+        }
+    }
+}
+
+#[test]
+fn an_exclusive_cross_axis_claim_leaves_the_surface_its_own_axis() {
+    for feel in FEELS {
+        let claim = Claim::Exclusive(DragAxes::VERTICAL);
+        let (mut rig, controller) = Rig::steering(HORIZONTAL_STRIP, feel, claim);
+        rig.drag_along(ScrollAxis::Horizontal);
+        assert!(controller.offset() > 0.0, "{feel:?}: it scrolls");
+        assert_taken_over(&rig.take_phases(), &format!("{feel:?}"));
+    }
+}
+
+/// `surface` over one window-sized copy of the same surface over [`Steer`]s
+/// making `claim`, then two window-sized blocks: the outer and the inner both
+/// overflow. Returns their controllers, outer first. `surface` is
+/// [`Surface::Scroll`] or [`HORIZONTAL_STRIP`].
+fn nested(surface: Surface, feel: Feel, claim: Claim) -> (Rig, ScrollController, ScrollController) {
+    let (outer, inner) = (ScrollController::new(), ScrollController::new());
+    let (outer_view, inner_view) = (outer.clone(), inner.clone());
+    let rig = Rig::new(move || {
+        // One inner surface only, so its controller reads that one. Bounded to
+        // the window: unbounded along the outer's axis, it would grow to its
+        // content and have nothing to scroll.
+        let bounded = any(SizedBox::<Log>(Some(WINDOW.width), Some(WINDOW.height))
+            .child(surface.over(feel, Steer(claim), &inner_view)));
+        let block = || any(Block::plain(WINDOW.height));
+        let slots = [bounded, block(), block()];
+        match surface {
+            Surface::Scroll => {
+                let [first, second, third] = slots;
+                with_feel!(
+                    feel,
+                    scroll_view(column().child(first).child(second).child(third))
+                        .controller(outer_view.clone())
+                )
+            }
+            Surface::Strip(ScrollAxis::Horizontal) => {
+                let mut slots = slots.map(Some);
+                let strip = item_strip(
+                    [0u32, 1, 2]
+                        .map(|key| (key, Nested(Rc::new(slots[key as usize].take().unwrap())))),
+                )
+                .controller(outer_view.clone());
+                with_feel!(feel, strip)
+            }
+            _ => unreachable!("no nested layout for {surface:?}"),
+        }
+    });
+    assert!(outer.max_offset() > 0.0, "{surface:?}: the outer overflows");
+    assert!(inner.max_offset() > 0.0, "{surface:?}: the inner overflows");
+    (rig, outer, inner)
+}
+
+/// Scroll the outer surface 50 px on, then drag 100 px back toward the start
+/// on the inner one. The inner rests at its leading edge, so under `Clamping`
+/// only the outer can move on this drag.
+fn drag_back_from_fifty(rig: &mut Rig, outer: &ScrollController, axis: ScrollAxis) {
+    outer.jump_to(50.0);
+    rig.frame();
+    rig.frame();
+    assert_eq!(outer.offset(), 50.0, "the outer starts scrolled on");
+    match axis {
+        ScrollAxis::Horizontal => rig.drag(Point::new(40.0, 200.0), Vec2::new(100.0, 0.0)),
+        ScrollAxis::Vertical => rig.drag(Point::new(100.0, 100.0), Vec2::new(0.0, 100.0)),
+    }
+}
+
+#[test]
+fn nested_surfaces_along_one_axis_all_stand_down() {
+    for surface in [Surface::Scroll, HORIZONTAL_STRIP] {
+        for feel in FEELS {
+            let claim = Claim::Exclusive(surface.drag_axes());
+            let context = format!("{surface:?} {feel:?}");
+
+            let (mut rig, outer, inner) = nested(surface, feel, claim);
+            rig.drag_along(surface.axis());
+            assert_eq!(inner.offset(), 0.0, "{context}: inner");
+            assert_eq!(outer.offset(), 0.0, "{context}: outer");
+            assert_whole_press(&rig.take_phases(), &context);
+
+            // The inner cannot take this direction under `Clamping`, so only
+            // the mark passed up keeps the outer out.
+            let (mut rig, outer, inner) = nested(surface, feel, claim);
+            drag_back_from_fifty(&mut rig, &outer, surface.axis());
+            assert_eq!(inner.offset(), 0.0, "{context}: inner, back");
+            assert_eq!(outer.offset(), 50.0, "{context}: outer, back");
+            assert_whole_press(&rig.take_phases(), &context);
+        }
+    }
+}
+
+#[test]
+fn nested_surfaces_along_one_axis_still_scroll_under_a_plain_claim() {
+    for surface in [Surface::Scroll, HORIZONTAL_STRIP] {
+        for feel in FEELS {
+            let claim = Claim::Plain(surface.drag_axes());
+            let context = format!("{surface:?} {feel:?}");
+
+            let (mut rig, outer, inner) = nested(surface, feel, claim);
+            rig.drag_along(surface.axis());
+            assert!(inner.offset() > 0.0, "{context}: the inner scrolls");
+            assert_eq!(outer.offset(), 0.0, "{context}: innermost wins");
+            assert_taken_over(&rig.take_phases(), &context);
+
+            let (mut rig, outer, _inner) = nested(surface, feel, claim);
+            drag_back_from_fifty(&mut rig, &outer, surface.axis());
+            assert_taken_over(&rig.take_phases(), &context);
+            match feel {
+                Feel::Clamping => {
+                    assert!(outer.offset() < 50.0, "{context}: the outer scrolls");
+                }
+                // The inner rubber-bands the drag itself.
+                Feel::Bouncing => assert_eq!(outer.offset(), 50.0, "{context}"),
+            }
+        }
+    }
+}
+
+/// A shared view, so a surface can repeat it.
+#[derive(Clone)]
+struct Nested(Rc<AnyView<Log>>);
+
+impl View<Log> for Nested {
+    type Element = <AnyView<Log> as View<Log>>::Element;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> Self::Element {
+        self.0.build(ctx)
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut Self::Element,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        self.0.rebuild(&prev.0, element, ctx)
+    }
+}
+
+#[test]
+fn a_flinging_surface_takes_the_press_despite_an_exclusive_claim() {
+    for feel in FEELS {
+        let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+        let (mut rig, controller) = Rig::steering(HORIZONTAL_STRIP, feel, claim);
+        rig.log.unclaimed = true;
+        rig.drag_along(ScrollAxis::Horizontal);
+        let released = controller.offset();
+        rig.frame();
+        rig.frame();
+        assert!(controller.offset() > released, "{feel:?}: flinging");
+        rig.take_phases();
+
+        rig.log.unclaimed = false;
+        let from = Point::new(150.0, 200.0);
+        rig.pointer(PointerPhase::Down, from);
+        let caught = controller.offset();
+        rig.frame();
+        assert_eq!(controller.offset(), caught, "{feel:?}: the fling stops");
+        for step in 1..=10 {
+            let by = Vec2::new(-10.0 * f64::from(step), 0.0);
+            rig.pointer(PointerPhase::Move, from + by);
+        }
+        assert!(controller.offset() > caught, "{feel:?}: the strip drags");
+        rig.pointer(PointerPhase::Up, from + Vec2::new(-100.0, 0.0));
+        assert_taken_over(&rig.take_phases(), &format!("{feel:?}"));
+    }
+}
+
+#[test]
+fn an_overscrolled_bouncing_surface_takes_the_press_despite_an_exclusive_claim() {
+    let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+    let (mut rig, _controller) = Rig::steering(HORIZONTAL_STRIP, Feel::Bouncing, claim);
+    // Pull past the leading edge and release: the press below lands on the
+    // strip while it is still displaced.
+    rig.log.unclaimed = true;
+    rig.drag(Point::new(40.0, 200.0), Vec2::new(150.0, 0.0));
+    rig.take_phases();
+    rig.log.unclaimed = false;
+    rig.drag_along(ScrollAxis::Horizontal);
+    // The child saw the `Down` at x 150 shifted by the strip's displacement.
+    let displaced = 150.0 - rig.log.pressed_at.x;
+    assert!(displaced > 1.0, "displaced at the Down: {displaced}");
+    assert_taken_over(&rig.take_phases(), "the strip takes the press");
+}
+
+#[test]
+fn a_wheel_over_an_exclusive_claimant_still_scrolls_the_surface() {
+    for surface in SURFACES {
+        let claim = Claim::Exclusive(surface.drag_axes());
+        let (mut rig, controller) = Rig::steering(surface, Feel::Clamping, claim);
+        // Claim first, so the wheel arrives after a press that was left alone.
+        rig.drag_along(surface.axis());
+        let event = InputEvent::Scroll {
+            position: Point::new(100.0, 200.0),
+            delta: match surface.axis() {
+                ScrollAxis::Horizontal => ScrollDelta::Pixels(40.0, 0.0),
+                ScrollAxis::Vertical => ScrollDelta::Pixels(0.0, 40.0),
+            },
+        };
+        rig.root.event(&mut rig.log, &event);
+        rig.frame();
+        assert_eq!(controller.offset(), 40.0, "{surface:?}");
+    }
+}
+
+#[test]
+fn the_exclusive_decision_lasts_one_press() {
+    for feel in FEELS {
+        let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+        let (mut rig, controller) = Rig::steering(HORIZONTAL_STRIP, feel, claim);
+        rig.drag_along(ScrollAxis::Horizontal);
+        assert_eq!(controller.offset(), 0.0, "{feel:?}");
+        rig.take_phases();
+        rig.log.unclaimed = true;
+        rig.drag_along(ScrollAxis::Horizontal);
+        assert!(controller.offset() > 0.0, "{feel:?}: it scrolls");
+        assert_taken_over(&rig.take_phases(), &format!("{feel:?}"));
+    }
+}
+
+#[test]
+fn a_page_view_does_not_page_under_an_exclusive_claim_on_its_axis() {
+    for feel in FEELS {
+        for (claim, pages) in [
+            (Claim::Exclusive(DragAxes::HORIZONTAL), false),
+            (Claim::Plain(DragAxes::HORIZONTAL), true),
+        ] {
+            let controller = PageController::new();
+            let driven = controller.clone();
+            let mut rig = Rig::new(move || {
+                let pages = page_view((Steer(claim), Steer(claim), Steer(claim)))
+                    .controller(driven.clone());
+                with_feel!(feel, pages)
+            });
+            rig.drag(Point::new(180.0, 200.0), Vec2::new(-150.0, 0.0));
+            for _ in 0..60 {
+                rig.frame();
+            }
+            assert_eq!(controller.page() > 0.0, pages, "{feel:?} {claim:?}");
+            let phases = rig.take_phases();
+            if pages {
+                assert_taken_over(&phases, "a plain claim");
+            } else {
+                assert_whole_press(&phases, "an exclusive claim");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_exclusive_claim_survives_a_detector_around_the_claimant() {
+    for feel in FEELS {
+        let controller = ScrollController::new();
+        let driven = controller.clone();
+        let mut rig = Rig::new(move || {
+            let child = Nested(Rc::new(any(GestureDetector::<Log, _>(Steer(
+                Claim::Exclusive(DragAxes::HORIZONTAL),
+            ))
+            .on_tap(|_: &mut Log| {})
+            .on_vertical_drag_start(|log: &mut Log, _| log.inner_starts += 1))));
+            HORIZONTAL_STRIP.over(feel, child, &driven)
+        });
+        rig.drag_along(ScrollAxis::Horizontal);
+        assert_eq!(controller.offset(), 0.0, "{feel:?}");
+        assert_whole_press(&rig.take_phases(), &format!("{feel:?}"));
+
+        // The detector's own cross-axis drag is live, and takes its press.
+        rig.drag(Point::new(100.0, 250.0), Vec2::new(0.0, -100.0));
+        assert_eq!(rig.log.inner_starts, 1, "{feel:?}: a vertical drag");
+        // A detector's drag forwards the press on; it sends no `Cancel`.
+        assert_whole_press(&rig.take_phases(), &format!("{feel:?}"));
+    }
+}
+
+/// A detector dragging along `surface`'s axis around that surface over
+/// [`Steer`]s making `claim`.
+fn detector_above(
+    surface: Surface,
+    feel: Feel,
+    claim: Claim,
+    defer: bool,
+) -> (Rig, ScrollController) {
+    let controller = ScrollController::new();
+    let driven = controller.clone();
+    let rig = Rig::new(move || {
+        let detector = GestureDetector::<Log, _>(surface.over(feel, Steer(claim), &driven));
+        let detector = match surface.axis() {
+            ScrollAxis::Horizontal => {
+                detector.on_horizontal_drag_start(|log: &mut Log, _| log.outer_starts += 1)
+            }
+            ScrollAxis::Vertical => {
+                detector.on_vertical_drag_start(|log: &mut Log, _| log.outer_starts += 1)
+            }
+        };
+        any(if defer {
+            detector.defer_to_nested_drags()
+        } else {
+            detector
+        })
+    });
+    assert!(controller.max_offset() > 0.0, "{surface:?}: it overflows");
+    (rig, controller)
+}
+
+#[test]
+fn a_deferring_detector_above_stands_down_for_an_exclusive_claim() {
+    for surface in [Surface::Scroll, HORIZONTAL_STRIP] {
+        for feel in FEELS {
+            let claim = Claim::Exclusive(surface.drag_axes());
+            let (mut rig, controller) = detector_above(surface, feel, claim, true);
+            rig.drag_along(surface.axis());
+            let context = format!("{surface:?} {feel:?}");
+            assert_eq!(rig.log.outer_starts, 0, "{context}: the detector");
+            assert_eq!(controller.offset(), 0.0, "{context}: the surface");
+            assert_whole_press(&rig.take_phases(), &context);
+        }
+    }
+}
+
+/// Without `defer_to_nested_drags()` the exclusive claim holds off the surface
+/// only: the detector starts its drag as well, and since a detector forwards
+/// the press on while it drags, the claimant keeps receiving it. Both act.
+#[test]
+fn a_plain_detector_above_drags_along_with_an_exclusive_claimant() {
+    for surface in [Surface::Scroll, HORIZONTAL_STRIP] {
+        for feel in FEELS {
+            let claim = Claim::Exclusive(surface.drag_axes());
+            let (mut rig, controller) = detector_above(surface, feel, claim, false);
+            rig.drag_along(surface.axis());
+            let context = format!("{surface:?} {feel:?}");
+            assert_eq!(rig.log.outer_starts, 1, "{context}: the detector");
+            assert_eq!(controller.offset(), 0.0, "{context}: the surface");
+            assert_whole_press(&rig.take_phases(), &context);
+        }
+    }
+}
+
+/// Pull the horizontal strip past its leading edge with nothing claiming, so
+/// the presses that follow land on a displaced surface.
+fn overscroll(rig: &mut Rig) {
+    rig.log.unclaimed = true;
+    rig.drag(Point::new(40.0, 200.0), Vec2::new(150.0, 0.0));
+}
+
+/// A tap with no frame run between or after its two events. Its `Down` halts
+/// whatever moves the surface under it and its release starts nothing.
+fn tap_without_a_frame(rig: &mut Rig) {
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        let event = InputEvent::Pointer(PointerEvent {
+            phase,
+            position: Point::new(150.0, 200.0),
+            button: PointerButton::Primary,
+        });
+        rig.root.event(&mut rig.log, &event);
+    }
+}
+
+/// A surface held still past its edge is not at rest either. It stays that way
+/// only until the next layout pass, so the press follows the tap at once.
+#[test]
+fn a_surface_displaced_but_still_takes_the_press_despite_an_exclusive_claim() {
+    let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+    let (mut rig, _controller) = Rig::steering(HORIZONTAL_STRIP, Feel::Bouncing, claim);
+    overscroll(&mut rig);
+    tap_without_a_frame(&mut rig);
+    let held = 150.0 - rig.log.pressed_at.x;
+    assert!(held > 1.0, "displaced: {held}");
+    rig.take_phases();
+
+    rig.log.unclaimed = false;
+    rig.drag_along(ScrollAxis::Horizontal);
+    assert_eq!(150.0 - rig.log.pressed_at.x, held, "the tap stopped it");
+    assert_taken_over(&rig.take_phases(), "the strip takes the press");
+}
+
+/// The layout pass after such a tap puts the surface back in range, where it
+/// is at rest and leaves the next press to the claimant.
+#[test]
+fn a_layout_after_the_tap_puts_the_surface_back_at_rest() {
+    let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+    let (mut rig, _controller) = Rig::steering(HORIZONTAL_STRIP, Feel::Bouncing, claim);
+    overscroll(&mut rig);
+    tap_without_a_frame(&mut rig);
+    rig.frame();
+    rig.take_phases();
+
+    rig.log.unclaimed = false;
+    rig.drag_along(ScrollAxis::Horizontal);
+    assert_eq!(rig.log.pressed_at.x, 150.0, "back in range");
+    assert_whole_press(&rig.take_phases(), "the claimant has the drag");
+}
+
+// With the outer of two same-axis surfaces moving at the `Down`, the outer
+// keeps its ordinary rule and the ordinary innermost-wins rule decides between
+// the two. That is not a property of the exclusive claim.
+
+/// A vertical scroll holding a 50 px block, then a 300 px scroll over
+/// exclusive claimants, then more blocks; the outer is flinging and the press
+/// has landed on the inner. Returns the controllers, outer first, and where
+/// the press landed.
+fn pressed_on_inner_of_a_flinging_outer(
+    feel: Feel,
+) -> (Rig, ScrollController, ScrollController, Point) {
+    let (outer, inner) = (ScrollController::new(), ScrollController::new());
+    let (outer_view, inner_view) = (outer.clone(), inner.clone());
+    let mut rig =
+        Rig::new(move || {
+            let claim = Claim::Exclusive(DragAxes::VERTICAL);
+            let nested = SizedBox::<Log>(Some(WINDOW.width), Some(300.0))
+                .child(Surface::Scroll.over(feel, Steer(claim), &inner_view));
+            with_feel!(
+                feel,
+                scroll_view(
+                    column()
+                        .child(Block::plain(50.0))
+                        .child(nested)
+                        .child(Block::plain(WINDOW.height))
+                        .child(Block::plain(WINDOW.height))
+                )
+                .controller(outer_view.clone())
+            )
+        });
+    // A press on the top block flings the outer alone.
+    rig.drag(Point::new(100.0, 40.0), Vec2::new(0.0, -100.0));
+    let released = outer.offset();
+    rig.frame();
+    assert!(outer.offset() > released, "{feel:?}: flinging");
+    assert!(inner.max_offset() > 0.0, "{feel:?}: the inner overflows");
+    assert!(rig.take_phases().is_empty(), "{feel:?}: not the claimant");
+
+    let at = Point::new(100.0, 200.0 - outer.offset());
+    rig.pointer(PointerPhase::Down, at);
+    (rig, outer, inner, at)
+}
+
+/// Finish a press begun at `from` with ten moves of `by` in all.
+fn finish_drag(rig: &mut Rig, from: Point, by: Vec2) {
+    for step in 1..=10 {
+        rig.pointer(PointerPhase::Move, from + by * (f64::from(step) / 10.0));
+    }
+    rig.pointer(PointerPhase::Up, from + by);
+}
+
+#[test]
+fn a_moving_outer_leaves_the_claimant_a_drag_the_inner_could_consume() {
+    for feel in FEELS {
+        let (mut rig, outer, inner, at) = pressed_on_inner_of_a_flinging_outer(feel);
+        let caught = outer.offset();
+        finish_drag(&mut rig, at, Vec2::new(0.0, -100.0));
+        assert_eq!(outer.offset(), caught, "{feel:?}: outer");
+        assert_eq!(inner.offset(), 0.0, "{feel:?}: inner");
+        assert_whole_press(&rig.take_phases(), &format!("{feel:?}"));
+    }
+}
+
+/// The inner rests at its leading edge: `Clamping` cannot consume a drag back
+/// toward the start, so the outer takes it; `Bouncing` can, so it does not.
+#[test]
+fn a_moving_outer_takes_a_drag_only_an_inner_clamping_surface_cannot_consume() {
+    for feel in FEELS {
+        let (mut rig, outer, inner, at) = pressed_on_inner_of_a_flinging_outer(feel);
+        let caught = outer.offset();
+        finish_drag(&mut rig, at, Vec2::new(0.0, 100.0));
+        assert_eq!(inner.offset(), 0.0, "{feel:?}: inner");
+        match feel {
+            Feel::Clamping => {
+                assert!(outer.offset() < caught, "the outer scrolls back");
+                assert_taken_over(&rig.take_phases(), "Clamping");
+            }
+            Feel::Bouncing => {
+                assert_eq!(outer.offset(), caught, "Bouncing: outer");
+                assert_whole_press(&rig.take_phases(), "Bouncing");
+            }
+        }
+    }
+}
+
+/// A tap that stops a page animation leaves the view between pages and at
+/// rest, so it stands down for the claimant and nothing snaps it back.
+#[test]
+fn a_page_view_stopped_between_pages_stays_there_under_an_exclusive_claimant() {
+    let controller = PageController::new();
+    let driven = controller.clone();
+    let mut rig = Rig::new(move || {
+        let claim = Claim::Exclusive(DragAxes::HORIZONTAL);
+        any(page_view((Steer(claim), Steer(claim), Steer(claim))).controller(driven.clone()))
+    });
+    let slow = AnimateTo {
+        duration_ms: 1000.0,
+        curve: Curve::Linear,
+    };
+    controller.animate_to_page(1, slow);
+    for _ in 0..30 {
+        rig.frame();
+    }
+    let at = Point::new(100.0, 200.0);
+    rig.pointer(PointerPhase::Down, at);
+    rig.pointer(PointerPhase::Up, at);
+    let stopped = controller.page();
+    assert!(stopped > 0.0 && stopped < 1.0, "between pages: {stopped}");
+    rig.take_phases();
+
+    rig.drag(Point::new(150.0, 200.0), Vec2::new(-100.0, 0.0));
+    for _ in 0..60 {
+        rig.frame();
+    }
+    assert_eq!(controller.page(), stopped, "nothing snaps it");
+    assert_whole_press(&rig.take_phases(), "the claimant has the drag");
+
+    controller.animate_to_page(1, slow);
+    for _ in 0..90 {
+        rig.frame();
+    }
+    assert_eq!(controller.page(), 1.0, "a programmatic move still snaps");
 }

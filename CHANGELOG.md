@@ -74,6 +74,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   family from a theme type-scale role at layout; a value set on the view wins for its own field.
 - `frust-widgets`: `label_style` on `button`, `checkbox` and `radio`, `corner_radius` on `button`,
   `box_size` on `checkbox` and `indicator_size` on `radio`.
+- `frust-widgets`: `claim_drag_exclusive(axes)` (also `frust::claim_drag_exclusive`) lets a custom
+  widget keep a drag along a scroll surface's own axis for one press: a surface at rest takes
+  nothing over, even when its content overflows. Plain `claim_drag` and the default behaviour are
+  unchanged ([gestures](docs/widgets/gestures.md)).
 - `frust-glyph`: `glyph_list_row` takes `fill`, `corner_radius` and `selected_style` (with the
   `GlyphRowFill` and `GlyphRowSelected` enums); `segmented_control` takes `container_radius`,
   `segment_radius`, `height` and `stretch`; `glyph_stepper` takes `button_radius` and `value_size`;

@@ -292,6 +292,34 @@ smaller version of the same tradeoff windowed virtualization already accepts els
 
 **Evidence**: `crates/frust-widgets/src/drag_claim.rs` module docs.
 
+### `scroll-physics-slider-in-same-axis-scroll-loses-drag` — a built-in slider inside an overflowing scroll surface on its own axis loses the drag to the surface
+
+**Observed**: the built-in sliders (core and the design-system plugins) declare a plain `claim_drag`. Inside a scroll surface that overflows along the slider's axis, a slider that jumps to the press does so on the `Down` (the beUI ruler is grabbed and does not jump), then the surface takes the drag over at the slop and cancels the slider.
+
+**Applies to**: sliders in a same-axis scroll surface with content to scroll, for example a horizontal slider in a horizontal `item_strip` or `page_view`. The behaviour predates the exclusive claim.
+
+**Workaround**: put the slider on the cross axis of the scroller, or outside it.
+
+**Why accepted**: the plain claim is the sliders' long-standing contract, and switching them would change which drags scroll in existing apps.
+
+**Trigger for removal**: the built-in sliders adopt `claim_drag_exclusive`.
+
+**Evidence**: traced by reading `crates/frust-widgets/src/slider.rs` and the plugin sliders; `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_plain_claim_still_loses_the_drag_to_the_surface`) pins the takeover for a plain claimant.
+
+### `scroll-physics-exclusive-claim-pager-stopped-between-pages` — a pager or snapping strip stopped between pages by a tap is not re-snapped by a drag on an exclusive claimant
+
+**Observed**: a tap during a page animation halts it between pages. The surface then counts as at rest, so a press on content that claims its axis exclusively leaves it where it is, and dragging that content does not snap it.
+
+**Applies to**: `page_view` and snapping strips whose page content claims the paging axis with `claim_drag_exclusive`.
+
+**Workaround**: leave part of the page free of the claimant, or move the surface through its controller.
+
+**Why accepted**: "at rest" is judged from motion and displacement, not from snap points, and the next drag outside the claimant snaps the surface.
+
+**Trigger for removal**: a surface off its snap points counts as not at rest.
+
+**Evidence**: `crates/frust-widgets/tests/nested_drag_stand_down.rs` (`a_page_view_stopped_between_pages_stays_there_under_an_exclusive_claimant`), which covers `page_view` on its default `PageSnap` physics; snapping strips traced by reading.
+
 ### `scroll-detent-semantics-bounds-at-rest` — accessibility bounds of content inside a moving detent or scroll surface refresh when the motion comes to rest, not during it
 
 **Observed**: a `DetentController` panel or a scroll surface moves its content in paint and events,

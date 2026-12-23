@@ -108,18 +108,22 @@
 //! cross-axis part always passes up to the drag host above; the own-axis part
 //! only when this press's takeover will not fire
 //! ([`ScrollSurfaceCore::takes_no_drag`], decided once at the `Down` and read
-//! again at the takeover site, so the two cannot disagree): the physics
-//! refuses the drag, or every direction is deferred or yielded. Under a
-//! `GestureDetector` built with `defer_to_nested_drags()` — the cell carries
-//! that opt-in down, through detectors without it and through other scroll
-//! surfaces — a surface with nothing to scroll that was neither moving nor
-//! displaced at the `Down` also does not take a press whose content claimed
-//! its own axis: even on `Bouncing` or `RubberBand`, which would otherwise
-//! rubber-band content that fits, it sends no `Cancel`, pulls no edge, fires
-//! no refresh, keeps forwarding, and passes the claim up, so the claimant
-//! drags alone. A press on content that claimed nothing, content that can
-//! scroll, or no opted-in detector above leaves the surface taking the press
-//! as before.
+//! again at the takeover site, so the two cannot disagree):
+//!
+//! - the physics refuses the drag, or every direction is deferred or yielded;
+//! - the content claimed the surface's own axis exclusively
+//!   (`claim_drag_exclusive`) and the surface was neither moving nor displaced
+//!   at the `Down`, long content included and with no detector above needed;
+//! - under a `GestureDetector` built with `defer_to_nested_drags()` (the cell
+//!   carries that opt-in down, through detectors without it and through other
+//!   scroll surfaces), a surface with nothing to scroll, neither moving nor
+//!   displaced at the `Down`, whose content claimed its own axis, even on
+//!   `Bouncing` or `RubberBand`, which would otherwise rubber-band it.
+//!
+//! For such a press the surface sends no `Cancel`, pulls no edge, fires no
+//! refresh, keeps forwarding and passes the claim up to the hosts above.
+//! Otherwise the surface takes the press as before. Wheel, trackpad and
+//! keyboard scrolling are unaffected.
 //!
 //! A surface whose own `Down`-time report registers nothing (content that
 //! fits, under a physics with no pull to report) has nothing to tell the
@@ -1844,6 +1848,75 @@ mod tests {
         // Subsequent scrolling moves are not forwarded to the child.
         run(&mut w, &mut state, &ev(PointerPhase::Move, 50.0), 32.0);
         assert_eq!(state.cancels, 1);
+    }
+
+    #[test]
+    fn an_exclusive_own_axis_claim_sends_the_child_no_cancel() {
+        // A child that claims the scroll's axis exclusively and records the
+        // phases it receives.
+        struct Probe;
+        struct ProbeW;
+        impl View<Vec<PointerPhase>> for Probe {
+            type Element = ProbeW;
+            fn build(&self, _c: &mut BuildCtx<'_>) -> ProbeW {
+                ProbeW
+            }
+            fn rebuild(&self, _p: &Self, _e: &mut ProbeW, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+                ChangeFlags::NONE
+            }
+        }
+        impl Widget for ProbeW {
+            fn layout(&mut self, _c: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                bc.constrain(Size::new(200.0, 1000.0))
+            }
+            fn paint(&mut self, _c: &mut PaintCtx, _s: &mut dyn PaintScene) {}
+            fn event(&mut self, ctx: &mut EventCtx, e: &InputEvent) -> EventResult {
+                if let InputEvent::Pointer(p) = e {
+                    if p.phase == PointerPhase::Down {
+                        crate::claim_drag_exclusive(crate::DragAxes::VERTICAL);
+                    }
+                    ctx.state_mut::<Vec<PointerPhase>>().push(p.phase);
+                }
+                EventResult::Handled
+            }
+        }
+
+        for bouncing in [false, true] {
+            let view: ScrollView<Vec<PointerPhase>> = scroll_view(Probe);
+            let view = if bouncing {
+                view.physics(crate::Bouncing::new())
+            } else {
+                view.physics(crate::Clamping::new())
+            };
+            let mut counter = 0u64;
+            let mut w = View::<Vec<PointerPhase>>::build(&view, &mut BuildCtx::new(&mut counter));
+            w.viewport = Size::new(200.0, 100.0);
+            w.content = Size::new(200.0, 1000.0);
+
+            let mut phases: Vec<PointerPhase> = Vec::new();
+            // The claim is read from a host's cell, which the surface pushes
+            // itself; no host above is needed.
+            for (phase, y, t) in [
+                (PointerPhase::Down, 100.0, 0.0),
+                (PointerPhase::Move, 70.0, 16.0),
+                (PointerPhase::Move, 50.0, 32.0),
+                (PointerPhase::Up, 50.0, 48.0),
+            ] {
+                let sa: &mut dyn Any = &mut phases;
+                let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(200.0, 100.0));
+                w.event_at(&mut ctx, &ev(phase, y), t);
+            }
+            assert_eq!(
+                phases,
+                [
+                    PointerPhase::Down,
+                    PointerPhase::Move,
+                    PointerPhase::Move,
+                    PointerPhase::Up
+                ]
+            );
+            assert_eq!(w.offset(), 0.0);
+        }
     }
 
     /// A recording child probe, shared by the takeover/hover tests.
