@@ -7,6 +7,10 @@
   `FLAG_GRANT_READ_URI_PERMISSION` on the chooser intent. The authority is
   `${applicationId}.frustshare.fileprovider`, unique per consuming app.
 
+  The receiver is the target of the chooser's report of what the user chose, for
+  a share that asked for it. Only this module's own explicit PendingIntent
+  addresses it, so it is not exported either.
+
   No `package` attribute: AGP takes the module's package from
   `android.namespace` in `build.gradle.kts` (`dev.frust.share`).
 -->
@@ -22,6 +26,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/frust_share_paths" />
         </provider>
+
+        <receiver
+            android:name="dev.frust.share.FrustShareResultReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>
