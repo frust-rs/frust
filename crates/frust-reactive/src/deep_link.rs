@@ -26,23 +26,26 @@
 //! would also see that push recorded as `initial`. Not a concern in practice
 //! given the shell init order.
 //!
-//! # Thread contract
-//!
-//! [`push_deep_link`] must be called on the UI thread — the one
-//! [`ReactiveRuntime::init`] ran on — mirroring `Executor::spawn_local`'s
-//! contract (see `frust-reactive::executor`): the mobile shells' native
-//! callbacks always run on the UI thread, so an off-thread call is a wiring
-//! bug, not a runtime-data condition, and panics with the same message
-//! convention `Executor::spawn_local` uses.
+//! # Before init
 //!
 //! A push that races ahead of [`ReactiveRuntime::init`] (an odd shell-
 //! ordering edge case — the documented shell flow queues platform-side until
 //! the native handle exists, so this should not happen through it) is
-//! **dropped with a logged warning** rather than panicking or buffering
-//! indefinitely: buffering would need to pick a bound and a flush point for a
-//! path that isn't expected to be exercised, and a bare drop can never lose
+//! **dropped with a logged warning**, on any thread, and never panics. It
+//! buffers nothing: buffering would need to pick a bound and a flush point for
+//! a path that isn't expected to be exercised, and a bare drop can never lose
 //! the *cold-start* link specifically (that path is always delivered after
 //! init, once the native handle exists).
+//!
+//! # Thread contract
+//!
+//! Once the runtime exists, [`push_deep_link`] must be called on the UI thread
+//! — the one [`ReactiveRuntime::init`] ran on — mirroring
+//! `Executor::spawn_local`'s contract (see `frust-reactive::executor`): the
+//! mobile shells' native callbacks always run on the UI thread, so an
+//! off-thread call is a wiring bug, not a runtime-data condition, and panics
+//! with the same message convention `Executor::spawn_local` uses. The pre-init
+//! drop above is checked first, so it applies on every thread.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -172,22 +175,18 @@ fn loggable_scheme(url: &str) -> &str {
 /// is tagged with a monotonically increasing [`DeepLink::sequence`] — use it
 /// to deduplicate deliveries rather than comparing URL text.
 ///
-/// # Panics
+/// # Behaviour
 ///
-/// Panics if called off the UI thread (see the module docs' thread
-/// contract). A call before [`ReactiveRuntime::init`] does **not** panic — it
-/// is dropped with a logged warning (see the module docs).
+/// The checks run in this order, on whatever thread made the call:
+///
+/// 1. Before [`ReactiveRuntime::init`] the link is **dropped** with a logged
+///    warning (scheme and length only, never the URL). This never panics, on
+///    any thread.
+/// 2. Otherwise a call off the UI thread **panics** (see the module docs'
+///    thread contract).
+/// 3. Otherwise the link is delivered as described above.
 pub fn push_deep_link(url: impl Into<String>) {
     let url = url.into();
-
-    if !is_ui_thread() {
-        panic!(
-            "frust-reactive: push_deep_link was called off the UI thread. Deep links can \
-             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
-             is a wiring bug: route the platform delivery through the UI thread before pushing, \
-             the same contract `Executor::spawn_local` enforces."
-        );
-    }
 
     if ReactiveRuntime::get().is_none() {
         // The URL itself is never logged: an https link or sign-in redirect
@@ -201,6 +200,15 @@ pub fn push_deep_link(url: impl Into<String>) {
             url.len()
         );
         return;
+    }
+
+    if !is_ui_thread() {
+        panic!(
+            "frust-reactive: push_deep_link was called off the UI thread. Deep links can \
+             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
+             is a wiring bug: route the platform delivery through the UI thread before pushing, \
+             the same contract `Executor::spawn_local` enforces."
+        );
     }
 
     let slot = slot();
