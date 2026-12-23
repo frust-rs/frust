@@ -139,7 +139,7 @@ fn every_jni_method_has_the_agreed_name_and_signature() {
         ("cancelAll", format!("({context})I")),
         ("createChannel", format!("({context}{text}{text}I)I")),
         ("nativeOnActionTap", format!("(I{text}{text})V")),
-        ("nativeOnBackgroundAction", format!("(I{text}{text}J)V")),
+        ("nativeOnBackgroundAction", format!("(I{text}{text}J)Z")),
         ("nativeOnTap", format!("(I{text})V")),
         ("schedule", format!("({context}I{note}ZJ)I")),
         ("setCategories", format!("({context}{text})I")),
@@ -728,14 +728,17 @@ fn a_background_action_loads_the_library_off_the_main_thread_and_finishes() {
     let receive = body(&receiver, "fun onReceive(");
     let order = [
         "goAsync()",
-        "cancelActedOn(",
         "Thread(",
+        "postsBeforeAction(",
         "FrustNativeLibrary.ensureLoaded(",
         "runBackgroundAction(",
+        "if (completed) FrustNotificationsHost.cancelActedOn(app, intent, posts)",
         "pending.finish()",
     ]
     .map(|step| index_of(receive, step));
     assert!(order.is_sorted(), "{order:?}");
+    // Nothing else in the receiver cancels.
+    assert_eq!(receiver.matches("cancelActedOn(").count(), 1);
     for source in [&receiver, &code(FCM_SERVICE)] {
         assert!(source.contains("const val BUDGET_MILLIS = 9_000L"));
         assert!(source.contains("catch (e: UnsatisfiedLinkError)"));
@@ -790,4 +793,76 @@ fn the_reserved_data_keys_are_the_same_on_both_sides() {
         assert!(service.contains(&format!("const val DATA_KEY_{name} = \"{key}\"")));
         assert!(types.contains(&format!("pub const DATA_KEY_{name}: &str = \"{key}\";")));
     }
+}
+
+/// Pending intents built on the launch intent differ by request code alone, and two
+/// texts may share a hash (`chat/Aa` and `chat/BB` do).
+#[test]
+fn request_codes_come_from_a_persisted_counter_not_from_a_hash() {
+    let host = code(HOST);
+    assert!(!host.contains("hashCode"));
+    let allocate = body(&host, "fun requestCode(");
+    assert!(allocate.contains("if (identity.contains(key)) return identity.getInt(key, 0)"));
+    assert!(allocate.contains("identity.getInt(NEXT_CODE_KEY, FIRST_CODE)"));
+    assert!(allocate.contains("putInt(NEXT_CODE_KEY, blockAfter(block)).commit()"));
+    assert!(body(&host, "fun contentIntent(").contains("requestCode(context, slot, 0)"));
+    assert!(host.contains("val code = requestCode(context, slot, number)"));
+    assert!(host.contains("const val CODES_PER_SLOT = MAX_ACTIONS + 1"));
+}
+
+#[test]
+fn every_pending_intent_carries_the_token_and_an_action_is_checked_for_it() {
+    let host = code(HOST);
+    let put = "putExtra(EXTRA_TOKEN, token(context))";
+    // The launch intent (content tap and foreground action), a background action and
+    // the alarm.
+    assert_eq!(host.matches(put).count(), 3);
+    assert!(body(&host, "fun launchIntent(").contains(put));
+    let action = &host[index_of(&host, "fun actionIntent(")..];
+    assert!(action[..index_of(action, "fun cancelActedOn(")].contains(put));
+    let alarm = &host[index_of(&host, "fun alarmIntent(")..];
+    assert!(alarm[..index_of(alarm, "fun forget(")].contains(put));
+
+    let deliver = body(&host, "fun deliverTap(");
+    let report = index_of(deliver, "nativeOnActionTap(");
+    for check in [
+        "hasToken(activity, intent) &&",
+        "isForegroundAction(activity,",
+        "cancelActedOn(",
+    ] {
+        assert!(index_of(deliver, check) < report, "{check}");
+    }
+    assert!(host.contains("it.id == action && it.foreground"));
+    assert!(host.contains("intent.hasExtra(EXTRA_ACTION_ID) && hasToken(context, intent)"));
+    let receiver = code(ACTION_RECEIVER);
+    let receive = body(&receiver, "fun onReceive(");
+    assert!(index_of(receive, "isAction(app, intent)) return") < index_of(receive, "goAsync()"));
+}
+
+#[test]
+fn a_post_prunes_the_slots_that_are_neither_shown_nor_pending() {
+    let host = code(HOST);
+    assert!(body(&host, "fun post(").contains("prune(context, posting = slot)"));
+    assert!(!body(&host, "fun post(").contains("commit()"));
+    let prune = body(&host, "fun prune(");
+    for source in [
+        "activeNotifications",
+        "pendingIds(",
+        "TAGGED_KEY_PREFIX",
+        "CODE_KEY_PREFIX",
+    ] {
+        assert!(prune.contains(source), "{source}");
+    }
+}
+
+/// The receiver cancels on this answer, so both sides must declare it.
+#[test]
+fn the_background_action_native_answers_whether_the_handler_completed() {
+    let host = code(HOST);
+    let declaration = &host[index_of(&host, "external fun nativeOnBackgroundAction(")..];
+    assert!(declaration[index_of(declaration, ")")..].starts_with("): Boolean"));
+    let rust = code(RUST_ANDROID);
+    let export = &rust[index_of(&rust, "_nativeOnBackgroundAction<")..];
+    assert!(export[..index_of(export, "{")].contains("budget_millis: jlong,\n) -> jboolean"));
+    assert!(body(&rust, "fn run_background(").contains("outcome == BackgroundOutcome::Completed"));
 }
