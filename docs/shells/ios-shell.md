@@ -18,13 +18,19 @@ startup span recorder or iOS frame pacing.
 
 ### App-delegate forwarding and launch hooks
 
-`ios_app!` emits four exports that take no handle, all called by `FrustAppDelegate`:
-`frust_did_finish_launching`, and the forwarders `frust_on_remote_notification_token`,
-`frust_on_remote_notification_registration_failed` and `frust_on_remote_notification`. At launch,
-`didFinishLaunchingWithOptions` runs the linked launch hooks and then dispatches
-`AppDelegateEvent::DidFinishLaunching`, all before `frust_init`. None of the four starts the frust
-runtime; each installs the shell's logger first. The delegate calls the remote-notification fetch
-completion with `.noData` at once, whether or not anything subscribed. UIKit gets that background
+`ios_app!` emits six app-delegate exports that take no handle, all called by `FrustAppDelegate`:
+`frust_did_finish_launching`; the forwarders `frust_on_remote_notification_token`,
+`frust_on_remote_notification_registration_failed` and `frust_on_remote_notification`; and
+`frust_offer_fetch_completion` and `frust_withdraw_fetch_completion` around the third forwarder.
+At launch, `didFinishLaunchingWithOptions` runs the linked launch hooks and then dispatches
+`AppDelegateEvent::DidFinishLaunching`, all before `frust_init`. None of the six starts the frust
+runtime; each installs the shell's logger first.
+
+For a remote notification the delegate offers the fetch completion handler, forwards the event
+and withdraws the offer. A subscriber may take it during the dispatch
+(`AppDelegateEvent::take_completion`, which returns a `CompletionToken`); it then answers, or the
+token answers no-data after `BACKGROUND_COMPLETION_CAP` (25 s). When nobody takes it, the
+delegate answers `.noData` itself as soon as the subscribers return. UIKit gets that background
 callback only when Info.plist `UIBackgroundModes` lists `remote-notification` (the delegate's
 `responds(to:)`, which covers a subclass override too). Plugins hear these events through
 `frust_plugin::apple::subscribe_app_delegate`. A panicking subscriber or

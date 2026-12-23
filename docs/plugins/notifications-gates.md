@@ -50,6 +50,13 @@ The fixes: the shell answers the background remote-notification callback only wh
 - **Passed on the iPhone:** with Allow Notifications off, `show` and `schedule` each return
   `PermissionDenied`.
 
+### Actions, remote data and the headless handler
+
+These paths are built and have not been run on a device: categories and action buttons on both
+platforms, tags and threads, `ActionTapped` and `RemoteReceived`, `background_handler!`, a
+component starting the process on Android, the iOS routing of a remote push and the
+`push-background` feature (`notifications-actions-headless-not-device-run`).
+
 ### Not run
 
 | Path | What a run needs |
