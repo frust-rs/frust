@@ -1,6 +1,6 @@
 //! Every target without a backend: nothing is shown and no event arrives.
 
-use crate::{Notification, NotificationError, NotificationId, Schedule};
+use crate::{Notification, NotificationCategory, NotificationError, NotificationId, Schedule};
 
 pub(crate) fn start() {}
 
@@ -38,4 +38,10 @@ pub(crate) fn register_for_push() -> Result<(), NotificationError> {
 
 pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
     Err(NotificationError::Unsupported)
+}
+
+impl crate::Backend {
+    pub(crate) fn set_categories(_: &[NotificationCategory]) -> Result<(), NotificationError> {
+        Err(NotificationError::Unsupported)
+    }
 }
