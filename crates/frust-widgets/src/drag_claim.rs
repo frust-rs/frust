@@ -19,6 +19,16 @@
 //! and [`claim_drag`] keeps it. A scroll surface whose content fits, at rest,
 //! under such a host leaves a press whose content claimed the surface's own
 //! axis to that content: it takes nothing over and passes the claim up.
+//!
+//! A claim can also be exclusive ([`claim_drag_exclusive`]): the widget keeps
+//! the press on those axes even from a surface that could scroll. A scroll
+//! surface at rest at the `Down` whose own axis is claimed exclusively takes
+//! nothing over for that press, whether or not its content fits and with no
+//! deferring host, and passes the claim up with its mark, so every surface
+//! along that axis above decides the same. A surface moving or displaced when
+//! the press lands keeps its ordinary rule; where that rule takes the press,
+//! the surface drops its own axis, mark included, from what it passes up. A
+//! detector forwards the marks it collected and adds its own axes unmarked.
 
 use std::cell::Cell;
 use std::ops::{BitOr, BitOrAssign};
@@ -107,6 +117,8 @@ impl BitOrAssign for DragAxes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DragClaim {
     pub(crate) axes: DragAxes,
+    /// The subset of `axes` claimed exclusively ([`claim_drag_exclusive`]).
+    pub(crate) exclusive: DragAxes,
     /// Whether a drag host at or above the one that pushed this cell opted
     /// into `defer_to_nested_drags()`: written by the host before its
     /// forward, read by the widgets below, never by the claims they write.
@@ -120,6 +132,7 @@ impl DragClaim {
     pub(crate) fn for_host(defers: bool) -> Self {
         Self {
             axes: DragAxes::NONE,
+            exclusive: DragAxes::NONE,
             host_defers: defers || ambient_host_defers(),
         }
     }
@@ -162,6 +175,26 @@ pub(crate) fn ambient_drag_claim() -> Option<Rc<Cell<DragClaim>>> {
 /// `Down` forward returns; claim only when the widget would really take the
 /// drag (enabled, a drag callback wired). With no host above it does nothing.
 pub fn claim_drag(axes: DragAxes) {
+    claim_drag_up(axes, DragAxes::NONE);
+}
+
+/// Claim `axes` for this press exclusively: as [`claim_drag`], and every
+/// scroll surface above also leaves the press to the caller when its own
+/// scroll axis is among `axes`, even though its content could scroll.
+///
+/// Call it while handling the primary pointer `Down`, only for axes the widget
+/// really handles. A surface that is moving or displaced (overscrolled) when
+/// the press lands still takes it. The claim lasts one press, affects no
+/// wheel, trackpad or keyboard scrolling, and with no host above does nothing.
+pub fn claim_drag_exclusive(axes: DragAxes) {
+    claim_drag_up(axes, axes);
+}
+
+/// Claim `axes` from the nearest host, of which `exclusive` are exclusive: the
+/// form a host uses to pass on what it collected. `exclusive` joins `axes`, so
+/// the cell's marks stay a subset of its axes.
+pub(crate) fn claim_drag_up(axes: DragAxes, exclusive: DragAxes) {
+    let axes = axes | exclusive;
     if axes.is_empty() {
         return;
     }
@@ -169,6 +202,7 @@ pub fn claim_drag(axes: DragAxes) {
         let claim = cell.get();
         cell.set(DragClaim {
             axes: claim.axes | axes,
+            exclusive: claim.exclusive | exclusive,
             ..claim
         });
     }
@@ -258,6 +292,36 @@ mod tests {
         assert!(ambient_drag_claim().is_none());
     }
 
+    #[test]
+    fn an_exclusive_claim_is_recorded_as_a_subset_of_the_axes() {
+        let cell = Rc::new(Cell::new(DragClaim::for_host(false)));
+        with_drag_claim(&cell, || {
+            claim_drag(DragAxes::VERTICAL);
+            assert!(cell.get().exclusive.is_empty(), "a plain claim is unmarked");
+            claim_drag_exclusive(DragAxes::HORIZONTAL);
+            claim_drag(DragAxes::HORIZONTAL);
+        });
+        assert_eq!(cell.get().axes, DragAxes::BOTH);
+        assert_eq!(cell.get().exclusive, DragAxes::HORIZONTAL);
+    }
+
+    #[test]
+    fn an_exclusive_mark_is_reset_per_host_and_forwarded_through_hosts() {
+        claim_drag_exclusive(DragAxes::BOTH);
+        let outer = Rc::new(Cell::new(DragClaim::for_host(true)));
+        with_drag_claim(&outer, || {
+            claim_drag_exclusive(DragAxes::VERTICAL);
+            let middle = Rc::new(Cell::new(DragClaim::for_host(false)));
+            assert!(middle.get().exclusive.is_empty(), "a fresh cell");
+            with_drag_claim(&middle, || claim_drag_exclusive(DragAxes::HORIZONTAL));
+            let collected = middle.get();
+            claim_drag_up(collected.axes | DragAxes::VERTICAL, collected.exclusive);
+        });
+        assert_eq!(outer.get().axes, DragAxes::BOTH);
+        assert_eq!(outer.get().exclusive, DragAxes::BOTH);
+        assert!(outer.get().host_defers, "a claim keeps the flag");
+    }
+
     /// A leaf `height` px tall that claims `axes` on every primary `Down` and
     /// handles it when `handles` is set.
     #[derive(Clone, Copy)]
@@ -338,6 +402,7 @@ mod tests {
         root.paint(&mut NullScene, FrameTime::ZERO);
         let host = Rc::new(Cell::new(DragClaim {
             axes: DragAxes::NONE,
+            exclusive: DragAxes::NONE,
             host_defers,
         }));
         let down = InputEvent::Pointer(PointerEvent {

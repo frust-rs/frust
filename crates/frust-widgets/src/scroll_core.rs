@@ -40,7 +40,9 @@
 //! detector that opted into `defer_to_nested_drags()`, a surface with
 //! nothing to scroll, at rest at the `Down`, whose content claimed its own
 //! axis decides not to take the press even on a physics that would
-//! rubber-band it.
+//! rubber-band it. An exclusive claim on the surface's own axis
+//! (`claim_drag_exclusive`) decides the same for any surface at rest at the
+//! `Down`, whatever its content or the hosts above.
 //!
 //! # Programmatic notifications
 //!
@@ -68,7 +70,7 @@ use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size, Vec2};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
-use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag_up, with_drag_claim};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::simulation::TweenSimulation;
 use crate::physics::{
@@ -930,8 +932,21 @@ pub(crate) trait ScrollSurface {
         host_defers
             && collected.intersects(drag_axes_along(self.core().axis))
             && self.max_scroll_extent() <= 0.0
-            && !self.core().moving_at_down
-            && self.displacement().abs() <= SETTLE_STOP_PX
+            && self.rests_at_down()
+    }
+
+    /// Whether the press landed on a surface at rest: neither moving at the
+    /// `Down` nor displaced past [`SETTLE_STOP_PX`].
+    fn rests_at_down(&self) -> bool {
+        !self.core().moving_at_down && self.displacement().abs() <= SETTLE_STOP_PX
+    }
+
+    /// Whether this surface leaves the press to content that claimed its own
+    /// axis exclusively (`exclusive`,
+    /// [`claim_drag_exclusive`](crate::claim_drag_exclusive)): it does when at
+    /// rest at the `Down`, however long its content and whatever sits above.
+    fn leaves_press_to_exclusive_claimant(&self, exclusive: DragAxes) -> bool {
+        exclusive.intersects(drag_axes_along(self.core().axis)) && self.rests_at_down()
     }
 
     /// Whether this press's takeover cannot fire whichever way the finger
@@ -1603,14 +1618,20 @@ pub(crate) trait ScrollSurface {
         // direction is deferred or yielded, or — under an opted-in detector
         // — the surface has nothing to scroll, is at rest, and its content
         // claimed its own axis, so it leaves the press to that content
-        // instead of rubber-banding.
-        let collected = drag_claim.get().axes;
-        let takes_no_drag = self.takes_no_drag_at_down(host_defers, collected);
+        // instead of rubber-banding. An exclusive own-axis claim on a surface
+        // at rest decides it too, whatever the content and the hosts above;
+        // the mark passes up with the claim so surfaces above agree.
+        let DragClaim {
+            axes, exclusive, ..
+        } = drag_claim.get();
+        let takes_no_drag = self.leaves_press_to_exclusive_claimant(exclusive)
+            || self.takes_no_drag_at_down(host_defers, axes);
         self.core_mut().takes_no_drag = takes_no_drag;
         if takes_no_drag {
-            claim_drag(collected);
+            claim_drag_up(axes, exclusive);
         } else {
-            claim_drag(collected.without(drag_axes_along(self.core().axis)));
+            let own = drag_axes_along(self.core().axis);
+            claim_drag_up(axes.without(own), exclusive.without(own));
         }
         EventResult::Handled
     }
@@ -1681,7 +1702,8 @@ pub(crate) trait ScrollSurface {
             // (`ScrollSurfaceCore::takes_no_drag`) and passed this surface's
             // own-axis claims up on that basis: a surface with nothing to
             // scroll leaving the press to a claimant under an opted-in
-            // detector, or a physics that refused the drag at the `Down`.
+            // detector, any surface at rest leaving it to an exclusive one,
+            // or a physics that refused the drag at the `Down`.
             // Take nothing over — no `Cancel`, no rubber-band, no edge pull,
             // no refresh — and keep forwarding, as the yield does; the flag
             // holds until the next `Down`.

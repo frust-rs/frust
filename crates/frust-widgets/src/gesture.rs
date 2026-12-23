@@ -413,7 +413,9 @@ use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
     presses,
 };
-use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
+#[cfg(test)]
+use crate::drag_claim::claim_drag;
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag_up, with_drag_claim};
 use crate::scroll::{InnerScrollState, ambient_scroll_claim, with_scroll_claim};
 
 pub(crate) use frust_core::input::{DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, LONG_PRESS_MS, PAN_SLOP};
@@ -1373,7 +1375,10 @@ impl GestureDetectorWidget {
         let scroll = with_drag_claim(&cell, || self.forward_down_scroll(ctx, event));
         self.drag_claim_cell = Some(cell);
         if let Some(cell) = &self.drag_claim_cell {
-            claim_drag(cell.get().axes | self.wired_axes());
+            // The marks collected below pass on as they are; this
+            // detector's own axes are plain ones.
+            let collected = cell.get();
+            claim_drag_up(collected.axes | self.wired_axes(), collected.exclusive);
         }
         scroll
     }

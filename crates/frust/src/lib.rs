@@ -183,14 +183,14 @@ pub use frust_widgets::{
     TapDownDetails, TapUpDetails, TextInput, TextInputView, TextInputWidget, TextView, Timing,
     Tolerance, TransitionSpec, TransitionState, VisibilityCallback, WindowDragRegionView,
     WrapAlignment, WrapCrossAlignment, WrapView, WrapWidget, auto_scroll_zone, button, checkbox,
-    claim_drag, clip, colored_box, column, container, custom_scroll_view, divider, drag_target,
-    draggable, flexible, glass_surface, grid, hero, icon, icon_button, indexed_stack, inflexible,
-    item_strip, keep_alive, keep_focus, keyed, list_view, mouse_region, overlay_portal, page_view,
-    radio, reorderable_list, repaint_boundary, rich_text, row, safe_area, scaffold, scroll_view,
-    semantics, semantics_label, shortcuts, slider, sliver_box, sliver_fill_remaining,
-    sliver_fixed_extent_list, sliver_fixed_extent_list_keyed, sliver_grid, sliver_grid_keyed,
-    sliver_list, sliver_padding, sliver_persistent_header, span, stack, text, text_input,
-    window_drag_region, with_baseline, wrap,
+    claim_drag, claim_drag_exclusive, clip, colored_box, column, container, custom_scroll_view,
+    divider, drag_target, draggable, flexible, glass_surface, grid, hero, icon, icon_button,
+    indexed_stack, inflexible, item_strip, keep_alive, keep_focus, keyed, list_view, mouse_region,
+    overlay_portal, page_view, radio, reorderable_list, repaint_boundary, rich_text, row,
+    safe_area, scaffold, scroll_view, semantics, semantics_label, shortcuts, slider, sliver_box,
+    sliver_fill_remaining, sliver_fixed_extent_list, sliver_fixed_extent_list_keyed, sliver_grid,
+    sliver_grid_keyed, sliver_list, sliver_padding, sliver_persistent_header, span, stack, text,
+    text_input, window_drag_region, with_baseline, wrap,
 };
 // [`ItemAlignment`] (the alignment `ScrollController::scroll_to_item` lands a
 // row at) is not in `frust_widgets`'s own flat re-export list, so the block
@@ -1009,9 +1009,12 @@ pub mod authoring {
 
     /// The drag-claim vocabulary a custom widget's event handler uses to claim a drag for
     /// itself: [`claim_drag`] ORs a [`DragAxes`] set into the nearest enclosing cell, so a
-    /// nested drag resolves against the axes its ancestors and descendants claimed. Also at
-    /// `frust_widgets`' crate root and flat at [`frust::claim_drag`](crate::claim_drag).
-    pub use frust_widgets::{DragAxes, claim_drag};
+    /// nested drag resolves against the axes its ancestors and descendants claimed.
+    /// [`claim_drag_exclusive`] claims the same way and also keeps the press from a scroll surface
+    /// along a claimed axis. All at `frust_widgets`' crate root too, and flat at
+    /// [`frust::claim_drag`](crate::claim_drag) and
+    /// [`frust::claim_drag_exclusive`](crate::claim_drag_exclusive).
+    pub use frust_widgets::{DragAxes, claim_drag, claim_drag_exclusive};
 
     /// Flags that a paint-time widget needs a deferred state-bearing flush: it raises the flag and
     /// receives a `Housekeeping` broadcast with `&mut State` on the next rebuild. Plugin modal

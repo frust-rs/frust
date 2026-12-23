@@ -110,7 +110,7 @@ pub use drag::{
     HIGHLIGHT_FALLBACK, ReorderableListView, SourceFeedback, auto_scroll_zone, drag_target,
     draggable, reorderable_list,
 };
-pub use drag_claim::{DragAxes, claim_drag};
+pub use drag_claim::{DragAxes, claim_drag, claim_drag_exclusive};
 pub use edge_pan::{EdgePanEdge, EdgePanEnd, EdgePanUpdate, EdgePanView, EdgePanWidget, edge_pan};
 pub use either::{
     Either, EitherOf3, EitherOf3Widget, EitherOf4, EitherOf4Widget, EitherOf5, EitherOf5Widget,

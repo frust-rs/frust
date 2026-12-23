@@ -199,6 +199,7 @@ mod tests {
                 l.scroll_claim.borrow_mut().push(Rc::clone(&claim));
                 l.drag_claim.borrow_mut().push(Rc::new(Cell::new(DragClaim {
                     axes: DragAxes::NONE,
+                    exclusive: DragAxes::NONE,
                     host_defers: false,
                 })));
                 l.multi_contact_veto
