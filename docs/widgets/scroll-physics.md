@@ -117,12 +117,12 @@ and its own scroll claim speaks for the content. The exception is an own-axis cl
 with its mark, even when its content overflows (the rule is in [gestures.md](gestures.md)). One
 limit, for a plain claim: a flagged scroll that yields only one direction still hides the content's
 own-axis claim, so a same-axis control inside it and an opted-in detector both drag in the yielded
-direction. A surface whose own scroll report is
-unregistered (nothing to scroll, or a physics that refuses drags) hands a nested same-axis scroll's
-report up to the scroll claim above it, with no detector involved, so a long scroll around such a
-surface around a long scroll defers to the innermost one, and a drag the inner scroll cannot consume
-(a finger-up drag at its end) moves the enclosing scroll; the tests cover `Clamping` physics on all
-three surfaces only (`nested_scroll_report.rs`). This limit and the rest of the opt-in's gaps are in
+direction. A surface whose own scroll report is unregistered (nothing to scroll, or a physics that
+refuses drags) hands a nested same-axis scroll's report up to the scroll claim above it, with no
+detector involved, so a long scroll around such a surface around a long scroll defers to the
+innermost one, and a drag the inner scroll cannot consume (a finger-up drag at its end) moves the
+enclosing scroll; the tests cover `Clamping` physics on all three surfaces only
+(`nested_scroll_report.rs`). This limit and the rest of the opt-in's gaps are in
 [limitations/scroll-physics.md](../limitations/scroll-physics.md).
 
 **Long-press follow-ups.** With any of `on_long_press_move_update`, `on_long_press_end` or
