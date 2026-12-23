@@ -719,10 +719,15 @@ impl PhotoLibrary {
     /// `NSPhotoLibraryUsageDescription` (the `library` feature provides the key), while a plain
     /// save needs only the add-only key the `save` feature provides; add-only access with an
     /// album returns [`PhotoError::PermissionDenied`], and a missing key returns
-    /// [`PhotoError::MissingUsageDescription`].
+    /// [`PhotoError::MissingUsageDescription`]. A token given through [`SaveRequest::cancel`]
+    /// cancels the save; one already cancelled returns [`PhotoError::Cancelled`] before the
+    /// request is validated.
     pub fn save(request: &SaveRequest) -> Result<SavedAsset, PhotoError> {
         #[cfg(feature = "save")]
         {
+            if request.is_cancelled() {
+                return Err(PhotoError::Cancelled);
+            }
             let kind = originals::validate_save(request)?;
             platform::save(request, kind)
         }
@@ -859,6 +864,24 @@ mod tests {
             PhotoLibrary::save(&SaveRequest::new("/nonexistent/frust/a.jpg")),
             Err(PhotoError::NotFound)
         );
+    }
+
+    #[cfg(feature = "save")]
+    #[test]
+    fn save_honours_a_cancelled_token_before_the_platform() {
+        // A real image, so without the token this request reaches the platform arm.
+        let source = std::env::temp_dir().join(format!(
+            "frust-photo-save-cancelled-{}.jpg",
+            std::process::id()
+        ));
+        std::fs::write(&source, b"x").unwrap();
+        let token = CancelToken::new();
+        token.cancel();
+        let got = PhotoLibrary::save(&SaveRequest::new(&source).cancel(token.clone()));
+        let missing = PhotoLibrary::save(&SaveRequest::new("/nonexistent/a.jpg").cancel(token));
+        std::fs::remove_file(&source).unwrap();
+        assert_eq!(got, Err(PhotoError::Cancelled));
+        assert_eq!(missing, Err(PhotoError::Cancelled));
     }
 
     #[cfg(not(feature = "library"))]

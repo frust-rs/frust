@@ -12,8 +12,10 @@ import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Saves a file into the photo library as a new `MediaStore` row, on its own
@@ -36,6 +38,15 @@ import java.util.concurrent.Executors
  *   to the kind, else from the source file's extension, else the kind's
  *   default; the display name itself is kept as given.
  *
+ * ## Cancel
+ *
+ * [cancel] flips the save's flag, checked before the row is inserted, before
+ * every chunk and once more before the row is published. A cancelled save
+ * closes its stream, deletes the pending row and answers
+ * [FrustPhotoLibraryHost.CANCELLED]. A save still queued is answered from
+ * [cancel] and never inserts anything. A cancel after the last check does
+ * nothing: the row is published and the save answers [FrustPhotoLibraryHost.OK].
+ *
  * ## Answers
  *
  * [save] always answers exactly once through
@@ -49,6 +60,22 @@ internal object MediaStoreWriter {
     /** Bytes per write of the copy into the row. */
     private const val SAVE_CHUNK_BYTES = 1024 * 1024
 
+    /** Saves not yet answered, by request id. */
+    private val saves = ConcurrentHashMap<Long, SaveFlight>()
+
+    /**
+     * One queued or running save. [started] is claimed by whichever of the
+     * save and a cancel gets there first, so a queued cancel and the save
+     * answer exactly once.
+     */
+    private class SaveFlight {
+        val cancelled = AtomicBoolean(false)
+        val started = AtomicBoolean(false)
+    }
+
+    /** Unwinds a cancelled save through the same row cleanup as a failure. */
+    private class SaveCancelled : Exception()
+
     private val saveExecutor: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "frust-photo-library-save").apply { isDaemon = true }
@@ -57,26 +84,44 @@ internal object MediaStoreWriter {
 
     /** Queues one save; the answer arrives through the host's save callback. */
     fun save(ctx: Context, requestId: Long, source: File, isVideo: Boolean, displayName: String, album: String?) {
+        val flight = SaveFlight()
+        saves[requestId] = flight
         saveExecutor.execute {
+            if (!flight.started.compareAndSet(false, true)) return@execute
             var uri: String? = null
             val code = try {
-                uri = insertRow(ctx, source, isVideo, displayName, album)
+                uri = insertRow(ctx, source, isVideo, displayName, album, flight)
                 if (uri == null) FrustPhotoLibraryHost.SAVE_FAILED else FrustPhotoLibraryHost.OK
+            } catch (e: SaveCancelled) {
+                FrustPhotoLibraryHost.CANCELLED
             } catch (e: SecurityException) {
                 FrustPhotoLibraryHost.PERMISSION_DENIED
             } catch (e: Throwable) {
                 Log.w(TAG, "frust-photo-library: saving to the library failed: ${e.javaClass.name}")
                 FrustPhotoLibraryHost.SAVE_FAILED
             }
+            saves.remove(requestId)
             FrustPhotoLibraryHost.notifySaveDone(requestId, code, uri)
+        }
+    }
+
+    /** Cancels save [requestId] (class doc). Any thread; an unknown id is ignored. */
+    fun cancel(requestId: Long) {
+        val flight = saves[requestId] ?: return
+        flight.cancelled.set(true)
+        if (flight.started.compareAndSet(false, true)) {
+            saves.remove(requestId)
+            FrustPhotoLibraryHost.notifySaveDone(requestId, FrustPhotoLibraryHost.CANCELLED, null)
         }
     }
 
     /**
      * Inserts a pending row, streams [source] into it, and publishes it; any
-     * failure deletes the row and rethrows. Null when no row could be inserted.
+     * failure, and a cancel of [flight], deletes the row and rethrows. Null
+     * when no row could be inserted.
      */
-    private fun insertRow(ctx: Context, source: File, isVideo: Boolean, displayName: String, album: String?): String? {
+    private fun insertRow(ctx: Context, source: File, isVideo: Boolean, displayName: String, album: String?, flight: SaveFlight): String? {
+        if (flight.cancelled.get()) throw SaveCancelled()
         val resolver = ctx.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -86,7 +131,8 @@ internal object MediaStoreWriter {
         }
         val row = resolver.insert(collection(isVideo), values) ?: return null
         try {
-            writeRow(resolver, row, source)
+            writeRow(resolver, row, source, flight)
+            if (flight.cancelled.get()) throw SaveCancelled()
             val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             if (resolver.update(row, published, null, null) < 1) throw IOException("the row was not published")
         } catch (e: Throwable) {
@@ -96,13 +142,17 @@ internal object MediaStoreWriter {
         return ContentUris.withAppendedId(typedExternalUri(isVideo), ContentUris.parseId(row)).toString()
     }
 
-    /** Copies [source] into [row]; the stream is closed before the row is published. */
-    private fun writeRow(resolver: ContentResolver, row: Uri, source: File) {
+    /**
+     * Copies [source] into [row], checking [flight]'s cancel flag before every
+     * chunk; the stream is closed before the row is published or deleted.
+     */
+    private fun writeRow(resolver: ContentResolver, row: Uri, source: File, flight: SaveFlight) {
         val output = resolver.openOutputStream(row) ?: throw IOException("no output stream")
         output.use { sink ->
             FileInputStream(source).use { from ->
                 val buffer = ByteArray(SAVE_CHUNK_BYTES)
                 while (true) {
+                    if (flight.cancelled.get()) throw SaveCancelled()
                     val read = from.read(buffer)
                     if (read < 0) break
                     sink.write(buffer, 0, read)

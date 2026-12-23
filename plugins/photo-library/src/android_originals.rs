@@ -16,7 +16,15 @@
 //!
 //! A cancel reaches the host through `cancelExport`, which deletes the partial file and answers
 //! `CANCELLED`, so a cancelled export never returns with a partial file left. If the JNI call
-//! itself fails the wait ends locally. `AssetVersion` and `allow_network` are ignored here:
+//! itself fails the wait ends locally.
+//!
+//! A save's cancel goes through `cancelSave(long requestId) -> void`, which ignores an unknown or
+//! already-answered id. The host stops at the next chunk, deletes the pending row and answers
+//! `CANCELLED` through `nativeOnSaveDone`; once the row is published it answers `OK`. The host's
+//! answer is the only result of a save: a cancel never overrides it, and a failed `cancelSave`
+//! call leaves the save running, because only the host knows whether the row was published.
+//!
+//! `AssetVersion` and `allow_network` are ignored here:
 //! `MediaStore` has no rendition split and its files are on the device.
 
 use std::collections::HashMap;
@@ -341,7 +349,15 @@ pub(crate) fn save(request: &SaveRequest, kind: MediaKind) -> Result<SavedAsset,
     });
     ensure_pending(request_id, code)?;
 
+    // Only after `PENDING`: a host `cancelSave` then always finds the request.
+    if let Some(token) = &request.cancel {
+        token.set_hook(move || cancel_save(request_id));
+    }
     let answer = await_answer(request_id, None);
+    if let Some(token) = &request.cancel {
+        token.clear_hook();
+    }
+    // The host's answer stands even when a cancel raced it: `OK` means the row is published.
     if answer.code != OK {
         return Err(host_error(answer.code));
     }
@@ -351,6 +367,27 @@ pub(crate) fn save(request: &SaveRequest, kind: MediaKind) -> Result<SavedAsset,
             .filter(|uri| !uri.is_empty())
             .map(AssetId::from_raw),
     })
+}
+
+/// The cancel hook for the save `request_id`: tell the host, which deletes the pending row and
+/// answers. Runs on whichever thread called `CancelToken::cancel`. A failed call is only logged
+/// (module doc): the save goes on and the host still answers it.
+#[cfg(feature = "save")]
+fn cancel_save(request_id: u64) {
+    let sent = with_host(|env, class| {
+        run_jni(env, "FrustPhotoLibraryHost.cancelSave", |env| {
+            env.call_static_method(
+                class,
+                jni_str!("cancelSave"),
+                jni_sig!("(J)V"),
+                &[JValue::Long(request_id as jlong)],
+            )?
+            .v()
+        })
+    });
+    if let Err(err) = sent {
+        log::warn!("frust-photo-library: cancelling the save on the host failed: {err}");
+    }
 }
 
 /// Checks the host's synchronous answer; anything but `PENDING` removes the slot and fails.

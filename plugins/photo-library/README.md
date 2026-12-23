@@ -227,6 +227,11 @@ or media kind is `PhotoError::InvalidRequest` before any platform call. The regi
 `permissions`' `photos-add` usage string and `Photos` link, so the two compose; request access with
 `permissions` (`photos-add`).
 
+`SaveRequest::cancel(token)` takes the same `CancelToken` as an export; a cancelled save returns
+`PhotoError::Cancelled` and adds nothing to the library. On Android it stops at the next chunk and removes the
+pending row; on iOS it applies only before Photos starts the write, and a later cancel is ignored. There is
+still no deadline (`photo-library-android-save-no-deadline`).
+
 - **iOS:** export needs read-write access (Limited counts) and streams to a hidden `.<name>.part` file that
   takes its final name only once complete, never replacing an existing file (a taken name gets `-2`,
   `-3`). A Live Photo exports its still only (`photo-library-live-photo-still-only`). A bare save needs
@@ -237,8 +242,7 @@ or media kind is `PhotoError::InvalidRequest` before any platform call. The regi
 - **Android:** export reads `content://media/<external|external_primary>/<images|video>/media/<digits>`
   ids on its own executor (`photo-library-android-serial-exports`); `AssetVersion` and `allow_network`
   are ignored (`photo-library-android-no-rendition-split`). Save inserts through `MediaStore` into
-  `Pictures/<album or app label>/` (`Movies/...` for video) with no permission; a stuck save has no
-  cancel or deadline (`photo-library-android-save-no-deadline`).
+  `Pictures/<album or app label>/` (`Movies/...` for video) with no permission.
 - **Location:** a stored GPS location is kept by Android browse + export with Media location granted
   (byte-identical to the camera file) and by the iOS picker with default options. It is zeroed (latitude,
   longitude, GPS date) by the Android Photo Picker even when granted, and by export without Media location

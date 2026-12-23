@@ -30,9 +30,11 @@ struct Inner {
 /// - [`PhotoLibrary::decode_asset`](crate::PhotoLibrary::decode_asset), through
 ///   [`DecodeOptions::cancel`](crate::DecodeOptions::cancel) (checked before the export, after
 ///   it and during the decode) and [`ExportOptions::cancel`](crate::ExportOptions::cancel)
-///   (which stops the export itself).
+///   (which stops the export itself);
+/// - [`PhotoLibrary::save`](crate::PhotoLibrary::save), through
+///   [`SaveRequest::cancel`](crate::SaveRequest::cancel).
 ///
-/// Clones share one state. Hand a clone to the call and call [`cancel`](Self::cancel) from any
+/// Clones share one state, and a token equals its clones and nothing else. Hand a clone to the call and call [`cancel`](Self::cancel) from any
 /// thread. A token that is already cancelled makes the call return
 /// [`PhotoError::Cancelled`](crate::PhotoError::Cancelled) at once.
 #[derive(Clone)]
@@ -82,6 +84,15 @@ impl CancelToken {
         lock(&self.0.hook).take();
     }
 }
+
+/// Identity: two tokens are equal when they are clones of each other.
+impl PartialEq for CancelToken {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CancelToken {}
 
 impl Default for CancelToken {
     fn default() -> Self {
@@ -231,6 +242,19 @@ mod tests {
         c.cancel();
         assert!(t.is_cancelled());
         assert_eq!(format!("{t:?}"), "CancelToken { cancelled: true }");
+    }
+
+    #[test]
+    fn a_token_equals_its_clones_and_nothing_else() {
+        let t = CancelToken::new();
+        let c = t.clone();
+        assert_eq!(t, c);
+        assert_ne!(t, CancelToken::new());
+        c.cancel();
+        assert_eq!(t, c);
+        let other = CancelToken::new();
+        other.cancel();
+        assert_ne!(t, other, "equal state is not equality");
     }
 
     type Log = Arc<Mutex<Vec<PickProgress>>>;
