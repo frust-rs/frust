@@ -23,7 +23,7 @@ installs one.
 | `plugins/haptics` | Fire-and-forget haptic effects over Android `Vibrator`/`VibrationEffect` or iOS `UI*FeedbackGenerator`; desktop is unavailable by design (no first-class API to route to) |
 | `plugins/connectivity` | Network reachability events (`Available`/`Lost`, a current-path query) over a process-wide monitor: Android `ConnectivityManager.registerDefaultNetworkCallback` (a network counts only with `INTERNET`+`VALIDATED`; Kotlin `FrustConnectivityHost` plus JNI) or Network.framework `nw_path_monitor` called from Rust (`src/apple.rs`); Linux, Windows and web are no-ops |
 | `plugins/device-info` | Device-memory query (`DeviceMemory::query()`: total RAM, Android low-RAM flag, system-available memory on Android/Linux/Windows, iOS per-process headroom) over `ActivityManager.getMemoryInfo`/`isLowRamDevice` (plain JNI, no Gradle module), `sysctl hw.memsize` + `os_proc_available_memory` (Apple), `/proc/meminfo`, `GlobalMemoryStatusEx`; web reports nothing |
-| `plugins/permissions` | Runtime-permission API (`status` / `request` / `open_settings` over `Permission::{Photos(ReadWrite\|AddOnly), Camera, Microphone, MediaLocation}` and `PermissionStatus::{NotDetermined, Granted, Limited, Denied, Blocked, Restricted}`; each permission an opt-in cargo feature, `FeatureDisabled` when off). Android: a Kotlin `FrustPermissionsHost` in the plugin's own Gradle module (no `uses-permission` in the module manifest) launches the prompt through the resumed `ComponentActivity`'s `activityResultRegistry` and answers a request-id keyed relay (one request at a time, 120 s timeout, then re-reads status); Apple: `AVCaptureDevice` for camera/microphone and `PHPhotoLibrary` through `msg_send!` for Photos (no extra crate). On Android 13+ Photos read-write checks and requests the subset of `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` the app manifest declares (`NotDeclared` only when neither is), which the `photos-images` / `photos-videos` registry options write. `MediaLocation` is the location already stored in photos, never device position: Android grants it only alongside full photo access (else `Denied`); iOS mirrors Photos read access. `frust-camera`'s own permission flow and `frust-permissions` are independent today; convergence is a later step |
+| `plugins/permissions` | Runtime-permission API (`status` / `request` / `open_settings` over `Permission::{Photos(ReadWrite\|AddOnly), Camera, Microphone, MediaLocation, Notifications}` and `PermissionStatus::{NotDetermined, Granted, Limited, Denied, Blocked, Restricted}`; each permission an opt-in cargo feature, `FeatureDisabled` when off). Android: a Kotlin `FrustPermissionsHost` in the plugin's own Gradle module (no `uses-permission` in the module manifest) launches the prompt through the resumed `ComponentActivity`'s `activityResultRegistry` and answers a request-id keyed relay (one request at a time, 120 s timeout, then re-reads status); Apple: `AVCaptureDevice` for camera/microphone, `PHPhotoLibrary` through `msg_send!` for Photos (no extra crate) and, on iOS, `UNUserNotificationCenter` through `objc2-user-notifications` for notifications (see *Notification permission* below). On Android 13+ Photos read-write checks and requests the subset of `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` the app manifest declares (`NotDeclared` only when neither is), which the `photos-images` / `photos-videos` registry options write. `MediaLocation` is the location already stored in photos, never device position: Android grants it only alongside full photo access (else `Denied`); iOS mirrors Photos read access. `frust-camera`'s own permission flow and `frust-permissions` are independent today; convergence is a later step |
 | `plugins/background-task` | Backend for `frust::BackgroundTask` (`install()` -> bool; opt-in via the TUI's Add Plugin dialog): a UIKit background-task assertion per guard on iOS (`end` marshalled to the main queue), one Android `shortService` foreground service through a Kotlin `FrustBackgroundTaskService` in the plugin's own Gradle module (low-priority notification, 150 s watchdog, refused start degrades to the no-op guard), and `false` with no backend on desktop and web |
 
 ## Layer Dependencies
@@ -36,11 +36,27 @@ single plugin-owned `frust-connectivity-events` thread behind a `sync_channel(64
 newest event when a listener falls behind.
 
 `permissions` takes `frust-plugin` plus FFI crates only (`jni` on Android, `objc2` on Apple;
-`PHPhotoLibrary` is reached by `msg_send!`, so no new crate). The Android relay is keyed by request
+`PHPhotoLibrary` is reached by `msg_send!`, so it needs no crate of its own, while notifications
+add `objc2-user-notifications` on iOS). The Android relay is keyed by request
 id: `request` registers a waiter and the Kotlin host answers through one JNI export, so a late
-answer after the timeout is dropped. The privacy-sensitive framework references compile only behind
-the per-permission cargo features, which the registry features enable together with the app-side
-manifest permissions, Info.plist usage strings and framework links.
+answer after the timeout is dropped. Each permission's cargo feature is checked before the platform
+arm runs, and the registry features enable it together with the app-side manifest permissions,
+Info.plist usage strings and framework links.
+
+### Notification permission
+
+`Permission::Notifications` is behind the `notifications` cargo feature, which the registry feature
+of the same name enables, adding `POST_NOTIFICATIONS` and the `UserNotifications` framework (there
+is no Info.plist usage string).
+
+- iOS: the system answers only through a completion block, so `status` and `request` both return
+  `PermissionError::UiThread` on the main thread, decided or not. A request asks for alerts, badges
+  and sounds; provisional and ephemeral authorization read as `Granted`. An app that does not link
+  the framework gets `PermissionError::Platform`.
+- Android 13+: the `POST_NOTIFICATIONS` runtime permission. Earlier releases have no prompt: the
+  status reports whether notifications are enabled (`Granted`, else `Denied`), and `request` returns
+  it.
+- macOS, Linux, Windows and web: `PermissionError::Unsupported`.
 
 ## Key Types
 

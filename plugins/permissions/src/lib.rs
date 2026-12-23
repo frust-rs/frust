@@ -1,5 +1,5 @@
 //! `frust-permissions`: one runtime-permission API for photos, camera,
-//! microphone and media location — Android and Apple behind
+//! microphone, media location and notifications — Android and Apple behind
 //! [`status`], [`request`] and [`open_settings`].
 //!
 //! # Charter: a platform plugin
@@ -12,7 +12,7 @@
 //! # Opt-in features
 //!
 //! Every permission is behind a cargo feature (`photos`, `camera`,
-//! `microphone`, `media-location`); none is on by default. An app that does
+//! `microphone`, `media-location`, `notifications`); none is on by default. An app that does
 //! not use a capability then never links the code, and never has to declare
 //! or justify that permission to a store. Asking about a permission whose
 //! feature is off returns [`PermissionError::FeatureDisabled`] from
@@ -21,11 +21,15 @@
 //!
 //! # Threading
 //!
-//! - [`status`] never blocks and may be called from any thread.
+//! - [`status`] may be called from any thread and never blocks, with one
+//!   exception: on iOS, [`Permission::Notifications`] waits for the system's
+//!   reply, so it must be read off the UI thread and returns
+//!   [`PermissionError::UiThread`] there.
 //! - [`request`] blocks until the OS answers. Called on the platform UI thread
 //!   it returns [`PermissionError::UiThread`] before any platform work; pair
 //!   it with `frust::spawn_blocking`. A permission that is already decided
-//!   returns immediately and is exempt from that guard.
+//!   returns immediately and is exempt from that guard, except iOS
+//!   notifications, which are refused on the UI thread in every state.
 //! - [`open_settings`] is fire-and-forget and may be called from any thread.
 //!
 //! ```
@@ -69,7 +73,13 @@ fn ensure_enabled(p: Permission) -> Result<(), PermissionError> {
     }
 }
 
-/// The OS's current answer for `p`. Never blocks; any thread.
+/// The OS's current answer for `p`. Never prompts or waits on the user.
+///
+/// Any thread, and it never blocks, for every permission but one: on iOS,
+/// [`Permission::Notifications`] waits (with a bound) for the system's reply.
+/// It must be read off the UI thread, and returns [`PermissionError::UiThread`]
+/// there without calling the system. Run it with `frust::spawn_blocking`, as the
+/// example on [`request`] does.
 pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::status(p)
@@ -78,7 +88,15 @@ pub fn status(p: Permission) -> Result<PermissionStatus, PermissionError> {
 /// Asks the OS for `p` and waits for the answer.
 ///
 /// Returns [`PermissionError::UiThread`] on the platform UI thread unless the
-/// permission is already decided. Run it with `frust::spawn_blocking`.
+/// permission is already decided. iOS notifications have no such exemption:
+/// they are refused there before any platform call, because reading their state
+/// already waits. On iOS, a notification request the system fails, leaving the
+/// permission undetermined, is [`PermissionError::Platform`].
+///
+/// ```ignore
+/// // In a `spawn_local` task; write `answer` to a signal.
+/// let answer = frust::spawn_blocking(|| request(Permission::Notifications)).await;
+/// ```
 pub fn request(p: Permission) -> Result<PermissionStatus, PermissionError> {
     ensure_enabled(p)?;
     platform::request(p)
@@ -93,12 +111,13 @@ pub fn open_settings() -> Result<(), PermissionError> {
 mod tests {
     use super::*;
 
-    const ALL: [Permission; 5] = [
+    const ALL: [Permission; 6] = [
         Permission::Photos(PhotoAccess::ReadWrite),
         Permission::Photos(PhotoAccess::AddOnly),
         Permission::Camera,
         Permission::Microphone,
         Permission::MediaLocation,
+        Permission::Notifications,
     ];
 
     #[test]

@@ -35,9 +35,14 @@ pending-edit reporting.
   `AndroidLibcxxShared`), and the Android app theme; a floor below the plugin's is
   `PlatformFloorTooLow` (the floor is never raised; `onnx`, at iOS 15.1, is the first registry entry
   with a `min_ios`) and a registry value that can never apply is `InvalidContribution`. The built-in
-  registry's thirty-two top-level entries include the five design-system plugins (`glyph`/
+  registry's thirty-three top-level entries include the five design-system plugins (`glyph`/
   `material`/`cupertino`/`shadcn`/`beui`) — the TUI's Add Plugin dialog lists the built-in registry
-  plus the plugins a project dependency declares in its own package manifest. The newest are
+  plus the plugins a project dependency declares in its own package manifest. The newest is
+  `notifications` (the Cargo dependency, the plugin's own Gradle module, the `UserNotifications`
+  framework link and the `frust_notifications::ios_exports!` app-crate macro under `cfg(target_os =
+  "ios")`; no permission: Android's comes from `permissions`' `notifications` feature, added with
+  `--feature notifications`; optional features `push`, the iOS `aps-environment` entitlement, and
+  `fcm`, the cargo feature plus a second Gradle module). Before it came
   `models` (the Cargo dependency plus the app's own `android.permission.INTERNET`, since the
   scaffold declares it only in its debug and profile manifests) and `onnx` (the dependency,
   `AndroidLibcxxShared`, the same permission, and on iOS `-lc++` as an `IosLibrary` plus the CoreML
@@ -56,11 +61,12 @@ pending-edit reporting.
   `NSPhotoLibraryAddUsageDescription` and the `Photos` link, repeating `permissions`' `photos-add`
   lines so both compose without duplicates, and no Android permission; its optional `decode` feature
   adds the Cargo feature and the `ImageIO` link, with no permission or plist entry), then
-  `permissions` (the plugin's own Gradle module plus seven optional features — `photos`,
-  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location` — each
-  carrying its app-side `ManifestPermission`s, Info.plist usage strings, framework links and, for
-  camera/microphone, macOS entitlements; an entry the app already has, such as the `camera` plugin's
-  `NSCameraUsageDescription`, is left alone), then `device-info` (a Cargo-dependency-only entry),
+  `permissions` (the plugin's own Gradle module plus eight optional features — `photos`,
+  `photos-images`, `photos-videos`, `photos-add`, `camera`, `microphone`, `media-location`,
+  `notifications` — each carrying its app-side `ManifestPermission`s, Info.plist usage strings,
+  framework links and, for camera/microphone, macOS entitlements; an entry the app already has, such
+  as the `camera` plugin's `NSCameraUsageDescription`, is left alone), then `device-info` (a
+  Cargo-dependency-only entry),
   then `material-i18n` and `connectivity`, then `share` (the Cargo dependency plus its own Gradle
   module, which carries the `FileProvider` behind `Share::files`; OS-capability entries), `qr`
   (`CargoDep`-only, like the design systems) and `file-dialogs` (the Cargo dependency, its own

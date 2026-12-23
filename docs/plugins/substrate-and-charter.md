@@ -11,13 +11,14 @@ on.
 ## Overview
 
 PLUGINS is the leaf plugin tier sitting beside the `frust` facade. `frust-plugin` is the shared
-substrate, in two halves with opposite directions: the Android platform-handle slot (JavaVM/Context)
-a shell writes and a JNI-reaching plugin reads, and the desktop view-factory registry a plugin
-writes and a desktop shell reads. On top of it sit the independent OS-capability plugins —
-`shared-preferences`, `secure-storage`, `camera`, `clipboard`, `haptics`, `iap`, `video-player`,
-`url-launcher`, `auth-session`, `share`, `file-dialogs`, `connectivity`, `device-info`,
-`permissions`, `photo-library`, and `background-task` — each exposing one platform-independent
-public API behind a per-platform backend.
+substrate, with three meeting points between shells and plugins: the Android platform-handle slot
+(JavaVM/Context) a shell writes and a JNI-reaching plugin reads, the desktop view-factory registry a
+plugin writes and a desktop shell reads, and `apple`, whose app-delegate events the iOS shell
+dispatches and plugins subscribe to, with launch hooks the app crate registers. On top of it sit the
+independent OS-capability plugins — `shared-preferences`, `secure-storage`, `camera`, `clipboard`,
+`haptics`, `iap`, `video-player`, `url-launcher`, `auth-session`, `share`, `file-dialogs`,
+`connectivity`, `device-info`, `permissions`, `photo-library`, and `background-task` — each exposing
+one platform-independent public API behind a per-platform backend.
 
 See [ARCHITECTURE.md](../ARCHITECTURE.md) for how PLUGINS relates to the other units; the model
 plugins (`plugins/models`, `plugins/onnx`) are the AI unit,
@@ -27,7 +28,7 @@ plugins (`plugins/models`, `plugins/onnx`) are the AI unit,
 
 | Module | Responsibility |
 |--------|-----------------|
-| `crates/frust-plugin` | Android platform-handle substrate (JavaVM/Context) plus a scoped JNI-attach helper, and the process-global desktop view-factory registry a plugin publishes a native-view factory into and a desktop shell resolves a `view_type` through. The registry half is std-only and compiles on every target; the Android half is inert off Android, and there is no Apple-specific surface at all. Its leaf `texture` mailbox (`TextureSink`, `TextureFrame`, `TextureFormat::Rgba8`, `FramePayload::{Cpu, Native}`, `NativeHandle`) is the plugin-side half of the texture bus: a producer pushes frames, the facade's source side takes the latest |
+| `crates/frust-plugin` | Android platform-handle substrate (JavaVM/Context) plus a scoped JNI-attach helper, and the process-global desktop view-factory registry a plugin publishes a native-view factory into and a desktop shell resolves a `view_type` through. The registry is std-only and compiles on every target; the Android slot is inert off Android. The `apple` module is std-only, without `objc2`, and compiles on every target: `subscribe_app_delegate` (plugin side) and `dispatch_app_delegate` (shell side) carry `AppDelegateEvent`s, and `launch_hook!` registers a `fn(&LaunchInfo)`, invoked from the app crate's root module (a plugin wraps it in a macro of its own), that the shell runs with `run_launch_hooks`. Only the iOS shell dispatches and runs them; hooks are registered on Apple targets only. Its leaf `texture` mailbox (`TextureSink`, `TextureFrame`, `TextureFormat::Rgba8`, `FramePayload::{Cpu, Native}`, `NativeHandle`) is the plugin-side half of the texture bus: a producer pushes frames, the facade's source side takes the latest |
 
 ## Layer Dependencies
 
@@ -45,9 +46,10 @@ another `frust-*` framework crate (`device-info` takes only `frust-plugin` plus
 `jni`/`libc`/`windows-sys` target rows and reads `/proc/meminfo` itself rather than depending on
 `frust-engine`'s `device_memory_bytes`); and the facade never depends on or re-exports a plugin —
 the dependency always runs from an app's own manifest into the plugin, never through the facade. The
-substrate is directional in both halves — **shells write platform handles and plugins read them;
-plugins write desktop view factories and desktop shells read them** — which is what keeps
-`frust-plugin` a leaf either way, with neither side ever naming the other.
+substrate is directional at each meeting point — **shells write platform handles and plugins read
+them; plugins write desktop view factories and desktop shells read them; the iOS shell dispatches
+app-delegate events and plugins subscribe; the app crate registers launch hooks and the iOS shell
+runs them** — which keeps `frust-plugin` a leaf, with neither shell nor plugin naming the other.
 
 Each plugin's backends are cfg-gated modules (`apple`/`android`/`file`/`desktop`/`unsupported`)
 behind one platform-independent public API, with FFI dependencies target-gated rather than
@@ -61,6 +63,8 @@ ship warn-level store/host-failure logs in release builds — release-lean gover
 output only, and payload-content hygiene (truncation/redaction) is a separate concern: `iap`'s
 `Purchase`/`PurchaseInput`/`ActiveSubscription` redact their bearer token in `Debug`, and
 host-payload excerpts embedded in error strings are capped at `PAYLOAD_EXCERPT_BYTES`.
+`AppDelegateEvent`'s `Debug` prints the device token and the notification payload as lengths only (a
+registration-failure message is printed whole).
 `frust-reactive`'s `spawn_blocking` is the documented pairing for every plugin's blocking or gated
 call (biometric prompts, camera permission/capture, every `iap` store round trip except
 `request_purchase`/`set_purchase_listener`) — see [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md).
@@ -95,3 +99,5 @@ call (biometric prompts, camera permission/capture, every `iap` store round trip
 |------|---------|
 | `PlatformHandleError` | Error reported when platform handles aren't yet installed or a JNI attach fails |
 | `DesktopViewFactory` / `DesktopViewHandle` | `frust-plugin`'s desktop-registry vocabulary: the main-thread-only create/update-params/dispose trait a plugin registers per `view_type`, and the `!Send`, +1-retained native-view pointer handed to a desktop shell on create and given back on dispose |
+| `AppDelegateEvent` / `AppDelegateSubscription` | One application-delegate callback the iOS shell forwards (launch finished, APNs token, registration failure, remote notification as JSON), and the guard that keeps a subscriber registered until dropped; earlier events are not replayed |
+| `LaunchInfo` | What UIKit said about the launch (`remote_notification`), passed to every launch hook |

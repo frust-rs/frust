@@ -28,6 +28,19 @@ pub enum Permission {
     /// - iOS: mirrors Photos read access.
     /// - macOS: `Unsupported`.
     MediaLocation,
+    /// Showing notifications to the user (cargo feature `notifications`).
+    ///
+    /// - Android 13 (API 33) and later: the `POST_NOTIFICATIONS` permission.
+    /// - Android 12L and earlier: nothing to ask for. `Granted` while the app's
+    ///   notifications are enabled, else `Denied` (only Settings can change
+    ///   it), and a request returns that without a prompt.
+    /// - iOS: authorization for alerts, badges and sounds. Provisional (quiet)
+    ///   and ephemeral (App Clip) authorization read as `Granted`, so a request
+    ///   on top of either does not prompt. No Info.plist usage string exists.
+    ///   Even [`crate::status`] waits for the system's reply, so call it off
+    ///   the UI thread (it returns [`PermissionError::UiThread`] there).
+    /// - macOS: `Unsupported`.
+    Notifications,
 }
 
 /// The OS's current answer for a [`Permission`].
@@ -41,8 +54,7 @@ pub enum Permission {
 /// | `Blocked` | `denied` (the OS never re-prompts) | denied after an ask, no rationale: only Settings can change it |
 /// | `Restricted` | `restricted` | (not produced) |
 ///
-/// On Android the `Denied` / `Blocked` distinction is authoritative only while
-/// an Activity is resumed.
+/// On Android, `Denied` vs `Blocked` is authoritative only with a resumed Activity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PermissionStatus {
@@ -72,9 +84,12 @@ impl PermissionStatus {
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PermissionError {
-    /// `request` was called on the platform UI thread, which the prompt needs
-    /// free. Run it with `frust::spawn_blocking`.
-    #[error("request would block the UI thread; run it on a background thread")]
+    /// A call that would block was made on the platform UI thread: a `request`
+    /// that may prompt (the prompt needs that thread free), or, on iOS,
+    /// `status` or `request` for [`Permission::Notifications`] in any state.
+    /// Every other permission's `status` never blocks. Run the call with
+    /// `frust::spawn_blocking`, as the example on [`crate::request`] does.
+    #[error("the call would block the UI thread; run it on a background thread")]
     UiThread,
     /// The platform glue was not initialised before the call.
     #[error("the permissions platform glue is not initialised")]

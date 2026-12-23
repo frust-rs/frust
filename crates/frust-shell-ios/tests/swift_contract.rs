@@ -1174,3 +1174,204 @@ fn a_withdraw_on_leaving_the_window_then_a_dispose_ends_with_the_view_released()
     let dispose = body(&host, "private func applyDisposeHostedSurface(");
     assert!(dispose.contains("guard layerHeld else { return }"));
 }
+
+// ---------------------------------------------------------------------------
+// App-delegate callbacks forwarded to the plugins subscribed in Rust.
+// ---------------------------------------------------------------------------
+
+const APP_DELEGATE: &str =
+    "platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift";
+const MACRO: &str = "src/lib.rs";
+
+/// UIKit warns at launch when the background remote-notification method is
+/// implemented without its background mode, so the delegate only answers for it
+/// when the app declares that mode.
+#[test]
+fn the_background_notification_method_needs_its_background_mode() {
+    let delegate = code(&read(APP_DELEGATE));
+    let responds = squash(body(
+        &delegate,
+        "override func responds(to aSelector: Selector!) -> Bool",
+    ));
+    assert!(
+        responds.contains(
+            "#selector( UIApplicationDelegate.application(_:didReceiveRemoteNotification:fetchCompletionHandler:) )"
+        ),
+        "{responds}"
+    );
+    assert!(
+        responds.contains("return Self.declaresRemoteNotificationMode"),
+        "{responds}"
+    );
+    assert!(
+        responds.contains("return super.responds(to: aSelector)"),
+        "{responds}"
+    );
+    // The registration methods are answered as usual: the token path needs them.
+    assert!(!responds.contains("RemoteNotifications"), "{responds}");
+
+    let declared = body(
+        &delegate,
+        "static let declaresRemoteNotificationMode: Bool =",
+    );
+    assert!(
+        declared.contains("object(forInfoDictionaryKey: \"UIBackgroundModes\")"),
+        "{declared}"
+    );
+    assert!(
+        declared.contains("contains(\"remote-notification\") ?? false"),
+        "{declared}"
+    );
+}
+
+#[test]
+fn the_app_delegate_exports_agree_across_header_macro_and_glue() {
+    let header = squash(&read(HEADER));
+    let exports = squash(&code(&read(MACRO)));
+    let glue = squash(&code(&read(GLUE)));
+    for (decl, export, forward, body_fn) in [
+        (
+            "void frust_on_remote_notification_token(const uint8_t *token, uint32_t len);",
+            "extern \"C\" fn frust_on_remote_notification_token(token: *const u8, len: u32) {",
+            "$crate::ffi_glue::on_remote_notification_token(token, len)",
+            "pub unsafe fn on_remote_notification_token(token: *const u8, len: u32) {",
+        ),
+        (
+            "void frust_on_remote_notification_registration_failed(const char *error);",
+            "extern \"C\" fn frust_on_remote_notification_registration_failed( error: *const ::core::ffi::c_char, ) {",
+            "$crate::ffi_glue::on_remote_notification_registration_failed(error)",
+            "pub unsafe fn on_remote_notification_registration_failed(error: *const c_char) {",
+        ),
+        (
+            "void frust_on_remote_notification(const char *payload_json);",
+            "extern \"C\" fn frust_on_remote_notification( payload_json: *const ::core::ffi::c_char, ) {",
+            "$crate::ffi_glue::on_remote_notification(payload_json)",
+            "pub unsafe fn on_remote_notification(payload_json: *const c_char) {",
+        ),
+    ] {
+        assert!(header.contains(decl), "frust_ffi.h: `{decl}`");
+        assert!(exports.contains(export), "ios_app!: `{export}`");
+        assert!(exports.contains(forward), "ios_app!: `{forward}`");
+        assert!(glue.contains(body_fn), "ffi_glue.rs: `{body_fn}`");
+    }
+}
+
+#[test]
+fn the_app_delegate_forwards_the_token_and_the_registration_failure() {
+    let delegate = code(&read(APP_DELEGATE));
+    let token = body(
+        &delegate,
+        "didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data",
+    );
+    assert!(
+        token.contains("frust_on_remote_notification_token("),
+        "{token}"
+    );
+    let failed = body(
+        &delegate,
+        "didFailToRegisterForRemoteNotificationsWithError error: Error",
+    );
+    assert!(
+        failed.contains(
+            "frust_on_remote_notification_registration_failed(error.localizedDescription)"
+        ),
+        "{failed}"
+    );
+}
+
+/// The completion handler is called on every path, after the subscribers ran.
+#[test]
+fn the_app_delegate_always_completes_a_remote_notification_after_dispatch() {
+    let delegate = code(&read(APP_DELEGATE));
+    let received = body(
+        &delegate,
+        "fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void",
+    );
+    let dispatched = position(received, "frust_on_remote_notification(json)", "received");
+    let completed = position(received, "completionHandler(.noData)", "received");
+    assert!(dispatched < completed);
+    assert_eq!(received.matches("completionHandler(").count(), 1);
+    assert!(!received.contains("return"), "{received}");
+}
+
+#[test]
+fn every_app_delegate_method_is_open() {
+    let delegate = squash(&code(&read(APP_DELEGATE)));
+    assert_eq!(delegate.matches("func application(").count(), 5);
+    assert_eq!(delegate.matches("open func application(").count(), 5);
+}
+
+/// `JSONSerialization` raises on a value it does not accept, so every leaf is
+/// checked before serialising.
+#[test]
+fn the_notification_payload_is_filtered_before_serialising() {
+    let delegate = code(&read(APP_DELEGATE));
+    let string = body(&delegate, "private static func jsonString(");
+    let filtered = position(string, "jsonValue(userInfo)", "jsonString");
+    let serialised = position(string, "JSONSerialization.data(", "jsonString");
+    assert!(filtered < serialised);
+    let value = body(&delegate, "private static func jsonValue(");
+    assert!(value.contains("JSONSerialization.isValidJSONObject([value]) ? value : nil"));
+}
+
+/// The launch hooks run inside `didFinishLaunching`, before it returns `true`.
+#[test]
+fn the_app_delegate_runs_the_launch_hooks_before_launch_ends() {
+    let header = squash(&read(HEADER));
+    assert!(header.contains("void frust_did_finish_launching(uint8_t remote_notification);"));
+    let exports = squash(&code(&read(MACRO)));
+    assert!(
+        exports.contains("extern \"C\" fn frust_did_finish_launching(remote_notification: u8) {")
+    );
+    assert!(exports.contains("$crate::ffi_glue::did_finish_launching(remote_notification != 0)"));
+
+    let delegate = code(&read(APP_DELEGATE));
+    let launch = body(
+        &delegate,
+        "didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil",
+    );
+    let hooks = position(
+        launch,
+        "frust_did_finish_launching(launchOptions?[.remoteNotification] != nil ? 1 : 0)",
+        "didFinishLaunching",
+    );
+    let returned = position(launch, "return true", "didFinishLaunching");
+    assert!(hooks < returned);
+    assert_eq!(launch.matches("return").count(), 1, "{launch}");
+}
+
+/// Subscribers hear the launch only after every hook ran, since the hooks are
+/// what subscribes.
+#[test]
+fn the_launch_event_is_dispatched_after_the_hooks() {
+    let glue = code(&read(GLUE));
+    let launch = body(
+        &glue,
+        "pub fn did_finish_launching(remote_notification: bool)",
+    );
+    let hooks = position(launch, "run_launch_hooks(&info)", "did_finish_launching");
+    let event = position(
+        launch,
+        "dispatch_app_delegate(AppDelegateEvent::DidFinishLaunching)",
+        "did_finish_launching",
+    );
+    assert!(hooks < event);
+}
+
+/// A panic or a line logged inside a guarded export is lost unless the logger is
+/// installed before the guard is entered.
+#[test]
+fn each_app_delegate_export_installs_the_logger_before_its_guard() {
+    let glue = code(&read(GLUE));
+    for signature in [
+        "pub fn did_finish_launching(remote_notification: bool)",
+        "pub unsafe fn on_remote_notification_token(",
+        "pub unsafe fn on_remote_notification_registration_failed(",
+        "pub unsafe fn on_remote_notification(",
+    ] {
+        let export = body(&glue, signature);
+        let logger = position(export, "init_logger_once()", signature);
+        let guarded = position(export, "guard(", signature);
+        assert!(logger < guarded, "{signature}: {export}");
+    }
+}

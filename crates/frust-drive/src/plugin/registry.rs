@@ -1,4 +1,4 @@
-//! The static plugin registry (v1) — thirty-two entries mirroring `plugins/`:
+//! The static plugin registry (v1) — thirty-three entries mirroring `plugins/`:
 //! `shared-preferences` (dependency only), `secure-storage` (dependency plus
 //! an optional `biometric-gate` feature wiring in the plugin's own Android
 //! library module and the iOS plist key its README documents),
@@ -65,7 +65,7 @@
 //! comment for the full accounting). `device-info` is dependency only: a
 //! device-memory query needing no permission, Gradle module or plist key.
 //! `permissions` (dependency, the plugin's own Android library module, and
-//! five optional features carrying the app-side manifest permissions, usage
+//! optional features carrying the app-side manifest permissions, usage
 //! strings, framework links and macOS entitlements each permission needs) is
 //! described at `PERMISSIONS`. `photo-library`
 //! (dependency, the plugin's own Android library module and the `PhotosUI`
@@ -84,11 +84,16 @@
 //! into its iOS staticlib, so there is no Gradle module or Swift package, but
 //! the Android archive needs the NDK's `libc++_shared.so` in the APK and the
 //! iOS one the three lines in the Xcode link; it is also the only entry with a
-//! `min_ios` (15.1, the archive's minimum; see `ONNX_BASE`).
+//! `min_ios` (15.1, the archive's minimum; see `ONNX_BASE`). `notifications` is
+//! the dependency, the plugin's own Android library module, the
+//! `UserNotifications` framework link and an iOS-only app-crate macro; it adds
+//! no permission (see `NOTIFICATIONS_BASE`). Its `push` feature is the first
+//! entry to use [`Contribution::IosEntitlement`]. Its `fcm` feature adds a second
+//! Android library module, the only one that depends on Firebase.
 
 use std::borrow::Cow;
 
-use super::{Contribution, FeatureSpec, PluginSpec};
+use super::{Contribution, FeatureSpec, IosEntitlementValue, PluginSpec};
 
 /// The `biometric-gate` feature's two contributions — the exact Android/iOS
 /// additions `plugins/secure-storage/README.md` §2 documents.
@@ -1231,6 +1236,20 @@ const PERMISSIONS_MEDIA_LOCATION: &[Contribution] = &[
     },
 ];
 
+const PERMISSIONS_NOTIFICATIONS: &[Contribution] = &[
+    Contribution::CargoFeature {
+        name: Cow::Borrowed("frust-permissions"),
+        feature: Cow::Borrowed("notifications"),
+    },
+    Contribution::ManifestPermission {
+        permission: Cow::Borrowed("android.permission.POST_NOTIFICATIONS"),
+    },
+    // No Info.plist usage string exists for notifications.
+    Contribution::IosFramework {
+        name: Cow::Borrowed("UserNotifications"),
+    },
+];
+
 const PERMISSIONS_FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Cow::Borrowed("photos"),
@@ -1296,6 +1315,15 @@ const PERMISSIONS_FEATURES: &[FeatureSpec] = &[
         contributions: Cow::Borrowed(PERMISSIONS_MEDIA_LOCATION),
         ..FeatureSpec::DEFAULT
     },
+    FeatureSpec {
+        id: Cow::Borrowed("notifications"),
+        summary: Cow::Borrowed(
+            "Notification permission (POST_NOTIFICATIONS on Android 13+, \
+                  UserNotifications framework).",
+        ),
+        contributions: Cow::Borrowed(PERMISSIONS_NOTIFICATIONS),
+        ..FeatureSpec::DEFAULT
+    },
 ];
 
 /// `permissions`' base: the Cargo dependency and the plugin's own Android
@@ -1306,7 +1334,7 @@ const PERMISSIONS: PluginSpec = PluginSpec {
     summary: Cow::Borrowed(
         "Permission status, request and open_settings; features: photos, \
               photos-images, photos-videos, photos-add, camera, microphone, \
-              media-location.",
+              media-location, notifications.",
     ),
     crate_dir: Cow::Borrowed("permissions"),
     base: Cow::Borrowed(&[
@@ -1613,6 +1641,100 @@ const BACKGROUND_TASK: PluginSpec = PluginSpec {
     ..PluginSpec::DEFAULT
 };
 
+/// `notifications`' base contributions: a Cargo dependency, the plugin's own
+/// Android library module, the `UserNotifications` framework link and the iOS
+/// launch hook.
+///
+/// No [`Contribution::ManifestPermission`]: asking for permission is the
+/// `permissions` plugin's job, and its `notifications` feature carries
+/// `POST_NOTIFICATIONS`. iOS needs no plist key and no entitlement for local
+/// notifications.
+const NOTIFICATIONS_BASE: &[Contribution] = &[
+    Contribution::CargoDep {
+        name: Cow::Borrowed("frust-notifications"),
+    },
+    Contribution::GradleModule {
+        gradle_name: Cow::Borrowed(":frust-notifications"),
+        rel_path: Cow::Borrowed("plugins/notifications/platform/android"),
+    },
+    Contribution::IosFramework {
+        name: Cow::Borrowed("UserNotifications"),
+    },
+    // `target_os = "ios"`, not `target_vendor = "apple"`: the macro exists on iOS only.
+    Contribution::AppCrateMacro {
+        invocation: Cow::Borrowed("frust_notifications::ios_exports!();"),
+        cfg: Some(Cow::Borrowed("target_os = \"ios\"")),
+        comment: Cow::Borrowed(
+            "Installs frust-notifications' delegate while the app launches, \
+                  so a tap that started the app is delivered (see \
+                  frust_notifications::ios_exports).",
+        ),
+    },
+];
+
+/// The `fcm` feature: the crate's Android push backend and the Gradle module it calls,
+/// which brings the Firebase library. No [`Contribution::MavenRepository`]: the library
+/// comes from `google()`, which the app template declares.
+const NOTIFICATIONS_FCM: &[Contribution] = &[
+    Contribution::CargoFeature {
+        name: Cow::Borrowed("frust-notifications"),
+        feature: Cow::Borrowed("fcm"),
+    },
+    Contribution::GradleModule {
+        gradle_name: Cow::Borrowed(":frust-notifications-fcm"),
+        rel_path: Cow::Borrowed("plugins/notifications/platform/android-fcm"),
+    },
+];
+
+/// `push` is the entitlement an APNs device token requires, and nothing on Android;
+/// `fcm` is [`NOTIFICATIONS_FCM`], and nothing on iOS.
+const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
+    FeatureSpec {
+        id: Cow::Borrowed("push"),
+        summary: Cow::Borrowed(
+            "iOS remote notifications (APNs): adds the aps-environment entitlement \
+              to the Runner target. Signing then needs a provisioning profile \
+              with the Push Notifications capability. Adds nothing on Android.",
+        ),
+        contributions: Cow::Borrowed(&[Contribution::IosEntitlement {
+            key: Cow::Borrowed("aps-environment"),
+            value: IosEntitlementValue::String(Cow::Borrowed("development")),
+            comment: Cow::Borrowed(
+                "Lets the app register with Apple Push Notification service. Xcode \
+                  replaces the value with the provisioning profile's own, so a \
+                  distribution build carries production.",
+            ),
+        }]),
+        ..FeatureSpec::DEFAULT
+    },
+    FeatureSpec {
+        id: Cow::Borrowed("fcm"),
+        summary: Cow::Borrowed(
+            "Android push tokens from Firebase Cloud Messaging: enables the crate's \
+              fcm feature and includes the `:frust-notifications-fcm` Android \
+              library module, which brings the Firebase library and its \
+              permissions. The app passes its Firebase values to configure_fcm; \
+              no google-services.json is needed. Adds nothing on iOS.",
+        ),
+        contributions: Cow::Borrowed(NOTIFICATIONS_FCM),
+        ..FeatureSpec::DEFAULT
+    },
+];
+
+const NOTIFICATIONS: PluginSpec = PluginSpec {
+    id: Cow::Borrowed("notifications"),
+    summary: Cow::Borrowed(
+        "Local notifications, push tokens (APNs, opt-in FCM): show, schedule, \
+              cancel, badge count and tap events; add the permissions plugin's \
+              `notifications` feature to ask for permission.",
+    ),
+    crate_dir: Cow::Borrowed("notifications"),
+    base: Cow::Borrowed(NOTIFICATIONS_BASE),
+    optional_features: Cow::Borrowed(NOTIFICATIONS_FEATURES),
+    requires_sibling: None,
+    ..PluginSpec::DEFAULT
+};
+
 /// The v1 static plugin registry (Vec-factory convention). A caller (the CLI
 /// or the TUI Add Plugin dialog) enumerates this to drive selection without
 /// hardcoding plugin ids.
@@ -1650,6 +1772,7 @@ pub fn known_plugins() -> Vec<PluginSpec> {
         CHARTS,
         MODELS,
         ONNX,
+        NOTIFICATIONS,
     ]
 }
 
@@ -1670,7 +1793,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
-    fn registry_lists_the_thirty_two_v1_plugins() {
+    fn registry_lists_the_thirty_three_v1_plugins() {
         let plugins = known_plugins();
         let ids: Vec<&str> = plugins.iter().map(|p| &*p.id).collect();
         assert_eq!(
@@ -1708,6 +1831,7 @@ mod tests {
                 "charts",
                 "models",
                 "onnx",
+                "notifications",
             ]
         );
     }
@@ -3591,7 +3715,7 @@ mod tests {
     }
 
     /// The `permissions` entry: Cargo dependency plus the plugin's Android
-    /// module as base, and five opt-in features in order.
+    /// module as base, and the opt-in features in order.
     #[test]
     fn permissions_base_and_features_match_the_final_accounting() {
         let spec = find_plugin("permissions").unwrap();
@@ -3617,7 +3741,8 @@ mod tests {
                 "photos-add",
                 "camera",
                 "microphone",
-                "media-location"
+                "media-location",
+                "notifications"
             ]
         );
         let feature = |id: &str| {
@@ -3659,6 +3784,14 @@ mod tests {
             vec!["android.permission.ACCESS_MEDIA_LOCATION"]
         );
         assert_eq!(feature("media-location").len(), 3);
+        assert_eq!(
+            perms("notifications"),
+            vec!["android.permission.POST_NOTIFICATIONS"]
+        );
+        assert_eq!(feature("notifications").len(), 3);
+        assert!(feature("notifications").iter().any(
+            |c| matches!(&c, Contribution::IosFramework { name } if name == "UserNotifications")
+        ));
 
         // Every feature starts with the cargo feature of the same name
         // (photos-add, photos-images and photos-videos share `photos`).
@@ -3845,6 +3978,227 @@ mod tests {
             snapshot_tree(&root),
             "a re-apply must leave a byte-identical tree"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `notifications` carries no permission of its own, and its macro is
+    /// iOS-only: `frust_notifications::ios_exports!` exists on no other target.
+    #[test]
+    fn notifications_base_contributions_match_the_final_accounting() {
+        let spec = find_plugin("notifications").unwrap();
+        assert_eq!(spec.crate_dir, "notifications");
+        assert_eq!(spec.requires_sibling, None);
+        assert_eq!(spec.base.len(), 4, "{:?}", spec.base);
+        assert!(matches!(&spec.base[0], Contribution::CargoDep { name }
+            if name == "frust-notifications"));
+        assert!(
+            matches!(&spec.base[1], Contribution::GradleModule { gradle_name, rel_path }
+            if gradle_name == ":frust-notifications"
+                && rel_path == "plugins/notifications/platform/android")
+        );
+        assert!(matches!(&spec.base[2], Contribution::IosFramework { name }
+            if name == "UserNotifications"));
+        assert!(
+            matches!(&spec.base[3], Contribution::AppCrateMacro { invocation, cfg, .. }
+            if invocation == "frust_notifications::ios_exports!();"
+                && cfg.as_deref() == Some("target_os = \"ios\""))
+        );
+    }
+
+    #[test]
+    fn notifications_push_is_the_ios_entitlement_alone() {
+        let spec = find_plugin("notifications").unwrap();
+        let [push, fcm] = &spec.optional_features[..] else {
+            panic!("{:?}", spec.optional_features);
+        };
+        assert_eq!(push.id, "push");
+        assert_eq!(fcm.id, "fcm");
+        assert!(
+            matches!(&push.contributions[..], [Contribution::IosEntitlement { key, value, comment }]
+            if key == "aps-environment"
+                && *value == IosEntitlementValue::String(Cow::Borrowed("development"))
+                && !comment.contains("--"))
+        );
+    }
+
+    #[test]
+    fn notifications_push_signs_the_runner_with_aps_environment_once() {
+        let root = scaffold_project("notifications-push");
+        let entitlements = root.join("ios/Runner/Runner.entitlements");
+        add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(!entitlements.exists(), "only the feature adds it");
+
+        let android = snapshot_tree(&root.join("android"));
+        add_plugin(&root, "notifications", &["push"]).unwrap();
+        let text = fs::read_to_string(&entitlements).unwrap();
+        assert_eq!(text.matches("<key>aps-environment</key>").count(), 1);
+        assert!(text.contains("<string>development</string>"), "{text}");
+        let pbxproj =
+            fs::read_to_string(root.join("ios/Runner.xcodeproj/project.pbxproj")).unwrap();
+        assert!(
+            pbxproj.contains("CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;"),
+            "{pbxproj}"
+        );
+        assert_pbxproj_well_formed(&pbxproj);
+        assert_eq!(android, snapshot_tree(&root.join("android")));
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &["push"]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notifications_fcm_is_the_cargo_feature_and_its_own_gradle_module() {
+        let spec = find_plugin("notifications").unwrap();
+        let fcm = spec
+            .optional_features
+            .iter()
+            .find(|f| f.id == "fcm")
+            .unwrap();
+        assert!(
+            matches!(&fcm.contributions[..], [
+                Contribution::CargoFeature { name, feature },
+                Contribution::GradleModule { gradle_name, rel_path },
+            ] if name == "frust-notifications"
+                && feature == "fcm"
+                && gradle_name == ":frust-notifications-fcm"
+                && rel_path == "plugins/notifications/platform/android-fcm"),
+            "{:?}",
+            fcm.contributions
+        );
+    }
+
+    /// Only the feature brings the module that depends on Firebase, once, and it
+    /// leaves the iOS project alone.
+    #[test]
+    fn notifications_fcm_adds_its_module_only_when_asked_and_once() {
+        let root = scaffold_project("notifications-fcm");
+        let settings = root.join("android/settings.gradle.kts");
+        let app_build = root.join("android/app/build.gradle.kts");
+        add_plugin(&root, "notifications", &[]).unwrap();
+        for path in [&settings, &app_build] {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(text.contains(":frust-notifications\""), "{text}");
+            assert!(!text.contains("fcm"), "{text}");
+        }
+        assert!(
+            !fs::read_to_string(root.join("Cargo.toml"))
+                .unwrap()
+                .contains("fcm")
+        );
+
+        let ios = snapshot_tree(&root.join("ios"));
+        add_plugin(&root, "notifications", &["fcm"]).unwrap();
+        let text = fs::read_to_string(&settings).unwrap();
+        for line in [
+            "include(\":frust-notifications-fcm\")",
+            "frustLocalDir(\"frust.plugin.frust-notifications-fcm.dir\")",
+        ] {
+            assert_eq!(text.matches(line).count(), 1, "{line} in {text}");
+        }
+        let text = fs::read_to_string(&app_build).unwrap();
+        assert_eq!(
+            text.matches("implementation(project(\":frust-notifications-fcm\"))")
+                .count(),
+            1,
+            "{text}"
+        );
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let line = manifest
+            .lines()
+            .find(|line| line.starts_with("frust-notifications"))
+            .unwrap();
+        assert!(line.contains("features = [\"fcm\"]"), "{line}");
+        assert_eq!(ios, snapshot_tree(&root.join("ios")));
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &["fcm"]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The `notifications` module path must exist in this checkout.
+    #[test]
+    fn notifications_gradle_module_path_exists_in_this_checkout() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let spec = find_plugin("notifications").unwrap();
+        let mut seen = 0;
+        for c in spec.base.iter() {
+            if let Contribution::GradleModule { rel_path, .. } = c {
+                seen += 1;
+                assert!(
+                    repo_root
+                        .join(&**rel_path)
+                        .join("build.gradle.kts")
+                        .is_file(),
+                    "`{rel_path}` must be a Gradle module directory in this checkout"
+                );
+            }
+        }
+        assert_eq!(seen, 1);
+    }
+
+    /// `notifications` next to the `permissions` feature its summary names: both
+    /// link `UserNotifications`, so the flag must land once per configuration.
+    #[test]
+    fn notifications_and_permissions_notifications_compose_without_duplicates() {
+        let root = scaffold_project("notifications-compose");
+        let first = add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(
+            first.items.iter().all(|i| i.outcome == AddOutcome::Applied),
+            "{first:?}"
+        );
+        let manifest_path = root.join("android/app/src/main/AndroidManifest.xml");
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        assert!(!manifest.contains("POST_NOTIFICATIONS"), "{manifest}");
+
+        add_plugin(&root, "permissions", &["notifications"]).unwrap();
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        assert_eq!(manifest.matches("POST_NOTIFICATIONS").count(), 1);
+        let pbxproj =
+            fs::read_to_string(root.join("ios/Runner.xcodeproj/project.pbxproj")).unwrap();
+        assert_eq!(
+            pbxproj
+                .matches("\"-framework\",\n\t\t\t\t\tUserNotifications,\n")
+                .count(),
+            pbxproj.matches("OTHER_LDFLAGS = (").count(),
+            "{pbxproj}"
+        );
+        assert_pbxproj_well_formed(&pbxproj);
+        let lib_rs = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        assert!(
+            lib_rs.contains("#[cfg(target_os = \"ios\")]\nfrust_notifications::ios_exports!();"),
+            "{lib_rs}"
+        );
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &[]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
 
         let _ = fs::remove_dir_all(&root);
     }

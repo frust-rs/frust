@@ -5,8 +5,8 @@ startup.
 
 Owning crates: `frust-shell-ios`
 
-Read when: changing the iOS FFI glue, deep-link forwarding, the startup span recorder or iOS frame
-pacing.
+Read when: changing the iOS FFI glue, deep-link or app-delegate forwarding, launch hooks, the
+startup span recorder or iOS frame pacing.
 
 ## Module Structure
 
@@ -15,6 +15,23 @@ pacing.
 | `frust-shell-ios` | Sanctioned-unsafe C-ABI FFI boundary, app-binding macro, and CADisplayLink-driven frame pipeline, with optional present-sync gating against platform-view geometry. `FrustSceneDelegate` forwards a web-browsing `NSUserActivity` (a universal link) through the same `handleDeepLink` path as a custom-scheme link, cold start and running; each mobile shell holds ONE pending link until the Rust side is ready (Android forwards any intent data URI the same way). `frust_app_is_dark` exports the app's resolved brightness; the view controller polls it per tick and drives the status-bar style and keyboard appearance from it. `FrustViewHost` also serves hosted surfaces (one `FrustHostedSurfaceView` per id, six `frust_hosted_*` exports; see [native-view-hosting.md](native-view-hosting.md)) |
 
 ## Data Flow
+
+### App-delegate forwarding and launch hooks
+
+`ios_app!` emits four exports that take no handle, all called by `FrustAppDelegate`:
+`frust_did_finish_launching`, and the forwarders `frust_on_remote_notification_token`,
+`frust_on_remote_notification_registration_failed` and `frust_on_remote_notification`. At launch,
+`didFinishLaunchingWithOptions` runs the linked launch hooks and then dispatches
+`AppDelegateEvent::DidFinishLaunching`, all before `frust_init`. None of the four starts the frust
+runtime; each installs the shell's logger first. The delegate calls the remote-notification fetch
+completion with `.noData` at once, whether or not anything subscribed. UIKit gets that background
+callback only when Info.plist `UIBackgroundModes` lists `remote-notification` (the delegate's
+`responds(to:)`, which covers a subclass override too). Plugins hear these events through
+`frust_plugin::apple::subscribe_app_delegate`. A panicking subscriber or
+hook is contained, counted and logged, except in release builds, which abort on panic. An app's
+`AppDelegate` override of any of these methods must call `super`, or the event is not forwarded and,
+for `didFinishLaunchingWithOptions`, no hook runs. See
+[substrate-and-charter.md](../plugins/substrate-and-charter.md).
 
 ### iOS render-thread split
 

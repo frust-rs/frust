@@ -1,15 +1,18 @@
 //! The Apple arm: `AVCaptureDevice` for camera and microphone,
-//! `PHPhotoLibrary` for photos (iOS only), and the system Settings shortcut.
+//! `PHPhotoLibrary` for photos and `UNUserNotificationCenter` for
+//! notifications (both iOS only), and the system Settings shortcut.
 //!
 //! # Threading
 //!
-//! Status reads are plain class-method calls and are safe from any thread.
+//! Status reads are plain class-method calls, safe from any thread, except
+//! notifications (see "Notifications" below).
 //! A prompt parks the caller until the user answers, and the alert needs the
 //! main thread free to appear, so [`request`] refuses the main thread with
 //! [`PermissionError::UiThread`] — but only on the path that would prompt: an
-//! already-decided permission returns immediately from any thread. The
-//! completion blocks run on an arbitrary queue; they only `try_send` into a
-//! one-slot channel and never block or unwind.
+//! already-decided permission returns immediately from any thread
+//! (notifications excepted, see below). The completion blocks run on an
+//! arbitrary queue; they only `try_send` into a one-slot channel and never
+//! block or unwind.
 //!
 //! # Missing usage strings
 //!
@@ -36,6 +39,16 @@
 //! authorization status (the same read as `status(Photos(ReadWrite))`). It
 //! never prompts and never checks a usage key: ask for `Photos` first. macOS
 //! reports `Unsupported`, like photos.
+//!
+//! # Notifications
+//!
+//! A settings read parks the caller until a completion block runs, so
+//! [`status`] and [`request`] refuse the main thread in every state, before
+//! touching the system. The wait is bounded. An unanswered read, an unlinked
+//! `UserNotifications.framework` (looked up first, so never a panic), and a
+//! failed request that leaves the permission undetermined are each
+//! [`PermissionError::Platform`]. Provisional and ephemeral authorization read
+//! as `Granted`; macOS reports [`PermissionError::Unsupported`].
 
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
@@ -56,6 +69,11 @@ use crate::{Permission, PermissionError, PermissionStatus, PhotoAccess};
 /// How long a prompt may stay unanswered before the status is re-read.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long a notification settings read may stay unanswered. Not a platform
+/// value: the reply normally takes milliseconds.
+#[cfg(target_os = "ios")]
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// `PHAccessLevelAddOnly` (`PHPhotoLibrary.h`).
 #[cfg(target_os = "ios")]
 const PH_ACCESS_LEVEL_ADD_ONLY: isize = 1;
@@ -68,6 +86,7 @@ pub(crate) fn status(p: Permission) -> Result<PermissionStatus, PermissionError>
         Permission::Camera | Permission::Microphone => av_status(p),
         Permission::Photos(access) => photos_status(access),
         Permission::MediaLocation => media_location(),
+        Permission::Notifications => notifications_status(),
     }
 }
 
@@ -76,6 +95,7 @@ pub(crate) fn request(p: Permission) -> Result<PermissionStatus, PermissionError
         Permission::Camera | Permission::Microphone => av_request(p),
         Permission::Photos(access) => photos_request(access),
         Permission::MediaLocation => media_location(),
+        Permission::Notifications => notifications_request(),
     }
 }
 
@@ -239,6 +259,108 @@ fn photos_request(_access: PhotoAccess) -> Result<PermissionStatus, PermissionEr
     Err(PermissionError::Unsupported)
 }
 
+// ---- notifications ---------------------------------------------------------
+
+/// The notification center, or a typed error where the framework is absent.
+#[cfg(target_os = "ios")]
+fn notification_center()
+-> Result<Retained<objc2_user_notifications::UNUserNotificationCenter>, PermissionError> {
+    // The class exists only once UserNotifications.framework is loaded, and the
+    // binding's class methods panic on a missing class: look it up first.
+    if AnyClass::get(c"UNUserNotificationCenter").is_none() {
+        return Err(PermissionError::Platform(
+            "UserNotifications framework not linked - enable the registry notifications feature"
+                .into(),
+        ));
+    }
+    Ok(objc2_user_notifications::UNUserNotificationCenter::currentNotificationCenter())
+}
+
+/// The result of a request, from the status re-read after it and the error its
+/// completion reported, if any. A decided status wins over the error.
+#[cfg(any(target_os = "ios", test))]
+fn notification_request_outcome(
+    status: PermissionStatus,
+    failure: Option<String>,
+) -> Result<PermissionStatus, PermissionError> {
+    match failure {
+        Some(detail) if status == PermissionStatus::NotDetermined => {
+            Err(PermissionError::Platform(detail))
+        }
+        _ => Ok(status),
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn notifications_status() -> Result<PermissionStatus, PermissionError> {
+    use std::ptr::NonNull;
+
+    use objc2_user_notifications::UNNotificationSettings;
+
+    reject_on_main_thread()?;
+    let center = notification_center()?;
+    let (tx, rx) = sync_channel::<isize>(1);
+    let handler = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: the center passes a live settings object, valid for the
+        // duration of this block; only its status integer leaves it.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        // See `av_request`: never blocks, never unwinds.
+        let _ = tx.try_send(status.0);
+    });
+    center.getNotificationSettingsWithCompletionHandler(&handler);
+    let raw = rx.recv_timeout(SETTINGS_TIMEOUT).map_err(|_| {
+        PermissionError::Platform("the notification settings did not arrive".into())
+    })?;
+    Ok(codes::status_from_un_authorization(raw))
+}
+
+#[cfg(target_os = "ios")]
+fn notifications_request() -> Result<PermissionStatus, PermissionError> {
+    use objc2_foundation::NSError;
+    use objc2_user_notifications::UNAuthorizationOptions;
+
+    reject_on_main_thread()?;
+    let current = notifications_status()?;
+    if current != PermissionStatus::NotDetermined {
+        return Ok(current);
+    }
+
+    let center = notification_center()?;
+    let (tx, rx) = sync_channel::<Option<String>>(1);
+    let handler = RcBlock::new(move |_granted: Bool, error: *mut NSError| {
+        // SAFETY: `error` is nil or a live `NSError` the center keeps valid for
+        // the duration of this block; only an owned copy of its description
+        // leaves it.
+        let failure = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
+        if let Some(detail) = &failure {
+            log::warn!(
+                "frust-permissions: the notification authorization request failed: {detail}"
+            );
+        }
+        // See `av_request`: never blocks, never unwinds.
+        let _ = tx.try_send(failure);
+    });
+    let options = UNAuthorizationOptions::Alert
+        | UNAuthorizationOptions::Badge
+        | UNAuthorizationOptions::Sound;
+    center.requestAuthorizationWithOptions_completionHandler(options, &handler);
+
+    // The settled status is the source of truth: re-read it. An expired wait
+    // reports no failure, so it returns that status.
+    let failure = rx.recv_timeout(PROMPT_TIMEOUT).ok().flatten();
+    notification_request_outcome(notifications_status()?, failure)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn notifications_status() -> Result<PermissionStatus, PermissionError> {
+    Err(PermissionError::Unsupported)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn notifications_request() -> Result<PermissionStatus, PermissionError> {
+    Err(PermissionError::Unsupported)
+}
+
 // ---- settings --------------------------------------------------------------
 
 // `Ok(())` means the open was dispatched to the main queue, not that Settings
@@ -336,6 +458,32 @@ mod tests {
         assert_eq!(
             status(Permission::MediaLocation),
             Err(PermissionError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn notifications_are_unsupported_on_macos() {
+        let p = Permission::Notifications;
+        assert_eq!(status(p), Err(PermissionError::Unsupported));
+        assert_eq!(request(p), Err(PermissionError::Unsupported));
+    }
+
+    #[test]
+    fn a_failed_notification_request_errors_only_while_undetermined() {
+        use PermissionStatus::{Blocked, Granted, NotDetermined};
+
+        let failed = || Some("refused by the system".to_string());
+        assert_eq!(
+            notification_request_outcome(NotDetermined, failed()),
+            Err(PermissionError::Platform("refused by the system".into()))
+        );
+        for decided in [Granted, Blocked] {
+            assert_eq!(notification_request_outcome(decided, failed()), Ok(decided));
+        }
+        // No error, including an expired wait: the status stands.
+        assert_eq!(
+            notification_request_outcome(NotDetermined, None),
+            Ok(NotDetermined)
         );
     }
 

@@ -68,6 +68,14 @@
 //! for Android only, and `tests/kotlin_contract.rs` pins its use by a source
 //! scan instead.
 //!
+//! # Notifications below API 33
+//!
+//! There is no runtime permission to ask for before Android 13, so
+//! [`codes::NOTIFICATIONS`] has an empty permission set there and the host
+//! answers from whether the app's notifications are enabled. [`request`]
+//! returns that status at once, `Denied` included, without the UI-thread guard
+//! and without the request lock.
+//!
 //! # Never on the UI thread
 //!
 //! The prompt is launched and answered on the main `Looper`; a caller parked
@@ -169,7 +177,7 @@ pub(crate) fn status(p: Permission) -> Result<PermissionStatus, PermissionError>
 /// to finish (module doc, "One request at a time").
 pub(crate) fn request(p: Permission) -> Result<PermissionStatus, PermissionError> {
     let current = status(p)?;
-    if is_decided(current) {
+    if is_decided(current) || never_prompts(p)? {
         return Ok(current);
     }
     with_host(|env, _class| ensure_off_ui_thread(env))?;
@@ -259,6 +267,26 @@ fn is_decided(s: PermissionStatus) -> bool {
         s,
         PermissionStatus::Granted | PermissionStatus::Blocked | PermissionStatus::Restricted
     )
+}
+
+/// Whether this device has no prompt for `p` at all, so whatever [`status`]
+/// reads is what [`request`] answers: notifications below API 33.
+fn never_prompts(p: Permission) -> Result<bool, PermissionError> {
+    if p != Permission::Notifications {
+        return Ok(false);
+    }
+    let sdk = with_host(|env, _class| sdk_int(env))?;
+    Ok(codes::android_permissions(p, sdk).is_empty())
+}
+
+/// `android.os.Build.VERSION.SDK_INT`. A framework class, so the bare lookup
+/// works on any thread.
+fn sdk_int(env: &mut Env<'_>) -> Result<jint, PermissionError> {
+    run_jni(env, "android.os.Build.VERSION.SDK_INT", |env| {
+        let version = env.find_class(jni_str!("android/os/Build$VERSION"))?;
+        env.get_static_field(&version, jni_str!("SDK_INT"), jni_sig!("I"))?
+            .i()
+    })
 }
 
 /// Block until request `request_id` is answered or [`REQUEST_TIMEOUT`]

@@ -1,0 +1,68 @@
+[package]
+name = "frust-notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Notifications for Frust apps: show, schedule and cancel local ones, badge count, tap events, and push device tokens (APNs, optional FCM), behind one platform-independent API."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[features]
+# Android push tokens from Firebase; needs the `platform/android-fcm` Gradle module (README).
+fcm = []
+
+[dependencies]
+log = { workspace = true }
+thiserror = { workspace = true }
+
+# `jni` for the plugin's own host calls and exports; `frust-plugin` (the only `frust-*`
+# dependency a platform plugin may have, docs/PLUGINS_CODE_STANDARDS.md) for `with_jni_env`.
+[target.'cfg(target_os = "android")'.dependencies]
+frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.10" }
+jni = { workspace = true }
+
+# iOS only: macOS answers `Unsupported`. `frust-plugin` for the launch hook; the literals narrow
+# the feature lists of the root rows, or repeat a crate the root has no row for.
+[target.'cfg(target_os = "ios")'.dependencies]
+frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.10" }
+objc2 = { workspace = true }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSCalendar",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSTimeZone",
+] }
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+dispatch2 = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "bitflags",
+    "UNError",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+# The badge count below iOS 16.
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "UIApplication",
+    "UIResponder",
+] }

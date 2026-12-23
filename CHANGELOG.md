@@ -15,6 +15,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Breaking
 
+- `FrustEmbedding` (iOS): `FrustAppDelegate` now implements the three remote-notification
+  callbacks. A subclass that already declares
+  `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`,
+  `application(_:didFailToRegisterForRemoteNotificationsWithError:)` or
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` no longer compiles until it
+  adds `override`; call `super` too, or Rust subscribers do not hear the event. The `super` call of
+  the third one calls the completion handler with `.noData`, so do not call it again: to report your
+  own result, pass `super` a closure that ignores its argument and call the handler yourself.
+- `FrustEmbedding` (iOS): the background remote-notification callback is delivered only when the app
+  lists `remote-notification` in `UIBackgroundModes`, and the launch notice is gone for apps that do
+  not.
+- `FrustEmbedding` (iOS): `application(_:didFinishLaunchingWithOptions:)` now runs the Rust launch
+  hooks. A subclass that overrides it must call `super`, or no launch hook runs.
 - `frust-widgets`: under a theme, `button`, `checkbox` and `radio` labels take family, size, weight,
   tracking and line height from the theme type scale (`label_large` for a button, `label_medium` for
   a `.small()` button, `body_medium` for a checkbox or radio). Themed apps that use these core
@@ -35,6 +48,17 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-notifications`: a new plugin for local notifications on Android and iOS: show, schedule
+  and cancel, Android channels, the badge count (iOS; Android has no badge API), iOS foreground
+  presentation, tap events and the tap that started the app. Add it with
+  `frust plugin add notifications`; ask for permission with the `permissions` plugin's
+  `notifications` feature.
+- `frust-notifications`: push device tokens through `register_for_push` and `unregister_for_push`
+  (APNs on iOS; Firebase on Android with the cargo feature `fcm` and `configure_fcm`), taps on remote
+  notifications, and `UnregistrationFailed` when a Firebase token cannot be deleted. The registry
+  features `push` (the iOS `aps-environment` entitlement) and `fcm` wire them. No APNs or Firebase
+  token has been obtained on a device yet.
+- `examples/playground`: a Notifications page that exercises `frust-notifications`.
 - `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
   family from a theme type-scale role at layout; a value set on the view wins for its own field.
 - `frust-widgets`: `label_style` on `button`, `checkbox` and `radio`, `corner_radius` on `button`,
@@ -50,6 +74,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   carries the debug certificate and must not be distributed. It is refused without `--release`, for
   app bundles, for non-Android targets and with `--watch`
   ([signing](docs/cli/signing-and-desktop-bundles.md)).
+- `frust-permissions`: `Permission::Notifications`, behind the `notifications` cargo feature, and
+  the `permissions` plugin's `notifications` registry feature. On iOS, `status` and `request` for it
+  must run off the UI thread (they return `PermissionError::UiThread` there).
+- `frust-plugin`: `frust_plugin::apple`, with app-delegate events (`AppDelegateEvent`,
+  `subscribe_app_delegate`) and `launch_hook!`, which registers a function to run when the app
+  finishes launching.
+- iOS shell: forwards the launch and remote-notification callbacks to `frust_plugin::apple` and runs
+  the launch hooks.
 
 ## 0.6.10 — 2026-12-21
 

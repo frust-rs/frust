@@ -120,7 +120,8 @@ a Kotlin class or Swift glue, the plugin ships that host in its own Gradle modul
 `frust-shared-preferences`, `frust-secure-storage`,
 `frust-camera`, `frust-clipboard`, `frust-haptics`, `frust-url-launcher`, `frust-auth-session`,
 `frust-iap`, `frust-database`, `frust-i18n`, `frust-video-player`, `frust-background-task`,
-`frust-device-info`, `frust-permissions`, `frust-photo-library`, `frust-connectivity` (network
+`frust-device-info`, `frust-permissions`, `frust-notifications` (local notifications and push
+tokens), `frust-photo-library`, `frust-connectivity` (network
 availability and change events), `frust-share` (the platform share sheet), `frust-file-dialogs`
 (native open, save and folder pickers), `frust-oauth-native` (the protocol half of a native-app
 OAuth sign-in), `frust-network-image` (URL images with a memory and disk cache), `frust-qr`

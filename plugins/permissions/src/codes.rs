@@ -32,6 +32,8 @@ pub const CAMERA: i32 = 2;
 pub const MICROPHONE: i32 = 3;
 /// Kind code: media location.
 pub const MEDIA_LOCATION: i32 = 4;
+/// Kind code: notifications.
+pub const NOTIFICATIONS: i32 = 5;
 
 /// The kind code the Android host receives for `p`.
 pub fn kind_code(p: Permission) -> i32 {
@@ -41,6 +43,7 @@ pub fn kind_code(p: Permission) -> i32 {
         Permission::Camera => CAMERA,
         Permission::Microphone => MICROPHONE,
         Permission::MediaLocation => MEDIA_LOCATION,
+        Permission::Notifications => NOTIFICATIONS,
     }
 }
 
@@ -86,6 +89,19 @@ pub fn status_from_av_authorization(raw: isize) -> PermissionStatus {
     }
 }
 
+/// Maps a `UNAuthorizationStatus` raw value (0 notDetermined, 1 denied,
+/// 2 authorized, 3 provisional, 4 ephemeral). Provisional and ephemeral
+/// authorization both let the app post notifications, so they map to
+/// `Granted`. Unknown values map to `Denied`.
+pub fn status_from_un_authorization(raw: isize) -> PermissionStatus {
+    match raw {
+        0 => PermissionStatus::NotDetermined,
+        1 => PermissionStatus::Blocked,
+        2..=4 => PermissionStatus::Granted,
+        _ => PermissionStatus::Denied,
+    }
+}
+
 /// The Info.plist usage-description key an Apple app must carry for `p`;
 /// `None` when the permission has no such key.
 pub fn usage_key(p: Permission) -> Option<&'static str> {
@@ -94,12 +110,13 @@ pub fn usage_key(p: Permission) -> Option<&'static str> {
         Permission::Photos(PhotoAccess::AddOnly) => Some("NSPhotoLibraryAddUsageDescription"),
         Permission::Camera => Some("NSCameraUsageDescription"),
         Permission::Microphone => Some("NSMicrophoneUsageDescription"),
-        Permission::MediaLocation => None,
+        Permission::MediaLocation | Permission::Notifications => None,
     }
 }
 
 /// The Android manifest permissions behind `p` on a device at `sdk_int`.
-/// Photos add-only needs none on API 29+. The sets were checked against
+/// Photos add-only needs none on API 29+, and notifications need none below
+/// API 33. The sets were checked against
 /// developer.android.com and the Pixel 5 / Android 14 device gate.
 ///
 /// For Photos read-write on API 33+ this is the full candidate set, not a
@@ -130,6 +147,13 @@ pub fn android_permissions(p: Permission, sdk_int: i32) -> &'static [&'static st
         Permission::Camera => &["android.permission.CAMERA"],
         Permission::Microphone => &["android.permission.RECORD_AUDIO"],
         Permission::MediaLocation => &["android.permission.ACCESS_MEDIA_LOCATION"],
+        Permission::Notifications => {
+            if sdk_int >= 33 {
+                &["android.permission.POST_NOTIFICATIONS"]
+            } else {
+                &[]
+            }
+        }
     }
 }
 
@@ -140,6 +164,7 @@ pub fn feature_of(p: Permission) -> &'static str {
         Permission::Camera => "camera",
         Permission::Microphone => "microphone",
         Permission::MediaLocation => "media-location",
+        Permission::Notifications => "notifications",
     }
 }
 
@@ -150,6 +175,7 @@ pub fn feature_enabled(p: Permission) -> bool {
         Permission::Camera => cfg!(feature = "camera"),
         Permission::Microphone => cfg!(feature = "microphone"),
         Permission::MediaLocation => cfg!(feature = "media-location"),
+        Permission::Notifications => cfg!(feature = "notifications"),
     }
 }
 
@@ -158,7 +184,8 @@ pub fn feature_enabled(p: Permission) -> bool {
 pub mod __contract {
     pub use super::{
         BLOCKED, CAMERA, DENIED, GRANTED, LIMITED, MEDIA_LOCATION, MICROPHONE, NO_ACTIVITY,
-        NOT_DECLARED, NOT_DETERMINED, PENDING, PHOTOS_ADD_ONLY, PHOTOS_READ_WRITE, RESTRICTED,
+        NOT_DECLARED, NOT_DETERMINED, NOTIFICATIONS, PENDING, PHOTOS_ADD_ONLY, PHOTOS_READ_WRITE,
+        RESTRICTED,
     };
 }
 
@@ -166,12 +193,13 @@ pub mod __contract {
 mod tests {
     use super::*;
 
-    const ALL: [Permission; 5] = [
+    const ALL: [Permission; 6] = [
         Permission::Photos(PhotoAccess::ReadWrite),
         Permission::Photos(PhotoAccess::AddOnly),
         Permission::Camera,
         Permission::Microphone,
         Permission::MediaLocation,
+        Permission::Notifications,
     ];
 
     #[test]
@@ -209,7 +237,7 @@ mod tests {
     #[test]
     fn kind_codes_are_frozen() {
         let codes: Vec<i32> = ALL.iter().map(|p| kind_code(*p)).collect();
-        assert_eq!(codes, [0, 1, 2, 3, 4]);
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -231,6 +259,15 @@ mod tests {
     }
 
     #[test]
+    fn un_authorization_table() {
+        use PermissionStatus::*;
+        let got: Vec<_> = (0..=4).map(status_from_un_authorization).collect();
+        assert_eq!(got, [NotDetermined, Blocked, Granted, Granted, Granted]);
+        assert_eq!(status_from_un_authorization(5), Denied);
+        assert_eq!(status_from_un_authorization(-1), Denied);
+    }
+
+    #[test]
     fn usage_keys() {
         assert_eq!(
             usage_key(Permission::Camera),
@@ -249,6 +286,7 @@ mod tests {
             Some("NSPhotoLibraryAddUsageDescription")
         );
         assert_eq!(usage_key(Permission::MediaLocation), None);
+        assert_eq!(usage_key(Permission::Notifications), None);
     }
 
     #[test]
@@ -283,6 +321,15 @@ mod tests {
                 ["android.permission.ACCESS_MEDIA_LOCATION"]
             );
         }
+        for sdk in [29, 32] {
+            assert!(android_permissions(Permission::Notifications, sdk).is_empty());
+        }
+        for sdk in [33, 36] {
+            assert_eq!(
+                android_permissions(Permission::Notifications, sdk),
+                ["android.permission.POST_NOTIFICATIONS"]
+            );
+        }
     }
 
     #[test]
@@ -290,7 +337,14 @@ mod tests {
         let names: Vec<_> = ALL.iter().map(|p| feature_of(*p)).collect();
         assert_eq!(
             names,
-            ["photos", "photos", "camera", "microphone", "media-location"]
+            [
+                "photos",
+                "photos",
+                "camera",
+                "microphone",
+                "media-location",
+                "notifications"
+            ]
         );
     }
 }
