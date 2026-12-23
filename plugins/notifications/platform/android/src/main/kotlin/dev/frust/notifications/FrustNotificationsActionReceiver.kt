@@ -12,28 +12,27 @@ import dev.frust.FrustNativeLibrary
  *
  * The tap may have started the process: the app's native library is loaded here, and its
  * background handler runs with no Activity and no frust runtime. Nothing here opens the
- * app; a foreground action's button does that itself.
+ * app; a foreground action's button does that itself. The notification is cancelled
+ * only once the handler has returned in time.
  */
 class FrustNotificationsActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!FrustNotificationsHost.isAction(intent)) return
-        val received = SystemClock.elapsedRealtime()
         val app = context.applicationContext
+        if (!FrustNotificationsHost.isAction(app, intent)) return
+        val received = SystemClock.elapsedRealtime()
         val pending = goAsync()
-        try {
-            FrustNotificationsHost.cancelActedOn(app, intent)
-        } catch (e: RuntimeException) {
-            Log.w(LOG_TAG, "frust-notifications: a cancel failed (${e.javaClass.name})")
-        }
         // Loading the library and waiting for the handler both block.
         Thread({
             try {
+                val posts = FrustNotificationsHost.postsBeforeAction(intent)
                 FrustNativeLibrary.ensureLoaded(app)
                 val spent = SystemClock.elapsedRealtime() - received
-                FrustNotificationsHost.runBackgroundAction(
+                val completed = FrustNotificationsHost.runBackgroundAction(
                     intent,
                     (BUDGET_MILLIS - spent).coerceAtLeast(0),
                 )
+                // Otherwise the notification stays, and the Rust side has logged why.
+                if (completed) FrustNotificationsHost.cancelActedOn(app, intent, posts)
             } catch (e: UnsatisfiedLinkError) {
                 unhandled(e)
             } catch (e: RuntimeException) {

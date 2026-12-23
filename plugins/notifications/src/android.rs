@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::refs::Global;
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 use crate::background::{BackgroundEvent, BackgroundOutcome, dispatch_background};
@@ -451,7 +451,8 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
 }
 
 /// `FrustNotificationsHost.nativeOnBackgroundAction`, on a thread of the action receiver,
-/// which it blocks for up to `budget_millis`.
+/// which it blocks for up to `budget_millis`. True if the handler returned in that time,
+/// which is when the host cancels the notification.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativeOnBackgroundAction<
     'local,
@@ -462,7 +463,7 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
     action_id: JString<'local>,
     payload: JString<'local>,
     budget_millis: jlong,
-) {
+) -> jboolean {
     env.with_env(|env| {
         let id = NotificationId::new(id);
         let action_id = action_id.try_to_string(env)?;
@@ -477,10 +478,9 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
             payload,
             data,
         };
-        run_background(event, budget_millis);
-        Ok::<(), jni::errors::Error>(())
+        Ok::<jboolean, jni::errors::Error>(run_background(event, budget_millis))
     })
-    .resolve::<LogErrorAndDefault>();
+    .resolve::<LogErrorAndDefault>()
 }
 
 /// A Java string that may be null.
@@ -492,10 +492,12 @@ fn nullable(env: &mut Env<'_>, text: &JString) -> Result<Option<String>, jni::er
     }
 }
 
-/// Run the app's handler, waiting at most the time the component has left.
-fn run_background(event: BackgroundEvent, budget_millis: jlong) {
+/// Run the app's handler, waiting at most the time the component has left. True if it
+/// returned in that time; every other outcome is logged once.
+fn run_background(event: BackgroundEvent, budget_millis: jlong) -> bool {
     let budget = Duration::from_millis(u64::try_from(budget_millis).unwrap_or(0));
-    match dispatch_background(event, budget) {
+    let outcome = dispatch_background(event, budget);
+    match outcome {
         BackgroundOutcome::NoHandler => {
             log::warn!("frust-notifications: the app registered no background handler");
         }
@@ -505,6 +507,7 @@ fn run_background(event: BackgroundEvent, budget_millis: jlong) {
         // A panic is logged where it is caught.
         BackgroundOutcome::Completed | BackgroundOutcome::Panicked => {}
     }
+    outcome == BackgroundOutcome::Completed
 }
 
 /// Firebase Cloud Messaging, over the Kotlin `FrustNotificationsFcm`.

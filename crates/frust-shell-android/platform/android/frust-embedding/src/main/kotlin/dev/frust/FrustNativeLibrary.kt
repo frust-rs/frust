@@ -30,8 +30,9 @@ object FrustNativeLibrary {
      * `onCreate`, `onMessageReceived`), not from `attachBaseContext`.
      *
      * The library name comes from the `dev.frust.nativeLibrary` `<meta-data>`
-     * entry. An app that only overrides [FrustActivity.nativeLibraryName] has
-     * no such entry to read here and must add it.
+     * entry, which is required when a component starts the process without an
+     * Activity: an override of [FrustActivity.nativeLibraryName] covers only the
+     * Activity.
      *
      * @throws IllegalStateException without that entry
      * @throws UnsatisfiedLinkError when the library cannot be loaded
@@ -74,8 +75,9 @@ object FrustNativeLibrary {
         check(!name.isNullOrEmpty()) {
             "Frust: no <meta-data android:name=\"$key\" " +
                 "android:value=\"<your-crate-name>\"/> inside <application> in " +
-                "AndroidManifest.xml. `frust create` writes it; add it back, or " +
-                "override FrustActivity.nativeLibraryName."
+                "AndroidManifest.xml. `frust create` writes it; add it back. It is " +
+                "required when a component starts the process without an Activity; " +
+                "overriding FrustActivity.nativeLibraryName covers only the Activity."
         }
         return name
     }
