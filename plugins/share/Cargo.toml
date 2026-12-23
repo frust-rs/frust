@@ -49,6 +49,10 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
 ] }
 # Main-queue bounce (`src/apple.rs`); features repeated for the same `default-features` reason.
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
+# The activity sheet's completion handler. Same row as plugins/background-task/Cargo.toml.
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+# The error a closed activity sheet reports has no caller to return to.
+log = { workspace = true }
 
 # macOS only: the file-share `NSSharingServicePicker` (`src/macos.rs`). `NSSharingService`
 # gates the picker, `NSView`/`NSResponder` its `showRelativeToRect:ofView:`; the rest is the

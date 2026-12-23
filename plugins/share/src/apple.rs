@@ -21,7 +21,19 @@
 //! anything not being dismissed (the `frust-native-widgets` walk). [`share`]
 //! runs the walk synchronously when it is already on the main thread, so a
 //! missing presenter surfaces as [`ShareError::NoPresenter`]; from any other
-//! thread the walk runs inside the enqueued block and a miss is dropped.
+//! thread the walk runs inside the enqueued block and a miss is dropped by the
+//! synchronous calls.
+//!
+//! # Result
+//!
+//! The `*_with_result` calls set the controller's
+//! `completionWithItemsHandler` before presenting. It resolves the future
+//! once: [`ShareResult::Completed`] with the activity type when UIKit reports
+//! completion, [`ShareResult::Cancelled`] otherwise (an error is logged by
+//! domain and code). A miss that keeps the sheet from being presented resolves
+//! [`ShareError::NoPresenter`], whichever thread the call came from. Should
+//! UIKit release the block without calling it, the dropped sender resolves
+//! [`ShareResult::Unknown`]. The synchronous calls set no handler.
 //!
 //! # iPad popover
 //!
@@ -31,17 +43,20 @@
 //! [`ShareAnchor`] (logical points are UIKit points, 1:1, in the root view's
 //! space) or, without one, the root view's centre with no arrow.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_foundation::{
-    NSArray, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSArray, NSError, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 use objc2_ui_kit::{
-    UIActivityViewController, UIApplication, UIDevice, UIPopoverArrowDirection,
+    UIActivityType, UIActivityViewController, UIApplication, UIDevice, UIPopoverArrowDirection,
     UISceneActivationState, UIUserInterfaceIdiom, UIView, UIViewController, UIWindow,
     UIWindowScene,
 };
@@ -77,11 +92,11 @@ pub(crate) fn share_files(
     enqueue(Items::Files(paths), subject, anchor)
 }
 
-/// Enqueue a text sheet and resolve `sender` at once: [`ShareResult::Unknown`],
-/// or the error of [`share`].
+/// Enqueue a text sheet whose outcome resolves `sender` (module doc's
+/// *Result*).
 pub(crate) fn share_text_with_result(text: &str, anchor: Option<&ShareAnchor>, sender: Sender) {
-    let presented = share(text, PayloadKind::Text, None, anchor);
-    sender.send(presented.map(|_| ShareResult::Unknown));
+    let items = Items::Text(text.to_owned(), PayloadKind::Text);
+    enqueue_with_result(items, None, anchor, sender);
 }
 
 /// As [`share_text_with_result`], for files.
@@ -91,8 +106,7 @@ pub(crate) fn share_files_with_result(
     anchor: Option<&ShareAnchor>,
     sender: Sender,
 ) {
-    let presented = share_files(paths, subject, anchor);
-    sender.send(presented.map(|_| ShareResult::Unknown));
+    enqueue_with_result(Items::Files(paths), subject, anchor, sender);
 }
 
 /// What the activity sheet carries; owned so it can cross to the main queue.
@@ -106,11 +120,41 @@ fn enqueue(
     subject: Option<&str>,
     anchor: Option<&ShareAnchor>,
 ) -> Result<ShareOutcome, ShareError> {
+    require_presenter()?;
+    submit(items, subject, anchor, None);
+    Ok(ShareOutcome::Presented)
+}
+
+/// As [`enqueue`], resolving `sender` with the error or the sheet's outcome.
+fn enqueue_with_result(
+    items: Items,
+    subject: Option<&str>,
+    anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    match require_presenter() {
+        Ok(()) => submit(items, subject, anchor, Some(sender)),
+        Err(error) => sender.send(Err(error)),
+    }
+}
+
+/// Fail now when already on the main thread with nothing to present from.
+fn require_presenter() -> Result<(), ShareError> {
     if let Some(mtm) = MainThreadMarker::new()
         && presenter(mtm).is_none()
     {
         return Err(ShareError::NoPresenter);
     }
+    Ok(())
+}
+
+/// Submit the build-and-present sequence to the main queue.
+fn submit(
+    items: Items,
+    subject: Option<&str>,
+    anchor: Option<&ShareAnchor>,
+    sender: Option<Sender>,
+) {
     let subject = subject.map(str::to_owned);
     let anchor = anchor.copied();
     DispatchQueue::main().exec_async(move || {
@@ -118,9 +162,8 @@ fn enqueue(
         // which always executes its blocks on the process's main thread, so
         // constructing a `MainThreadMarker` here without re-checking is sound.
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        present_on_main(mtm, &items, subject.as_deref(), anchor.as_ref());
+        present_on_main(mtm, &items, subject.as_deref(), anchor.as_ref(), sender);
     });
-    Ok(ShareOutcome::Presented)
 }
 
 /// The activity items: one `NSString`/`NSURL` for text, or one file `NSURL`
@@ -146,15 +189,17 @@ fn activity_items(items: &Items) -> Retained<NSArray<AnyObject>> {
     NSArray::<AnyObject>::from_retained_slice(&list)
 }
 
-/// Build the controller and present it. Runs on the main queue; every miss
-/// here is dropped, as no caller is left to report to.
+/// Build the controller and present it. Runs on the main queue; a miss here
+/// reaches only a `sender`, and is otherwise dropped.
 fn present_on_main(
     mtm: MainThreadMarker,
     payload: &Items,
     subject: Option<&str>,
     anchor: Option<&ShareAnchor>,
+    sender: Option<Sender>,
 ) {
     let Some(presenter) = presenter(mtm) else {
+        report_not_presented(sender);
         return;
     };
     let items = activity_items(payload);
@@ -186,6 +231,7 @@ fn present_on_main(
             (controller.popoverPresentationController(), presenter.view)
         else {
             // UIKit raises on a sourceless iPad popover; dropping is safer.
+            report_not_presented(sender);
             return;
         };
         let source = popover_source(anchor, kurbo_rect(presenter.root_view.bounds()));
@@ -197,9 +243,75 @@ fn present_on_main(
         }
     }
 
+    if let Some(sender) = sender {
+        set_completion_handler(&controller, sender);
+    }
+
     presenter
         .controller
         .presentViewController_animated_completion(&controller, true, None);
+}
+
+/// Resolve a result-reporting call whose sheet will not be presented.
+fn report_not_presented(sender: Option<Sender>) {
+    if let Some(sender) = sender {
+        sender.send(Err(ShareError::NoPresenter));
+    }
+}
+
+/// Set `controller`'s completion handler to a block that resolves `sender` on
+/// its first call. The block touches no UIKit object and may run on any thread.
+fn set_completion_handler(controller: &UIActivityViewController, sender: Sender) {
+    // The block is `Fn`, so the sender is taken out through the lock.
+    let sender = Mutex::new(Some(sender));
+    let handler = RcBlock::new(
+        move |activity: *mut UIActivityType,
+              completed: Bool,
+              _returned_items: *mut NSArray,
+              error: *mut NSError| {
+            // UIKit's frame is below this one: nothing may unwind into it
+            // (`docs/CODE_STANDARDS.md`'s no-unwind-across-FFI rule).
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                let taken = sender.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let Some(sender) = taken else {
+                    return;
+                };
+                // SAFETY: `activity` and `error` are this completion handler's
+                // own arguments, each null or a valid object the caller keeps
+                // alive for the duration of the call.
+                let (activity, error) = unsafe { (activity.as_ref(), error.as_ref()) };
+                sender.send(Ok(share_result(completed.as_bool(), activity, error)));
+            }));
+            if caught.is_err() {
+                log::error!("share: panic while completing the activity sheet");
+            }
+        },
+    );
+    // SAFETY: the pointer is to a live block of the handler's signature, and the
+    // property copies it, so it stays valid after `handler` drops here.
+    unsafe { controller.setCompletionWithItemsHandler(RcBlock::as_ptr(&handler)) };
+}
+
+/// The outcome the completion handler's arguments stand for.
+fn share_result(
+    completed: bool,
+    activity: Option<&UIActivityType>,
+    error: Option<&NSError>,
+) -> ShareResult {
+    if completed {
+        return ShareResult::Completed {
+            activity: activity.map(ToString::to_string),
+        };
+    }
+    if let Some(error) = error {
+        // Domain and code only: a description can name the shared files.
+        log::warn!(
+            "share: the activity sheet reported an error (domain {}, code {})",
+            error.domain(),
+            error.code()
+        );
+    }
+    ShareResult::Cancelled
 }
 
 /// The controller to present from, its view, and the root view whose space
