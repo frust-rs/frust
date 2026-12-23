@@ -232,8 +232,8 @@ pub fn register_for_push() -> Result<(), NotificationError> {
 /// waiting.
 ///
 /// On Android this deletes the Firebase token. If that fails, the listener gets
-/// a [`NotificationEvent::RegistrationFailed`] that says so, and your server
-/// should stop using the token.
+/// a [`NotificationEvent::UnregistrationFailed`]: your server should stop using
+/// the token, and the app must not register again in response.
 ///
 /// # Errors
 ///

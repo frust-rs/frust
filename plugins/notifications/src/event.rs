@@ -28,6 +28,12 @@
 //!
 //! The latest push token is held by the same rules, for [`register`] only. Every
 //! other event without a listener is dropped.
+//!
+//! # Unregistering
+//!
+//! [`mark_unregistered`] drops every token reported before it, and every one
+//! reported after it until [`mark_registered`]: a platform may still answer a
+//! registration the app has withdrawn.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -44,6 +50,11 @@ const QUEUE_CAPACITY: usize = 64;
 /// The thread every listener runs on.
 const THREAD_NAME: &str = "frust-notifications-events";
 
+/// How the Kotlin `FrustNotificationsFcm` starts the message of a token it could
+/// not delete. It reports that through the same native as a failed registration.
+#[cfg(feature = "fcm")]
+const FCM_DELETE_FAILED_PREFIX: &str = "the FCM token could not be deleted";
+
 struct State {
     /// The registered listener and its registration number.
     listener: Option<(u64, Arc<Listener>)>,
@@ -59,6 +70,8 @@ struct State {
     newest_token: u64,
     /// No push token with this number or a lower one is delivered or held.
     forgotten: u64,
+    /// The app's latest push call unregistered: no token is taken.
+    unregistered: bool,
 }
 
 impl State {
@@ -71,6 +84,7 @@ impl State {
             held_token: None,
             newest_token: 0,
             forgotten: 0,
+            unregistered: false,
         }
     }
 
@@ -85,6 +99,12 @@ impl State {
     fn handed_over(&mut self, number: u64) {
         self.newest_tap = self.newest_tap.max(number);
         self.held.take_if(|(held, _)| *held < number);
+    }
+
+    /// Drop every token reported so far, held or queued.
+    fn forget_token(&mut self) {
+        self.forgotten = self.number();
+        self.held_token = None;
     }
 
     /// Queue the held tap; it stays held if there is no room.
@@ -241,6 +261,9 @@ pub(crate) fn fcm_token(token: String) {
 fn push_token(provider: PushProvider, token: String) {
     let event = NotificationEvent::TokenRefreshed { provider, token };
     let mut state = state();
+    if state.unregistered {
+        return;
+    }
     let number = state.number();
     state.newest_token = number;
     state.held_token = None;
@@ -261,21 +284,23 @@ pub(crate) fn apns_failed(message: &str) {
     });
 }
 
-/// Report that registering with Firebase failed.
+/// Report a failure of the Kotlin Firebase host: a token it could not delete
+/// ([`FCM_DELETE_FAILED_PREFIX`]), else a failed registration.
 #[cfg(feature = "fcm")]
 #[cfg_attr(
     not(any(test, target_os = "android")),
     allow(dead_code, reason = "called by the Android backend")
 )]
 pub(crate) fn fcm_failed(message: String) {
-    emit(NotificationEvent::RegistrationFailed {
-        provider: PushProvider::Fcm,
-        message,
+    let provider = PushProvider::Fcm;
+    emit(if message.starts_with(FCM_DELETE_FAILED_PREFIX) {
+        NotificationEvent::UnregistrationFailed { provider, message }
+    } else {
+        NotificationEvent::RegistrationFailed { provider, message }
     });
 }
 
-/// Drop every token reported so far, held or queued: the app has unregistered.
-/// Only a delivery already under way still finishes.
+/// The app asked to register: tokens are taken again.
 #[cfg_attr(
     not(any(test, target_os = "ios", all(target_os = "android", feature = "fcm"))),
     allow(
@@ -283,10 +308,24 @@ pub(crate) fn fcm_failed(message: String) {
         reason = "called by the platform backends that report tokens"
     )
 )]
-pub(crate) fn forget_token() {
+pub(crate) fn mark_registered() {
+    state().unregistered = false;
+}
+
+/// The app unregistered: drop every token reported so far, held or queued, and
+/// take no other until [`mark_registered`]. Only a delivery already under way
+/// still finishes.
+#[cfg_attr(
+    not(any(test, target_os = "ios", all(target_os = "android", feature = "fcm"))),
+    allow(
+        dead_code,
+        reason = "called by the platform backends that report tokens"
+    )
+)]
+pub(crate) fn mark_unregistered() {
     let mut state = state();
-    state.forgotten = state.number();
-    state.held_token = None;
+    state.unregistered = true;
+    state.forget_token();
 }
 
 /// All a log may say about an event.
@@ -295,6 +334,7 @@ fn kind(event: &NotificationEvent) -> &'static str {
         NotificationEvent::Tapped { .. } => "tapped",
         NotificationEvent::TokenRefreshed { .. } => "tokenRefreshed",
         NotificationEvent::RegistrationFailed { .. } => "registrationFailed",
+        NotificationEvent::UnregistrationFailed { .. } => "unregistrationFailed",
     }
 }
 
@@ -438,6 +478,11 @@ mod tests {
 
     fn report(id: i32) {
         tap(NotificationId::new(id), Some(format!("p{id}")));
+    }
+
+    /// Forget without closing the gate, which [`mark_unregistered`] also does.
+    fn forget_token() {
+        state().forget_token();
     }
 
     fn taken_id() -> Option<i32> {
@@ -803,6 +848,50 @@ mod tests {
         let (_handle, rx) = listen();
         release.wait();
         assert_eq!(received(&rx), [tapped(2), token("02")]);
+    }
+
+    #[test]
+    fn a_token_that_arrives_after_unregistering_is_dropped_until_registering() {
+        let _guard = test_guard();
+        apns_token(&[1]);
+        mark_unregistered();
+        apns_token(&[2]);
+        let (handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+        apns_token(&[3]);
+        assert_eq!(received(&rx), []);
+        mark_registered();
+        apns_token(&[4]);
+        assert_eq!(received(&rx), [token("04")]);
+        drop(handle);
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+    }
+
+    #[cfg(feature = "fcm")]
+    #[test]
+    fn a_failed_firebase_deletion_is_not_a_failed_registration() {
+        let _guard = test_guard();
+        let (_handle, rx) = listen();
+        mark_unregistered();
+        let deletion = format!("{FCM_DELETE_FAILED_PREFIX}: offline");
+        let registration = format!("FCM registration failed: {FCM_DELETE_FAILED_PREFIX}");
+        fcm_failed(deletion.clone());
+        fcm_failed(registration.clone());
+        let provider = PushProvider::Fcm;
+        assert_eq!(
+            received(&rx),
+            [
+                NotificationEvent::UnregistrationFailed {
+                    provider,
+                    message: deletion,
+                },
+                NotificationEvent::RegistrationFailed {
+                    provider,
+                    message: registration,
+                },
+            ]
+        );
     }
 
     #[cfg(feature = "fcm")]

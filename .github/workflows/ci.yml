@@ -542,6 +542,7 @@ jobs:
     # use the Android-private tags (DT_ANDROID_RELR, API 28+) and never the
     # standard DT_RELR/DT_RELRSZ/DT_RELRENT tags, which need API 30 (the app's
     # floor is 29). Outside `ci-ok`'s needs.
+    # It also lints the notifications plugin's `fcm` module, which only Android compiles.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -588,7 +589,7 @@ jobs:
           so="$(find . -path '*aarch64-linux-android/debug/libfrustbench.so' | head -n 1)"
           [ -n "$so" ] || { echo "::error::libfrustbench.so was not built"; exit 1; }
           "$GITHUB_WORKSPACE/scripts/ci/page-size-check.sh" "$so"
-      - name: Check notifications with fcm for Android
+      - name: Clippy notifications with fcm for Android
         # The feature's JNI module compiles only for Android, so the host steps of the
         # clippy and test jobs never see it. It is here because this job has the target
         # and the NDK.
@@ -598,7 +599,7 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android29-clang"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android29-clang"
           export AR_aarch64_linux_android="$bin/llvm-ar"
-          cargo check -p frust-notifications --features fcm --target aarch64-linux-android --locked
+          cargo clippy -p frust-notifications --features fcm --target aarch64-linux-android --locked -- -D warnings
 
   kotlin-compile:
     if: github.event_name != 'schedule'
