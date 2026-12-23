@@ -11,6 +11,18 @@
 //! thread the window check runs synchronously and a missing window surfaces
 //! as [`ShareError::NoPresenter`]; from any other thread a miss is dropped.
 //!
+//! # Result
+//!
+//! [`share_files_with_result`] gives the picker a [`PickerDelegate`] before
+//! showing it. The delegate resolves the future once, at the moment of choice:
+//! [`ShareResult::Completed`] with the chosen service's title, or
+//! [`ShareResult::Cancelled`] when AppKit reports no service. Whether the
+//! service then finishes sharing is not reported. AppKit holds a delegate
+//! weakly and nothing else owns the picker, so both are held in the main
+//! thread's [`LIVE`] slot until that callback. A miss that keeps the picker
+//! from being shown resolves [`ShareError::NoPresenter`], whichever thread the
+//! call came from. [`share_files`] sets no delegate.
+//!
 //! # Anchor
 //!
 //! A [`ShareAnchor`] is in logical points from the top-left of the content
@@ -18,13 +30,18 @@
 //! flips the y axis for unflipped views. Without an anchor the picker opens
 //! at a zero-size rect at the view's centre.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSSharingServicePicker, NSView};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSApplication, NSSharingService, NSSharingServicePicker, NSSharingServicePickerDelegate, NSView,
+};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
 
 use crate::oneshot::Sender;
@@ -39,19 +56,8 @@ pub(crate) fn share_files(
     paths: Vec<PathBuf>,
     anchor: Option<&ShareAnchor>,
 ) -> Result<ShareOutcome, ShareError> {
-    if let Some(mtm) = MainThreadMarker::new()
-        && content_view(mtm).is_none()
-    {
-        return Err(ShareError::NoPresenter);
-    }
-    let anchor = anchor.copied();
-    DispatchQueue::main().exec_async(move || {
-        // SAFETY: this closure is submitted to `dispatch_get_main_queue()`,
-        // which always executes its blocks on the process's main thread, so
-        // constructing a `MainThreadMarker` here without re-checking is sound.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        present_on_main(mtm, &paths, anchor.as_ref());
-    });
+    require_presenter()?;
+    submit(paths, anchor, None);
     Ok(ShareOutcome::Presented)
 }
 
@@ -60,20 +66,52 @@ pub(crate) fn share_text_with_result(text: &str, anchor: Option<&ShareAnchor>, s
     crate::desktop::share_text_with_result(text, anchor, sender);
 }
 
-/// Enqueue the picker and resolve `sender` at once: [`ShareResult::Unknown`],
-/// or the error of [`share_files`].
+/// As [`share_files`], resolving `sender` with the error or the user's choice
+/// (module doc's *Result*). The picker has no subject to set.
 pub(crate) fn share_files_with_result(
     paths: Vec<PathBuf>,
     _subject: Option<&str>,
     anchor: Option<&ShareAnchor>,
     sender: Sender,
 ) {
-    sender.send(share_files(paths, anchor).map(|_| ShareResult::Unknown));
+    match require_presenter() {
+        Ok(()) => submit(paths, anchor, Some(sender)),
+        Err(error) => sender.send(Err(error)),
+    }
 }
 
-/// Build and show the picker; a miss is dropped (no caller is left).
-fn present_on_main(mtm: MainThreadMarker, paths: &[PathBuf], anchor: Option<&ShareAnchor>) {
+/// Fail now when already on the main thread with nothing to present from.
+fn require_presenter() -> Result<(), ShareError> {
+    if let Some(mtm) = MainThreadMarker::new()
+        && content_view(mtm).is_none()
+    {
+        return Err(ShareError::NoPresenter);
+    }
+    Ok(())
+}
+
+/// Submit the build-and-show sequence to the main queue.
+fn submit(paths: Vec<PathBuf>, anchor: Option<&ShareAnchor>, sender: Option<Sender>) {
+    let anchor = anchor.copied();
+    DispatchQueue::main().exec_async(move || {
+        // SAFETY: this closure is submitted to `dispatch_get_main_queue()`,
+        // which always executes its blocks on the process's main thread, so
+        // constructing a `MainThreadMarker` here without re-checking is sound.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        present_on_main(mtm, &paths, anchor.as_ref(), sender);
+    });
+}
+
+/// Build and show the picker. A miss here reaches only a `sender`, and is
+/// otherwise dropped.
+fn present_on_main(
+    mtm: MainThreadMarker,
+    paths: &[PathBuf],
+    anchor: Option<&ShareAnchor>,
+    sender: Option<Sender>,
+) {
     let Some(view) = content_view(mtm) else {
+        report_not_presented(sender);
         return;
     };
     let urls: Vec<Retained<AnyObject>> = paths
@@ -82,6 +120,7 @@ fn present_on_main(mtm: MainThreadMarker, paths: &[PathBuf], anchor: Option<&Sha
         .map(|p| Retained::<AnyObject>::from(NSURL::fileURLWithPath(&NSString::from_str(p))))
         .collect();
     if urls.is_empty() {
+        report_not_presented(sender);
         return;
     }
     let items = NSArray::<AnyObject>::from_retained_slice(&urls);
@@ -95,6 +134,10 @@ fn present_on_main(mtm: MainThreadMarker, paths: &[PathBuf], anchor: Option<&Sha
         (bounds.size.width, bounds.size.height),
         view.isFlipped(),
     );
+    // Before showing: the callback may run before the call below returns.
+    if let Some(sender) = sender {
+        report_choice(mtm, &picker, sender);
+    }
     picker.showRelativeToRect_ofView_preferredEdge(
         NSRect::new(
             NSPoint::new(rect.x0, rect.y0),
@@ -103,6 +146,132 @@ fn present_on_main(mtm: MainThreadMarker, paths: &[PathBuf], anchor: Option<&Sha
         &view,
         NSRectEdge::MinY,
     );
+}
+
+/// Resolve a result-reporting call whose picker will not be shown.
+fn report_not_presented(sender: Option<Sender>) {
+    if let Some(sender) = sender {
+        sender.send(Err(ShareError::NoPresenter));
+    }
+}
+
+/// Set a delegate resolving `sender` on `picker`, and hold both in [`LIVE`].
+fn report_choice(mtm: MainThreadMarker, picker: &Retained<NSSharingServicePicker>, sender: Sender) {
+    // No borrow of the slot is held across a message send.
+    let key = LIVE.with_borrow_mut(KeepAlive::reserve);
+    let delegate = PickerDelegate::new(mtm, key, sender);
+    picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    LIVE.with_borrow_mut(|live| live.hold(key, (Retained::clone(picker), delegate)));
+}
+
+/// Values held until something releases them, each under its own counter key.
+struct KeepAlive<T> {
+    next: u64,
+    held: BTreeMap<u64, T>,
+}
+
+impl<T> KeepAlive<T> {
+    const fn new() -> Self {
+        Self {
+            next: 0,
+            held: BTreeMap::new(),
+        }
+    }
+
+    /// A key no other call has been given.
+    fn reserve(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// Keep `value` alive under a [`Self::reserve`]d `key`.
+    fn hold(&mut self, key: u64, value: T) {
+        self.held.insert(key, value);
+    }
+
+    /// Hand back the value under `key`, once; the caller decides when it drops.
+    #[must_use]
+    fn release(&mut self, key: u64) -> Option<T> {
+        self.held.remove(&key)
+    }
+}
+
+/// A shown picker and the delegate it refers to weakly.
+type Presentation = (Retained<NSSharingServicePicker>, Retained<PickerDelegate>);
+
+thread_local! {
+    /// The pickers awaiting their choice. Only the main thread touches it.
+    static LIVE: RefCell<KeepAlive<Presentation>> = const { RefCell::new(KeepAlive::new()) };
+}
+
+/// The delegate's state for one picker.
+struct DelegateIvars {
+    /// This picker's entry in [`LIVE`].
+    key: u64,
+    /// The waiting call; taken by the first callback.
+    sender: RefCell<Option<Sender>>,
+}
+
+define_class!(
+    // SAFETY:
+    // - `NSObject` has no subclassing requirements.
+    // - This class implements `Drop` only through its ivars (no manual impl),
+    //   so the macro's generated `dealloc` has nothing extra to uphold.
+    #[unsafe(super(NSObject))]
+    // The picker is shown, and calls its delegate, on the main thread; the
+    // delegate is built there (`Self::alloc(mtm)`).
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DelegateIvars]
+    struct PickerDelegate;
+
+    unsafe impl NSObjectProtocol for PickerDelegate {}
+
+    // SAFETY: the one method is the protocol's optional
+    // `- (void)sharingServicePicker:(NSSharingServicePicker *)
+    // didChooseSharingService:(nullable NSSharingService *)`, with the
+    // binding's argument and return types.
+    unsafe impl NSSharingServicePickerDelegate for PickerDelegate {
+        #[unsafe(method(sharingServicePicker:didChooseSharingService:))]
+        fn did_choose(&self, _picker: &NSSharingServicePicker, service: Option<&NSSharingService>) {
+            // Called by AppKit: nothing may unwind into its frame
+            // (`docs/CODE_STANDARDS.md`'s no-unwind-across-FFI rule).
+            if catch_unwind(AssertUnwindSafe(|| self.finish(service))).is_err() {
+                log::error!("share: panic while handling the sharing picker's choice");
+            }
+        }
+    }
+);
+
+impl PickerDelegate {
+    fn new(mtm: MainThreadMarker, key: u64, sender: Sender) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            key,
+            sender: RefCell::new(Some(sender)),
+        });
+        // SAFETY: `NSObject`'s designated initializer, called on a freshly
+        // allocated instance whose ivars are already set.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Let the picker and this delegate go, and resolve the waiting call.
+    fn finish(&self, service: Option<&NSSharingService>) {
+        let Some(sender) = self.ivars().sender.borrow_mut().take() else {
+            return;
+        };
+        let released = LIVE.with_borrow_mut(|live| live.release(self.ivars().key));
+        if let Some((picker, delegate)) = released {
+            // AppKit is still calling into both (`delegate` is `self`): let
+            // them go when this run-loop turn's autorelease pool drains.
+            let _ = Retained::autorelease_ptr(picker);
+            let _ = Retained::autorelease_ptr(delegate);
+        }
+        sender.send(Ok(match service {
+            Some(service) => ShareResult::Completed {
+                activity: Some(service.title().to_string()),
+            },
+            None => ShareResult::Cancelled,
+        }));
+    }
 }
 
 /// The key window's content view, falling back to the main window's.
@@ -133,6 +302,28 @@ fn view_rect(anchor: Option<kurbo::Rect>, size: (f64, f64), flipped: bool) -> ku
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_alive_releases_each_value_once_and_only_on_request() {
+        let value = std::rc::Rc::new(());
+        let mut live = KeepAlive::new();
+        let first = live.reserve();
+        live.hold(first, std::rc::Rc::clone(&value));
+        let second = live.reserve();
+        live.hold(second, std::rc::Rc::clone(&value));
+        assert_ne!(first, second);
+        assert_eq!(std::rc::Rc::strong_count(&value), 3);
+
+        drop(live.release(first));
+        assert_eq!(std::rc::Rc::strong_count(&value), 2);
+        assert!(live.release(first).is_none());
+        assert_eq!(std::rc::Rc::strong_count(&value), 2);
+
+        drop(live.release(second));
+        assert_eq!(std::rc::Rc::strong_count(&value), 1);
+        assert!(live.held.is_empty());
+        assert!(![first, second].contains(&live.reserve()));
+    }
 
     #[test]
     fn view_rect_flips_for_unflipped_views_only() {

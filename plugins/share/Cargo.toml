@@ -56,7 +56,8 @@ log = { workspace = true }
 
 # macOS only: the file-share `NSSharingServicePicker` (`src/macos.rs`). `NSSharingService`
 # gates the picker, `NSView`/`NSResponder` its `showRelativeToRect:ofView:`; the rest is the
-# key-window walk. `dispatch2` repeats its features for the same `default-features` reason.
+# key-window walk. `NSSharingService` also gates the picker's delegate protocol.
+# `dispatch2` repeats its features for the same `default-features` reason.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
@@ -70,6 +71,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }
+# A panic caught in the picker delegate's callback has no caller to return to.
+log = { workspace = true }
 
 # Plugin->plugin edge (docs/PLUGINS_CODE_STANDARDS.md): desktop has no share sheet,
 # so the fallback is the clipboard and reimplementing that would duplicate arboard.
