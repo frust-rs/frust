@@ -1,13 +1,15 @@
 //! Desktop backend: maps a [`Request`] onto `rfd`'s synchronous dialog; a folder
 //! grant is just its absolute path.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::cancel::ProgressThrottle;
 use crate::export::copy_file_with;
+use crate::folder::reserve_unique_name;
 use crate::{
-    ExportOutcome, FileDialogError, FileProgress, FolderEntry, FolderGrant, Kind, ListOptions,
-    Request,
+    CallOptions, ExportOutcome, FileDialogError, FileProgress, FolderEntry, FolderGrant, Kind,
+    ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// A desktop grant holds nothing beyond its path.
@@ -35,6 +37,50 @@ pub(crate) fn show(request: Request) -> Result<Vec<PathBuf>, FileDialogError> {
 pub(crate) fn pick_folder(request: Request) -> Result<Option<FolderGrant>, FileDialogError> {
     let mut picked = show(request)?;
     picked.pop().map(grant_for).transpose()
+}
+
+/// A desktop grant is a plain path, so every one of them is writable.
+pub(crate) fn pick_folder_for_writing(
+    request: Request,
+) -> Result<Option<FolderGrant>, FileDialogError> {
+    pick_folder(request)
+}
+
+pub(crate) fn is_writable(_grant: &FolderGrant) -> bool {
+    true
+}
+
+/// Reserves a free name in the folder, then copies `source` over that placeholder. A cancel or
+/// failure removes it again.
+pub(crate) fn write_file(
+    grant: &FolderGrant,
+    name: &str,
+    source: &Path,
+    options: &WriteOptions,
+) -> Result<WrittenFile, FileDialogError> {
+    let root = grant.local_path().ok_or(FileDialogError::AccessLost)?;
+    if !root.is_dir() {
+        return Err(FileDialogError::AccessLost);
+    }
+    if !source.is_file() {
+        log::warn!("frust-file-dialogs: the source to write is not a readable file");
+        return Err(FileDialogError::Io);
+    }
+    let destination = reserve_unique_name(root, name)?;
+    let written = copy_reporting(source, &destination, &options.call).and_then(|()| {
+        destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .ok_or(FileDialogError::Io)
+    });
+    match written {
+        Ok(name) => Ok(WrittenFile { name }),
+        Err(err) => {
+            let _ = fs::remove_file(&destination);
+            Err(err)
+        }
+    }
 }
 
 pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError> {
@@ -78,7 +124,18 @@ pub(crate) fn export_file(
     let Some(destination) = show(request)?.pop() else {
         return Ok(ExportOutcome::Cancelled);
     };
-    let throttle = options.progress.map(ProgressThrottle::new);
+    copy_reporting(source, &destination, &options)?;
+    Ok(ExportOutcome::Saved)
+}
+
+/// Copies `source` over `destination` as one item, honouring the call's token and reporting
+/// its progress.
+fn copy_reporting(
+    source: &Path,
+    destination: &Path,
+    options: &CallOptions,
+) -> Result<(), FileDialogError> {
+    let throttle = options.progress.clone().map(ProgressThrottle::new);
     let report = |done: usize, fraction: f64| {
         if let Some(throttle) = &throttle {
             throttle.report(FileProgress {
@@ -91,7 +148,7 @@ pub(crate) fn export_file(
     report(0, 0.0);
     copy_file_with(
         source,
-        &destination,
+        destination,
         options.cancel.as_ref(),
         &mut |copied, total| {
             let fraction = if total == 0 {
@@ -103,7 +160,7 @@ pub(crate) fn export_file(
         },
     )?;
     report(1, 1.0);
-    Ok(ExportOutcome::Saved)
+    Ok(())
 }
 
 pub(crate) fn copy_content_uri(_uri: &str, _destination: &Path) -> Result<(), FileDialogError> {
@@ -334,6 +391,165 @@ mod tests {
         ] {
             assert_eq!(grant.entry(relative), Ok(None), "{relative:?}");
         }
+    }
+
+    fn folder_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn write_file_copies_the_bytes_and_returns_the_name() {
+        let from = TestDir::new();
+        let source = from.write("source.bin", b"payload");
+        let dir = TestDir::new();
+        let written = grant_on(&dir)
+            .write_file("out.bin", &source, &WriteOptions::new())
+            .unwrap();
+        assert_eq!(written.name, "out.bin");
+        assert_eq!(
+            std::fs::read(dir.path().join("out.bin")).unwrap(),
+            b"payload"
+        );
+        assert_eq!(folder_names(dir.path()), ["out.bin"]);
+    }
+
+    #[test]
+    fn write_file_never_overwrites() {
+        let from = TestDir::new();
+        let first = from.write("first", b"one");
+        let second = from.write("second", b"two");
+        let dir = TestDir::new();
+        let grant = grant_on(&dir);
+        let options = WriteOptions::new();
+        let a = grant.write_file("photo.png", &first, &options).unwrap();
+        let b = grant.write_file("photo.png", &second, &options).unwrap();
+        assert_eq!(
+            (a.name.as_str(), b.name.as_str()),
+            ("photo.png", "photo-1.png")
+        );
+        assert_eq!(std::fs::read(dir.path().join(a.name)).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.path().join(b.name)).unwrap(), b"two");
+    }
+
+    #[test]
+    fn write_file_refuses_a_name_that_is_not_one_file_name() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        let grant = grant_on(&dir);
+        for name in [
+            "", " ", ".", "..", "sub/a", "../a", "/a", "a/", "a\\b", "a\0b",
+        ] {
+            assert_eq!(
+                grant.write_file(name, &source, &WriteOptions::new()),
+                Err(FileDialogError::Io),
+                "{name:?}"
+            );
+        }
+        assert_eq!(folder_names(dir.path()), ["sub"]);
+        assert!(folder_names(&dir.path().join("sub")).is_empty());
+    }
+
+    #[test]
+    fn a_pre_cancelled_write_leaves_the_folder_empty() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        let token = crate::CancelToken::new();
+        token.cancel();
+        let options = WriteOptions::new().cancel(token);
+        let grant = grant_on(&dir);
+        // The token wins over a bad name too: it is checked first.
+        for name in ["a", "sub/a"] {
+            assert_eq!(
+                grant.write_file(name, &source, &options),
+                Err(FileDialogError::Cancelled)
+            );
+        }
+        assert!(folder_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_write_cancelled_part_way_leaves_the_folder_empty() {
+        let from = TestDir::new();
+        let source = from.write("source", &vec![5u8; 256 * 1024]);
+        let dir = TestDir::new();
+        let token = crate::CancelToken::new();
+        let fire = token.clone();
+        // The first report comes before the copy, so the copy sees the token mid-call.
+        let options = WriteOptions::new()
+            .cancel(token)
+            .on_progress(move |_| fire.cancel());
+        assert_eq!(
+            grant_on(&dir).write_file("a", &source, &options),
+            Err(FileDialogError::Cancelled)
+        );
+        assert!(folder_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_folder_empty() {
+        let from = TestDir::new();
+        let dir = TestDir::new();
+        let grant = grant_on(&dir);
+        for source in [from.path().join("missing"), from.path().to_path_buf()] {
+            assert_eq!(
+                grant.write_file("a", &source, &WriteOptions::new()),
+                Err(FileDialogError::Io)
+            );
+        }
+        assert!(folder_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_write_into_a_folder_that_disappeared_is_access_lost() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        dir.write("kept/a.txt", b"a");
+        let kept = dir.path().join("kept");
+        let grant = FolderGrant::restore(kept.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&kept).unwrap();
+        assert_eq!(
+            grant.write_file("a", &source, &WriteOptions::new()),
+            Err(FileDialogError::AccessLost)
+        );
+        assert!(!kept.exists());
+    }
+
+    #[test]
+    fn write_progress_reaches_the_end() {
+        let from = TestDir::new();
+        let dir = TestDir::new();
+        let grant = grant_on(&dir);
+        for (name, bytes) in [("full", vec![1u8; 256 * 1024]), ("empty", Vec::new())] {
+            let source = from.write(name, &bytes);
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = seen.clone();
+            let options = WriteOptions::new().on_progress(move |p| log.lock().unwrap().push(p));
+            grant.write_file(name, &source, &options).unwrap();
+            let seen = seen.lock().unwrap();
+            let last = seen.last().expect("progress reported");
+            assert_eq!(
+                (last.items, last.done, last.fraction),
+                (1, 1, 1.0),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grant_restored_from_its_token_is_writable() {
+        let dir = TestDir::new();
+        let grant = grant_on(&dir);
+        assert!(grant.is_writable());
+        assert!(FolderGrant::restore(grant.token()).unwrap().is_writable());
     }
 
     #[test]

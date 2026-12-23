@@ -71,7 +71,7 @@ use crate::cancel::ProgressThrottle;
 use crate::export::{copy_file_with, io_error};
 use crate::{
     CallOptions, CancelToken, ExportOutcome, FileDialogError, FileFilter, FileProgress,
-    FolderEntry, FolderGrant, Kind, ListOptions, Request,
+    FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// How long UIKit may take to attach the picker before the call gives up.
@@ -896,6 +896,26 @@ pub(crate) fn pick_folder(request: Request) -> Result<Option<FolderGrant>, FileD
     options.check()?;
     progress.report(1, 1.0);
     Ok(Some(grant))
+}
+
+/// Writable folder access is not implemented here yet.
+pub(crate) fn pick_folder_for_writing(
+    _request: Request,
+) -> Result<Option<FolderGrant>, FileDialogError> {
+    Err(FileDialogError::Unsupported)
+}
+
+pub(crate) fn is_writable(_grant: &FolderGrant) -> bool {
+    false
+}
+
+pub(crate) fn write_file(
+    _grant: &FolderGrant,
+    _name: &str,
+    _source: &Path,
+    _options: &WriteOptions,
+) -> Result<WrittenFile, FileDialogError> {
+    Err(FileDialogError::NotWritable)
 }
 
 pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError> {

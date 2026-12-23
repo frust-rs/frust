@@ -1,22 +1,24 @@
-//! Persistable folder access: [`FolderGrant`], its listing options and entries.
+//! Persistable folder access: [`FolderGrant`], its listing and writing options, and entries.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use crate::backend::{self, GrantState};
 use crate::export::{copy_file, io_error};
-use crate::{CancelToken, FileDialogError, FileFilter};
+use crate::{CallOptions, CancelToken, FileDialogError, FileFilter, FileProgress};
 
 const DEFAULT_MAX_DEPTH: u32 = 8;
 const DEFAULT_MAX_ENTRIES: u32 = 10_000;
 const MAX_UNIQUE_NAME_ATTEMPTS: u32 = 1024;
 
 /// Access to a user-chosen folder, from
-/// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder) or
+/// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder),
+/// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing) or
 /// [`FolderGrant::restore`].
 ///
-/// Listing and copying block; on Android and iOS they refuse the UI thread
+/// Listing, copying and writing block; on Android and iOS they refuse the UI thread
 /// (see the crate-level blocking contract).
 ///
 /// On iOS the grant holds the folder's security scope for as long as it lives,
@@ -112,6 +114,48 @@ impl FolderGrant {
             Some(segments) => backend::resolve_entry(self, &segments),
             None => Ok(None),
         }
+    }
+
+    /// Whether [`write_file`](Self::write_file) may write into the folder. Does not block.
+    ///
+    /// This is fixed when the folder is picked and survives [`token`](Self::token) and
+    /// [`restore`](Self::restore). A grant from
+    /// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing) is
+    /// writable. On desktop, where a grant is a plain path, one from
+    /// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder) is too. It says nothing
+    /// about the folder's filesystem permissions, which a write can still fail on.
+    pub fn is_writable(&self) -> bool {
+        backend::is_writable(self)
+    }
+
+    /// Copies the file at `source` into the folder's top level under `name`, and returns the
+    /// name it was written under. Blocks, and refuses the Android and iOS UI thread with
+    /// [`FileDialogError::UiThread`] as [`FolderGrant::list`] does.
+    ///
+    /// Nothing is ever overwritten: when `name` is taken, the file is written under a free
+    /// numbered name (`photo-1.png`), so use [`WrittenFile::name`] rather than `name`
+    /// afterwards. A cancelled or failed write leaves no partial file.
+    ///
+    /// `name` is one file name: not empty, `.` or `..`, and without a path separator or NUL.
+    /// Anything else is refused with [`FileDialogError::Io`] before any platform call, as
+    /// [`FolderGrant::entry`] refuses a bad path. A token in `options` that is already
+    /// cancelled returns [`FileDialogError::Cancelled`] first. A grant that
+    /// [is not writable](Self::is_writable) fails with [`FileDialogError::NotWritable`], and
+    /// one no longer honoured with [`FileDialogError::AccessLost`].
+    pub fn write_file(
+        &self,
+        name: &str,
+        source: &Path,
+        options: &WriteOptions,
+    ) -> Result<WrittenFile, FileDialogError> {
+        options.call.check()?;
+        if !is_safe_entry_name(name) || !is_single_component(name) {
+            log::warn!(
+                "frust-file-dialogs: refusing to write under a name that is not a file name"
+            );
+            return Err(FileDialogError::Io);
+        }
+        backend::write_file(self, name, source, options)
     }
 
     /// Gives up the access this grant holds.
@@ -228,6 +272,49 @@ impl ListOptions {
             ..self.clone()
         }
     }
+}
+
+/// How [`FolderGrant::write_file`] runs.
+///
+/// ```
+/// use frust_file_dialogs::{CancelToken, WriteOptions};
+///
+/// let options = WriteOptions::new()
+///     .cancel(CancelToken::new())
+///     .on_progress(|progress| println!("{:.0} %", progress.fraction * 100.0));
+/// ```
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct WriteOptions {
+    pub(crate) call: CallOptions,
+}
+
+impl WriteOptions {
+    /// A write with no cancel token and no progress callback.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lets the caller cancel the write through `token`: the copy checks it as it goes,
+    /// returns [`FileDialogError::Cancelled`] and leaves no partial file.
+    pub fn cancel(mut self, token: CancelToken) -> Self {
+        self.call.cancel = Some(token);
+        self
+    }
+
+    /// Reports the write's progress. See [`FileProgress`]; a write is one item.
+    pub fn on_progress(mut self, f: impl Fn(FileProgress) + Send + Sync + 'static) -> Self {
+        self.call.progress = Some(Arc::new(f));
+        self
+    }
+}
+
+/// The file [`FolderGrant::write_file`] created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrittenFile {
+    /// The name in the folder, which differs from the requested one when that was taken.
+    pub name: String,
 }
 
 fn normalize_extensions(raw: &[&str]) -> Vec<String> {
@@ -395,7 +482,7 @@ fn is_single_component(name: &str) -> bool {
 
 /// Claims a free name in `dir` by creating it empty, so that two concurrent
 /// copies can never pick the same one.
-fn reserve_unique_name(dir: &Path, name: &str) -> Result<PathBuf, FileDialogError> {
+pub(crate) fn reserve_unique_name(dir: &Path, name: &str) -> Result<PathBuf, FileDialogError> {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
         _ => (name, None),
