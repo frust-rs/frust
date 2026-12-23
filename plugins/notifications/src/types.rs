@@ -220,7 +220,9 @@ pub struct NotificationAction {
     /// The device must be unlocked before the action runs; honoured where the
     /// OS supports it, so it is not a security boundary.
     pub authentication_required: bool,
-    /// The notification stays when the action is tapped.
+    /// The notification stays when the action is tapped. Android only: iOS
+    /// removes a notification when one of its buttons is tapped, and this has no
+    /// effect there.
     pub keeps_notification: bool,
 }
 
@@ -259,7 +261,7 @@ impl NotificationAction {
         self
     }
 
-    /// Set [`NotificationAction::keeps_notification`].
+    /// Set [`NotificationAction::keeps_notification`]; no effect on iOS.
     #[must_use]
     pub fn keeps_notification(mut self) -> Self {
         self.keeps_notification = true;

@@ -16,17 +16,25 @@
 //! or write a signal: send the event into a channel that a
 //! `frust::spawn_local_scoped` future awaits (the README shows this).
 //!
-//! On Android every call crosses JNI on the caller's thread, and scheduling and
-//! cancelling write a small file synchronously: call them off the UI thread
-//! when that matters. iOS waits only off the main thread (see [`show`]).
+//! On Android every call crosses JNI on the caller's thread, and scheduling,
+//! cancelling, [`set_categories`] and showing a tagged notification write a
+//! small file synchronously: call them off the UI thread when that matters. iOS waits only off the main thread (see [`show`]).
 //!
 //! # Actions and the headless handler
 //!
-//! [`set_categories`] names sets of action buttons. A foreground action arrives
-//! as [`NotificationEvent::ActionTapped`]; a background action goes to the
-//! function given to [`background_handler!`], which also receives remote pushes
-//! while no UI runs ([`BackgroundEvent`]). The platform backends do not show
-//! actions or call the handler yet: [`set_categories`] returns `Unsupported`.
+//! [`set_categories`] names sets of action buttons; Android shows at most the
+//! first three of a category. A foreground action arrives as
+//! [`NotificationEvent::ActionTapped`]; a background action goes to the function
+//! given to [`background_handler!`], which also receives remote pushes while no
+//! UI runs ([`BackgroundEvent`]). That macro goes in the app crate's root module,
+//! beside `ios_exports!` on iOS. A process started only for the handler finds
+//! the library on Android through the manifest's `dev.frust.nativeLibrary`
+//! `<meta-data>`, and the handler has about 9 seconds there, and on iOS 20 for
+//! an action and 22 for a remote push. Which Info.plist keys and entitlements
+//! each capability needs on iOS, and where a remote push goes, are in the README.
+//!
+//! None of the action, remote-data or headless paths has been run on a device
+//! yet.
 //!
 //! # Platforms
 //!
@@ -151,6 +159,10 @@ pub fn schedule(
 
 /// Remove the notification `id`, whether pending or already shown.
 ///
+/// iOS files a tagged notification under its tag, so this also searches the
+/// pending and delivered notifications for `id`: off the main thread it waits for
+/// the system's lists, on it the removal happens later.
+///
 /// # Errors
 ///
 /// [`NotificationError`], `Unsupported` on a platform without a backend.
@@ -169,16 +181,20 @@ pub fn cancel_all() -> Result<(), NotificationError> {
 
 /// Replace the whole set of notification categories; an empty one removes all.
 /// Call it before the first notification that names a category, at every start,
-/// and again whenever the set changes. A backend stores it, so that a process
-/// started in the background has it.
+/// and again whenever the set changes. The set is stored (on iOS by the system,
+/// on Android in the app's preferences) and persists across launches, so a
+/// process started in the background has it.
 ///
-/// No backend implements this yet: Android and iOS return `Unsupported` too.
+/// Android shows at most the first three actions of a category and has no
+/// destructive style;
+/// [`authentication_required`](NotificationAction::authentication_required) is
+/// not enforced there below API 31.
 ///
 /// # Errors
 ///
 /// [`NotificationError::Invalid`], on every platform, for an empty id or title
-/// or an id used twice; else `Unsupported` on a platform that cannot show
-/// actions.
+/// or an id used twice; else `Unsupported` on a platform without a backend, and
+/// `Platform` if the platform fails.
 pub fn set_categories(categories: Vec<NotificationCategory>) -> Result<(), NotificationError> {
     types::check_categories(&categories)?;
     Backend::set_categories(&categories)

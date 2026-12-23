@@ -89,7 +89,8 @@
 //! `UserNotifications` framework link and an iOS-only app-crate macro; it adds
 //! no permission (see `NOTIFICATIONS_BASE`). Its `push` feature is the first
 //! entry to use [`Contribution::IosEntitlement`]. Its `fcm` feature adds a second
-//! Android library module, the only one that depends on Firebase.
+//! Android library module, the only one that depends on Firebase. Its `push-background`
+//! feature declares the iOS `remote-notification` background mode beside the entitlement.
 
 use std::borrow::Cow;
 
@@ -1686,8 +1687,36 @@ const NOTIFICATIONS_FCM: &[Contribution] = &[
     },
 ];
 
-/// `push` is the entitlement an APNs device token requires, and nothing on Android;
-/// `fcm` is [`NOTIFICATIONS_FCM`], and nothing on iOS.
+/// What an APNs device token requires: the `push` feature, also part of
+/// [`NOTIFICATIONS_PUSH_BACKGROUND`].
+const NOTIFICATIONS_APS_ENVIRONMENT: Contribution = Contribution::IosEntitlement {
+    key: Cow::Borrowed("aps-environment"),
+    value: IosEntitlementValue::String(Cow::Borrowed("development")),
+    comment: Cow::Borrowed(
+        "Lets the app register with Apple Push Notification service. Xcode \
+          replaces the value with the provisioning profile's own, so a \
+          distribution build carries production.",
+    ),
+};
+
+/// The `push-background` feature: the background mode without which UIKit never calls
+/// the app for a silent push, and the entitlement such a push needs. The
+/// `background_handler!` invocation is not here: it names a function of the app.
+const NOTIFICATIONS_PUSH_BACKGROUND: &[Contribution] = &[
+    Contribution::PlistArrayEntry {
+        key: Cow::Borrowed("UIBackgroundModes"),
+        values: Cow::Borrowed(&[Cow::Borrowed("remote-notification")]),
+        comment: Cow::Borrowed(
+            "frust-notifications: lets iOS wake the app for a remote notification \
+              that sets content-available.",
+        ),
+    },
+    NOTIFICATIONS_APS_ENVIRONMENT,
+];
+
+/// `push` is [`NOTIFICATIONS_APS_ENVIRONMENT`] and nothing on Android; `fcm` is
+/// [`NOTIFICATIONS_FCM`] and nothing on iOS; `push-background` is
+/// [`NOTIFICATIONS_PUSH_BACKGROUND`] and nothing on Android.
 const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Cow::Borrowed("push"),
@@ -1696,15 +1725,7 @@ const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
               to the Runner target. Signing then needs a provisioning profile \
               with the Push Notifications capability. Adds nothing on Android.",
         ),
-        contributions: Cow::Borrowed(&[Contribution::IosEntitlement {
-            key: Cow::Borrowed("aps-environment"),
-            value: IosEntitlementValue::String(Cow::Borrowed("development")),
-            comment: Cow::Borrowed(
-                "Lets the app register with Apple Push Notification service. Xcode \
-                  replaces the value with the provisioning profile's own, so a \
-                  distribution build carries production.",
-            ),
-        }]),
+        contributions: Cow::Borrowed(&[NOTIFICATIONS_APS_ENVIRONMENT]),
         ..FeatureSpec::DEFAULT
     },
     FeatureSpec {
@@ -1717,6 +1738,19 @@ const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
               no google-services.json is needed. Adds nothing on iOS.",
         ),
         contributions: Cow::Borrowed(NOTIFICATIONS_FCM),
+        ..FeatureSpec::DEFAULT
+    },
+    FeatureSpec {
+        id: Cow::Borrowed("push-background"),
+        summary: Cow::Borrowed(
+            "iOS remote notifications handled with no UI: adds UIBackgroundModes \
+              remote-notification to Info.plist and the aps-environment entitlement. \
+              An Info.plist that already has UIBackgroundModes is not changed: add \
+              <string>remote-notification</string> to its array by hand. The app \
+              still registers its handler with background_handler!, and the sender \
+              sets content-available: 1. Adds nothing on Android.",
+        ),
+        contributions: Cow::Borrowed(NOTIFICATIONS_PUSH_BACKGROUND),
         ..FeatureSpec::DEFAULT
     },
 ];
@@ -4009,11 +4043,12 @@ mod tests {
     #[test]
     fn notifications_push_is_the_ios_entitlement_alone() {
         let spec = find_plugin("notifications").unwrap();
-        let [push, fcm] = &spec.optional_features[..] else {
+        let [push, fcm, background] = &spec.optional_features[..] else {
             panic!("{:?}", spec.optional_features);
         };
         assert_eq!(push.id, "push");
         assert_eq!(fcm.id, "fcm");
+        assert_eq!(background.id, "push-background");
         assert!(
             matches!(&push.contributions[..], [Contribution::IosEntitlement { key, value, comment }]
             if key == "aps-environment"
@@ -4045,6 +4080,71 @@ mod tests {
 
         let before = snapshot_tree(&root);
         let again = add_plugin(&root, "notifications", &["push"]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notifications_push_background_is_the_background_mode_and_the_entitlement() {
+        let spec = find_plugin("notifications").unwrap();
+        let feature = spec
+            .optional_features
+            .iter()
+            .find(|f| f.id == "push-background")
+            .unwrap();
+        assert!(
+            matches!(&feature.contributions[..], [
+                Contribution::PlistArrayEntry { key, values, comment },
+                entitlement,
+            ] if key == "UIBackgroundModes"
+                && values[..] == [Cow::Borrowed("remote-notification")]
+                && !comment.contains("--")
+                && *entitlement == NOTIFICATIONS_APS_ENVIRONMENT),
+            "{:?}",
+            feature.contributions
+        );
+        assert!(feature.summary.contains("already has UIBackgroundModes"));
+    }
+
+    /// Only the feature declares the background mode; next to `push` the entitlement
+    /// is written once, and the Android project is left alone.
+    #[test]
+    fn notifications_push_background_adds_the_mode_only_when_asked_and_once() {
+        let root = scaffold_project("notifications-push-background");
+        let plist = root.join("ios/Runner/Info.plist");
+        add_plugin(&root, "notifications", &["push"]).unwrap();
+        assert!(
+            !fs::read_to_string(&plist)
+                .unwrap()
+                .contains("UIBackgroundModes")
+        );
+
+        let android = snapshot_tree(&root.join("android"));
+        add_plugin(&root, "notifications", &["push-background"]).unwrap();
+        let text = fs::read_to_string(&plist).unwrap();
+        assert_eq!(text.matches("<key>UIBackgroundModes</key>").count(), 1);
+        assert_eq!(
+            text.matches("<string>remote-notification</string>").count(),
+            1,
+            "{text}"
+        );
+        let entitlements = fs::read_to_string(root.join("ios/Runner/Runner.entitlements")).unwrap();
+        assert_eq!(
+            entitlements.matches("<key>aps-environment</key>").count(),
+            1
+        );
+        assert_eq!(android, snapshot_tree(&root.join("android")));
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &["push-background"]).unwrap();
         assert!(
             again
                 .items
