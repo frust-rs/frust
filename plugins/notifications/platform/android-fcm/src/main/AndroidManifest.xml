@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  This module declares no permission itself; the Firebase library's own manifest
+  adds some to the app (the README lists them).
+
+  The service replaces the Firebase library's own, whose filter for the same
+  action has priority -500: this one keeps the default priority, 0.
+
+  The provider runs at process start, before any Activity exists, and registers
+  the callbacks that find a tapped Firebase notification. It does not touch
+  Firebase. `${applicationId}` is substituted at manifest-merge time.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <provider
+            android:name="dev.frust.notifications.fcm.FrustNotificationsFcmInitProvider"
+            android:authorities="${applicationId}.frustnotificationsfcminit"
+            android:exported="false"
+            android:multiprocess="false" />
+
+        <service
+            android:name="dev.frust.notifications.fcm.FrustNotificationsMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

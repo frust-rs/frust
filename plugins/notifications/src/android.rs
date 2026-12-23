@@ -9,6 +9,9 @@
 //! a surface installs `frust_plugin`'s handles. Calls into the host need those handles
 //! and fail with [`NotificationError::Platform`] before that.
 //!
+//! With the feature `fcm`, the module `fcm` does the same over a second host,
+//! `FrustNotificationsFcm`, which is in a Gradle module of its own.
+//!
 //! Alarms and the firing of a scheduled notification are Kotlin only.
 
 use std::sync::OnceLock;
@@ -30,7 +33,19 @@ const PERMISSION_DENIED: jint = 1;
 const UNKNOWN_CHANNEL: jint = 2;
 const INVALID_CHANNEL: jint = 3;
 
-static HOST_CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
+/// A Kotlin host object and, once loaded, its class.
+struct Host {
+    binary_name: &'static str,
+    /// The command that adds its Gradle module.
+    added_by: &'static str,
+    class: OnceLock<Global<JClass<'static>>>,
+}
+
+static HOST: Host = Host {
+    binary_name: HOST_CLASS_BINARY,
+    added_by: "frust plugin add notifications",
+    class: OnceLock::new(),
+};
 
 /// Nothing to start: the module's init provider observes taps from process start.
 pub(crate) fn start() {}
@@ -128,12 +143,17 @@ pub(crate) fn set_badge_count(_: Option<u32>) -> Result<(), NotificationError> {
     Ok(())
 }
 
-/// No push service is wired on Android yet; a later change may replace this.
+#[cfg(feature = "fcm")]
+pub(crate) use fcm::{configure_fcm, register_for_push, unregister_for_push};
+
+/// Without the feature `fcm` there is no push service on Android.
+#[cfg(not(feature = "fcm"))]
 pub(crate) fn register_for_push() -> Result<(), NotificationError> {
     Err(NotificationError::Unsupported)
 }
 
 /// See [`register_for_push`].
+#[cfg(not(feature = "fcm"))]
 pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
     Err(NotificationError::Unsupported)
 }
@@ -225,41 +245,56 @@ fn outcome(status: jint, channel: Option<&str>) -> Result<(), NotificationError>
     }
 }
 
-/// Run `f` with the host class. No Java exception is left pending.
+/// Run `f` with the class of [`HOST`]. No Java exception is left pending.
 fn call_host(
     f: impl FnOnce(&mut Env<'_>, &JObject, &Global<JClass<'static>>) -> Result<jint, jni::errors::Error>,
 ) -> Result<jint, NotificationError> {
-    frust_plugin::android::with_jni_env(|env, context| {
-        let class = host_class(env, context)?;
-        let result = f(env, context, class);
-        clear_exception(env);
-        result.map_err(|error| NotificationError::Platform(error.to_string()))
-    })
-    .map_err(|error| NotificationError::Platform(error.to_string()))?
+    HOST.call(f)
 }
 
-fn host_class(
-    env: &mut Env<'_>,
-    context: &JObject,
-) -> Result<&'static Global<JClass<'static>>, NotificationError> {
-    if let Some(class) = HOST_CLASS.get() {
-        return Ok(class);
+impl Host {
+    fn call(
+        &'static self,
+        f: impl FnOnce(
+            &mut Env<'_>,
+            &JObject,
+            &Global<JClass<'static>>,
+        ) -> Result<jint, jni::errors::Error>,
+    ) -> Result<jint, NotificationError> {
+        frust_plugin::android::with_jni_env(|env, context| {
+            let class = self.class(env, context)?;
+            let result = f(env, context, class);
+            clear_exception(env);
+            result.map_err(|error| NotificationError::Platform(error.to_string()))
+        })
+        .map_err(|error| NotificationError::Platform(error.to_string()))?
     }
-    let loaded = load_host_class(env, context);
-    if clear_exception(env) {
-        return Err(NotificationError::Platform(
-            "the plugin's Gradle module is not in this app; add it with `frust plugin add`"
-                .to_owned(),
-        ));
+
+    fn class(
+        &'static self,
+        env: &mut Env<'_>,
+        context: &JObject,
+    ) -> Result<&'static Global<JClass<'static>>, NotificationError> {
+        if let Some(class) = self.class.get() {
+            return Ok(class);
+        }
+        let loaded = load_class(env, context, self.binary_name);
+        if clear_exception(env) {
+            return Err(NotificationError::Platform(format!(
+                "the plugin's Gradle module is not in this app; add it with `{}`",
+                self.added_by
+            )));
+        }
+        let class = loaded.map_err(|error| NotificationError::Platform(error.to_string()))?;
+        Ok(self.class.get_or_init(|| class))
     }
-    let class = loaded.map_err(|error| NotificationError::Platform(error.to_string()))?;
-    Ok(HOST_CLASS.get_or_init(|| class))
 }
 
 /// `context.getClassLoader().loadClass(..)`, promoted to a global reference.
-fn load_host_class(
+fn load_class(
     env: &mut Env<'_>,
     context: &JObject,
+    binary_name: &str,
 ) -> Result<Global<JClass<'static>>, jni::errors::Error> {
     let loader = env
         .call_method(
@@ -269,7 +304,7 @@ fn load_host_class(
             &[],
         )?
         .l()?;
-    let name = env.new_string(HOST_CLASS_BINARY)?;
+    let name = env.new_string(binary_name)?;
     let class = env
         .call_method(
             &loader,
@@ -309,4 +344,143 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
         Ok::<(), jni::errors::Error>(())
     })
     .resolve::<LogErrorAndDefault>();
+}
+
+/// Firebase Cloud Messaging, over the Kotlin `FrustNotificationsFcm`.
+///
+/// The exports work from their own arguments, like `nativeOnTap`: Firebase may call
+/// before a surface exists.
+#[cfg(feature = "fcm")]
+mod fcm {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::*;
+    use crate::FcmOptions;
+
+    const FCM_HOST_CLASS_BINARY: &str = "dev.frust.notifications.fcm.FrustNotificationsFcm";
+
+    static FCM_HOST: Host = Host {
+        binary_name: FCM_HOST_CLASS_BINARY,
+        added_by: "frust plugin add notifications --feature fcm",
+        class: OnceLock::new(),
+    };
+
+    static OPTIONS: Mutex<Option<FcmOptions>> = Mutex::new(None);
+
+    pub(crate) fn configure_fcm(options: FcmOptions) {
+        *OPTIONS.lock().unwrap_or_else(PoisonError::into_inner) = Some(options);
+    }
+
+    pub(crate) fn register_for_push() -> Result<(), NotificationError> {
+        initialise()?;
+        let status = FCM_HOST.call(|env, context, class| {
+            env.call_static_method(
+                class,
+                jni_str!("requestToken"),
+                jni_sig!("(Landroid/content/Context;)I"),
+                &[JValue::Object(context)],
+            )?
+            .i()
+        })?;
+        outcome(status, None)
+    }
+
+    pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
+        initialise()?;
+        let status = FCM_HOST.call(|env, context, class| {
+            env.call_static_method(
+                class,
+                jni_str!("deleteToken"),
+                jni_sig!("(Landroid/content/Context;)I"),
+                &[JValue::Object(context)],
+            )?
+            .i()
+        })?;
+        outcome(status, None)?;
+        // After the host stopped reporting, so nothing is held again.
+        crate::event::forget_token();
+        Ok(())
+    }
+
+    /// Create the Firebase app from the configured options, unless it exists.
+    fn initialise() -> Result<(), NotificationError> {
+        let options = OPTIONS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or(NotificationError::FcmNotConfigured)?;
+        let status = FCM_HOST.call(|env, context, class| {
+            let application_id = env.new_string(&options.application_id)?;
+            let project_id = env.new_string(&options.project_id)?;
+            let api_key = env.new_string(&options.api_key)?;
+            let sender_id = optional(env, options.sender_id.as_deref())?;
+            env.call_static_method(
+                class,
+                jni_str!("configure"),
+                jni_sig!(
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"
+                ),
+                &[
+                    JValue::Object(context),
+                    JValue::Object(&application_id),
+                    JValue::Object(&project_id),
+                    JValue::Object(&api_key),
+                    JValue::Object(&sender_id),
+                ],
+            )?
+            .i()
+        })?;
+        outcome(status, None)
+    }
+
+    /// Pass the text a Kotlin host sent to `report`.
+    fn receive<'local>(
+        mut env: EnvUnowned<'local>,
+        text: JString<'local>,
+        report: impl FnOnce(String),
+    ) {
+        env.with_env(|env| {
+            report(text.try_to_string(env)?);
+            Ok::<(), jni::errors::Error>(())
+        })
+        .resolve::<LogErrorAndDefault>();
+    }
+
+    /// `FrustNotificationsFcm.nativeOnToken`, on a Firebase thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_frust_notifications_fcm_FrustNotificationsFcm_nativeOnToken<
+        'local,
+    >(
+        env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        token: JString<'local>,
+    ) {
+        receive(env, token, crate::event::fcm_token);
+    }
+
+    /// `FrustNotificationsFcm.nativeOnFailure`, on a Firebase thread.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_frust_notifications_fcm_FrustNotificationsFcm_nativeOnFailure<
+        'local,
+    >(
+        env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        message: JString<'local>,
+    ) {
+        receive(env, message, crate::event::fcm_failed);
+    }
+
+    /// `FrustNotificationsFcm.nativeOnTap`, on the main thread, once per tap.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_frust_notifications_fcm_FrustNotificationsFcm_nativeOnTap<
+        'local,
+    >(
+        env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        payload: JString<'local>,
+    ) {
+        receive(env, payload, |payload| {
+            crate::event::tap(NotificationId::REMOTE, Some(payload));
+        });
+    }
 }

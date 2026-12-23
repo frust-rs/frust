@@ -88,7 +88,8 @@
 //! the dependency, the plugin's own Android library module, the
 //! `UserNotifications` framework link and an iOS-only app-crate macro; it adds
 //! no permission (see `NOTIFICATIONS_BASE`). Its `push` feature is the first
-//! entry to use [`Contribution::IosEntitlement`].
+//! entry to use [`Contribution::IosEntitlement`]. Its `fcm` feature adds a second
+//! Android library module, the only one that depends on Firebase.
 
 use std::borrow::Cow;
 
@@ -1671,26 +1672,54 @@ const NOTIFICATIONS_BASE: &[Contribution] = &[
     },
 ];
 
-/// The `push` feature: the entitlement an APNs device token requires. Nothing on
-/// Android, where the plugin has no push backend.
-const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[FeatureSpec {
-    id: Cow::Borrowed("push"),
-    summary: Cow::Borrowed(
-        "iOS remote notifications (APNs): adds the aps-environment entitlement \
+/// The `fcm` feature: the crate's Android push backend and the Gradle module it calls,
+/// which brings the Firebase library. No [`Contribution::MavenRepository`]: the library
+/// comes from `google()`, which the app template declares.
+const NOTIFICATIONS_FCM: &[Contribution] = &[
+    Contribution::CargoFeature {
+        name: Cow::Borrowed("frust-notifications"),
+        feature: Cow::Borrowed("fcm"),
+    },
+    Contribution::GradleModule {
+        gradle_name: Cow::Borrowed(":frust-notifications-fcm"),
+        rel_path: Cow::Borrowed("plugins/notifications/platform/android-fcm"),
+    },
+];
+
+/// `push` is the entitlement an APNs device token requires, and nothing on Android;
+/// `fcm` is [`NOTIFICATIONS_FCM`], and nothing on iOS.
+const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
+    FeatureSpec {
+        id: Cow::Borrowed("push"),
+        summary: Cow::Borrowed(
+            "iOS remote notifications (APNs): adds the aps-environment entitlement \
               to the Runner target. Signing then needs a provisioning profile \
               with the Push Notifications capability. Adds nothing on Android.",
-    ),
-    contributions: Cow::Borrowed(&[Contribution::IosEntitlement {
-        key: Cow::Borrowed("aps-environment"),
-        value: IosEntitlementValue::String(Cow::Borrowed("development")),
-        comment: Cow::Borrowed(
-            "Lets the app register with Apple Push Notification service. Xcode \
+        ),
+        contributions: Cow::Borrowed(&[Contribution::IosEntitlement {
+            key: Cow::Borrowed("aps-environment"),
+            value: IosEntitlementValue::String(Cow::Borrowed("development")),
+            comment: Cow::Borrowed(
+                "Lets the app register with Apple Push Notification service. Xcode \
                   replaces the value with the provisioning profile's own, so a \
                   distribution build carries production.",
+            ),
+        }]),
+        ..FeatureSpec::DEFAULT
+    },
+    FeatureSpec {
+        id: Cow::Borrowed("fcm"),
+        summary: Cow::Borrowed(
+            "Android push tokens from Firebase Cloud Messaging: enables the crate's \
+              fcm feature and includes the `:frust-notifications-fcm` Android \
+              library module, which brings the Firebase library and its \
+              permissions. The app passes its Firebase values to configure_fcm; \
+              no google-services.json is needed. Adds nothing on iOS.",
         ),
-    }]),
-    ..FeatureSpec::DEFAULT
-}];
+        contributions: Cow::Borrowed(NOTIFICATIONS_FCM),
+        ..FeatureSpec::DEFAULT
+    },
+];
 
 const NOTIFICATIONS: PluginSpec = PluginSpec {
     id: Cow::Borrowed("notifications"),
@@ -3980,10 +4009,11 @@ mod tests {
     #[test]
     fn notifications_push_is_the_ios_entitlement_alone() {
         let spec = find_plugin("notifications").unwrap();
-        let [push] = &spec.optional_features[..] else {
+        let [push, fcm] = &spec.optional_features[..] else {
             panic!("{:?}", spec.optional_features);
         };
         assert_eq!(push.id, "push");
+        assert_eq!(fcm.id, "fcm");
         assert!(
             matches!(&push.contributions[..], [Contribution::IosEntitlement { key, value, comment }]
             if key == "aps-environment"
@@ -4015,6 +4045,84 @@ mod tests {
 
         let before = snapshot_tree(&root);
         let again = add_plugin(&root, "notifications", &["push"]).unwrap();
+        assert!(
+            again
+                .items
+                .iter()
+                .all(|i| i.outcome == AddOutcome::AlreadyPresent),
+            "{again:?}"
+        );
+        assert_eq!(before, snapshot_tree(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notifications_fcm_is_the_cargo_feature_and_its_own_gradle_module() {
+        let spec = find_plugin("notifications").unwrap();
+        let fcm = spec
+            .optional_features
+            .iter()
+            .find(|f| f.id == "fcm")
+            .unwrap();
+        assert!(
+            matches!(&fcm.contributions[..], [
+                Contribution::CargoFeature { name, feature },
+                Contribution::GradleModule { gradle_name, rel_path },
+            ] if name == "frust-notifications"
+                && feature == "fcm"
+                && gradle_name == ":frust-notifications-fcm"
+                && rel_path == "plugins/notifications/platform/android-fcm"),
+            "{:?}",
+            fcm.contributions
+        );
+    }
+
+    /// Only the feature brings the module that depends on Firebase, once, and it
+    /// leaves the iOS project alone.
+    #[test]
+    fn notifications_fcm_adds_its_module_only_when_asked_and_once() {
+        let root = scaffold_project("notifications-fcm");
+        let settings = root.join("android/settings.gradle.kts");
+        let app_build = root.join("android/app/build.gradle.kts");
+        add_plugin(&root, "notifications", &[]).unwrap();
+        for path in [&settings, &app_build] {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(text.contains(":frust-notifications\""), "{text}");
+            assert!(!text.contains("fcm"), "{text}");
+        }
+        assert!(
+            !fs::read_to_string(root.join("Cargo.toml"))
+                .unwrap()
+                .contains("fcm")
+        );
+
+        let ios = snapshot_tree(&root.join("ios"));
+        add_plugin(&root, "notifications", &["fcm"]).unwrap();
+        let text = fs::read_to_string(&settings).unwrap();
+        for line in [
+            "include(\":frust-notifications-fcm\")",
+            "frustLocalDir(\"frust.plugin.frust-notifications-fcm.dir\")",
+        ] {
+            assert_eq!(text.matches(line).count(), 1, "{line} in {text}");
+        }
+        let text = fs::read_to_string(&app_build).unwrap();
+        assert_eq!(
+            text.matches("implementation(project(\":frust-notifications-fcm\"))")
+                .count(),
+            1,
+            "{text}"
+        );
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let line = manifest
+            .lines()
+            .find(|line| line.starts_with("frust-notifications"))
+            .unwrap();
+        assert!(line.contains("features = [\"fcm\"]"), "{line}");
+        assert_eq!(ios, snapshot_tree(&root.join("ios")));
+
+        let before = snapshot_tree(&root);
+        let again = add_plugin(&root, "notifications", &["fcm"]).unwrap();
         assert!(
             again
                 .items

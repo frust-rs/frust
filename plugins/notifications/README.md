@@ -1,8 +1,9 @@
 # frust-notifications
 
 Local notifications for Frust apps: show one now or later, cancel it, set the
-badge count, and learn when the user taps one. On iOS it also hands your app the
-APNs device token (see [Push notifications](#push-notifications-ios)).
+badge count, and learn when the user taps one. It also hands your app a push
+device token: from [APNs on iOS](#push-notifications-ios) and, with an optional
+feature, from [Firebase on Android](#push-notifications-android-with-firebase).
 
 More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 
@@ -10,7 +11,8 @@ More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 `is_supported()` is `false` and the calls return
 `NotificationError::Unsupported`, except `create_channel` and
 `set_foreground_presentation`, which succeed and do nothing. `register_for_push`
-and `unregister_for_push` work on iOS only and return `Unsupported` on Android too.
+and `unregister_for_push` return `Unsupported` on Android too, unless the feature
+`fcm` is on.
 
 ## Setup
 
@@ -62,7 +64,8 @@ frust_notifications::cancel(id)?;
 | `set_badge_count` | set or clear the app icon's badge |
 | `create_channel` | Android channel; `Ok` elsewhere |
 | `set_foreground_presentation` | iOS banner, sound and badge in the foreground; `Ok` elsewhere |
-| `register_for_push`, `unregister_for_push` | iOS: start and stop remote notifications; `Unsupported` elsewhere |
+| `register_for_push`, `unregister_for_push` | start and stop remote notifications: iOS, and Android with `fcm`; `Unsupported` elsewhere |
+| `configure_fcm` | feature `fcm`: the Firebase project to use on Android; `Ok` elsewhere |
 | `set_listener` | receive events |
 | `take_launch_notification` | take the tap that started the app, once |
 
@@ -199,6 +202,117 @@ out, as is anything nested more than 128 levels deep.
 - Firebase on iOS: the token is an APNs token, not an FCM one;
 - background data handling: only the tap is reported, and a silent push reaches
   no listener.
+
+## Push notifications (Android, with Firebase)
+
+The optional feature `fcm` obtains a **Firebase Cloud Messaging (FCM)
+registration token**, without the `google-services` Gradle plugin and without a
+`google-services.json` in the app.
+
+**This path has not been run against a real Firebase project or on a device in
+this repository.** It compiles, and is written from Firebase's documentation and
+library code. Statements marked *(unproven)* below are expectations nobody has
+observed here: check them, and the whole path, before you ship.
+
+**Set up.**
+
+```sh
+frust plugin add notifications --feature fcm
+```
+
+It turns on the crate's `fcm` feature and adds a second Gradle module, the only
+part that depends on Firebase (`firebase-messaging` 26.0.3). Without the feature
+the app contains no Firebase library.
+
+**Configure, then register.** Register your Android app in the
+[Firebase console](https://console.firebase.google.com) and copy four values,
+from the console's project settings or from the `google-services.json` it offers:
+
+| `FcmOptions` | In `google-services.json` | Looks like |
+|---|---|---|
+| `application_id` | `mobilesdk_app_id` | `1:<project number>:android:<hex>` |
+| `project_id` | `project_id` | `my-project` |
+| `api_key` | `current_key` | |
+| `sender_id` (optional) | `project_number` | digits; if unset, taken from the application id |
+
+```rust
+use frust_notifications::{FcmOptions, NotificationEvent};
+
+// Once, when the app starts. Does nothing on iOS.
+frust_notifications::configure_fcm(
+    FcmOptions::new("YOUR_APPLICATION_ID", "YOUR_PROJECT_ID", "YOUR_API_KEY")
+        .sender_id("YOUR_PROJECT_NUMBER"),
+)?;
+let handle = frust_notifications::set_listener(Box::new(|event| match event {
+    NotificationEvent::TokenRefreshed { provider, token } => { /* send both to your server */ }
+    NotificationEvent::RegistrationFailed { message, .. } => { /* log it, retry later */ }
+    _ => {}
+}));
+frust_notifications::register_for_push()?;
+```
+
+The rules for events and held tokens are those described for iOS above. On
+Android `register_for_push()` before `configure_fcm` returns
+`NotificationError::FcmNotConfigured`. `unregister_for_push()` deletes the token;
+a failure to delete it is only logged. That a token is issued after this kind of
+initialisation is *(unproven)*.
+
+**The token.** It belongs to one Firebase project: only a server with that
+project's credentials can send to it. Your app sends the token to your own
+server; this plugin contains no server part. It is a registration token, not a
+Firebase installation id. Firebase's newer `register()` call yields the latter,
+so if your manifest sets `firebase_messaging_installation_id_enabled`,
+registration here fails.
+
+**Requirements.** The device needs Google Play services. Without them you should
+get `RegistrationFailed` with a message that says so *(unproven)*. If the API key
+is restricted, it must allow the Firebase Installations API and the FCM
+Registration API.
+
+**Messages.**
+
+- *App in the foreground:* a message with a notification block is posted like
+  `show` does, on the block's channel if the app has created it, else on the
+  default one. Every such message uses the id `NotificationId::REMOTE`, so a newer
+  one replaces the one still shown. A title or body sent as a localisation key is
+  left empty.
+- *App in the background:* the Firebase library displays the notification itself.
+- *A message with data alone* is ignored, and reaches no listener.
+- *A tap* on either arrives as `Tapped` with `NotificationId::REMOTE` and the
+  message's `data` as a JSON object string, `{}` if there is none *(unproven for
+  a notification Firebase displayed)*. Treat it as untrusted input, like any tap.
+
+Showing notifications needs the user's permission (see [Permission](#permission));
+the token does not.
+
+**What the Firebase library adds to your app.**
+
+- Permissions in the merged manifest: `ACCESS_NETWORK_STATE`,
+  `POST_NOTIFICATIONS`, `WAKE_LOCK` and `com.google.android.c2dm.permission.RECEIVE`.
+- An exported receiver, `FirebaseInstanceIdReceiver`, and Firebase's own messaging
+  service. This plugin's service has the higher intent-filter priority and should
+  be the one that is used *(unproven)*. If your app declares a
+  `FirebaseMessagingService` of its own, only one of the two receives messages.
+- Two log lines at every process start: a warning from `FirebaseApp` ("Default
+  FirebaseApp failed to initialize because no default options were found...") and
+  an info line from `FirebaseInitProvider`. They are expected, because Firebase
+  finds no generated resources. To avoid them, remove the provider in your app's
+  own manifest, whose root element must declare `xmlns:tools`:
+
+  ```xml
+  <provider
+      android:name="com.google.firebase.provider.FirebaseInitProvider"
+      android:authorities="${applicationId}.firebaseinitprovider"
+      tools:node="remove" />
+  ```
+
+**An app that already uses Firebase** through the `google-services` plugin keeps
+its default Firebase app: this plugin reuses it, and the values given to
+`configure_fcm`, which is still required, are not used. In that case do not
+remove the provider. The plugin does not change Firebase's automatic
+initialisation, so Firebase may create a new token by itself after
+`unregister_for_push()`; the plugin does not report one until the app registers
+again or restarts.
 
 ## Events and the delivery thread
 

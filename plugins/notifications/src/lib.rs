@@ -1,6 +1,7 @@
 //! `frust-notifications`: local notifications behind one platform-independent
-//! API: show, schedule, cancel, the badge count, and an event for a tap. On iOS
-//! also the APNs device token and taps on remote notifications.
+//! API: show, schedule, cancel, the badge count, and an event for a tap. Also
+//! push device tokens and taps on remote notifications: APNs on iOS, and Firebase
+//! on Android with the feature `fcm`.
 //!
 //! This is a **platform plugin**: an app adds it to its own `Cargo.toml`
 //! alongside `frust`; the facade does not re-export it. It does not request
@@ -23,7 +24,7 @@
 //! Android and iOS. Elsewhere [`is_supported`] is `false` and calls return
 //! [`NotificationError::Unsupported`], except [`create_channel`] and
 //! [`set_foreground_presentation`], which return `Ok`. [`register_for_push`] and
-//! [`unregister_for_push`] are iOS only.
+//! [`unregister_for_push`] work on iOS, and on Android with the feature `fcm`.
 
 mod event;
 mod types;
@@ -46,6 +47,8 @@ use unsupported as platform;
 #[doc(hidden)]
 pub use apple::launch as __launch;
 pub use event::ListenerHandle;
+#[cfg(feature = "fcm")]
+pub use types::FcmOptions;
 pub use types::{
     Channel, ForegroundPresentation, Importance, LaunchNotification, Notification,
     NotificationError, NotificationEvent, NotificationId, PushProvider, Schedule,
@@ -182,31 +185,54 @@ pub fn set_foreground_presentation(
     }
 }
 
+/// Set the Firebase project [`register_for_push`] uses on Android. Call it once,
+/// when the app starts. It only stores the options: Firebase is initialised by
+/// the first [`register_for_push`] or [`unregister_for_push`], unless the app
+/// has initialised it already, in which case that Firebase app is used and these
+/// options are not.
+///
+/// Does nothing, successfully, on every other platform.
+///
+/// # Errors
+///
+/// [`NotificationError::Invalid`] if a value is empty, on every platform.
+#[cfg(feature = "fcm")]
+pub fn configure_fcm(options: FcmOptions) -> Result<(), NotificationError> {
+    options.check()?;
+    #[cfg(target_os = "android")]
+    platform::configure_fcm(options);
+    Ok(())
+}
+
 /// Register this device for remote notifications.
 ///
-/// `Ok` means the request was made: iOS answers later, with
+/// `Ok` means the request was made: the answer comes later, with
 /// [`NotificationEvent::TokenRefreshed`] or
 /// [`NotificationEvent::RegistrationFailed`]. A failure is reported only to a
 /// listener already set. Callable from any thread, without waiting. Call it on
 /// every launch, because the token can change, and send the token to your server.
 ///
-/// The app needs the `aps-environment` entitlement, which
-/// `frust plugin add notifications --feature push` adds. Showing a remote
-/// notification also needs the user's permission; the token does not.
+/// iOS: the app needs the `aps-environment` entitlement, which
+/// `frust plugin add notifications --feature push` adds. Android: it needs the
+/// feature `fcm`, which `frust plugin add notifications --feature fcm` adds, and
+/// `configure_fcm` first. Showing a remote notification also needs the user's
+/// permission; the token does not.
 ///
 /// # Errors
 ///
-/// [`NotificationError`], `Unsupported` everywhere but iOS.
+/// [`NotificationError`]: `FcmNotConfigured` on Android before `configure_fcm`;
+/// `Unsupported` on Android without the feature `fcm`, and elsewhere but iOS.
 pub fn register_for_push() -> Result<(), NotificationError> {
     platform::register_for_push()
 }
 
 /// Stop receiving remote notifications on this device, and drop a token that is
-/// still held for a listener. Callable from any thread, without waiting.
+/// still held for a listener. Callable from any thread, without waiting. On
+/// Android this deletes the Firebase token; a failure to do so is only logged.
 ///
 /// # Errors
 ///
-/// [`NotificationError`], `Unsupported` everywhere but iOS.
+/// Those of [`register_for_push`].
 pub fn unregister_for_push() -> Result<(), NotificationError> {
     platform::unregister_for_push()
 }
@@ -288,6 +314,20 @@ mod tests {
         assert!(create_channel(Channel::new("news", "News")).is_ok());
         let presentation = ForegroundPresentation::new().banner(true);
         assert!(set_foreground_presentation(presentation).is_ok());
+    }
+
+    #[cfg(feature = "fcm")]
+    #[test]
+    fn configuring_fcm_checks_the_options_and_does_nothing_else_elsewhere() {
+        assert!(configure_fcm(FcmOptions::new("a", "p", "k")).is_ok());
+        assert!(matches!(
+            configure_fcm(FcmOptions::new("a", "p", "")),
+            Err(NotificationError::Invalid(_))
+        ));
+        assert!(matches!(
+            register_for_push(),
+            Err(NotificationError::Unsupported)
+        ));
     }
 
     #[test]

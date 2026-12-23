@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Local notifications for Frust apps: show, schedule and cancel, badge count, and tap events, behind one platform-independent API."
+description = "Notifications for Frust apps: show, schedule and cancel local ones, badge count, tap events, and push device tokens (APNs, optional FCM), behind one platform-independent API."
 repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
+
+[features]
+# Android push tokens from Firebase; needs the `platform/android-fcm` Gradle module (README).
+fcm = []
 
 [dependencies]
 log = { workspace = true }
