@@ -1884,35 +1884,42 @@ mod tests {
             }
         }
 
-        let view: ScrollView<Vec<PointerPhase>> = scroll_view(Probe);
-        let mut counter = 0u64;
-        let mut w = View::<Vec<PointerPhase>>::build(&view, &mut BuildCtx::new(&mut counter));
-        w.viewport = Size::new(200.0, 100.0);
-        w.content = Size::new(200.0, 1000.0);
+        for bouncing in [false, true] {
+            let view: ScrollView<Vec<PointerPhase>> = scroll_view(Probe);
+            let view = if bouncing {
+                view.physics(crate::Bouncing::new())
+            } else {
+                view.physics(crate::Clamping::new())
+            };
+            let mut counter = 0u64;
+            let mut w = View::<Vec<PointerPhase>>::build(&view, &mut BuildCtx::new(&mut counter));
+            w.viewport = Size::new(200.0, 100.0);
+            w.content = Size::new(200.0, 1000.0);
 
-        let mut phases: Vec<PointerPhase> = Vec::new();
-        // The claim is read from a host's cell, which the surface pushes
-        // itself; no host above is needed.
-        for (phase, y, t) in [
-            (PointerPhase::Down, 100.0, 0.0),
-            (PointerPhase::Move, 70.0, 16.0),
-            (PointerPhase::Move, 50.0, 32.0),
-            (PointerPhase::Up, 50.0, 48.0),
-        ] {
-            let sa: &mut dyn Any = &mut phases;
-            let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(200.0, 100.0));
-            w.event_at(&mut ctx, &ev(phase, y), t);
+            let mut phases: Vec<PointerPhase> = Vec::new();
+            // The claim is read from a host's cell, which the surface pushes
+            // itself; no host above is needed.
+            for (phase, y, t) in [
+                (PointerPhase::Down, 100.0, 0.0),
+                (PointerPhase::Move, 70.0, 16.0),
+                (PointerPhase::Move, 50.0, 32.0),
+                (PointerPhase::Up, 50.0, 48.0),
+            ] {
+                let sa: &mut dyn Any = &mut phases;
+                let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(200.0, 100.0));
+                w.event_at(&mut ctx, &ev(phase, y), t);
+            }
+            assert_eq!(
+                phases,
+                [
+                    PointerPhase::Down,
+                    PointerPhase::Move,
+                    PointerPhase::Move,
+                    PointerPhase::Up
+                ]
+            );
+            assert_eq!(w.offset(), 0.0);
         }
-        assert_eq!(
-            phases,
-            [
-                PointerPhase::Down,
-                PointerPhase::Move,
-                PointerPhase::Move,
-                PointerPhase::Up
-            ]
-        );
-        assert_eq!(w.offset(), 0.0);
     }
 
     /// A recording child probe, shared by the takeover/hover tests.
