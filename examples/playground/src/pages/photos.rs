@@ -82,6 +82,11 @@
 //! through `PhotoLibrary::save` into the album `Frust Playground`; **Save (no album)** is the
 //! add-only variant. Neither export nor save takes the pick guard.
 //!
+//! **Save and compare bytes** saves two generated files (a JPEG with bytes after its end-of-image
+//! marker and an uncompressed TIFF) into that album, exports each saved asset with the selectors
+//! above and reports whether the bytes came back identical. **Save large file** saves about 200 MB,
+//! long enough for **Cancel save**, which cancels the [`CancelToken`] of whichever save is running.
+//!
 //! **Decode (2048)** and **Decode (full, cap 16384)** call `PhotoLibrary::decode_asset` on the
 //! same target, in [`frust::spawn_blocking`] behind their own [`use_task`] (the call refuses the
 //! UI thread on iOS and Android). The decoded pixels become one [`ImageSource`] inside the
@@ -100,7 +105,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -2143,7 +2148,11 @@ fn bar_split(fraction: f64) -> (f64, f64) {
 enum OriginalsAction {
     Export(AssetId, ExportOptions),
     /// Save the exported file, into [`SAVE_ALBUM`] or (`false`) no album.
-    Save(PathBuf, bool),
+    Save(PathBuf, bool, CancelToken),
+    /// Save each fixture, export it again with these options and compare the bytes.
+    CompareBytes(ExportOptions, CancelToken),
+    /// Generate a file of [`LARGE_SAVE_BYTES`] and save it.
+    SaveLarge(CancelToken),
 }
 
 /// What one background step learned.
@@ -2176,17 +2185,242 @@ fn run_originals_action(action: Option<OriginalsAction>) -> Option<OriginalsStep
                 Err(err) => Err(pick_error_text(&err)),
             })
         }
-        OriginalsAction::Save(path, album) => {
-            let mut request = SaveRequest::new(path);
+        OriginalsAction::Save(path, album, cancel) => {
+            let mut request = SaveRequest::new(path).cancel(cancel);
             if album {
                 request = request.album(SAVE_ALBUM);
             }
             OriginalsStep::Saved(save_text(PhotoLibrary::save(&request).map(|_| ()), album))
         }
+        OriginalsAction::CompareBytes(export, cancel) => {
+            OriginalsStep::Saved(compare_fixtures(&export, &cancel))
+        }
+        OriginalsAction::SaveLarge(cancel) => {
+            OriginalsStep::Saved(save_text(save_large_file(&cancel), true))
+        }
     })
 }
 
+/// A minimal 8x8 grayscale baseline JPEG, from `FF D8` to the `FF D9` end-of-image marker.
+#[rustfmt::skip]
+const JPEG_IMAGE: [u8; 159] = [
+    // SOI, APP0 (JFIF).
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    // DQT: one flat table.
+    0xFF, 0xDB, 0x00, 0x43, 0x00,
+    0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+    0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+    0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+    0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+    // SOF0: 8x8, one component.
+    0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00,
+    // DHT: DC and AC tables of one code each.
+    0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // SOS, one flat block, EOI.
+    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x3F, 0xFF, 0xD9,
+];
+
+/// Bytes after the JPEG's end-of-image marker, so a re-encoded or trimmed copy shows.
+const JPEG_TRAILER: &[u8] =
+    b"frust-playground byte check: this trailer follows the end-of-image marker of the JPEG.";
+
+/// [`JPEG_IMAGE`] followed by [`JPEG_TRAILER`].
+fn jpeg_fixture() -> Vec<u8> {
+    [&JPEG_IMAGE[..], JPEG_TRAILER].concat()
+}
+
+/// An 8x8 uncompressed grayscale TIFF, little-endian: header, one directory, one strip.
+fn tiff_fixture() -> Vec<u8> {
+    const ENTRIES: u16 = 9;
+    const SIDE: u32 = 8;
+    // The header, the entry count, the entries and the next-directory offset.
+    const STRIP_AT: u32 = 8 + 2 + ENTRIES as u32 * 12 + 4;
+    const SHORT: u16 = 3;
+    const LONG: u16 = 4;
+    // Tag, field type, value; ascending tags.
+    let entries: [(u16, u16, u32); ENTRIES as usize] = [
+        (256, SHORT, SIDE),       // ImageWidth
+        (257, SHORT, SIDE),       // ImageLength
+        (258, SHORT, 8),          // BitsPerSample
+        (259, SHORT, 1),          // Compression: none
+        (262, SHORT, 1),          // Photometric: black is zero
+        (273, LONG, STRIP_AT),    // StripOffsets
+        (277, SHORT, 1),          // SamplesPerPixel
+        (278, SHORT, SIDE),       // RowsPerStrip
+        (279, LONG, SIDE * SIDE), // StripByteCounts
+    ];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(8u32.to_le_bytes());
+    tiff.extend(ENTRIES.to_le_bytes());
+    for (tag, kind, value) in entries {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend((0..SIDE * SIDE).map(|at| (at * 4) as u8));
+    tiff
+}
+
+/// How an exported file compares with the bytes that were saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteComparison {
+    Identical {
+        len: usize,
+    },
+    Different {
+        saved: usize,
+        got: usize,
+        /// The first offset where the two differ; the shorter length when one is a prefix.
+        offset: usize,
+    },
+}
+
+impl ByteComparison {
+    fn of(saved: &[u8], got: &[u8]) -> Self {
+        if saved == got {
+            return Self::Identical { len: saved.len() };
+        }
+        let offset = saved
+            .iter()
+            .zip(got)
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| saved.len().min(got.len()));
+        Self::Different {
+            saved: saved.len(),
+            got: got.len(),
+            offset,
+        }
+    }
+
+    fn line(self) -> String {
+        match self {
+            Self::Identical { len } => format!("identical ({len} bytes)"),
+            Self::Different { saved, got, offset } => format!(
+                "DIFFERENT: saved {saved} bytes, got {got} bytes, first difference at offset {offset}"
+            ),
+        }
+    }
+}
+
+/// A failed read-back export; a permission refusal also names the access it needs.
+fn read_back_error_text(err: &PhotoError) -> String {
+    match err {
+        PhotoError::PermissionDenied => format!(
+            "{}; needs full photo library access to read the saved file back",
+            pick_error_text(err)
+        ),
+        other => pick_error_text(other),
+    }
+}
+
+/// The app-cache directory the generated files and their read-back copies are written under.
+fn byte_check_dir() -> Result<PathBuf, PhotoError> {
+    let dir = frust::paths::cache_dir()
+        .ok_or(PhotoError::PlatformNotInitialized)?
+        .join("playground-byte-check");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Saves `bytes` as `name` into [`SAVE_ALBUM`], exports the new asset and compares. The export
+/// goes to its own directory, so [`previous_export`] never picks it up.
+fn check_fixture(
+    name: &str,
+    bytes: &[u8],
+    export: &ExportOptions,
+    cancel: &CancelToken,
+) -> Result<String, String> {
+    let fail = |err: PhotoError| pick_error_text(&err);
+    let dir = byte_check_dir().map_err(fail)?;
+    let source = dir.join(name);
+    std::fs::write(&source, bytes).map_err(|err| fail(err.into()))?;
+    let request = SaveRequest::new(&source)
+        .album(SAVE_ALBUM)
+        .cancel(cancel.clone());
+    let Some(id) = PhotoLibrary::save(&request).map_err(fail)?.id else {
+        return Ok("no asset id returned".to_string());
+    };
+    let options = export
+        .clone()
+        .dest_dir(dir.join("exported"))
+        .cancel(cancel.clone());
+    let exported =
+        PhotoLibrary::export_original(&id, &options).map_err(|err| read_back_error_text(&err))?;
+    let got = std::fs::read(&exported.path).map_err(|err| fail(err.into()))?;
+    // Only a cache copy; a failed removal changes nothing about the comparison.
+    let _ = std::fs::remove_file(&exported.path);
+    Ok(ByteComparison::of(bytes, &got).line())
+}
+
+/// One result line per fixture (call inside `spawn_blocking`).
+fn compare_fixtures(export: &ExportOptions, cancel: &CancelToken) -> String {
+    [
+        ("JPEG", "frust-byte-check.jpg", jpeg_fixture()),
+        ("TIFF", "frust-byte-check.tif", tiff_fixture()),
+    ]
+    .iter()
+    .map(|(label, name, bytes)| {
+        let outcome = check_fixture(name, bytes, export, cancel).unwrap_or_else(|line| line);
+        format!("{label}: {outcome}")
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+/// The size of the **Save large file** source.
+const LARGE_SAVE_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Writes [`tiff_fixture`] padded with generated bytes to `len`, a chunk at a time, stopping
+/// with [`PhotoError::Cancelled`] once `cancel` is cancelled.
+fn write_large_source(path: &Path, len: u64, cancel: &CancelToken) -> Result<(), PhotoError> {
+    let mut file = std::fs::File::create(path)?;
+    let head = tiff_fixture();
+    file.write_all(&head)?;
+    let chunk: Vec<u8> = (0..WRITE_CHUNK).map(|at| (at % 251) as u8).collect();
+    let mut left = len.saturating_sub(head.len() as u64);
+    while left > 0 {
+        if cancel.is_cancelled() {
+            return Err(PhotoError::Cancelled);
+        }
+        let take = left.min(WRITE_CHUNK);
+        file.write_all(&chunk[..take as usize])?;
+        left -= take;
+    }
+    Ok(())
+}
+
+/// Generates the large file, saves it into [`SAVE_ALBUM`] and removes the source again (call
+/// inside `spawn_blocking`).
+fn save_large_file(cancel: &CancelToken) -> Result<(), PhotoError> {
+    let source = byte_check_dir()?.join("frust-large-save.tif");
+    let saved = write_large_source(&source, LARGE_SAVE_BYTES, cancel).and_then(|()| {
+        let request = SaveRequest::new(&source)
+            .album(SAVE_ALBUM)
+            .cancel(cancel.clone());
+        PhotoLibrary::save(&request).map(|_| ())
+    });
+    // Only a cache file; a failed removal does not change the save's outcome.
+    let _ = std::fs::remove_file(&source);
+    saved
+}
+
 /// The Originals panel's signals, copied into the task future.
+#[derive(Clone, Copy)]
+struct OriginalsSignals {
+    progress: RwSignal<Option<f64>>,
+    result: RwSignal<String>,
+    exported: RwSignal<Option<PathBuf>>,
+    saved: RwSignal<String>,
+    /// Whether a save action is running, which enables **Cancel save**.
+    saving: RwSignal<bool>,
+}
+
 /// The newest file an earlier run exported, so a save still has a source after the app restarts.
 /// iOS ends the app when Photos access changes, and add-only access cannot export.
 fn previous_export() -> Option<PathBuf> {
@@ -2218,14 +2452,6 @@ fn previous_export_text(path: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
-#[derive(Clone, Copy)]
-struct OriginalsSignals {
-    progress: RwSignal<Option<f64>>,
-    result: RwSignal<String>,
-    exported: RwSignal<Option<PathBuf>>,
-    saved: RwSignal<String>,
-}
-
 impl OriginalsSignals {
     /// Copies a finished step into the signals. Called from the task future, which runs on the
     /// tokio runtime rather than the UI thread. Skipped once the panel is gone.
@@ -2242,7 +2468,10 @@ impl OriginalsSignals {
                 self.result.set(text);
                 self.exported.set(None);
             }
-            OriginalsStep::Saved(line) => self.saved.set(line),
+            OriginalsStep::Saved(line) => {
+                self.saved.set(line);
+                self.saving.set(false);
+            }
         }
         self.progress.set(None);
     }
@@ -2435,8 +2664,12 @@ struct OriginalsPanelState {
     result: RwSignal<String>,
     /// The last exported file, which **Save copy back** saves. Starts as an earlier run's newest.
     exported: RwSignal<Option<PathBuf>>,
-    /// The last save result line.
+    /// The last save result, one line per saved fixture for the byte comparison.
     saved: RwSignal<String>,
+    /// Whether a save action is running.
+    saving: RwSignal<bool>,
+    /// The running save's token; Cancel save cancels it, each save press replaces it.
+    save_token: Arc<Mutex<Option<CancelToken>>>,
     /// The pending decode; `None` resolves to nothing.
     decode_action: Arc<Mutex<Option<DecodeAction>>>,
     /// The latest decode; its value carries the result, nothing sets a signal in the future.
@@ -2453,6 +2686,26 @@ struct OriginalsPanelState {
     metadata: UseTask<Option<String>>,
 }
 
+impl OriginalsPanelState {
+    /// The export options the version, resource and network selectors currently ask for.
+    fn export_options(&self) -> ExportOptions {
+        ExportOptions::new()
+            .version(VERSIONS[self.version.get_untracked()].1)
+            .resource(RESOURCES[self.resource.get_untracked()].1)
+            .allow_network(self.network.get_untracked())
+    }
+
+    /// Starts a save action with a fresh token that **Cancel save** cancels.
+    fn start_save(&self, action: impl FnOnce(CancelToken) -> OriginalsAction) {
+        let cancel = CancelToken::new();
+        *lock_cell(&self.save_token) = Some(cancel.clone());
+        self.saved.set(String::new());
+        self.saving.set(true);
+        *lock_cell(&self.action) = Some(action(cancel));
+        self.work.restart();
+    }
+}
+
 impl Component for OriginalsPanel {
     type State = OriginalsPanelState;
 
@@ -2467,6 +2720,7 @@ impl Component for OriginalsPanel {
             result: RwSignal::new(previous_export_text(previous.as_deref())),
             exported: RwSignal::new(previous),
             saved: RwSignal::new(String::new()),
+            saving: RwSignal::new(false),
         };
         let work = use_task(move || {
             let requested = cell.lock().expect("action cell poisoned").take();
@@ -2529,6 +2783,8 @@ impl Component for OriginalsPanel {
             result: signals.result,
             exported: signals.exported,
             saved: signals.saved,
+            saving: signals.saving,
+            save_token: Arc::new(Mutex::new(None)),
             decode_action,
             decode,
             decode_token: Arc::new(Mutex::new(None)),
@@ -2556,6 +2812,7 @@ impl Component for OriginalsPanel {
         let result = state.result.get();
         let saved = state.saved.get();
         let can_save = state.exported.get().is_some() && !busy;
+        let can_cancel_save = state.saving.get() && busy;
         let decoded = state.decode.signal().get();
         let decoding = matches!(decoded, AsyncValue::Loading(_));
         let metadata_value = state.metadata.signal().get();
@@ -2714,7 +2971,40 @@ impl Component for OriginalsPanel {
                     .spacing(8.0)
                     .run_spacing(8.0)
                     .child(save_button(state, "Save copy back", true, can_save))
-                    .child(save_button(state, "Save (no album)", false, can_save)),
+                    .child(save_button(state, "Save (no album)", false, can_save))
+                    .child(
+                        button(
+                            "Save and compare bytes",
+                            |state: &mut OriginalsPanelState| {
+                                let export = state.export_options();
+                                state.start_save(|cancel| {
+                                    OriginalsAction::CompareBytes(export, cancel)
+                                });
+                            },
+                        )
+                        .style(ButtonStyle::Secondary)
+                        .disabled(busy)
+                        .small(),
+                    )
+                    .child(
+                        button("Save large file", |state: &mut OriginalsPanelState| {
+                            state.start_save(OriginalsAction::SaveLarge);
+                        })
+                        .style(ButtonStyle::Secondary)
+                        .disabled(busy)
+                        .small(),
+                    )
+                    .child(
+                        button("Cancel save", |state: &mut OriginalsPanelState| {
+                            let current = lock_cell(&state.save_token).clone();
+                            if let Some(current) = current {
+                                current.cancel();
+                            }
+                        })
+                        .style(ButtonStyle::Secondary)
+                        .disabled(!can_cancel_save)
+                        .small(),
+                    ),
             )
             .child(text(saved).size(11.0).color(muted))
             .child(SizedBox(None, Some(8.0)))
@@ -2870,10 +3160,9 @@ fn export_button(
         state.progress,
         state.token.clone(),
     );
-    let (version, resource, network) = (state.version, state.resource, state.network);
     let (result, saved, exported) = (state.result, state.saved, state.exported);
     let disabled = busy || target.is_none();
-    button("Export", move |_state: &mut OriginalsPanelState| {
+    button("Export", move |state: &mut OriginalsPanelState| {
         let Some(id) = target.clone() else {
             return;
         };
@@ -2886,10 +3175,8 @@ fn export_button(
         saved.set(String::new());
         exported.set(None);
         let sink = progress_cell.clone();
-        let options = ExportOptions::new()
-            .version(VERSIONS[version.get_untracked()].1)
-            .resource(RESOURCES[resource.get_untracked()].1)
-            .allow_network(network.get_untracked())
+        let options = state
+            .export_options()
             .on_progress(move |fraction| {
                 *sink.lock().expect("progress cell poisoned") = Some(fraction);
             })
@@ -2923,19 +3210,12 @@ fn save_button(
     album: bool,
     enabled: bool,
 ) -> impl View<OriginalsPanelState> {
-    let (action, work, exported, saved) = (
-        state.action.clone(),
-        state.work.clone(),
-        state.exported,
-        state.saved,
-    );
-    button(label, move |_state: &mut OriginalsPanelState| {
+    let exported = state.exported;
+    button(label, move |state: &mut OriginalsPanelState| {
         let Some(path) = exported.get_untracked() else {
             return;
         };
-        saved.set(String::new());
-        *action.lock().expect("action cell poisoned") = Some(OriginalsAction::Save(path, album));
-        work.restart();
+        state.start_save(|cancel| OriginalsAction::Save(path, album, cancel));
     })
     .style(ButtonStyle::Secondary)
     .disabled(!enabled)
@@ -4995,6 +5275,69 @@ mod tests {
     #[test]
     fn no_originals_action_resolves_to_nothing() {
         assert!(run_originals_action(None).is_none());
+    }
+
+    #[test]
+    fn jpeg_fixture_has_a_trailer_after_the_end_of_image_marker() {
+        let jpeg = jpeg_fixture();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        let trailer = &jpeg[JPEG_IMAGE.len()..];
+        assert!(trailer.len() >= 64);
+        assert_eq!(trailer, JPEG_TRAILER);
+        assert!(jpeg[..JPEG_IMAGE.len()].ends_with(&[0xFF, 0xD9]));
+    }
+
+    #[test]
+    fn tiff_fixture_is_little_endian_with_its_strip_at_the_declared_offset() {
+        let tiff = tiff_fixture();
+        assert!(tiff.starts_with(&[0x49, 0x49, 0x2A, 0x00]));
+        // The sixth directory entry is StripOffsets; its value ends the entry.
+        let value = 8 + 2 + 5 * 12 + 8;
+        let strip = u32::from_le_bytes(tiff[value..value + 4].try_into().expect("four bytes"));
+        assert_eq!(tiff.len(), strip as usize + 64);
+    }
+
+    #[test]
+    fn byte_comparison_reports_identical_shorter_and_changed() {
+        let identical = ByteComparison::of(b"abcd", b"abcd");
+        assert_eq!(identical, ByteComparison::Identical { len: 4 });
+        assert_eq!(identical.line(), "identical (4 bytes)");
+        assert_eq!(
+            ByteComparison::of(b"abcd", b"ab").line(),
+            "DIFFERENT: saved 4 bytes, got 2 bytes, first difference at offset 2"
+        );
+        assert_eq!(
+            ByteComparison::of(b"abcd", b"abXd"),
+            ByteComparison::Different {
+                saved: 4,
+                got: 4,
+                offset: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_read_back_names_the_access_it_needs() {
+        let needs = "needs full photo library access to read the saved file back";
+        assert!(read_back_error_text(&PhotoError::PermissionDenied).ends_with(needs));
+        assert_eq!(read_back_error_text(&PhotoError::Cancelled), "Cancelled");
+    }
+
+    #[test]
+    fn large_source_has_the_asked_length_and_honours_cancel() {
+        let dir = Scratch::new("large-save");
+        let path = dir.0.join("large.tif");
+        let len = WRITE_CHUNK + 4096;
+        write_large_source(&path, len, &CancelToken::new()).expect("written");
+        let bytes = std::fs::read(&path).expect("read back");
+        assert_eq!(bytes.len() as u64, len);
+        assert!(bytes.starts_with(&tiff_fixture()));
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            write_large_source(&path, len, &cancelled),
+            Err(PhotoError::Cancelled)
+        );
     }
 
     #[test]
