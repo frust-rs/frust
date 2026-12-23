@@ -287,7 +287,7 @@ the token does not.
 
 **What the Firebase library adds to your app.**
 
-- Permissions in the merged manifest: `ACCESS_NETWORK_STATE`,
+- Permissions in the merged manifest: `INTERNET`, `ACCESS_NETWORK_STATE`,
   `POST_NOTIFICATIONS`, `WAKE_LOCK` and `com.google.android.c2dm.permission.RECEIVE`.
 - An exported receiver, `FirebaseInstanceIdReceiver`, and Firebase's own messaging
   service. This plugin's service has the higher intent-filter priority and should
