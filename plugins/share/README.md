@@ -23,7 +23,9 @@ Share::files(&[path.as_path()], None)?;
 Share::files_anchored(&[path.as_path()], None, Some(&ShareAnchor { rect }))?;
 ```
 
-Fire-and-forget: `Ok` means the platform call was enqueued. `ShareError` is
+These calls are fire-and-forget: `Ok` means the platform call was enqueued, and
+what the user then does is not reported (see
+[Awaiting the result](#awaiting-the-result)). `ShareError` is
 `#[non_exhaustive]` and never echoes the payload. `Share::url` accepts only
 absolute http/https URLs.
 
@@ -62,6 +64,122 @@ the app (re-run the TUI's Add Plugin for `share` on an existing project); see
 File sharing is device-tested on a Pixel 5 (Android 14), a Xiaomi 12 (Android 17), an iPhone 13 mini
 (iOS 27.2) and macOS.
 
+## Awaiting the result
+
+Two calls report how a share ended. Each returns a future resolving to
+`Result<ShareResult, ShareError>`:
+
+```rust
+// One or more files; `subject` and `anchor` are optional.
+Share::files_with_result(&[path.as_path()], subject, anchor)
+// Text; `anchor` is optional. There is no subject.
+Share::text_with_result("Hello", anchor)
+```
+
+The call itself presents the sheet (or copies the text), not the first poll, and
+dropping the future does not dismiss the sheet. The future is `Send + 'static`
+and borrows none of the arguments. Validation errors, such as `EmptyPayload` and
+`InvalidFile`, arrive through the future too.
+
+`ShareResult` is `#[non_exhaustive]`, so a `match` needs a wildcard arm:
+
+| Variant | Meaning |
+|---------|---------|
+| `Completed { activity }` | The user chose a destination. `activity` is an opaque platform string, for display or logs, or `None` where the platform names nothing. |
+| `Cancelled` | The sheet was closed with no choice. |
+| `CopiedToClipboard` | There is no share sheet for text here; the text was copied. |
+| `Unknown` | The share ended and the platform did not say how. |
+
+Per platform:
+
+- **iOS:** `Completed` with the activity type, or `Cancelled`. An error the
+  activity sheet reports also gives `Cancelled`, and is logged by domain and
+  code.
+- **Android:** `Completed` naming the chosen target (its flattened component
+  name), or `copy` / `edit` for the sheet's own actions on Android 15 and later.
+  A closed sheet is not reported as such: when the app has been back in front
+  for half a second with no choice reported, the result is `Unknown`, so this
+  backend never returns `Cancelled`. A failure to copy a file or to open the
+  chooser is an `Err` here, unlike with `Share::files`. Both calls, the text one
+  included, need the plugin's Gradle module in the app.
+- **macOS, files:** `Completed` with the chosen service's title, or `Cancelled`.
+  It resolves at the moment of choice; whether the service then finishes sharing
+  is not reported.
+- **macOS, Linux and Windows, text:** copied to the clipboard,
+  `CopiedToClipboard`.
+- **Linux and Windows, files:** `Err(ShareError::Unsupported)`.
+
+### File lifetime
+
+On every platform, keep the source files until the future resolves. A resolved
+future does not promise that the receiver has finished reading them: on macOS
+it resolves before the chosen service has shared anything.
+
+### Example
+
+A component that shares a file the app has already written, and shows how the
+share ended. It uses `frust` (the `frust-ui` package) and `frust-share`:
+
+```rust
+use std::path::{Path, PathBuf};
+
+use frust::{Component, Get, RwSignal, Set, View, button, column, spawn_local, text};
+use frust_share::{Share, ShareError, ShareResult};
+
+struct ShareReport {
+    /// An absolute path. Keep the file there until the share resolves.
+    path: PathBuf,
+}
+
+struct ShareReportState {
+    status: RwSignal<String>,
+}
+
+impl Component for ShareReport {
+    type State = ShareReportState;
+
+    fn init(&self) -> ShareReportState {
+        ShareReportState {
+            status: RwSignal::new(String::new()),
+        }
+    }
+
+    fn build(&self, state: &mut ShareReportState) -> impl View<ShareReportState> {
+        let path = self.path.clone();
+        column()
+            .child(button(
+                "Share report",
+                move |state: &mut ShareReportState| {
+                    Self::share(&path, state.status);
+                },
+            ))
+            .child(text(state.status.get()))
+    }
+}
+
+impl ShareReport {
+    fn share(path: &Path, status: RwSignal<String>) {
+        // Presents the sheet now; the future only reports how it ended.
+        let share = Share::files_with_result(&[path], Some("Report"), None);
+        status.set("Waiting".to_string());
+        spawn_local(async move {
+            status.set(Self::describe(share.await));
+        });
+    }
+
+    fn describe(result: Result<ShareResult, ShareError>) -> String {
+        match result {
+            Ok(ShareResult::Completed { activity }) => format!("Shared: {activity:?}"),
+            Ok(ShareResult::Cancelled) => "Cancelled".to_string(),
+            Ok(other) => format!("Ended: {other:?}"),
+            Err(error) => error.to_string(),
+        }
+    }
+}
+```
+
+`spawn_local` runs on the UI thread only, which is where a button handler runs.
+
 ## iOS
 
 The activity sheet is presented from the key window's top view controller
@@ -89,7 +207,8 @@ No `Info.plist` key or entitlement is needed.
 ## Related
 
 Manual-test surface: the playground's URL page
-(`examples/playground/src/pages/url_launcher.rs`, More -> URL). Desktop copies through
+(`examples/playground/src/pages/url_launcher.rs`, More -> URL), including the
+two awaited calls. Desktop copies through
 [`frust-clipboard`](https://github.com/frust-rs/frust/blob/main/plugins/clipboard/README.md); for maps links see
 [`frust-url-launcher`](https://github.com/frust-rs/frust/blob/main/plugins/url-launcher/README.md)'s *Maps* section.
 
