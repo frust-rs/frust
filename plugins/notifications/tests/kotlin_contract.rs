@@ -13,6 +13,8 @@ const PROVIDER: &str =
     "platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsInitProvider.kt";
 const RECEIVER: &str =
     "platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsReceiver.kt";
+const ACTION_RECEIVER: &str =
+    "platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsActionReceiver.kt";
 const MANIFEST: &str = "platform/android/src/main/AndroidManifest.xml";
 const GRADLE: &str = "platform/android/build.gradle.kts";
 const CONSUMER_RULES: &str = "platform/android/consumer-rules.pro";
@@ -131,13 +133,16 @@ fn every_jni_method_has_the_agreed_name_and_signature() {
     let kotlin = kotlin_signatures(&code(HOST));
     let text = "Ljava/lang/String;";
     let context = "Landroid/content/Context;";
-    let note = text.repeat(5);
+    let note = text.repeat(8);
     let expected = [
         ("cancel", format!("({context}I)I")),
         ("cancelAll", format!("({context})I")),
         ("createChannel", format!("({context}{text}{text}I)I")),
+        ("nativeOnActionTap", format!("(I{text}{text})V")),
+        ("nativeOnBackgroundAction", format!("(I{text}{text}J)V")),
         ("nativeOnTap", format!("(I{text})V")),
         ("schedule", format!("({context}I{note}ZJ)I")),
+        ("setCategories", format!("({context}{text})I")),
         ("show", format!("({context}I{note})I")),
     ];
     let expected: BTreeMap<String, String> = expected
@@ -148,7 +153,7 @@ fn every_jni_method_has_the_agreed_name_and_signature() {
 
     let rust = code(RUST_ANDROID);
     for (method, signature) in &expected {
-        if method != "nativeOnTap" {
+        if !method.starts_with("nativeOn") {
             assert_eq!(rust_signature(&rust, method), signature, "{method}");
         }
     }
@@ -166,7 +171,16 @@ fn the_text_arguments_are_in_the_same_order_on_both_sides() {
     for method in ["show", "schedule"] {
         ordered(
             &host[index_of(&host, &format!("fun {method}("))..],
-            &["title:", "body:", "payload:", "channel:", "smallIcon:"],
+            &[
+                "title:",
+                "body:",
+                "payload:",
+                "channel:",
+                "smallIcon:",
+                "category:",
+                "tag:",
+                "thread:",
+            ],
         );
         ordered(
             &rust[index_of(&rust, &format!("jni_str!(\"{method}\")"))..],
@@ -176,6 +190,9 @@ fn the_text_arguments_are_in_the_same_order_on_both_sides() {
                 "text.payload",
                 "text.channel",
                 "text.small_icon",
+                "text.category",
+                "text.tag",
+                "text.thread",
             ],
         );
     }
@@ -293,7 +310,8 @@ fn alarms_are_inexact_and_every_pending_intent_is_immutable() {
     assert!(host.contains("setAndAllowWhileIdle("));
     assert!(!host.contains("setExact"));
     let intents = host.matches("PendingIntent.get").count();
-    assert_eq!(intents, 2);
+    // The content tap, the alarm, and a foreground and a background action.
+    assert_eq!(intents, 4);
     assert_eq!(
         host.matches("PendingIntent.FLAG_IMMUTABLE").count(),
         intents
@@ -301,7 +319,7 @@ fn alarms_are_inexact_and_every_pending_intent_is_immutable() {
 }
 
 #[test]
-fn the_manifest_declares_the_two_components_and_no_permission() {
+fn the_manifest_declares_the_three_components_and_no_permission() {
     let manifest = read(MANIFEST);
     for forbidden in ["uses-permission", "POST_NOTIFICATIONS", "EXACT_ALARM"] {
         assert!(!manifest.contains(forbidden), "{forbidden}");
@@ -309,10 +327,14 @@ fn the_manifest_declares_the_two_components_and_no_permission() {
     for (tag, class) in [
         ("<provider", "FrustNotificationsInitProvider"),
         ("<receiver", "FrustNotificationsReceiver"),
+        ("<receiver", "FrustNotificationsActionReceiver"),
     ] {
-        let element = &manifest[index_of(&manifest, tag)..];
+        let name = format!("android:name=\"dev.frust.notifications.{class}\"");
+        let element = &manifest[manifest[..index_of(&manifest, &name)]
+            .rfind(tag)
+            .unwrap_or_else(|| panic!("no {tag} for {class}"))..];
         let element = &element[..index_of(element, "/>")];
-        assert!(element.contains(&format!("android:name=\"dev.frust.notifications.{class}\"")));
+        assert!(element.contains(&name), "{class}");
         assert!(element.contains("android:exported=\"false\""), "{class}");
     }
     assert!(manifest.contains("android:authorities=\"${applicationId}.frustnotificationsinit\""));
@@ -418,8 +440,8 @@ fn everything_firebase_is_behind_the_feature() {
     let rust = code(RUST_ANDROID);
     let (base, fcm) = rust_fcm_split(&rust);
     assert!(!base.contains("_fcm_") && !base.contains(".fcm."));
-    assert_eq!(fcm.matches("pub extern \"system\" fn ").count(), 3);
-    for rel in [HOST, PROVIDER, RECEIVER, GRADLE] {
+    assert_eq!(fcm.matches("pub extern \"system\" fn ").count(), 5);
+    for rel in [HOST, PROVIDER, RECEIVER, ACTION_RECEIVER, GRADLE] {
         assert!(!read(rel).to_lowercase().contains("firebase"), "{rel}");
     }
 }
@@ -472,8 +494,13 @@ fn a_foreground_message_is_not_posted_after_unregistering() {
     let received = body(&service, "fun onMessageReceived(");
     assert!(
         index_of(received, "if (FrustNotificationsFcm.isUnregistered) return")
-            < index_of(received, "FrustNotificationsHost.show(")
+            < index_of(received, "post(")
     );
+    assert!(
+        index_of(received, "if (FrustNotificationsFcm.isUnregistered) return")
+            < index_of(received, "nativeOn")
+    );
+    assert!(body(&service, "private fun post(").contains("FrustNotificationsHost.show("));
 }
 
 /// The base module looks the name up as it is, and logs one it does not find.
@@ -632,5 +659,135 @@ fn fcm_keep_rules_cover_every_class_reached_by_name() {
     ] {
         let rule = format!("-keep class dev.frust.notifications.fcm.{class} {{ *; }}");
         assert!(rules.contains(&rule), "{rule}");
+    }
+}
+
+/// Android 12 forbids a receiver or service to start an Activity for a notification tap.
+#[test]
+fn no_receiver_or_service_starts_an_activity() {
+    for rel in [ACTION_RECEIVER, RECEIVER, FCM_SERVICE] {
+        let source = code(rel);
+        for forbidden in [
+            "startActivity",
+            "startActivities",
+            "getActivity",
+            "getLaunchIntentForPackage",
+            "launchIntent",
+            ".send(",
+        ] {
+            assert!(!source.contains(forbidden), "{rel}: {forbidden}");
+        }
+    }
+    let host = code(HOST);
+    assert!(!host.contains("startActivity") && !host.contains(".send("));
+    // What the action receiver calls in the host.
+    for function in [
+        "fun cancelActedOn(",
+        "fun runBackgroundAction(",
+        "fun fire(",
+    ] {
+        let body = body(&host, function);
+        assert!(!body.contains("Activity") && !body.contains("launchIntent"));
+    }
+}
+
+#[test]
+fn a_foreground_action_opens_the_launcher_and_a_background_one_is_broadcast() {
+    let host = code(HOST);
+    let action = &host[index_of(&host, "fun actionIntent(")..];
+    let action = &action[..index_of(action, "fun cancelActedOn(")];
+    assert!(action.contains("Intent(context, FrustNotificationsActionReceiver::class.java)"));
+    assert!(action.contains("launchIntent(context, id, payload)"));
+    let choice = &action[index_of(action, "return if (button.foreground) {")..];
+    assert!(index_of(choice, "PendingIntent.getActivity(") < index_of(choice, "} else {"));
+    assert!(index_of(choice, "} else {") < index_of(choice, "PendingIntent.getBroadcast("));
+    let post = body(&host, "fun post(");
+    assert!(post.contains("setAuthenticationRequired(button.authenticationRequired)"));
+    assert!(host.contains("const val MAX_ACTIONS = 3"));
+    let deliver = body(&host, "fun deliverTap(");
+    assert!(index_of(deliver, "cancelActedOn(") < index_of(deliver, "nativeOnActionTap("));
+}
+
+/// The keys the host writes into an intent or a file are the ones it reads back.
+#[test]
+fn the_categories_are_written_and_read_with_the_same_names() {
+    let host = code(HOST);
+    let rust = code(RUST_ANDROID);
+    for name in ["id", "title", "foreground", "authentication", "keeps"] {
+        assert!(rust.contains(&format!("\"{name}\":{{}}")), "{name}");
+        assert!(host.contains(&format!("(\"{name}\")")), "{name}");
+    }
+    assert!(rust.contains("\"actions\":{}") && host.contains("getJSONArray(\"actions\")"));
+    // `cancel_all` clears the schedules' file; the categories are in another.
+    assert!(!body(&host, "fun cancelAll(").contains("CATEGORY_PREFS_FILE"));
+}
+
+#[test]
+fn a_background_action_loads_the_library_off_the_main_thread_and_finishes() {
+    let receiver = code(ACTION_RECEIVER);
+    let receive = body(&receiver, "fun onReceive(");
+    let order = [
+        "goAsync()",
+        "cancelActedOn(",
+        "Thread(",
+        "FrustNativeLibrary.ensureLoaded(",
+        "runBackgroundAction(",
+        "pending.finish()",
+    ]
+    .map(|step| index_of(receive, step));
+    assert!(order.is_sorted(), "{order:?}");
+    for source in [&receiver, &code(FCM_SERVICE)] {
+        assert!(source.contains("const val BUDGET_MILLIS = 9_000L"));
+        assert!(source.contains("catch (e: UnsatisfiedLinkError)"));
+    }
+    // The messaging module has no dependency on the embedding.
+    assert!(code(HOST).contains("= FrustNativeLibrary.ensureLoaded(context)"));
+    let service = code(FCM_SERVICE);
+    assert!(service.contains("FrustNotificationsHost.ensureLibraryLoaded(applicationContext)"));
+    assert!(!service.contains("FrustNativeLibrary"));
+    let rust = code(RUST_ANDROID);
+    for export in ["_nativeOnActionTap<", "_nativeOnBackgroundAction<"] {
+        let export = body(&rust, export);
+        assert!(!export.contains("frust_plugin") && !export.contains("call_host"));
+    }
+}
+
+#[test]
+fn the_messaging_natives_match_their_exports() {
+    let service = code(FCM_SERVICE);
+    let rust = code(RUST_ANDROID);
+    let (base, fcm) = rust_fcm_split(&rust);
+    assert!(!base.contains("MessagingService"));
+    for (method, declaration, params) in [
+        (
+            "nativeOnRemoteReceived",
+            "(data: String, title: String?, body: String?)",
+            "data: JString<'local>,\n        title: JString<'local>,\n        body: JString<'local>,",
+        ),
+        (
+            "nativeOnBackgroundRemote",
+            "(data: String, budgetMillis: Long)",
+            "data: JString<'local>,\n        budget_millis: jlong,",
+        ),
+    ] {
+        assert!(service.contains(&format!("private external fun {method}{declaration}")));
+        let export = &fcm[index_of(
+            fcm,
+            &format!(
+                "Java_dev_frust_notifications_fcm_FrustNotificationsMessagingService_{method}<"
+            ),
+        )..];
+        assert!(export[..index_of(export, "{")].contains(params), "{method}");
+    }
+}
+
+#[test]
+fn the_reserved_data_keys_are_the_same_on_both_sides() {
+    let service = code(FCM_SERVICE);
+    let types = code(RUST_TYPES);
+    for name in ["TITLE", "BODY", "CATEGORY", "TAG", "CHANNEL"] {
+        let key = format!("frust.notifications.{}", name.to_lowercase());
+        assert!(service.contains(&format!("const val DATA_KEY_{name} = \"{key}\"")));
+        assert!(types.contains(&format!("pub const DATA_KEY_{name}: &str = \"{key}\";")));
     }
 }
