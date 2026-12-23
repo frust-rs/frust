@@ -33,8 +33,8 @@
 //! an action and 22 for a remote push. Which Info.plist keys and entitlements
 //! each capability needs on iOS, and where a remote push goes, are in the README.
 //!
-//! None of the action, remote-data or headless paths has been run on a device
-//! yet.
+//! The action and headless paths ran on an iPhone and a Pixel in debug builds;
+//! remote data ran only as simulated pushes. The README lists what did not run.
 //!
 //! # Platforms
 //!

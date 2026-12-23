@@ -62,7 +62,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `examples/playground`: a Notifications page that exercises `frust-notifications`.
 - `frust-notifications`: categories and action buttons (`set_categories`, `NotificationCategory`,
   `NotificationAction`), notification tags and threads, and the `ActionTapped` and `RemoteReceived`
-  events. None of these paths has run on a device yet.
+  events. Actions and tags ran on an iPhone and a Pixel; remote data only as simulated pushes.
 - `frust-notifications`: a headless handler, registered with `background_handler!`, for background
   actions and for remote pushes that arrive with no UI. The registry feature `push-background` adds
   the iOS `remote-notification` background mode and the `aps-environment` entitlement.

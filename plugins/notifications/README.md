@@ -28,9 +28,10 @@ Android Gradle module, the iOS `UserNotifications` framework, and the
 `push` and `push-background` (iOS, see [what each capability
 needs](#what-each-capability-needs-on-ios)) and `fcm` (Android).
 
-**Action buttons, tags, remote data and the headless handler have not been run on
-a device.** What this README says about them is what the code does; check it on a
-device before you ship.
+**Action buttons, tags and the headless handler ran on an iPhone and a Pixel in
+debug builds; remote data ran only as simulated pushes on the iOS Simulator.**
+[Tested platforms](#tested-platforms) lists what ran and what did not; check the
+rest on a device before you ship.
 
 ## Permission
 
@@ -648,16 +649,20 @@ made by a later app instance in the same process.
 
 | Platform | Result |
 |---|---|
-| iPhone 13 mini, iOS 27 | passed: permission, show in the foreground, tap from the background, tap that starts the app, schedule and cancel |
-| iPhone Simulator, iOS 27 | passed: a simulated remote notification, tapped from the background and as the tap that starts the app |
-| Pixel 5, Android 14 | passed: permission, show, channels, tap from the background, tap that starts the app, schedule and cancel |
-| Android emulator, API 36 | passed: the same rows, and a pending schedule is lost on reboot as documented |
+| iPhone 13 mini, iOS 27 | passed: permission, show in the foreground, tap from the background, tap that starts the app, schedule and cancel; action buttons, a tag replacing the earlier notification, a foreground action from the background and as the launch, a background action in the headless handler with the app in the background and terminated, and a handler that outlives its budget |
+| iPhone Simulator, iOS 27 | passed: a simulated remote notification, tapped from the background and as the tap that starts the app; with a category, its buttons, a foreground and a background action on it, and `RemoteReceived` in the foreground |
+| Pixel 5, Android 14 | passed: permission, show, channels, tap from the background, tap that starts the app, schedule and cancel; the same action rows as the iPhone, with the background action starting a killed process without an Activity, and no trampoline warning |
+| Android emulator, API 36 | passed: the local rows of the Pixel, and a pending schedule is lost on reboot as documented |
 | macOS, Linux, Windows, web | every call returns `Unsupported` (host tests) |
 
-Not run on any device: action buttons, tags and threads, remote data, the
-headless handler, an APNs token and a real remote push, the whole Firebase
-path, the badge number on the app icon, and a tap delivered after Android
-destroyed the Activity while the process stayed alive.
+All runs used debug builds of the playground.
+
+Not run on any device: an APNs token and a real remote push, a silent push
+(the Simulator refuses to send one), the whole Firebase path, notification
+threads, the authentication-required action on a locked device, an app built
+without the plugin, the badge number on the app icon, a release build, and a
+tap delivered after Android destroyed the Activity while the process stayed
+alive.
 
 ## License
 
