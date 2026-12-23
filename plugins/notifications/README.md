@@ -120,8 +120,8 @@ does nothing.
 **Taps.** A tap brings the launcher activity to the front and closes activities
 above it. Treat a tap's id and payload as untrusted input, like a deep link:
 another app can start the launcher activity with forged extras. A foreground
-action is stricter: it is accepted only with this install's token and an action
-that its category declares as foreground.
+action is stricter: it is accepted only with this install's token, from a button
+built as a foreground one, even if the categories have changed since.
 
 **Background actions.** The notification is cancelled only after the headless
 handler returned in time. It stays if the handler failed, timed out or is

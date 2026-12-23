@@ -827,12 +827,11 @@ fn every_pending_intent_carries_the_token_and_an_action_is_checked_for_it() {
     let report = index_of(deliver, "nativeOnActionTap(");
     for check in [
         "hasToken(activity, intent) &&",
-        "isForegroundAction(activity,",
+        "intent.getBooleanExtra(EXTRA_FOREGROUND, false)",
         "cancelActedOn(",
     ] {
         assert!(index_of(deliver, check) < report, "{check}");
     }
-    assert!(host.contains("it.id == action && it.foreground"));
     assert!(host.contains("intent.hasExtra(EXTRA_ACTION_ID) && hasToken(context, intent)"));
     let receiver = code(ACTION_RECEIVER);
     let receive = body(&receiver, "fun onReceive(");
@@ -842,7 +841,7 @@ fn every_pending_intent_carries_the_token_and_an_action_is_checked_for_it() {
 #[test]
 fn a_post_prunes_the_slots_that_are_neither_shown_nor_pending() {
     let host = code(HOST);
-    assert!(body(&host, "fun post(").contains("prune(context, posting = slot)"));
+    assert!(body(&host, "fun post(").contains("prune(context)"));
     assert!(!body(&host, "fun post(").contains("commit()"));
     let prune = body(&host, "fun prune(");
     for source in [
@@ -853,6 +852,46 @@ fn a_post_prunes_the_slots_that_are_neither_shown_nor_pending() {
     ] {
         assert!(prune.contains(source), "{source}");
     }
+}
+
+/// `notify` is asynchronous, so the active list may not show a post made a moment ago.
+#[test]
+fn pruning_spares_a_slot_that_was_just_posted() {
+    let host = code(HOST);
+    assert!(host.contains("private const val JUST_POSTED_MS = "));
+    let post = body(&host, "fun post(");
+    let stamp = index_of(post, "SystemClock.elapsedRealtime()");
+    assert!(index_of(post, ".notify(") < stamp && stamp < index_of(post, "prune(context)"));
+    let prune = body(&host, "fun prune(");
+    assert!(prune.contains("now - it.at < JUST_POSTED_MS"));
+}
+
+/// A count per slot would restart once the slot is pruned, and could then repeat.
+#[test]
+fn the_value_compared_across_a_handler_run_never_repeats() {
+    let host = code(HOST);
+    assert!(body(&host, "fun post(").contains("Post(++lastSequence,"));
+    // Only ever incremented: its declaration is the one assignment.
+    assert_eq!(host.matches("lastSequence = ").count(), 1);
+    assert!(host.contains("private var lastSequence = 0L"));
+    assert!(!host.contains("posts.keys.retainAll") && !host.contains("postsTo(slot) + 1"));
+    assert!(host.contains("posts[codeKey(slot)]?.sequence"));
+}
+
+/// The app may replace its categories while a notification with their buttons is shown.
+#[test]
+fn a_foreground_action_is_marked_when_built_and_does_not_need_the_stored_categories() {
+    let host = code(HOST);
+    let marker = "putExtra(EXTRA_FOREGROUND, true)";
+    assert_eq!(host.matches(marker).count(), 1);
+    let action = &host[index_of(&host, "fun actionIntent(")..];
+    let action = &action[..index_of(action, "fun cancelActedOn(")];
+    // On the launcher's intent only, not on the background broadcast.
+    assert!(index_of(action, "launchIntent(context, id, payload)") < index_of(action, marker));
+    assert!(index_of(action, marker) < index_of(action, "Intent(context, FrustNotifications"));
+    let deliver = body(&host, "fun deliverTap(");
+    assert!(deliver.contains("intent.getBooleanExtra(EXTRA_FOREGROUND, false)"));
+    assert!(!deliver.contains("buttons(") && !deliver.contains("CATEGOR"));
 }
 
 /// The receiver cancels on this answer, so both sides must declare it.
