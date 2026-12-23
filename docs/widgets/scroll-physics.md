@@ -112,9 +112,12 @@ the press to rubber-band.
 content up to a detector above. It passes an own-axis claim up only when it will not take the drag
 on this press: its physics refuses the press, every direction is deferred to a nested scroll or
 yielded, or it is the fitting scroll under the opt-in described above. Otherwise it hides the claim
-and its own scroll claim speaks for the content. One limit: a flagged scroll that yields only one
-direction still hides the content's own-axis claim, so a same-axis control inside it and an
-opted-in detector both drag in the yielded direction. A surface whose own scroll report is
+and its own scroll claim speaks for the content. The exception is an own-axis claim made with
+`claim_drag_exclusive`: a surface at rest leaves that press to the claimant and passes the claim up
+with its mark, even when its content overflows (the rule is in [gestures.md](gestures.md)). One
+limit, for a plain claim: a flagged scroll that yields only one direction still hides the content's
+own-axis claim, so a same-axis control inside it and an opted-in detector both drag in the yielded
+direction. A surface whose own scroll report is
 unregistered (nothing to scroll, or a physics that refuses drags) hands a nested same-axis scroll's
 report up to the scroll claim above it, with no detector involved, so a long scroll around such a
 surface around a long scroll defers to the innermost one, and a drag the inner scroll cannot consume
