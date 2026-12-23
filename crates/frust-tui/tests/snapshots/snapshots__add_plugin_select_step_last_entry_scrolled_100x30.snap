@@ -25,7 +25,7 @@ expression: rendered
                   │    ( ) onnx                                                  │▓▓                
                   │        On-device ONNX model inference over ONNX Runtime:     │▓▓                
                   │  ▸ (o) notifications                                         │▓▓                
-                  │        Local notifications: show, schedule, cancel, badge    │▓▓                
+                  │        Local notifications, push tokens (APNs, opt-in FCM):  │▓▓                
                   │                                                              │▓▓                
                   │   Back    Next    Cancel                                     │▓▓                
                   │  ↑/↓ choose · Enter next · Esc close                         │▓▓                

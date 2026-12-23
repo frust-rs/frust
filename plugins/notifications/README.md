@@ -187,7 +187,8 @@ logs it. The token needs no user permission, but showing an alert does (see
 **A token with no listener.** The latest token is kept in memory and delivered
 once, to the next listener set. A token some listener has already received is not
 repeated: call `register_for_push()` again to get it again. A registration failure
-is not kept. `unregister_for_push()` drops a kept token.
+is not kept. `unregister_for_push()` drops a token not yet delivered, and one that
+still arrives is ignored until you register again.
 
 **Taps.** A tapped remote notification arrives as the same `Tapped` event as a
 local one, also when it started the app. Its id is always
@@ -253,9 +254,13 @@ frust_notifications::register_for_push()?;
 
 The rules for events and held tokens are those described for iOS above. On
 Android `register_for_push()` before `configure_fcm` returns
-`NotificationError::FcmNotConfigured`. `unregister_for_push()` deletes the token;
-a failure to delete it is only logged. That a token is issued after this kind of
+`NotificationError::FcmNotConfigured`. That a token is issued after this kind of
 initialisation is *(unproven)*.
+
+**Unregister.** `unregister_for_push()` deletes the token in the background. If
+that fails, for example without a network, the listener gets `RegistrationFailed`
+with `PushProvider::Fcm` and a message that says the token could not be deleted.
+The token may then still work, so your own server should stop using it.
 
 **The token.** It belongs to one Firebase project: only a server with that
 project's credentials can send to it. Your app sends the token to your own
@@ -275,7 +280,10 @@ Registration API.
   `show` does, on the block's channel if the app has created it, else on the
   default one. Every such message uses the id `NotificationId::REMOTE`, so a newer
   one replaces the one still shown. A title or body sent as a localisation key is
-  left empty.
+  left empty. The block's icon is used if it names a drawable of your app in
+  lower-case letters, digits and underscores, else the app's own icon. After
+  `unregister_for_push()` nothing is posted until the app registers again or
+  restarts.
 - *App in the background:* the Firebase library displays the notification itself.
 - *A message with data alone* is ignored, and reaches no listener.
 - *A tap* on either arrives as `Tapped` with `NotificationId::REMOTE` and the

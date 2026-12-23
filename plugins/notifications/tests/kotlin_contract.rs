@@ -466,6 +466,52 @@ fn a_firebase_tap_is_reported_once_and_carries_the_remote_id() {
 }
 
 #[test]
+fn a_foreground_message_is_not_posted_after_unregistering() {
+    let service = code(FCM_SERVICE);
+    let received = body(&service, "fun onMessageReceived(");
+    assert!(
+        index_of(received, "if (FrustNotificationsFcm.isUnregistered) return")
+            < index_of(received, "FrustNotificationsHost.show(")
+    );
+}
+
+/// The base module looks the name up as it is, and logs one it does not find.
+#[test]
+fn the_icon_a_sender_names_is_checked_before_the_base_module_gets_it() {
+    let service = code(FCM_SERVICE);
+    assert_eq!(service.matches("block.icon").count(), 1);
+    assert!(service.contains("block.icon?.takeIf(::isDrawable)"));
+    let check = &service[index_of(&service, "fun isDrawable(")..];
+    assert!(index_of(check, "RESOURCE_NAME.matches(name) &&") < index_of(check, "getIdentifier("));
+    assert!(service.contains("Regex(\"[0-9]*[a-z_][a-z0-9_]*\")"));
+}
+
+#[test]
+fn a_failed_token_deletion_is_reported_although_the_app_unregistered() {
+    let host = code(FCM_HOST);
+    let delete = body(&host, "guarded(\"deleteToken\")");
+    assert!(delete.contains("report(context, \"the FCM token could not be deleted\", error)"));
+    let report = body(&host, "fun report(");
+    assert!(report.contains("nativeOnFailure(") && !report.contains("unregistered"));
+}
+
+/// The text of an exception may quote an option or a token.
+#[test]
+fn the_fcm_module_logs_no_exception_text() {
+    let host = code(FCM_HOST);
+    assert_eq!(host.matches("reason(context, error)").count(), 1);
+    assert!(host.contains("nativeOnFailure(\"$what: ${reason(context, error)}\")"));
+    for source in [&host, &code(FCM_SERVICE)] {
+        for line in source.lines().filter(|line| line.contains("Log.")) {
+            assert!(line.contains('"'), "a log call is on one line: {line}");
+            for text in ["message}", "$message", "reason(", "$e", "$error"] {
+                assert!(!line.contains(text), "{line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_fcm_manifest_declares_an_unexported_service_and_no_permission() {
     let manifest = read(FCM_MANIFEST);
     for forbidden in [

@@ -57,6 +57,8 @@ struct State {
     held_token: Option<(u64, NotificationEvent)>,
     /// The number of the latest push token; no other one is held.
     newest_token: u64,
+    /// No push token with this number or a lower one is delivered or held.
+    forgotten: u64,
 }
 
 impl State {
@@ -68,6 +70,7 @@ impl State {
             newest_tap: 0,
             held_token: None,
             newest_token: 0,
+            forgotten: 0,
         }
     }
 
@@ -271,7 +274,8 @@ pub(crate) fn fcm_failed(message: String) {
     });
 }
 
-/// Never replay a token reported so far: the app has unregistered.
+/// Drop every token reported so far, held or queued: the app has unregistered.
+/// Only a delivery already under way still finishes.
 #[cfg_attr(
     not(any(test, target_os = "ios", all(target_os = "android", feature = "fcm"))),
     allow(
@@ -281,7 +285,7 @@ pub(crate) fn fcm_failed(message: String) {
 )]
 pub(crate) fn forget_token() {
     let mut state = state();
-    state.newest_token = 0;
+    state.forgotten = state.number();
     state.held_token = None;
 }
 
@@ -353,6 +357,9 @@ fn send(delivery: Delivery) -> bool {
 
 fn deliver(number: u64, event: NotificationEvent) {
     let mut state = state();
+    if matches!(event, NotificationEvent::TokenRefreshed { .. }) && number <= state.forgotten {
+        return;
+    }
     let Some((_, listener)) = &state.listener else {
         // Its listener went away while the event was queued.
         state.unheard(number, event);
@@ -782,6 +789,20 @@ mod tests {
         flush();
         let (_handle, rx) = listen();
         assert_eq!(received(&rx), []);
+    }
+
+    #[test]
+    fn a_token_queued_before_a_forget_reaches_no_listener() {
+        let _guard = test_guard();
+        let (_old, release) = listen_parked();
+        apns_token(&[1]);
+        report(2);
+        forget_token();
+        apns_token(&[2]);
+        // What is queued goes to the listener set when it is delivered.
+        let (_handle, rx) = listen();
+        release.wait();
+        assert_eq!(received(&rx), [tapped(2), token("02")]);
     }
 
     #[cfg(feature = "fcm")]

@@ -1724,9 +1724,9 @@ const NOTIFICATIONS_FEATURES: &[FeatureSpec] = &[
 const NOTIFICATIONS: PluginSpec = PluginSpec {
     id: Cow::Borrowed("notifications"),
     summary: Cow::Borrowed(
-        "Local notifications: show, schedule, cancel, badge count and tap events; \
-              add the permissions plugin's `notifications` feature to ask for \
-              permission.",
+        "Local notifications, push tokens (APNs, opt-in FCM): show, schedule, \
+              cancel, badge count and tap events; add the permissions plugin's \
+              `notifications` feature to ask for permission.",
     ),
     crate_dir: Cow::Borrowed("notifications"),
     base: Cow::Borrowed(NOTIFICATIONS_BASE),

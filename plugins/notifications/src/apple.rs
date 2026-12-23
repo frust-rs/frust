@@ -28,7 +28,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use block2::{DynBlock, RcBlock};
@@ -273,13 +273,27 @@ fn json_scalar(value: &AnyObject) -> Option<String> {
     Some(text.strip_prefix('[')?.strip_suffix(']')?.to_owned())
 }
 
+/// Whether the app's latest push call was [`unregister_for_push`]. Held while a
+/// call is queued on the main thread, so that this and the queue agree on the
+/// latest one, and while a token is reported.
+fn unregistered() -> MutexGuard<'static, bool> {
+    static UNREGISTERED: Mutex<bool> = Mutex::new(false);
+    UNREGISTERED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Hear the app-delegate callbacks the shell forwards, for the life of the
 /// process.
 fn subscribe() {
     static SUBSCRIPTION: OnceLock<AppDelegateSubscription> = OnceLock::new();
     SUBSCRIPTION.get_or_init(|| {
         subscribe_app_delegate(Box::new(|event| match event {
-            AppDelegateEvent::RemoteNotificationToken(token) => crate::event::apns_token(token),
+            AppDelegateEvent::RemoteNotificationToken(token) => {
+                // The answer to a registration may come after the app gave it up.
+                let unregistered = unregistered();
+                if !*unregistered {
+                    crate::event::apns_token(token);
+                }
+            }
             AppDelegateEvent::RemoteNotificationRegistrationFailed(message) => {
                 crate::event::apns_failed(message);
             }
@@ -413,6 +427,8 @@ fn with_application(call: impl FnOnce(&UIApplication) + Send + 'static) {
 pub(crate) fn register_for_push() -> Result<(), NotificationError> {
     autoreleasepool(|_| {
         center()?;
+        let mut unregistered = unregistered();
+        *unregistered = false;
         with_application(UIApplication::registerForRemoteNotifications);
         Ok(())
     })
@@ -421,11 +437,11 @@ pub(crate) fn register_for_push() -> Result<(), NotificationError> {
 pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
     autoreleasepool(|_| {
         center()?;
-        with_application(|application| {
-            application.unregisterForRemoteNotifications();
-            // Here and not in the caller: tokens arrive on this thread too.
-            crate::event::forget_token();
-        });
+        let mut unregistered = unregistered();
+        *unregistered = true;
+        // After the flag, so nothing is held again.
+        crate::event::forget_token();
+        with_application(UIApplication::unregisterForRemoteNotifications);
         Ok(())
     })
 }
