@@ -181,6 +181,9 @@ fn constrained_box_resolves_through_the_facade() {
 fn drag_claim_resolves_through_the_facade() {
     let _flat: fn(frust::DragAxes) = frust::claim_drag;
     let _authored: fn(frust::authoring::DragAxes) = frust::authoring::claim_drag;
+    let _exclusive: fn(frust::DragAxes) = frust::claim_drag_exclusive;
+    let _authored_exclusive: fn(frust::authoring::DragAxes) =
+        frust::authoring::claim_drag_exclusive;
     let _ = frust::DragAxes::BOTH | frust::DragAxes::HORIZONTAL;
 }
 

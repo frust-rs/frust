@@ -40,7 +40,9 @@
 //! detector that opted into `defer_to_nested_drags()`, a surface with
 //! nothing to scroll, at rest at the `Down`, whose content claimed its own
 //! axis decides not to take the press even on a physics that would
-//! rubber-band it.
+//! rubber-band it. An exclusive claim on the surface's own axis
+//! (`claim_drag_exclusive`) decides the same for any surface at rest at the
+//! `Down`, whatever its content or the hosts above.
 //!
 //! # Programmatic notifications
 //!
@@ -68,7 +70,7 @@ use frust_theme::{MotionScheme, Theme};
 use kurbo::{Affine, Point, Size, Vec2};
 
 use crate::authoring::{ErasedArgCallback, ErasedCallback, presses};
-use crate::drag_claim::{DragAxes, DragClaim, claim_drag, with_drag_claim};
+use crate::drag_claim::{DragAxes, DragClaim, claim_drag_up, with_drag_claim};
 use crate::physics::effect::OverscrollEffect;
 use crate::physics::simulation::TweenSimulation;
 use crate::physics::{
@@ -250,7 +252,8 @@ pub struct ScrollSurfaceCore {
     pub(crate) yielding: bool,
     /// The one per-press decision that this press's takeover will not fire,
     /// taken once at the primary `Down` after its forward
-    /// ([`ScrollSurface::takes_no_drag_at_down`]) and **sticky** until the
+    /// ([`ScrollSurface::takes_no_drag_at_down`], which holds every reason,
+    /// an exclusive claim included) and **sticky** until the
     /// next one. The `Down`'s own-axis drag-claim pass-up and
     /// [`ScrollSurface::pointer_move`]'s takeover both read it, so the claim
     /// passed up and the surface's own behaviour cannot disagree. Cleared
@@ -908,14 +911,22 @@ pub(crate) trait ScrollSurface {
 
     /// The per-press decision stored in [`ScrollSurfaceCore::takes_no_drag`]:
     /// whether this press's takeover will not fire, judged once at the
-    /// primary `Down` after its forward. `host_defers` is the ambient
-    /// drag-claim cell's `host_defers` as the `Down` arrived and `collected`
-    /// the axes claimed below this surface's own forward. Either the surface
-    /// leaves the press to an own-axis claimant
-    /// ([`ScrollSurface::leaves_press_to_claimant`]) or its takeover cannot
-    /// fire anyway ([`ScrollSurface::cannot_take_drag_this_press`]).
-    fn takes_no_drag_at_down(&self, host_defers: bool, collected: DragAxes) -> bool {
-        self.leaves_press_to_claimant(host_defers, collected) || self.cannot_take_drag_this_press()
+    /// primary `Down` after its forward. `host_defers` is the ambient cell's
+    /// flag as the `Down` arrived; `collected` and `exclusive` are the axes
+    /// claimed, and claimed exclusively, below this surface's forward. The
+    /// surface leaves the press to an exclusive claimant
+    /// ([`ScrollSurface::leaves_press_to_exclusive_claimant`]) or to one under
+    /// a deferring host ([`ScrollSurface::leaves_press_to_claimant`]), or its
+    /// takeover cannot fire ([`ScrollSurface::cannot_take_drag_this_press`]).
+    fn takes_no_drag_at_down(
+        &self,
+        host_defers: bool,
+        collected: DragAxes,
+        exclusive: DragAxes,
+    ) -> bool {
+        self.leaves_press_to_exclusive_claimant(exclusive)
+            || self.leaves_press_to_claimant(host_defers, collected)
+            || self.cannot_take_drag_this_press()
     }
 
     /// Whether this surface leaves the press to content that claimed its own
@@ -930,8 +941,21 @@ pub(crate) trait ScrollSurface {
         host_defers
             && collected.intersects(drag_axes_along(self.core().axis))
             && self.max_scroll_extent() <= 0.0
-            && !self.core().moving_at_down
-            && self.displacement().abs() <= SETTLE_STOP_PX
+            && self.rests_at_down()
+    }
+
+    /// Whether the press landed on a surface at rest: neither moving at the
+    /// `Down` nor displaced past [`SETTLE_STOP_PX`].
+    fn rests_at_down(&self) -> bool {
+        !self.core().moving_at_down && self.displacement().abs() <= SETTLE_STOP_PX
+    }
+
+    /// Whether this surface leaves the press to content that claimed its own
+    /// axis exclusively (`exclusive`,
+    /// [`claim_drag_exclusive`](crate::claim_drag_exclusive)): it does when at
+    /// rest at the `Down`, however long its content and whatever sits above.
+    fn leaves_press_to_exclusive_claimant(&self, exclusive: DragAxes) -> bool {
+        exclusive.intersects(drag_axes_along(self.core().axis)) && self.rests_at_down()
     }
 
     /// Whether this press's takeover cannot fire whichever way the finger
@@ -1603,14 +1627,19 @@ pub(crate) trait ScrollSurface {
         // direction is deferred or yielded, or — under an opted-in detector
         // — the surface has nothing to scroll, is at rest, and its content
         // claimed its own axis, so it leaves the press to that content
-        // instead of rubber-banding.
-        let collected = drag_claim.get().axes;
-        let takes_no_drag = self.takes_no_drag_at_down(host_defers, collected);
+        // instead of rubber-banding. An exclusive own-axis claim on a surface
+        // at rest decides it too, whatever the content and the hosts above;
+        // the mark passes up with the claim so surfaces above agree.
+        let DragClaim {
+            axes, exclusive, ..
+        } = drag_claim.get();
+        let takes_no_drag = self.takes_no_drag_at_down(host_defers, axes, exclusive);
         self.core_mut().takes_no_drag = takes_no_drag;
         if takes_no_drag {
-            claim_drag(collected);
+            claim_drag_up(axes, exclusive);
         } else {
-            claim_drag(collected.without(drag_axes_along(self.core().axis)));
+            let own = drag_axes_along(self.core().axis);
+            claim_drag_up(axes.without(own), exclusive.without(own));
         }
         EventResult::Handled
     }
@@ -1681,7 +1710,8 @@ pub(crate) trait ScrollSurface {
             // (`ScrollSurfaceCore::takes_no_drag`) and passed this surface's
             // own-axis claims up on that basis: a surface with nothing to
             // scroll leaving the press to a claimant under an opted-in
-            // detector, or a physics that refused the drag at the `Down`.
+            // detector, any surface at rest leaving it to an exclusive one,
+            // or a physics that refused the drag at the `Down`.
             // Take nothing over — no `Cancel`, no rubber-band, no edge pull,
             // no refresh — and keep forwarding, as the yield does; the flag
             // holds until the next `Down`.

@@ -55,6 +55,24 @@ fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
 }
 ```
 
+`claim_drag` does not hold off a scroll surface that can take the drag: it takes a same-axis drag
+and cancels the claimant. `claim_drag_exclusive(axes)`, called from the same primary `Down`, does. A
+scroll surface at rest at that `Down` whose scroll axis is among `axes` takes nothing over,
+overflowing or not and with no opt-in above: the claimant keeps every move, and same-axis surfaces
+further up stand down too. A surface flinging (however nearly stopped), settling, animating or
+displaced (overscrolled) keeps its ordinary rule, so handle `Cancel`; with a moving outer surface
+around a resting one, the ordinary innermost-wins rule decides. Claim only the axes the widget
+handles, and leave part of the viewport free of it: a press that starts on it does not scroll a
+resting surface along them. This covers `scroll_view` and `list_view` (both vertical only),
+`custom_scroll_view`, `item_strip` and `page_view`. It lasts one press, leaves wheel, trackpad and
+keyboard scrolling alone, and no built-in control, sliders included, claims this way.
+
+The exclusive mark holds off scroll surfaces only, not edge pan and back swipe, sheet or dismissible
+drags, or other drag engines. A detector above with `.defer_to_nested_drags()` sees the axis as
+claimed and does not start its drag. One without the opt-in still starts its drag. The surface stays
+put and the claimant gets the whole press with no `Cancel`, so both act. A detector wrapped round
+the claimant forwards the mark, and adds its own axes as plain claims.
+
 Limits: the claim is a snapshot at the press, so a claimant that claims and then long-presses, or
 never drags, still keeps the opted-in detector out for that press, and second contacts take no
 part; the scroll rule covers vertical drags only, so a horizontal detector does not defer to a
