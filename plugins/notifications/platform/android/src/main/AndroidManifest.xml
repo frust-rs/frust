@@ -9,8 +9,8 @@
   schedules. `${applicationId}` is substituted at manifest-merge time, so the
   authority is unique per consuming app.
 
-  The receiver is the target of this module's own alarms only, so neither
-  component is exported.
+  The receivers are the targets of this module's own alarms and action buttons
+  only, so no component is exported.
 
   No `package` attribute: AGP takes the module's package from
   `android.namespace` in `build.gradle.kts` (`dev.frust.notifications`).
@@ -26,6 +26,10 @@
 
         <receiver
             android:name="dev.frust.notifications.FrustNotificationsReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name="dev.frust.notifications.FrustNotificationsActionReceiver"
             android:exported="false" />
     </application>
 

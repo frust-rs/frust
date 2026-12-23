@@ -14,9 +14,10 @@ The overview prose of each plugin sits in the Overview section of its topic file
 
 - [substrate-and-charter.md](plugins/substrate-and-charter.md) — the tier, `frust-plugin`, the charter. Read when adding a plugin.
 - [storage.md](plugins/storage.md), [device-services.md](plugins/device-services.md), [camera-and-video.md](plugins/camera-and-video.md), [iap.md](plugins/iap.md), [photo-library.md](plugins/photo-library.md), [file-dialogs-and-share.md](plugins/file-dialogs-and-share.md), [auth-and-url-launcher.md](plugins/auth-and-url-launcher.md) — OS-capability plugins.
-- [notifications.md](plugins/notifications.md) — `notifications`: local notifications and push tokens. Read when changing them.
+- [notifications.md](plugins/notifications.md) — `notifications`: local notifications, actions, remote data and push tokens. Read when changing them.
 - [charts-and-qr.md](plugins/charts-and-qr.md), [facade-plugins.md](plugins/facade-plugins.md), [i18n.md](plugins/i18n.md) — facade-tier and pure plugins.
 - [design-system-charter.md](plugins/design-system-charter.md) — the five design-system plugins.
+- The sanctioned `unsafe` zones of the plugin crates are indexed from [CODE_STANDARDS.md](CODE_STANDARDS.md) § Language Idioms.
 
 ## Module Structure
 

@@ -90,6 +90,10 @@ frust_i18n::locales!("locales");
 #[cfg(target_os = "ios")]
 frust_notifications::ios_exports!();
 
+// The Notifications page's headless handler, for background actions and pushes
+// that arrive with no UI. Must be in the root module.
+frust_notifications::background_handler!(pages::notifications::on_background);
+
 use std::cell::Cell;
 use std::rc::Rc;
 

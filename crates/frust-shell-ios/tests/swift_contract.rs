@@ -1375,3 +1375,118 @@ fn each_app_delegate_export_installs_the_logger_before_its_guard() {
         assert!(logger < guarded, "{signature}: {export}");
     }
 }
+
+#[test]
+fn the_fetch_completion_exports_agree_across_header_macro_and_glue() {
+    let header = squash(&read(HEADER));
+    let exports = squash(&code(&read(MACRO)));
+    let glue = squash(&code(&read(GLUE)));
+    for (haystack, place, needle) in [
+        (
+            &header,
+            "frust_ffi.h",
+            "typedef void (*frust_fetch_completion_fn)(void *context, uint8_t result);",
+        ),
+        (
+            &header,
+            "frust_ffi.h",
+            "void frust_offer_fetch_completion(frust_fetch_completion_fn completion, void *context);",
+        ),
+        (
+            &header,
+            "frust_ffi.h",
+            "uint8_t frust_withdraw_fetch_completion(void);",
+        ),
+        (
+            &exports,
+            "ios_app!",
+            "extern \"C\" fn frust_offer_fetch_completion( completion: ::core::option::Option<extern \"C\" fn(*mut ::core::ffi::c_void, u8)>, context: *mut ::core::ffi::c_void, ) {",
+        ),
+        (
+            &exports,
+            "ios_app!",
+            "$crate::ffi_glue::offer_fetch(completion, context)",
+        ),
+        (
+            &exports,
+            "ios_app!",
+            "extern \"C\" fn frust_withdraw_fetch_completion() -> u8 {",
+        ),
+        (
+            &exports,
+            "ios_app!",
+            "$crate::ffi_glue::withdraw_fetch_offer()",
+        ),
+        (
+            &glue,
+            "ffi_glue.rs",
+            "pub unsafe fn offer_fetch( completion: Option<extern \"C\" fn(*mut c_void, u8)>, context: *mut c_void, ) {",
+        ),
+        (
+            &glue,
+            "ffi_glue.rs",
+            "pub fn withdraw_fetch_offer() -> u8 {",
+        ),
+        (
+            &glue,
+            "ffi_glue.rs",
+            "offer_fetch_completion(BACKGROUND_COMPLETION_CAP,",
+        ),
+    ] {
+        assert!(haystack.contains(needle), "{place}: `{needle}`");
+    }
+    let glue = code(&read(GLUE));
+    for signature in [
+        "pub unsafe fn offer_fetch(",
+        "pub fn withdraw_fetch_offer()",
+    ] {
+        let export = body(&glue, signature);
+        let logger = position(export, "init_logger_once()", signature);
+        let guarded = position(export, "guard(", signature);
+        assert!(logger < guarded, "{signature}: {export}");
+    }
+}
+
+/// The offer surrounds the dispatch, and the handler Swift answers itself is
+/// only the one nobody took, whose retain it then releases.
+#[test]
+fn the_app_delegate_offers_the_fetch_completion_around_the_dispatch() {
+    let delegate = code(&read(APP_DELEGATE));
+    let received = body(
+        &delegate,
+        "fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void",
+    );
+    let retained = position(received, "Unmanaged.passRetained(", "received");
+    let offered = position(
+        received,
+        "frust_offer_fetch_completion(finishFetch, context)",
+        "received",
+    );
+    let dispatched = position(received, "frust_on_remote_notification(json)", "received");
+    let untaken = position(
+        received,
+        "if frust_withdraw_fetch_completion() == 0 {",
+        "received",
+    );
+    assert!(retained < offered && offered < dispatched && dispatched < untaken);
+    let fallback = body(received, "if frust_withdraw_fetch_completion() == 0");
+    assert!(fallback.contains(".release()"), "{fallback}");
+    assert!(
+        fallback.contains("completionHandler(.noData)"),
+        "{fallback}"
+    );
+
+    let finish = body(&delegate, "let finishFetch: frust_fetch_completion_fn =");
+    assert!(
+        finish.contains("takeRetainedValue().answer(code)"),
+        "{finish}"
+    );
+    let answer = body(&delegate, "func answer(_ code: UInt8)");
+    let hop = position(answer, "DispatchQueue.main.async", "answer");
+    let call = position(
+        answer,
+        "UIBackgroundFetchResult(rawValue: UInt(code))",
+        "answer",
+    );
+    assert!(hop < call);
+}

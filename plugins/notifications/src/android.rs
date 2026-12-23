@@ -4,15 +4,21 @@
 //! class is loaded through the application's classloader, because a plain `FindClass`
 //! uses the system loader off the main thread, and is then kept.
 //!
-//! Taps come the other way, through the `nativeOnTap` export. It works from its own
-//! arguments: the tap that starts the process arrives before a surface exists, and only
-//! a surface installs `frust_plugin`'s handles. Calls into the host need those handles
-//! and fail with [`NotificationError::Platform`] before that.
+//! Taps and actions come the other way, through the `nativeOn*` exports. Each works from
+//! its own arguments: what starts a process arrives before a surface or a frust runtime
+//! exists, and there may be no Activity at all. Calls into the host need
+//! `frust_plugin`'s handles, which a surface or `FrustNativeLibrary.ensureLoaded`
+//! installs, and fail with [`NotificationError::Platform`] before that.
+//!
+//! A foreground action is reported to the listener by the Activity it opened. A
+//! background action, from `FrustNotificationsActionReceiver`, runs the app's
+//! [`background_handler!`](crate::background_handler) on the calling thread's time.
 //!
 //! With the feature `fcm`, the module `fcm` does the same over a second host,
 //! `FrustNotificationsFcm`, which is in a Gradle module of its own.
 //!
-//! Alarms and the firing of a scheduled notification are Kotlin only.
+//! Alarms, the firing of a scheduled notification and the drawing of action buttons are
+//! Kotlin only.
 
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,10 +26,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::refs::Global;
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
-use crate::{Channel, Importance, Notification, NotificationError, NotificationId, Schedule};
+use crate::background::{BackgroundEvent, BackgroundOutcome, dispatch_background};
+use crate::{
+    Channel, Importance, Notification, NotificationCategory, NotificationError, NotificationId,
+    Schedule,
+};
 
 const HOST_CLASS_BINARY: &str = "dev.frust.notifications.FrustNotificationsHost";
 
@@ -64,7 +74,7 @@ pub(crate) fn show(
             class,
             jni_str!("show"),
             jni_sig!(
-                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"
+                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"
             ),
             &[
                 JValue::Object(context),
@@ -74,6 +84,9 @@ pub(crate) fn show(
                 JValue::Object(&text.payload),
                 JValue::Object(&text.channel),
                 JValue::Object(&text.small_icon),
+                JValue::Object(&text.category),
+                JValue::Object(&text.tag),
+                JValue::Object(&text.thread),
             ],
         )?
         .i()
@@ -93,7 +106,7 @@ pub(crate) fn schedule(
             class,
             jni_str!("schedule"),
             jni_sig!(
-                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJ)I"
+                "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJ)I"
             ),
             &[
                 JValue::Object(context),
@@ -103,6 +116,9 @@ pub(crate) fn schedule(
                 JValue::Object(&text.payload),
                 JValue::Object(&text.channel),
                 JValue::Object(&text.small_icon),
+                JValue::Object(&text.category),
+                JValue::Object(&text.tag),
+                JValue::Object(&text.thread),
                 JValue::Bool(wall_clock),
                 JValue::Long(millis),
             ],
@@ -158,6 +174,67 @@ pub(crate) fn unregister_for_push() -> Result<(), NotificationError> {
     Err(NotificationError::Unsupported)
 }
 
+impl crate::Backend {
+    /// Store the categories in the host, where a process with no UI reads them.
+    pub(crate) fn set_categories(
+        categories: &[NotificationCategory],
+    ) -> Result<(), NotificationError> {
+        let json = categories_json(categories);
+        let status = call_host(|env, context, class| {
+            let json = env.new_string(&json)?;
+            env.call_static_method(
+                class,
+                jni_str!("setCategories"),
+                jni_sig!("(Landroid/content/Context;Ljava/lang/String;)I"),
+                &[JValue::Object(context), JValue::Object(&json)],
+            )?
+            .i()
+        })?;
+        outcome(status, None)
+    }
+}
+
+/// The host's form of the categories. Android has no destructive button style, so that
+/// flag is not sent.
+fn categories_json(categories: &[NotificationCategory]) -> String {
+    let list = |items: Vec<String>| format!("[{}]", items.join(","));
+    list(
+        categories
+            .iter()
+            .map(|category| {
+                let actions = category.actions.iter().map(|action| {
+                    format!(
+                        r#"{{"id":{},"title":{},"foreground":{},"authentication":{},"keeps":{}}}"#,
+                        json_string(&action.id),
+                        json_string(&action.title),
+                        action.foreground,
+                        action.authentication_required,
+                        action.keeps_notification,
+                    )
+                });
+                format!(
+                    r#"{{"id":{},"actions":{}}}"#,
+                    json_string(&category.id),
+                    list(actions.collect()),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn json_string(text: &str) -> String {
+    let mut json = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => json.extend(['\\', c]),
+            c if c < ' ' => json.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => json.push(c),
+        }
+    }
+    json.push('"');
+    json
+}
+
 pub(crate) fn create_channel(channel: &Channel) -> Result<(), NotificationError> {
     // `NotificationManager.IMPORTANCE_*`.
     let importance = match channel.importance {
@@ -192,6 +269,9 @@ struct Text<'local> {
     payload: JObject<'local>,
     channel: JObject<'local>,
     small_icon: JObject<'local>,
+    category: JObject<'local>,
+    tag: JObject<'local>,
+    thread: JObject<'local>,
 }
 
 impl<'local> Text<'local> {
@@ -202,6 +282,9 @@ impl<'local> Text<'local> {
             payload: optional(env, notification.payload.as_deref())?,
             channel: optional(env, notification.channel.as_deref())?,
             small_icon: optional(env, notification.small_icon.as_deref())?,
+            category: optional(env, notification.category.as_deref())?,
+            tag: optional(env, notification.tag.as_deref())?,
+            thread: optional(env, notification.thread.as_deref())?,
         })
     }
 }
@@ -344,6 +427,87 @@ pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativ
         Ok::<(), jni::errors::Error>(())
     })
     .resolve::<LogErrorAndDefault>();
+}
+
+/// `FrustNotificationsHost.nativeOnActionTap`, on the main thread, once per tap on a
+/// foreground action.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativeOnActionTap<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jint,
+    action_id: JString<'local>,
+    payload: JString<'local>,
+) {
+    env.with_env(|env| {
+        let action_id = action_id.try_to_string(env)?;
+        let payload = nullable(env, &payload)?;
+        crate::event::action_tap(NotificationId::new(id), action_id, payload);
+        Ok::<(), jni::errors::Error>(())
+    })
+    .resolve::<LogErrorAndDefault>();
+}
+
+/// `FrustNotificationsHost.nativeOnBackgroundAction`, on a thread of the action receiver,
+/// which it blocks for up to `budget_millis`. True if the handler returned in that time,
+/// which is when the host cancels the notification.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_notifications_FrustNotificationsHost_nativeOnBackgroundAction<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: jint,
+    action_id: JString<'local>,
+    payload: JString<'local>,
+    budget_millis: jlong,
+) -> jboolean {
+    env.with_env(|env| {
+        let id = NotificationId::new(id);
+        let action_id = action_id.try_to_string(env)?;
+        let payload = nullable(env, &payload)?;
+        let data = match &payload {
+            Some(json) if id == NotificationId::REMOTE => crate::types::remote_data(json, false),
+            _ => Default::default(),
+        };
+        let event = BackgroundEvent::ActionTapped {
+            id,
+            action_id,
+            payload,
+            data,
+        };
+        Ok::<jboolean, jni::errors::Error>(run_background(event, budget_millis))
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// A Java string that may be null.
+fn nullable(env: &mut Env<'_>, text: &JString) -> Result<Option<String>, jni::errors::Error> {
+    if text.is_null() {
+        Ok(None)
+    } else {
+        text.try_to_string(env).map(Some)
+    }
+}
+
+/// Run the app's handler, waiting at most the time the component has left. True if it
+/// returned in that time; every other outcome is logged once.
+fn run_background(event: BackgroundEvent, budget_millis: jlong) -> bool {
+    let budget = Duration::from_millis(u64::try_from(budget_millis).unwrap_or(0));
+    let outcome = dispatch_background(event, budget);
+    match outcome {
+        BackgroundOutcome::NoHandler => {
+            log::warn!("frust-notifications: the app registered no background handler");
+        }
+        BackgroundOutcome::TimedOut => {
+            log::warn!("frust-notifications: the background handler did not return in time");
+        }
+        // A panic is logged where it is caught.
+        BackgroundOutcome::Completed | BackgroundOutcome::Panicked => {}
+    }
+    outcome == BackgroundOutcome::Completed
 }
 
 /// Firebase Cloud Messaging, over the Kotlin `FrustNotificationsFcm`.
@@ -493,5 +657,51 @@ mod fcm {
         receive(env, payload, |payload| {
             crate::event::tap(NotificationId::REMOTE, Some(payload));
         });
+    }
+
+    /// `FrustNotificationsMessagingService.nativeOnRemoteReceived`, on a Firebase thread,
+    /// for a message that arrived with the app in the foreground.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_frust_notifications_fcm_FrustNotificationsMessagingService_nativeOnRemoteReceived<
+        'local,
+    >(
+        mut env: EnvUnowned<'local>,
+        _service: JObject<'local>,
+        data: JString<'local>,
+        title: JString<'local>,
+        body: JString<'local>,
+    ) {
+        env.with_env(|env| {
+            let data = crate::types::remote_data(&data.try_to_string(env)?, false);
+            let title = nullable(env, &title)?;
+            let body = nullable(env, &body)?;
+            crate::event::remote_received(data, title, body);
+            Ok::<(), jni::errors::Error>(())
+        })
+        .resolve::<LogErrorAndDefault>();
+    }
+
+    /// `FrustNotificationsMessagingService.nativeOnBackgroundRemote`, on a Firebase
+    /// thread, which it blocks for up to `budget_millis`. For a data-only message.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_frust_notifications_fcm_FrustNotificationsMessagingService_nativeOnBackgroundRemote<
+        'local,
+    >(
+        mut env: EnvUnowned<'local>,
+        _service: JObject<'local>,
+        data: JString<'local>,
+        budget_millis: jlong,
+    ) {
+        env.with_env(|env| {
+            let data = crate::types::remote_data(&data.try_to_string(env)?, false);
+            let event = BackgroundEvent::RemoteReceived {
+                data,
+                title: None,
+                body: None,
+            };
+            run_background(event, budget_millis);
+            Ok::<(), jni::errors::Error>(())
+        })
+        .resolve::<LogErrorAndDefault>();
     }
 }

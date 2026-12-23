@@ -50,6 +50,41 @@ The fixes: the shell answers the background remote-notification callback only wh
 - **Passed on the iPhone:** with Allow Notifications off, `show` and `schedule` each return
   `PermissionDenied`.
 
+### Gate 2: actions, remote data and the headless handler, 2026-12-23
+
+Debug builds of the playground on a Pixel 5 (Android 14), an iPhone 13 mini (iOS 27) and the iOS
+Simulator.
+
+**Passed on the Pixel and the iPhone:**
+
+- a local notification with the test category shows its three action buttons (the iPhone draws the
+  destructive one in the destructive style);
+- a foreground action with the app in the background opens the app and delivers `ActionTapped` with
+  the action id and payload;
+- a foreground action with the app killed or terminated starts the app and delivers the action once;
+- a background action with the app in the background does not bring the app forward, the
+  notification goes away and the headless handler runs once;
+- the same with the process killed (Android) or the app terminated (iOS): the handler's log line is
+  there on the next launch; on Android the action receiver started the killed process with no
+  Activity;
+- a handler that sleeps 30 s, past its budget, crashes neither phone: Android logs that the handler
+  did not return in time and keeps the notification, and on iOS the handler finishes under the
+  background task;
+- showing twice with one tag leaves one notification.
+
+**Passed on the Pixel only:** no trampoline warning in logcat for any action.
+
+**Passed on the Simulator with simulated pushes** (`xcrun simctl push`), in a build with the
+`push-background` registry feature applied locally:
+
+- an alert push with `aps.category` to a backgrounded app shows the category's buttons; its
+  background action runs the headless handler with the push's data keys, and its foreground action
+  opens the app with `ActionTapped` carrying the data map and the id `NotificationId::REMOTE`;
+- the same push in the foreground delivers `RemoteReceived` with title, body and the data map.
+
+What this gate did not run is in the table below
+(`notifications-actions-headless-not-device-run`).
+
 ### Not run
 
 | Path | What a run needs |
@@ -61,3 +96,8 @@ The fixes: the shell answers the background remote-notification callback only wh
 | An app built without the plugin | a build of such an app |
 | Reboot on a physical phone | the reboot row on a phone |
 | Any release build | a release build on each platform |
+| An `authentication_required` action on a locked device | a phone with a secure lock that the run can lock and unlock: the Pixel has no secure lock, and the test driver cannot lock and unlock the iPhone |
+| A silent `content-available` push | a real push: `simctl` refuses a payload with no visible content (`UNErrorDomain` 1401) |
+| Notification threads (grouping) | a run that posts notifications in one thread |
+| The action and remote-data rows on the Android emulator | the gate 2 rows on an emulator |
+| A real remote push in any app state, and with the app force-stopped on Android | an APNs or Firebase token and a server that sends to it |

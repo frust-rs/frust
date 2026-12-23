@@ -1,6 +1,14 @@
 //! Android platform-handle accessors — the crate's **one sanctioned-`unsafe`
 //! module**.
 //!
+//! # One installer, any entry point
+//!
+//! The shell installs the handles from the first path that reaches it: an
+//! Activity's surface, or `FrustNativeLibrary.ensureLoaded` called by a
+//! receiver or service in a process that has no Activity. Android's
+//! `initialize` takes effect once per process and later calls do nothing, so
+//! the two paths need no knowledge of each other.
+//!
 //! # Pre-init detection is an atomic flag, checked first
 //!
 //! This module owns the process-wide "handles installed" state: a single
@@ -32,18 +40,35 @@
 //! [`with_jni_env`] always reports [`PlatformHandleError::NotInitialized`] —
 //! keeping the crate an unconditional dependency for plugins on every platform.
 
+use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::PlatformHandleError;
 
 /// Whether the host shell has installed the platform handles for this process.
 ///
-/// Set to `true` exactly once by Android's [`initialize`], *after* the
+/// Set to `true` by the first Android [`initialize`], *after* the
 /// `(JavaVM, Context)` pointers reach `ndk-context`; read (acquire) by
 /// [`ensure_initialized`] on every accessor call. Declared unconditionally —
 /// off-Android there is no [`initialize`], so it stays `false` forever and the
 /// gate logic is exercisable by the host test.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// Guards the one install [`install_once`] performs for [`INITIALIZED`].
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+static INSTALL: Once = Once::new();
+
+/// Run `install` on the first call for `once` and raise `installed` after it;
+/// later calls do nothing. A concurrent caller waits for the running install,
+/// so every caller returns with the handles published.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn install_once(once: &Once, installed: &AtomicBool, install: impl FnOnce()) {
+    once.call_once(|| {
+        install();
+        // Release: an `Acquire` observer of `true` also sees what was installed.
+        installed.store(true, Ordering::Release);
+    });
+}
 
 /// The non-panicking pre-init gate: `Ok(())` once [`INITIALIZED`] is set, else
 /// [`PlatformHandleError::NotInitialized`].
@@ -80,24 +105,21 @@ pub use imp::{context, initialize, vm, with_jni_env};
 
 #[cfg(target_os = "android")]
 mod imp {
-    use std::ffi::c_void;
-    use std::sync::atomic::Ordering;
-
     use jni::objects::JObject;
     use jni::{Env, JavaVM};
+    use std::ffi::c_void;
 
     use crate::PlatformHandleError;
-    use crate::android::{INITIALIZED, ensure_initialized};
+    use crate::android::{INITIALIZED, INSTALL, ensure_initialized, install_once};
 
     /// Install the process platform handles: hand the `(JavaVM, application
     /// Context)` pointers to [`ndk-context`](ndk_context), then flip
     /// [`INITIALIZED`] so the accessors report "ready".
     ///
-    /// Called by the Android shell's `nativeInitPlatform` (the JNI-boundary
-    /// owner) exactly once per process. The [`INITIALIZED`] store is
-    /// [`Ordering::Release`] and happens **after** the `ndk-context` install,
-    /// so any accessor that observes the flag `true` (an
-    /// [`Ordering::Acquire`] load) also observes the installed handles.
+    /// Called by the Android shell (the JNI-boundary owner). The first call
+    /// installs and every later one returns without touching `ndk-context`;
+    /// any thread may call. The flag is raised **after** the `ndk-context`
+    /// install, so an accessor that observes it also observes the handles.
     ///
     /// # Safety
     ///
@@ -106,22 +128,18 @@ mod imp {
     /// - `context_jobject` must be a valid application-`Context` JNI reference
     ///   that stays valid for the whole process lifetime — the shell keeps it
     ///   alive as a leaked `Global` reference (a dropped one would dangle).
-    /// - Must be called **at most once** per process:
-    ///   `ndk_context::initialize_android_context` panics on a second call. The
-    ///   shell's `PLATFORM_INIT` [`Once`](std::sync::Once) upholds this even
-    ///   though Kotlin re-invokes `nativeInitPlatform` after activity
-    ///   recreation — the second and later calls never reach here.
+    /// - Nothing else in the process may have initialized `ndk-context`:
+    ///   `ndk_context::initialize_android_context` panics on a second install.
     pub unsafe fn initialize(java_vm: *mut c_void, context_jobject: *mut c_void) {
-        // SAFETY: the caller's contract (this fn's `# Safety`) guarantees a
-        // live process-lifetime VM pointer, a process-lifetime context
-        // reference, and an exactly-once call — precisely what
-        // `initialize_android_context` requires.
-        unsafe {
-            ndk_context::initialize_android_context(java_vm, context_jobject);
-        }
-        // Publish *after* the install (Release) so an `Acquire` observer of
-        // `true` also sees the handles above.
-        INITIALIZED.store(true, Ordering::Release);
+        install_once(&INSTALL, &INITIALIZED, || {
+            // SAFETY: the caller's contract (this fn's `# Safety`) guarantees a
+            // live process-lifetime VM pointer, a process-lifetime context
+            // reference and no other installer of `ndk-context`; `INSTALL`
+            // makes this the only call from here.
+            unsafe {
+                ndk_context::initialize_android_context(java_vm, context_jobject);
+            }
+        });
     }
 
     /// Read `ndk-context`'s stored `(JavaVM, Context)` pointers, gated on the
@@ -208,7 +226,43 @@ mod imp {
 
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use crate::PlatformHandleError;
+
+    /// The surface path and a receiver may both install: one of them does.
+    #[test]
+    fn a_second_install_does_nothing() {
+        let (once, installed) = (Once::new(), AtomicBool::new(false));
+        let runs = AtomicUsize::new(0);
+        for _ in 0..2 {
+            super::install_once(&once, &installed, || {
+                assert!(!installed.load(Ordering::Acquire), "raised after");
+                runs.fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(installed.load(Ordering::Acquire));
+        }
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn racing_installers_all_return_with_the_handles_published() {
+        let (once, installed) = (Once::new(), AtomicBool::new(false));
+        let runs = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    super::install_once(&once, &installed, || {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        runs.fetch_add(1, Ordering::Relaxed);
+                    });
+                    assert!(installed.load(Ordering::Acquire));
+                });
+            }
+        });
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+    }
 
     /// The unconditional pre-init gate ([`ensure_initialized`](super::ensure_initialized)):
     /// with the flag unset it returns `NotInitialized` on a path that touches

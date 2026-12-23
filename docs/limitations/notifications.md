@@ -1,20 +1,20 @@
 # Limitations: Notifications
 
-Local notifications, push tokens, and remote-notification forwarding and launch hooks on iOS.
+Local notifications, actions, the headless handler, push tokens, and remote-notification forwarding and launch hooks on iOS.
 
-### `notifications-ios-fetch-completion-immediate` — a remote-notification subscriber gets no background time
+### `notifications-ios-fetch-completion-immediate` — an untaken fetch completion is answered at once
 
-**Observed**: the iOS shell calls the remote-notification fetch completion handler with `.noData` as soon as the subscribers return, whether or not anything subscribed. A subscriber cannot take over the completion or report new data, and work it starts for later has no background time from this callback.
+**Observed**: a subscriber gets background time for a remote notification only by taking the fetch completion (`AppDelegateEvent::take_completion`) inside its callback. When none does, the iOS shell answers `.noData` as soon as the subscribers return. Only one subscriber can take it, the first in subscription order, and it has 25 seconds before the token answers `.noData` for it. `frust-notifications` takes it when it routes a push to a registered headless handler.
 
 **Applies to**: iOS.
 
-**Workaround**: do only quick work in the subscriber. An app that needs the background time overrides `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, calls `super` with a closure that ignores its argument, and calls the real handler itself when done.
+**Workaround**: take the completion before starting work for later, and complete it within the cap. An app that needs another arrangement overrides `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, calls `super` with a closure that ignores its argument, and calls the real handler itself when done.
 
-**Why accepted**: subscribers are synchronous callbacks with no completion of their own, and a handler that is never called is worse than an early one.
+**Why accepted**: UIKit gives one handler per notification, and a handler that is never called is worse than an early answer.
 
-**Trigger for removal**: `frust_plugin::apple` gives a subscriber a way to hold the completion.
+**Trigger for removal**: several subscribers can each hold the completion, which is answered when the last of them finishes.
 
-**Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift` (`didReceiveRemoteNotification`); `crates/frust-plugin/src/apple.rs` (`subscribe_app_delegate`).
+**Evidence**: `crates/frust-plugin/src/apple.rs` (`take_completion`, `CompletionToken`, `BACKGROUND_COMPLETION_CAP`); `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustAppDelegate.swift` (`didReceiveRemoteNotification`); `plugins/notifications/src/apple.rs` (`remote_arrived`).
 
 ### `notifications-ios-delegate-methods-always-implemented` — every iOS app implements the remote-notification registration methods
 
@@ -110,7 +110,7 @@ Local notifications, push tokens, and remote-notification forwarding and launch 
 
 **Why accepted**: the alarm outlives the process, so what it posts must be on disk, and the launcher activity has to stay exported.
 
-**Trigger for removal**: the stored schedules are encrypted or excluded from backup, and the plugin can tell its own tap intents from another app's.
+**Trigger for removal**: the stored schedules are encrypted or excluded from backup, and a plain tap is accepted only from the plugin's own intent (a foreground action already is).
 
 **Evidence**: `plugins/notifications/platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsHost.kt` (`encode`, `prefs`, `contentIntent`, `deliverTap`).
 
@@ -130,7 +130,7 @@ Local notifications, push tokens, and remote-notification forwarding and launch 
 
 ### `notifications-apns-not-run` — an APNs token and a real remote push have never run
 
-**Observed**: no APNs device token has been obtained and no real remote push has been received. Only a simulated remote notification, on the Simulator, has been tapped.
+**Observed**: no APNs device token has been obtained and no real remote push has been received. Only simulated remote notifications, on the Simulator, have run.
 
 **Applies to**: iOS.
 
@@ -158,14 +158,126 @@ Local notifications, push tokens, and remote-notification forwarding and launch 
 
 ### `notifications-push-feature-without-ios-partial-write` — adding the `push` feature to an app without `ios/` fails after writing
 
-**Observed**: `frust plugin add notifications --feature push` in an app without an `ios/` directory fails at the entitlement step, after the base plugin was already written.
+**Observed**: `frust plugin add notifications --feature push` or `--feature push-background` in an app without an `ios/` directory fails at an iOS step (the entitlement, or for `push-background` the Info.plist entry), after the base plugin was already written.
 
 **Applies to**: `frust plugin add` in a project without `ios/`.
 
-**Workaround**: leave out `--feature push` until the app has an iOS project; review the files the failed run changed.
+**Workaround**: leave out both features until the app has an iOS project; review the files the failed run changed.
 
 **Why accepted**: the preflight plans an entitlement only when `ios/` exists and leaves the missing-project case to the applier.
 
 **Trigger for removal**: the applier validates all operations before writing.
 
 **Evidence**: `crates/frust-drive/src/plugin/apply.rs` (`prepare_add`, `add_entry_with`).
+
+### `notifications-actions-headless-not-device-run` — some action, remote-data and headless paths have not run on a device
+
+**Observed**: action buttons, tags and the headless handler ran on an iPhone and a Pixel 5 in debug builds, and remote data only as simulated pushes on the iOS Simulator. These have not run: an `authentication_required` action on a locked device, an app built without the plugin, a silent `content-available` push, notification threads (grouping), a release build, the action and remote-data rows on the Android emulator, and every real remote path (an APNs or Firebase token, a real push in any app state, an app force-stopped on Android).
+
+**Applies to**: Android and iOS.
+
+**Workaround**: check each such path an app relies on, on a device and in a release build, before shipping.
+
+**Why accepted**: the main paths passed the device gate. The Pixel has no secure lock and the test driver cannot lock and unlock the iPhone, `simctl` refuses a push with no visible content, and the other rows were not part of the run.
+
+**Trigger for removal**: a recorded result for each path listed.
+
+**Evidence**: `docs/plugins/notifications-gates.md`; `plugins/notifications/README.md`.
+
+### `notifications-android-action-limits` — Android shows three actions, no group summary, and no unlock requirement below API 31
+
+**Observed**: only the first three actions of a category become buttons. A thread sets the notification's group key, and the plugin posts no group summary. `authentication_required` is not enforced below API 31: the action runs on a locked device.
+
+**Applies to**: Android.
+
+**Workaround**: put the three important actions first, and treat no action as protected by the lock screen.
+
+**Why accepted**: the button count is Android's, the unlock requirement exists only from API 31, and a summary needs content the API does not take.
+
+**Trigger for removal**: the plugin posts a group summary and enforces or refuses `authentication_required` below API 31.
+
+**Evidence**: `plugins/notifications/platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsHost.kt` (`MAX_ACTIONS`, `buttons`, `post`).
+
+### `notifications-android-untokened-actions-ignored` — action buttons posted without the install token do nothing
+
+**Observed**: an action is believed only from an intent that carries this install's token. A button on a notification posted by a build that did not write the token is ignored after an upgrade. Only development builds of the plugin posted such buttons; no release has.
+
+**Applies to**: Android.
+
+**Workaround**: cancel or re-post notifications with buttons after upgrading from such a build.
+
+**Why accepted**: the launcher activity is exported, so an action without the token cannot be told from a forged one.
+
+**Trigger for removal**: no install can still show a notification posted without the token.
+
+**Evidence**: `plugins/notifications/platform/android/src/main/kotlin/dev/frust/notifications/FrustNotificationsHost.kt` (`EXTRA_TOKEN`, `isAction`, `deliverTap`).
+
+### `notifications-ios-keeps-notification-ignored` — `keeps_notification` has no effect on iOS
+
+**Observed**: iOS removes a notification when one of its buttons is tapped; `NotificationAction::keeps_notification` changes nothing.
+
+**Applies to**: iOS.
+
+**Workaround**: post the notification again from the handler or the listener.
+
+**Why accepted**: iOS offers no option for it.
+
+**Trigger for removal**: the plugin re-posts the notification itself, or iOS offers the option.
+
+**Evidence**: `plugins/notifications/src/apple.rs` (`action_flags`).
+
+### `notifications-headless-queue-and-listener` — one hung background handler stalls later events, and a listener never sees background actions
+
+**Observed**: the headless handler runs on one plugin thread, one event at a time. A handler that does not return is not stopped, so every later headless event waits behind it and times out. A background action goes to the handler only, never to a listener, even while the app is open.
+
+**Applies to**: Android and iOS.
+
+**Workaround**: bound every wait inside the handler, write what an action changed to the app's own storage, and refresh from storage on resume.
+
+**Why accepted**: a thread cannot be stopped safely, and the handler must work in a process with no runtime to deliver to.
+
+**Trigger for removal**: a hung handler no longer delays later events, and a running app is told of a background action.
+
+**Evidence**: `plugins/notifications/src/background.rs` (`queue`, `dispatch_background`); `plugins/notifications/src/apple.rs` (`deliver_action`); `plugins/notifications/src/android.rs` (`nativeOnBackgroundAction`).
+
+### `notifications-ios-routing-tests-not-in-ci` — the iOS routing and never-twice tests do not run in CI
+
+**Observed**: the tests of the iOS backend, including where a remote push goes and that one push is not delivered twice, compile only for iOS. No CI job runs them; they run only on a Simulator, by hand.
+
+**Applies to**: changes to `frust-notifications` on iOS.
+
+**Workaround**: run the crate's tests on a Simulator after changing `apple.rs`.
+
+**Why accepted**: CI runs tests on Linux only.
+
+**Trigger for removal**: a CI job runs the crate's tests on an iOS Simulator.
+
+**Evidence**: `plugins/notifications/src/apple.rs` (tests); `plugins/notifications/src/lib.rs` (`mod apple`); `.github/workflows/ci.yml`.
+
+### `notifications-push-background-plist-untouched` — `push-background` does not extend an existing `UIBackgroundModes`
+
+**Observed**: when the app's Info.plist already has a `UIBackgroundModes` key, adding the feature leaves it as it is, so `remote-notification` is not added. Without it iOS never calls the app for a silent push.
+
+**Applies to**: `frust plugin add notifications --feature push-background`, iOS.
+
+**Workaround**: add `<string>remote-notification</string>` to the array by hand.
+
+**Why accepted**: the Info.plist editor never merges into an existing key.
+
+**Trigger for removal**: the applier merges array values into an existing key.
+
+**Evidence**: `crates/frust-drive/src/plugin/apply.rs` (`apply_plist_array_entry`); `crates/frust-drive/src/plugin/registry.rs` (`NOTIFICATIONS_PUSH_BACKGROUND`).
+
+### `notifications-ios-privacy-manifest-missing` — the plugin contributes no privacy manifest entry for `NSUserDefaults`
+
+**Observed**: the iOS backend stores flags in `NSUserDefaults`, an Apple required-reason API. The plugin contributes no privacy manifest entry for it.
+
+**Applies to**: iOS.
+
+**Workaround**: declare `NSPrivacyAccessedAPICategoryUserDefaults` with reason `CA92.1` in the app's own `PrivacyInfo.xcprivacy`.
+
+**Why accepted**: the manifest belongs to the app, and no plugin contribution writes one.
+
+**Trigger for removal**: `frust plugin add` or the plugin itself contributes the entry.
+
+**Evidence**: `plugins/notifications/src/apple.rs` (`defaults`); `crates/frust-drive/src/plugin/registry.rs` (`NOTIFICATIONS_BASE`).

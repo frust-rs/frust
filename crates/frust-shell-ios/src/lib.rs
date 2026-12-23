@@ -108,6 +108,8 @@ pub use frust_shell_common::{AppTree, new_boxed_app, new_boxed_app_with};
 /// `frust_on_remote_notification_token`, `frust_on_remote_notification_registration_failed`
 /// and `frust_on_remote_notification` (the app-delegate callbacks forwarded to
 /// `frust_plugin::apple` subscribers; they take no handle),
+/// `frust_offer_fetch_completion` and `frust_withdraw_fetch_completion` (around
+/// the remote notification, so a subscriber can take its fetch completion),
 /// `frust_init_accessibility` (the accesskit adapter
 /// attach — the one export whose UIView pointer the CAMetalLayer-only
 /// `frust_init` cannot supply), `frust_set_insets` (the
@@ -1026,6 +1028,35 @@ macro_rules! ios_app {
         ) {
             // SAFETY: forwarded unchanged under this fn's documented contract.
             unsafe { $crate::ffi_glue::on_remote_notification_registration_failed(error) }
+        }
+
+        /// `frust_offer_fetch_completion`: offer the fetch completion handler of
+        /// the next remote notification to its subscribers (see
+        /// `ffi_glue::offer_fetch`). Takes no handle.
+        ///
+        /// # Safety
+        ///
+        /// `completion` must be callable from any thread with `context`, which must
+        /// stay valid until it is called or `frust_withdraw_fetch_completion`
+        /// returns `0`. Call on the main thread, before
+        /// `frust_on_remote_notification`.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_offer_fetch_completion(
+            completion: ::core::option::Option<extern "C" fn(*mut ::core::ffi::c_void, u8)>,
+            context: *mut ::core::ffi::c_void,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe { $crate::ffi_glue::offer_fetch(completion, context) }
+        }
+
+        /// `frust_withdraw_fetch_completion`: end the offer; `1` when a
+        /// subscriber took it (see `ffi_glue::withdraw_fetch_offer`). Takes no
+        /// handle.
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn frust_withdraw_fetch_completion() -> u8 {
+            $crate::ffi_glue::withdraw_fetch_offer()
         }
 
         /// `frust_on_remote_notification`: forward a received remote notification

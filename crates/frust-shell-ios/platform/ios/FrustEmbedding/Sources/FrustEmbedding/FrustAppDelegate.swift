@@ -20,6 +20,31 @@ import UIKit
 // (`frust_plugin::apple`). Nothing here interprets them. A plugin's launch hook
 // runs from `didFinishLaunchingWithOptions`, so an override that skips `super`
 // also skips every hook.
+
+/// One fetch completion handler on its way through Rust to a subscriber.
+/// `@unchecked Sendable`: the handler is only ever called on the main queue.
+private final class FetchCompletion: @unchecked Sendable {
+    private let handler: (UIBackgroundFetchResult) -> Void
+
+    init(_ handler: @escaping (UIBackgroundFetchResult) -> Void) {
+        self.handler = handler
+    }
+
+    /// Rust may answer from any thread; UIKit is answered on the main one.
+    func answer(_ code: UInt8) {
+        DispatchQueue.main.async {
+            self.handler(UIBackgroundFetchResult(rawValue: UInt(code)) ?? .noData)
+        }
+    }
+}
+
+/// Called by Rust once for an offer a subscriber took; releases the retain the
+/// delegate made for it.
+private let finishFetch: frust_fetch_completion_fn = { context, code in
+    guard let context else { return }
+    Unmanaged<FetchCompletion>.fromOpaque(context).takeRetainedValue().answer(code)
+}
+
 open class FrustAppDelegate: UIResponder, UIApplicationDelegate {
     /// Runs the launch hooks the app's Rust plugins registered. They must have
     /// run when this returns: UIKit delivers the notification that launched the
@@ -85,19 +110,27 @@ open class FrustAppDelegate: UIResponder, UIApplicationDelegate {
         return modes?.contains("remote-notification") ?? false
     }()
 
-    /// Forwards a remote notification to the Rust subscribers as JSON, then
-    /// always calls `completionHandler` with `.noData`, whether or not anything
-    /// subscribed (Flutter's engine never calls it when no plugin takes it). A
-    /// subscriber cannot take over the completion.
+    /// Forwards a remote notification to the Rust subscribers as JSON. A
+    /// subscriber may take over `completionHandler`
+    /// (`AppDelegateEvent::take_completion`); it is then answered with that
+    /// subscriber's result, or `.noData` after 25 seconds. When none does, it
+    /// is answered with `.noData` here, whether or not anything subscribed
+    /// (Flutter's engine never calls it when no plugin takes it).
     open func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        let context = Unmanaged.passRetained(FetchCompletion(completionHandler)).toOpaque()
+        frust_offer_fetch_completion(finishFetch, context)
         if let json = Self.jsonString(userInfo) {
             frust_on_remote_notification(json)
         }
-        completionHandler(.noData)
+        if frust_withdraw_fetch_completion() == 0 {
+            // Nobody took it, so Rust never calls back for this context.
+            Unmanaged<FetchCompletion>.fromOpaque(context).release()
+            completionHandler(.noData)
+        }
     }
 
     /// `userInfo` as a JSON object, without the values JSON cannot represent.

@@ -17,8 +17,8 @@ plugin writes and a desktop shell reads, and `apple`, whose app-delegate events 
 dispatches and plugins subscribe to, with launch hooks the app crate registers. On top of it sit the
 independent OS-capability plugins — `shared-preferences`, `secure-storage`, `camera`, `clipboard`,
 `haptics`, `iap`, `video-player`, `url-launcher`, `auth-session`, `share`, `file-dialogs`,
-`connectivity`, `device-info`, `permissions`, `photo-library`, and `background-task` — each exposing
-one platform-independent public API behind a per-platform backend.
+`connectivity`, `device-info`, `permissions`, `photo-library`, `background-task` and
+`notifications` — each exposing one platform-independent public API behind a per-platform backend.
 
 See [ARCHITECTURE.md](../ARCHITECTURE.md) for how PLUGINS relates to the other units; the model
 plugins (`plugins/models`, `plugins/onnx`) are the AI unit,
@@ -28,7 +28,7 @@ plugins (`plugins/models`, `plugins/onnx`) are the AI unit,
 
 | Module | Responsibility |
 |--------|-----------------|
-| `crates/frust-plugin` | Android platform-handle substrate (JavaVM/Context) plus a scoped JNI-attach helper, and the process-global desktop view-factory registry a plugin publishes a native-view factory into and a desktop shell resolves a `view_type` through. The registry is std-only and compiles on every target; the Android slot is inert off Android. The `apple` module is std-only, without `objc2`, and compiles on every target: `subscribe_app_delegate` (plugin side) and `dispatch_app_delegate` (shell side) carry `AppDelegateEvent`s, and `launch_hook!` registers a `fn(&LaunchInfo)`, invoked from the app crate's root module (a plugin wraps it in a macro of its own), that the shell runs with `run_launch_hooks`. Only the iOS shell dispatches and runs them; hooks are registered on Apple targets only. Its leaf `texture` mailbox (`TextureSink`, `TextureFrame`, `TextureFormat::Rgba8`, `FramePayload::{Cpu, Native}`, `NativeHandle`) is the plugin-side half of the texture bus: a producer pushes frames, the facade's source side takes the latest |
+| `crates/frust-plugin` | Android platform-handle substrate (JavaVM/Context) plus a scoped JNI-attach helper, and the process-global desktop view-factory registry a plugin publishes a native-view factory into and a desktop shell resolves a `view_type` through. The registry is std-only and compiles on every target; the Android slot is inert off Android. The `apple` module is std-only, without `objc2`, and compiles on every target: `subscribe_app_delegate` (plugin side) and `dispatch_app_delegate` (shell side) carry `AppDelegateEvent`s, and `launch_hook!` registers a `fn(&LaunchInfo)`, invoked from the app crate's root module (a plugin wraps it in a macro of its own), that the shell runs with `run_launch_hooks`. Only the iOS shell dispatches and runs them; hooks are registered on Apple targets only. An OS completion handler travels as a one-shot `CompletionToken`, answered with a `CompletionResult`: the shell offers a remote notification's with `offer_fetch_completion` and `withdraw_fetch_completion`, a subscriber takes it with `AppDelegateEvent::take_completion`, and a plugin wraps a handler of its own with `CompletionToken::new`. Its leaf `texture` mailbox (`TextureSink`, `TextureFrame`, `TextureFormat::Rgba8`, `FramePayload::{Cpu, Native}`, `NativeHandle`) is the plugin-side half of the texture bus: a producer pushes frames, the facade's source side takes the latest |
 
 ## Layer Dependencies
 
@@ -71,6 +71,13 @@ call (biometric prompts, camera permission/capture, every `iap` store round trip
 
 ## Data Flow
 
+- The OS can start an app's process with no UI (an Android receiver or service, an iOS background
+  notification). A plugin reaches Rust there through its own JNI native, after
+  `dev.frust.FrustNativeLibrary.ensureLoaded`, or through `frust_plugin::apple`. Such code gets no
+  frust runtime, signals, executors or UI (nothing from `frust-reactive` or a widget crate); std,
+  `frust-plugin`'s handles, `frust-paths` and the platform plugins built on them are allowed. It
+  may run on any thread, concurrently with itself, inside the OS's time limit, and must not let a
+  panic cross the FFI boundary.
 - Android requires an explicit platform-handle init (JavaVM/Context, via `frust_plugin::android`)
   before any plugin can reach the OS, done through scoped, per-call JNI attaches; Apple needs no
   init step since `objc2` reaches the ObjC runtime globally. `camera`, `iap`, `video-player`, and
@@ -100,4 +107,5 @@ call (biometric prompts, camera permission/capture, every `iap` store round trip
 | `PlatformHandleError` | Error reported when platform handles aren't yet installed or a JNI attach fails |
 | `DesktopViewFactory` / `DesktopViewHandle` | `frust-plugin`'s desktop-registry vocabulary: the main-thread-only create/update-params/dispose trait a plugin registers per `view_type`, and the `!Send`, +1-retained native-view pointer handed to a desktop shell on create and given back on dispose |
 | `AppDelegateEvent` / `AppDelegateSubscription` | One application-delegate callback the iOS shell forwards (launch finished, APNs token, registration failure, remote notification as JSON), and the guard that keeps a subscriber registered until dropped; earlier events are not replayed |
+| `CompletionToken` / `CompletionResult` | An OS completion handler answered exactly once, with new data, no data or failed; it answers no-data by itself when dropped or when its cap runs out (`BACKGROUND_COMPLETION_CAP` for the shell's offer) |
 | `LaunchInfo` | What UIKit said about the launch (`remote_notification`), passed to every launch hook |

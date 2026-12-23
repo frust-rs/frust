@@ -15,6 +15,7 @@ Detail lives in topic files under `docs/standards/`; each opens with its purpose
 ## Language Idioms
 
 - [unsafe-zones.md](standards/unsafe-zones.md) — the register of sanctioned `unsafe` zones. Read when adding or touching an `unsafe` block.
+- [unsafe-zones-plugins.md](standards/unsafe-zones-plugins.md) — the sanctioned `unsafe` zones of the plugin crates. Read when adding or touching `unsafe` in a plugin.
 - [ffi-and-platform-constants.md](standards/ffi-and-platform-constants.md) — no unwind across FFI, IME state-sync, UTF-16 indices, hand-rolled JSON, `&mut dyn Any` erasure, platform-private constants. Read when writing an FFI export or IME bridge.
 - [erasure-and-authoring.md](standards/erasure-and-authoring.md) — erase at the API boundary (Language Idioms). Read when writing a helper that returns a view.
 

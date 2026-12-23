@@ -3,9 +3,10 @@
 //! `Debug` on a type that carries notification text, an app payload or a
 //! device token prints lengths only: any of them may reach a log.
 
-#[cfg(any(test, target_os = "ios"))]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -98,6 +99,12 @@ pub struct Notification {
     /// resource shrinking: with `shrinkResources` on, list it in a
     /// `res/raw/keep.xml` (`tools:keep="@drawable/<name>"`).
     pub small_icon: Option<String>,
+    /// The id of the [`NotificationCategory`] whose action buttons it shows.
+    pub category: Option<String>,
+    /// A later notification with the same tag replaces this one.
+    pub tag: Option<String>,
+    /// Notifications with the same thread are grouped.
+    pub thread: Option<String>,
 }
 
 impl Notification {
@@ -111,6 +118,9 @@ impl Notification {
             channel: None,
             id: None,
             small_icon: None,
+            category: None,
+            tag: None,
+            thread: None,
         }
     }
 
@@ -141,6 +151,28 @@ impl Notification {
         self.small_icon = Some(resource_name.into());
         self
     }
+
+    /// Set [`Notification::category`]. The category is one given to
+    /// [`set_categories`](crate::set_categories).
+    #[must_use]
+    pub fn category(mut self, category_id: impl Into<String>) -> Self {
+        self.category = Some(category_id.into());
+        self
+    }
+
+    /// Set [`Notification::tag`].
+    #[must_use]
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+
+    /// Set [`Notification::thread`].
+    #[must_use]
+    pub fn thread(mut self, thread: impl Into<String>) -> Self {
+        self.thread = Some(thread.into());
+        self
+    }
 }
 
 impl fmt::Debug for Notification {
@@ -152,9 +184,185 @@ impl fmt::Debug for Notification {
             .field("channel", &self.channel)
             .field("id", &self.id)
             .field("small_icon", &self.small_icon)
+            .field("category", &self.category)
+            .field("tag_len", &self.tag.as_ref().map(String::len))
+            .field("thread_len", &self.thread.as_ref().map(String::len))
             .finish()
     }
 }
+
+/// One button of a [`NotificationCategory`].
+///
+/// By default an action runs in the background, through the handler of
+/// [`background_handler!`](crate::background_handler), and the notification is
+/// cancelled when it is tapped.
+///
+/// ```
+/// use frust_notifications::NotificationAction;
+///
+/// let delete = NotificationAction::new("delete", "Delete")
+///     .destructive()
+///     .authentication_required();
+/// assert!(delete.destructive && !delete.foreground);
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NotificationAction {
+    /// What the events report as `action_id`.
+    pub id: String,
+    /// The button's text.
+    pub title: String,
+    /// The action opens the app and reports
+    /// [`NotificationEvent::ActionTapped`].
+    pub foreground: bool,
+    /// The button is shown as destructive, where the OS has such a style.
+    pub destructive: bool,
+    /// The device must be unlocked before the action runs; honoured where the
+    /// OS supports it, so it is not a security boundary.
+    pub authentication_required: bool,
+    /// The notification stays when the action is tapped. Android only: iOS
+    /// removes a notification when one of its buttons is tapped, and this has no
+    /// effect there.
+    pub keeps_notification: bool,
+}
+
+impl NotificationAction {
+    /// A background action with every flag off.
+    #[must_use]
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            foreground: false,
+            destructive: false,
+            authentication_required: false,
+            keeps_notification: false,
+        }
+    }
+
+    /// Set [`NotificationAction::foreground`].
+    #[must_use]
+    pub fn foreground(mut self) -> Self {
+        self.foreground = true;
+        self
+    }
+
+    /// Set [`NotificationAction::destructive`].
+    #[must_use]
+    pub fn destructive(mut self) -> Self {
+        self.destructive = true;
+        self
+    }
+
+    /// Set [`NotificationAction::authentication_required`].
+    #[must_use]
+    pub fn authentication_required(mut self) -> Self {
+        self.authentication_required = true;
+        self
+    }
+
+    /// Set [`NotificationAction::keeps_notification`]; no effect on iOS.
+    #[must_use]
+    pub fn keeps_notification(mut self) -> Self {
+        self.keeps_notification = true;
+        self
+    }
+}
+
+impl fmt::Debug for NotificationAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NotificationAction")
+            .field("id", &self.id)
+            .field("title_len", &self.title.len())
+            .field("foreground", &self.foreground)
+            .field("destructive", &self.destructive)
+            .field("authentication_required", &self.authentication_required)
+            .field("keeps_notification", &self.keeps_notification)
+            .finish()
+    }
+}
+
+/// A named set of actions, chosen with [`Notification::category`].
+///
+/// ```
+/// use frust_notifications::{NotificationAction, NotificationCategory};
+///
+/// let message = NotificationCategory::new("message")
+///     .action(NotificationAction::new("open", "Open").foreground())
+///     .action(NotificationAction::new("read", "Mark read"));
+/// assert_eq!(message.actions.len(), 2);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NotificationCategory {
+    /// The id [`Notification::category`] refers to.
+    pub id: String,
+    /// The buttons, in order. The OS may show only the first few.
+    pub actions: Vec<NotificationAction>,
+}
+
+impl NotificationCategory {
+    /// A category without actions.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Append one action.
+    #[must_use]
+    pub fn action(mut self, action: NotificationAction) -> Self {
+        self.actions.push(action);
+        self
+    }
+}
+
+/// Refuse what a platform could not tell apart or show: an empty id or title,
+/// and an id used twice.
+pub(crate) fn check_categories(
+    categories: &[NotificationCategory],
+) -> Result<(), NotificationError> {
+    let invalid = |detail: &str| Err(NotificationError::Invalid(detail.to_owned()));
+    let mut categories_seen = HashSet::new();
+    for category in categories {
+        if category.id.trim().is_empty() {
+            return invalid("a category id is empty");
+        }
+        if !categories_seen.insert(category.id.as_str()) {
+            return invalid("two categories have the same id");
+        }
+        let mut actions_seen = HashSet::new();
+        for action in &category.actions {
+            if action.id.trim().is_empty() {
+                return invalid("an action id is empty");
+            }
+            if action.title.trim().is_empty() {
+                return invalid("an action title is empty");
+            }
+            if !actions_seen.insert(action.id.as_str()) {
+                return invalid("two actions of a category have the same id");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The start of every reserved key of a data-only push message. On Android a
+/// remote notification has action buttons only when the plugin draws it from
+/// such a message.
+pub const DATA_KEY_PREFIX: &str = "frust.notifications.";
+/// Reserved data key: the title line.
+pub const DATA_KEY_TITLE: &str = "frust.notifications.title";
+/// Reserved data key: the body text.
+pub const DATA_KEY_BODY: &str = "frust.notifications.body";
+/// Reserved data key: the [`NotificationCategory`] id.
+pub const DATA_KEY_CATEGORY: &str = "frust.notifications.category";
+/// Reserved data key: as [`Notification::tag`].
+pub const DATA_KEY_TAG: &str = "frust.notifications.tag";
+/// Reserved data key: as [`Notification::channel`].
+pub const DATA_KEY_CHANNEL: &str = "frust.notifications.channel";
 
 /// When a scheduled notification appears.
 ///
@@ -402,6 +610,35 @@ pub enum NotificationEvent {
         /// Untrusted input, like a deep link: on Android another app can start
         /// the launcher activity with forged extras.
         payload: Option<String>,
+        /// For a remote notification, the string values of its data: on iOS the
+        /// top-level `userInfo` keys other than `aps`, on Android the FCM data
+        /// map. Values that are not strings, nested ones included, are left
+        /// out. Empty for a local notification. Untrusted, like `payload`.
+        data: BTreeMap<String, String>,
+    },
+    /// The user tapped a [`foreground`](NotificationAction::foreground) action.
+    /// Held like [`Tapped`](Self::Tapped) while no listener is registered. A
+    /// background action goes to the
+    /// [`background_handler!`](crate::background_handler) handler instead.
+    ActionTapped {
+        /// The notification; [`NotificationId::REMOTE`] for a remote one.
+        id: NotificationId,
+        /// The [`NotificationAction::id`]; untrusted input.
+        action_id: String,
+        /// As in [`Tapped`](Self::Tapped).
+        payload: Option<String>,
+        /// As in [`Tapped`](Self::Tapped).
+        data: BTreeMap<String, String>,
+    },
+    /// A remote push arrived while the app is in the foreground. Not held: with
+    /// no listener it is dropped. Every field is untrusted input.
+    RemoteReceived {
+        /// As in [`Tapped`](Self::Tapped).
+        data: BTreeMap<String, String>,
+        /// The message's title, if it carries one.
+        title: Option<String>,
+        /// The message's body, if it carries one.
+        body: Option<String>,
     },
     /// A push service issued a device token, after
     /// [`register_for_push`](crate::register_for_push). iOS, and Android with
@@ -439,10 +676,29 @@ pub enum NotificationEvent {
 impl fmt::Debug for NotificationEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Tapped { id, payload } => f
+            Self::Tapped { id, payload, data } => f
                 .debug_struct("Tapped")
                 .field("id", id)
                 .field("payload_len", &payload.as_ref().map(String::len))
+                .field("data_len", &data.len())
+                .finish(),
+            Self::ActionTapped {
+                id,
+                action_id,
+                payload,
+                data,
+            } => f
+                .debug_struct("ActionTapped")
+                .field("id", id)
+                .field("action_id_len", &action_id.len())
+                .field("payload_len", &payload.as_ref().map(String::len))
+                .field("data_len", &data.len())
+                .finish(),
+            Self::RemoteReceived { data, title, body } => f
+                .debug_struct("RemoteReceived")
+                .field("data_len", &data.len())
+                .field("title_len", &title.as_ref().map(String::len))
+                .field("body_len", &body.as_ref().map(String::len))
                 .finish(),
             Self::TokenRefreshed { provider, token } => f
                 .debug_struct("TokenRefreshed")
@@ -472,6 +728,11 @@ pub struct LaunchNotification {
     pub id: NotificationId,
     /// Its payload, as in [`NotificationEvent::Tapped`]; untrusted input.
     pub payload: Option<String>,
+    /// The action that was tapped, as in [`NotificationEvent::ActionTapped`];
+    /// `None` when the notification itself was.
+    pub action_id: Option<String>,
+    /// As in [`NotificationEvent::Tapped`]; untrusted input.
+    pub data: BTreeMap<String, String>,
 }
 
 impl fmt::Debug for LaunchNotification {
@@ -479,6 +740,8 @@ impl fmt::Debug for LaunchNotification {
         f.debug_struct("LaunchNotification")
             .field("id", &self.id)
             .field("payload_len", &self.payload.as_ref().map(String::len))
+            .field("action_id_len", &self.action_id.as_ref().map(String::len))
+            .field("data_len", &self.data.len())
             .finish()
     }
 }
@@ -537,6 +800,123 @@ impl NotificationError {
     }
 }
 
+/// The `data` of a remote notification: the top-level string members of the JSON
+/// object `json`. Every other value is left out, and text that is not an object
+/// gives an empty map. `apns` also leaves out `aps`, which is Apple's.
+///
+/// The input is untrusted: nothing here recurses.
+pub(crate) fn remote_data(json: &str, apns: bool) -> BTreeMap<String, String> {
+    let mut data = string_members(json).unwrap_or_default();
+    if apns {
+        data.remove("aps");
+    }
+    data
+}
+
+/// [`remote_data`] before the platform's rule; `None` if `json` is not an object.
+fn string_members(json: &str) -> Option<BTreeMap<String, String>> {
+    let chars = &mut json.chars().peekable();
+    let mut members = BTreeMap::new();
+    (next_token(chars)? == '{').then_some(())?;
+    loop {
+        match next_token(chars)? {
+            '}' => break,
+            '"' => {}
+            _ => return None,
+        }
+        let key = string_rest(chars)?;
+        (next_token(chars)? == ':').then_some(())?;
+        skip_space(chars);
+        // A repeated key: the last value counts, whatever its type.
+        match *chars.peek()? {
+            '"' => {
+                chars.next();
+                members.insert(key, string_rest(chars)?);
+            }
+            '{' | '[' => {
+                skip_container(chars)?;
+                members.remove(&key);
+            }
+            _ => {
+                while chars.next_if(|c| !matches!(c, ',' | '}')).is_some() {}
+                members.remove(&key);
+            }
+        }
+        match next_token(chars)? {
+            ',' => {}
+            '}' => break,
+            _ => return None,
+        }
+    }
+    skip_space(chars);
+    chars.peek().is_none().then_some(members)
+}
+
+fn skip_space(chars: &mut Peekable<Chars<'_>>) {
+    while chars.next_if(char::is_ascii_whitespace).is_some() {}
+}
+
+fn next_token(chars: &mut Peekable<Chars<'_>>) -> Option<char> {
+    skip_space(chars);
+    chars.next()
+}
+
+/// Consume the object or array that starts here, by counting brackets.
+fn skip_container(chars: &mut Peekable<Chars<'_>>) -> Option<()> {
+    let mut depth = 0_usize;
+    loop {
+        match chars.next()? {
+            '"' => drop(string_rest(chars)?),
+            '{' | '[' => depth += 1,
+            '}' | ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A JSON string whose opening quote has been consumed.
+fn string_rest(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    let mut text = String::new();
+    // UTF-16 units from `\u` escapes, decoded together so that pairs join.
+    let mut units = Vec::new();
+    loop {
+        let c = chars.next()?;
+        let escaped = match c {
+            '\\' => Some(chars.next()?),
+            _ => None,
+        };
+        if escaped == Some('u') {
+            let mut unit = 0;
+            for _ in 0..4 {
+                unit = unit * 16 + chars.next()?.to_digit(16)?;
+            }
+            // Four hex digits fit.
+            units.push(u16::try_from(unit).ok()?);
+            continue;
+        }
+        text.extend(
+            char::decode_utf16(units.drain(..))
+                .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        );
+        text.push(match (c, escaped) {
+            ('"', _) => return Some(text),
+            (_, Some(c @ ('"' | '\\' | '/'))) => c,
+            (_, Some('b')) => '\u{8}',
+            (_, Some('f')) => '\u{c}',
+            (_, Some('n')) => '\n',
+            (_, Some('r')) => '\r',
+            (_, Some('t')) => '\t',
+            (_, Some(_)) => return None,
+            (c, None) => c,
+        });
+    }
+}
+
 /// `bytes` as lower-case hex.
 #[cfg_attr(
     not(any(test, target_os = "ios")),
@@ -587,6 +967,144 @@ mod tests {
 
     const SECRET: &str = "s3cret-value";
 
+    fn secret_data() -> BTreeMap<String, String> {
+        [(SECRET.to_owned(), SECRET.to_owned())].into()
+    }
+
+    fn map(members: &[(&str, &str)]) -> BTreeMap<String, String> {
+        members
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_new_builders_set_one_thing_each() {
+        let plain = Notification::new("t", "b");
+        assert_eq!(
+            (&plain.category, &plain.tag, &plain.thread),
+            (&None, &None, &None)
+        );
+        let note = plain.category("c").tag("g").thread("h");
+        assert_eq!(note.category.as_deref(), Some("c"));
+        assert_eq!(note.tag.as_deref(), Some("g"));
+        assert_eq!(note.thread.as_deref(), Some("h"));
+
+        let flags = |a: &NotificationAction| {
+            [
+                a.foreground,
+                a.destructive,
+                a.authentication_required,
+                a.keeps_notification,
+            ]
+        };
+        let action = || NotificationAction::new("id", "Title");
+        assert_eq!(flags(&action()), [false; 4]);
+        assert_eq!(flags(&action().foreground()), [true, false, false, false]);
+        assert_eq!(flags(&action().destructive()), [false, true, false, false]);
+        assert_eq!(
+            flags(&action().authentication_required()),
+            [false, false, true, false]
+        );
+        assert_eq!(
+            flags(&action().keeps_notification()),
+            [false, false, false, true]
+        );
+
+        let category = NotificationCategory::new("c")
+            .action(action())
+            .action(NotificationAction::new("other", "Other"));
+        let ids: Vec<_> = category.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!((category.id.as_str(), ids), ("c", vec!["id", "other"]));
+    }
+
+    #[test]
+    fn categories_need_distinct_ids_and_titles() {
+        let action = || NotificationAction::new("a", "A");
+        let category = || NotificationCategory::new("c").action(action());
+        let other = NotificationCategory::new("d").action(action());
+        assert!(check_categories(&[]).is_ok());
+        assert!(check_categories(&[category(), other]).is_ok());
+        for categories in [
+            vec![NotificationCategory::new(" ")],
+            vec![category(), category()],
+            vec![category().action(action())],
+            vec![NotificationCategory::new("c").action(NotificationAction::new("", "A"))],
+            vec![NotificationCategory::new("c").action(NotificationAction::new("a", ""))],
+        ] {
+            assert!(
+                matches!(
+                    check_categories(&categories),
+                    Err(NotificationError::Invalid(_))
+                ),
+                "{categories:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_reserved_data_key_starts_with_the_prefix() {
+        for (key, name) in [
+            (DATA_KEY_TITLE, "title"),
+            (DATA_KEY_BODY, "body"),
+            (DATA_KEY_CATEGORY, "category"),
+            (DATA_KEY_TAG, "tag"),
+            (DATA_KEY_CHANNEL, "channel"),
+        ] {
+            assert_eq!(key, format!("{DATA_KEY_PREFIX}{name}"));
+        }
+    }
+
+    #[test]
+    fn remote_data_keeps_the_top_level_strings_only() {
+        let json = r#" { "a" : "1", "n": 2, "t": true, "z": null,
+            "o": {"a": "nested", "s": "}]"}, "l": ["x", {"y": "}"}], "b": "" } "#;
+        assert_eq!(remote_data(json, false), map(&[("a", "1"), ("b", "")]));
+        assert_eq!(remote_data("{}", false), map(&[]));
+        assert_eq!(remote_data(r#"{"a":"1","a":2}"#, false), map(&[]));
+        assert_eq!(remote_data(r#"{"a":2,"a":"1"}"#, false), map(&[("a", "1")]));
+    }
+
+    #[test]
+    fn remote_data_leaves_aps_out_for_apns_only() {
+        let json = r#"{"aps":"x","k":"v"}"#;
+        assert_eq!(remote_data(json, true), map(&[("k", "v")]));
+        assert_eq!(remote_data(json, false), map(&[("aps", "x"), ("k", "v")]));
+    }
+
+    #[test]
+    fn remote_data_decodes_escapes() {
+        let json = r#"{"k\"":"a\\b\/c\n\t\r\b\f\u00e9\ud83d\ude00\ud800.é"}"#;
+        assert_eq!(
+            remote_data(json, false),
+            map(&[("k\"", "a\\b/c\n\t\r\u{8}\u{c}é\u{1f600}\u{fffd}.é")])
+        );
+        // What `json_object` writes reads back.
+        let text = "q\" \\ \u{1} é";
+        let written = json_object(&[("k".to_owned(), json_string(text))].into());
+        assert_eq!(remote_data(&written, false), map(&[("k", text)]));
+    }
+
+    #[test]
+    fn remote_data_of_anything_but_an_object_is_empty() {
+        let deep = format!(r#"{{"a":"1","d":{}"#, "[".repeat(100_000));
+        for json in [
+            "",
+            "text",
+            r#""a""#,
+            r#"["a"]"#,
+            "{",
+            r#"{"a":"1""#,
+            r#"{"a":"1"} x"#,
+            r#"{"a":"\x"}"#,
+            r#"{"a":"\u12"}"#,
+            r#"{a:"1"}"#,
+            &deep,
+        ] {
+            assert_eq!(remote_data(json, false), map(&[]), "{}", json.len());
+        }
+    }
+
     #[test]
     fn debug_never_prints_text_payload_or_token() {
         let id = NotificationId::new(1);
@@ -597,6 +1115,24 @@ mod tests {
                 NotificationEvent::Tapped {
                     id,
                     payload: Some(SECRET.to_owned()),
+                    data: secret_data(),
+                }
+            ),
+            format!(
+                "{:?}",
+                NotificationEvent::ActionTapped {
+                    id,
+                    action_id: SECRET.to_owned(),
+                    payload: Some(SECRET.to_owned()),
+                    data: secret_data(),
+                }
+            ),
+            format!(
+                "{:?}",
+                NotificationEvent::RemoteReceived {
+                    data: secret_data(),
+                    title: Some(SECRET.to_owned()),
+                    body: Some(SECRET.to_owned()),
                 }
             ),
             format!(
@@ -611,6 +1147,8 @@ mod tests {
                 LaunchNotification {
                     id,
                     payload: Some(SECRET.to_owned()),
+                    action_id: Some(SECRET.to_owned()),
+                    data: secret_data(),
                 }
             ),
         ];

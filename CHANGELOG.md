@@ -21,8 +21,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `application(_:didFailToRegisterForRemoteNotificationsWithError:)` or
   `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` no longer compiles until it
   adds `override`; call `super` too, or Rust subscribers do not hear the event. The `super` call of
-  the third one calls the completion handler with `.noData`, so do not call it again: to report your
-  own result, pass `super` a closure that ignores its argument and call the handler yourself.
+  the third one answers the completion handler (with `.noData` unless a subscriber took the
+  completion), so do not call it again: to report your own result, pass `super` a closure that
+  ignores its argument and call the handler yourself.
 - `FrustEmbedding` (iOS): the background remote-notification callback is delivered only when the app
   lists `remote-notification` in `UIBackgroundModes`, and the launch notice is gone for apps that do
   not.
@@ -59,6 +60,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   features `push` (the iOS `aps-environment` entitlement) and `fcm` wire them. No APNs or Firebase
   token has been obtained on a device yet.
 - `examples/playground`: a Notifications page that exercises `frust-notifications`.
+- `frust-notifications`: categories and action buttons (`set_categories`, `NotificationCategory`,
+  `NotificationAction`), notification tags and threads, and the `ActionTapped` and `RemoteReceived`
+  events. Actions and tags ran on an iPhone and a Pixel; remote data only as simulated pushes.
+- `frust-notifications`: a headless handler, registered with `background_handler!`, for background
+  actions and for remote pushes that arrive with no UI. The registry feature `push-background` adds
+  the iOS `remote-notification` background mode and the `aps-environment` entitlement.
+- `FrustEmbedding` (Android): `FrustNativeLibrary.ensureLoaded`, for a receiver or service that
+  starts the process with no Activity.
+- `frust-plugin`: `CompletionToken` and `AppDelegateEvent::take_completion`, so a subscriber can
+  hold a remote notification's fetch completion on iOS.
 - `frust-widgets`: `TextView::themed_type(role)` takes size, weight, letter spacing, line height and
   family from a theme type-scale role at layout; a value set on the view wins for its own field.
 - `frust-widgets`: `label_style` on `button`, `checkbox` and `radio`, `corner_radius` on `button`,

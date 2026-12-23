@@ -1,5 +1,6 @@
 //! `frust-notifications`: local notifications behind one platform-independent
-//! API: show, schedule, cancel, the badge count, and an event for a tap. Also
+//! API: show, schedule, cancel, the badge count, action buttons, an event for a
+//! tap, and a handler for what runs without the app's UI. Also
 //! push device tokens and taps on remote notifications: APNs on iOS, and Firebase
 //! on Android with the feature `fcm`.
 //!
@@ -15,9 +16,25 @@
 //! or write a signal: send the event into a channel that a
 //! `frust::spawn_local_scoped` future awaits (the README shows this).
 //!
-//! On Android every call crosses JNI on the caller's thread, and scheduling and
-//! cancelling write a small file synchronously: call them off the UI thread
-//! when that matters. iOS waits only off the main thread (see [`show`]).
+//! On Android every call crosses JNI on the caller's thread, and scheduling,
+//! cancelling, [`set_categories`] and showing a tagged notification write a
+//! small file synchronously: call them off the UI thread when that matters. iOS waits only off the main thread (see [`show`]).
+//!
+//! # Actions and the headless handler
+//!
+//! [`set_categories`] names sets of action buttons; Android shows at most the
+//! first three of a category. A foreground action arrives as
+//! [`NotificationEvent::ActionTapped`]; a background action goes to the function
+//! given to [`background_handler!`], which also receives remote pushes while no
+//! UI runs ([`BackgroundEvent`]). That macro goes in the app crate's root module,
+//! beside `ios_exports!` on iOS. A process started only for the handler finds
+//! the library on Android through the manifest's `dev.frust.nativeLibrary`
+//! `<meta-data>`, and the handler has about 9 seconds there, and on iOS 20 for
+//! an action and 22 for a remote push. Which Info.plist keys and entitlements
+//! each capability needs on iOS, and where a remote push goes, are in the README.
+//!
+//! The action and headless paths ran on an iPhone and a Pixel in debug builds;
+//! remote data ran only as simulated pushes. The README lists what did not run.
 //!
 //! # Platforms
 //!
@@ -26,6 +43,7 @@
 //! [`set_foreground_presentation`], which return `Ok`. [`register_for_push`] and
 //! [`unregister_for_push`] work on iOS, and on Android with the feature `fcm`.
 
+mod background;
 mod event;
 mod types;
 
@@ -46,13 +64,38 @@ use unsupported as platform;
 #[cfg(target_os = "ios")]
 #[doc(hidden)]
 pub use apple::launch as __launch;
+/// What [`background_handler!`] expands to, and the dispatcher the platform
+/// backends call; not public API. Public for the macro and this crate's tests.
+#[doc(hidden)]
+pub mod __background {
+    pub use crate::background::{
+        BackgroundOutcome, HandlerSlot, dispatch_background, is_crate_root,
+    };
+}
+pub use background::BackgroundEvent;
 pub use event::ListenerHandle;
 #[cfg(feature = "fcm")]
 pub use types::FcmOptions;
 pub use types::{
-    Channel, ForegroundPresentation, Importance, LaunchNotification, Notification,
-    NotificationError, NotificationEvent, NotificationId, PushProvider, Schedule,
+    Channel, DATA_KEY_BODY, DATA_KEY_CATEGORY, DATA_KEY_CHANNEL, DATA_KEY_PREFIX, DATA_KEY_TAG,
+    DATA_KEY_TITLE, ForegroundPresentation, Importance, LaunchNotification, Notification,
+    NotificationAction, NotificationCategory, NotificationError, NotificationEvent, NotificationId,
+    PushProvider, Schedule,
 };
+
+/// The backend calls that have a default. A platform backend replaces one with
+/// an inherent `impl crate::Backend` method of the same name, which method
+/// resolution prefers over the trait's.
+struct Backend;
+
+#[allow(dead_code, reason = "a default is unused where a backend replaces it")]
+trait BackendDefaults {
+    fn set_categories(_: &[NotificationCategory]) -> Result<(), NotificationError> {
+        Err(NotificationError::Unsupported)
+    }
+}
+
+impl BackendDefaults for Backend {}
 
 /// Whether this target has a backend, decided at compile time.
 const HAS_BACKEND: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -116,6 +159,11 @@ pub fn schedule(
 
 /// Remove the notification `id`, whether pending or already shown.
 ///
+/// iOS files a tagged notification under its tag, so once this install has used
+/// a tag this also searches the pending and delivered notifications for `id`:
+/// off the main thread it waits for the system's lists, on it the removal
+/// happens later.
+///
 /// # Errors
 ///
 /// [`NotificationError`], `Unsupported` on a platform without a backend.
@@ -130,6 +178,27 @@ pub fn cancel(id: NotificationId) -> Result<(), NotificationError> {
 /// [`NotificationError`], `Unsupported` on a platform without a backend.
 pub fn cancel_all() -> Result<(), NotificationError> {
     platform::cancel_all()
+}
+
+/// Replace the whole set of notification categories; an empty one removes all.
+/// Call it before the first notification that names a category, at every start,
+/// and again whenever the set changes. The set is stored (on iOS by the system,
+/// on Android in the app's preferences) and persists across launches, so a
+/// process started in the background has it.
+///
+/// Android shows at most the first three actions of a category and has no
+/// destructive style;
+/// [`authentication_required`](NotificationAction::authentication_required) is
+/// not enforced there below API 31.
+///
+/// # Errors
+///
+/// [`NotificationError::Invalid`], on every platform, for an empty id or title
+/// or an id used twice; else `Unsupported` on a platform without a backend, and
+/// `Platform` if the platform fails.
+pub fn set_categories(categories: Vec<NotificationCategory>) -> Result<(), NotificationError> {
+    types::check_categories(&categories)?;
+    Backend::set_categories(&categories)
 }
 
 /// Set the app icon's badge count; `None` clears it.
@@ -262,8 +331,10 @@ pub fn set_listener(listener: Box<dyn Fn(NotificationEvent) + Send + Sync>) -> L
 }
 
 /// Take the held tap: the latest one that arrived while no listener was
-/// registered, which at start-up is the tap that started the app. Each tap is
-/// handed over once, here or to a listener, whichever comes first.
+/// registered, which at start-up is the tap that started the app. A tap on a
+/// foreground action counts, and is told apart by
+/// [`LaunchNotification::action_id`]. Each tap is handed over once, here or to a
+/// listener, whichever comes first.
 ///
 /// This is a convenience for start-up. A listener is the reliable way to receive
 /// taps, because the platform may report the launch tap shortly after the app
@@ -294,6 +365,8 @@ mod tests {
             set_badge_count(None),
             register_for_push(),
             unregister_for_push(),
+            set_categories(Vec::new()),
+            set_categories(vec![NotificationCategory::new("c")]),
         ];
         assert!(!is_supported());
         for result in results {
@@ -312,6 +385,12 @@ mod tests {
             let result = id_from(&note, || panic!("an id was generated"));
             assert!(matches!(result, Err(NotificationError::Unsupported)));
         }
+    }
+
+    #[test]
+    fn categories_are_checked_before_the_backend() {
+        let result = set_categories(vec![NotificationCategory::new("")]);
+        assert!(matches!(result, Err(NotificationError::Invalid(_))));
     }
 
     #[test]
