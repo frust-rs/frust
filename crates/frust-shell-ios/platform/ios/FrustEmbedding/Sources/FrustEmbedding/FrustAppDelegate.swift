@@ -64,6 +64,27 @@ open class FrustAppDelegate: UIResponder, UIApplicationDelegate {
         frust_on_remote_notification_registration_failed(error.localizedDescription)
     }
 
+    /// Hides the background remote-notification method below from UIKit unless
+    /// the app declares that background mode: UIKit warns at launch when the
+    /// method is implemented without it. To get the callback, including in a
+    /// subclass override, add `remote-notification` to `UIBackgroundModes` in
+    /// Info.plist.
+    open override func responds(to aSelector: Selector!) -> Bool {
+        let backgroundNotification = #selector(
+            UIApplicationDelegate.application(_:didReceiveRemoteNotification:fetchCompletionHandler:)
+        )
+        if aSelector == backgroundNotification {
+            return Self.declaresRemoteNotificationMode
+        }
+        return super.responds(to: aSelector)
+    }
+
+    /// Whether Info.plist `UIBackgroundModes` lists `remote-notification`.
+    private static let declaresRemoteNotificationMode: Bool = {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+        return modes?.contains("remote-notification") ?? false
+    }()
+
     /// Forwards a remote notification to the Rust subscribers as JSON, then
     /// always calls `completionHandler` with `.noData`, whether or not anything
     /// subscribed (Flutter's engine never calls it when no plugin takes it). A

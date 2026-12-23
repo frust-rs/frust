@@ -23,6 +23,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   adds `override`; call `super` too, or Rust subscribers do not hear the event. The `super` call of
   the third one calls the completion handler with `.noData`, so do not call it again: to report your
   own result, pass `super` a closure that ignores its argument and call the handler yourself.
+- `FrustEmbedding` (iOS): the background remote-notification callback is delivered only when the app
+  lists `remote-notification` in `UIBackgroundModes`, and the launch notice is gone for apps that do
+  not.
 - `FrustEmbedding` (iOS): `application(_:didFinishLaunchingWithOptions:)` now runs the Rust launch
   hooks. A subclass that overrides it must call `super`, or no launch hook runs.
 - `frust-widgets`: under a theme, `button`, `checkbox` and `radio` labels take family, size, weight,
