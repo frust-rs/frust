@@ -7,7 +7,57 @@
 //! the main thread, once: at launch in an app that invokes [`ios_exports!`],
 //! otherwise on the first call into this backend. The center holds a single
 //! delegate, so one set earlier by other code is replaced. The subscription
-//! that hears the APNs token is made at the same moment.
+//! that hears the APNs token and remote notifications is made at the same
+//! moment. Only [`ios_exports!`] puts both in place in a process the system
+//! started in the background.
+//!
+//! # Tag and thread
+//!
+//! The request identifier is `frust.notifications.<id>`, or
+//! `frust.notifications.tag.<tag>` for a notification with a tag: the center
+//! keeps one request per identifier, so a later one with the same tag replaces
+//! it. A thread is the request's `threadIdentifier`. A tag hides the id from
+//! the identifier, so [`cancel`], and showing or scheduling under an id the app
+//! chose, also look through the pending and delivered requests for that id.
+//!
+//! # Categories and actions
+//!
+//! The system stores the categories, and a remote push shows the buttons of the
+//! one its `aps.category` names. A tap on a button carries only the action's id,
+//! so its options are read back from the stored categories. A foreground action
+//! is reported through [`crate::event::action_tap`]. Any other one, including
+//! one no stored category has any more, runs the headless handler for at most
+//! [`ACTION_BUDGET`] under a `UIApplication` background task, and then the
+//! response is completed. Dismissals are ignored. iOS removes a notification
+//! when one of its buttons is tapped:
+//! [`keeps_notification`](crate::NotificationAction::keeps_notification) has no
+//! effect here.
+//!
+//! # Remote notifications
+//!
+//! A push is silent when its `aps` has no `alert`, `sound` or `badge` (Apple's
+//! [background notification][background]). Each push goes one way:
+//!
+//! | app state  | silent           | not silent       |
+//! |------------|------------------|------------------|
+//! | active     | listener         | listener         |
+//! | inactive   | headless handler | listener         |
+//! | background | headless handler | headless handler |
+//!
+//! A push that is not silent reaches the listener from `willPresent`, so the
+//! app-delegate callback leaves it alone while the app is in the foreground,
+//! active or inactive. That also covers the second call UIKit [may make][fetch]
+//! when the user opens the app from the alert. The system calls `willPresent`
+//! for what it can present: without the notification permission such a push may
+//! reach nothing while the app is in the foreground.
+//!
+//! The app-delegate callback exists only when Info.plist `UIBackgroundModes`
+//! lists `remote-notification`, and the system calls it in the background only
+//! for a push with `content-available`. The headless handler has
+//! [`REMOTE_BUDGET`].
+//!
+//! [background]: https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app
+//! [fetch]: https://developer.apple.com/documentation/uikit/uiapplicationdelegate/application(_:didreceiveremotenotification:fetchcompletionhandler:)
 //!
 //! # Errors and threads
 //!
@@ -21,36 +71,45 @@
 //! [`NotificationError::Platform`] instead of panicking.
 //!
 //! [`ios_exports!`]: crate::ios_exports
+//! [`cancel`]: crate::cancel
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::sync_channel;
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use block2::{DynBlock, RcBlock};
-use dispatch2::DispatchQueue;
-use frust_plugin::apple::{AppDelegateEvent, AppDelegateSubscription, subscribe_app_delegate};
+use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, GlobalQueueIdentifier};
+use frust_plugin::apple::{
+    AppDelegateEvent, AppDelegateSubscription, CompletionResult, subscribe_app_delegate,
+};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, available, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDate, NSDictionary,
-    NSError, NSString, NSTimeZone,
+    NSError, NSSet, NSString, NSTimeZone,
 };
-use objc2_ui_kit::UIApplication;
+use objc2_ui_kit::{UIApplication, UIApplicationState, UIBackgroundTaskInvalid};
 use objc2_user_notifications::{
     UNCalendarNotificationTrigger, UNErrorCode, UNMutableNotificationContent, UNNotification,
-    UNNotificationPresentationOptions as Presentation, UNNotificationRequest,
-    UNNotificationResponse, UNNotificationSound, UNNotificationTrigger, UNPushNotificationTrigger,
-    UNTimeIntervalNotificationTrigger, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationAction, UNNotificationActionOptions as ActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationPresentationOptions as Presentation,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSound, UNNotificationTrigger,
+    UNPushNotificationTrigger, UNTimeIntervalNotificationTrigger, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 
-use crate::types::{IosTrigger, json_array, json_object, json_string, un_error};
-use crate::{ForegroundPresentation, Notification, NotificationError, NotificationId, Schedule};
+use crate::background::{BackgroundEvent, BackgroundOutcome, dispatch_background};
+use crate::types::{IosTrigger, json_array, json_object, json_string, remote_data, un_error};
+use crate::{
+    ForegroundPresentation, Notification, NotificationAction, NotificationCategory,
+    NotificationError, NotificationId, Schedule,
+};
 
 /// How long a call off the main thread waits for the center's answer. Not a
 /// platform value: the answer normally takes milliseconds.
@@ -64,12 +123,26 @@ const PAYLOAD_KEY: &str = "frust.notifications.payload";
 /// no payload can exhaust the stack.
 const MAX_JSON_DEPTH: usize = 128;
 
+/// How long a background action's handler may run before the response is
+/// completed. Apple documents no figure.
+const ACTION_BUDGET: Duration = Duration::from_secs(20);
+
+/// How long the headless handler may run on a remote push before the fetch is
+/// completed: under the 30 seconds Apple allows, and under the 25 after which
+/// [`frust_plugin::apple::CompletionToken`] answers by itself.
+const REMOTE_BUDGET: Duration = Duration::from_secs(22);
+
+/// What a tagged notification's request identifier starts with.
+const TAG_PREFIX: &str = "frust.notifications.tag.";
+
 /// `NSUTF8StringEncoding`.
 const UTF8: usize = 4;
 
 /// Mirrors `UNNotificationDefaultActionIdentifier`: the user opened the app
 /// from the notification. A literal compares without `unsafe`.
 const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
+/// Mirrors `UNNotificationDismissActionIdentifier`, likewise.
+const DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
 /// Mirrors `UNErrorDomain`; a literal for the same reason.
 const ERROR_DOMAIN: &str = "UNErrorDomain";
 /// The center's "Source is not authorized" code, what an add request can report
@@ -142,15 +215,20 @@ define_class!(
 
     // SAFETY: both methods have the signature the protocol declares, and touch
     // only thread-safe state, so the queue they are called on does not matter.
-    // Each calls its completion handler exactly once.
+    // Each calls its completion handler exactly once, `did_receive` on the main
+    // queue and possibly after it has returned.
     unsafe impl UNUserNotificationCenterDelegate for Delegate {
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present(
             &self,
             _center: &UNUserNotificationCenter,
-            _notification: &UNNotification,
+            notification: &UNNotification,
             completion: &DynBlock<dyn Fn(Presentation)>,
         ) {
+            // No unwind may cross into the framework's frames.
+            if catch_unwind(AssertUnwindSafe(|| report_push(notification))).is_err() {
+                log::error!("frust-notifications: panic while reporting a push");
+            }
             completion.call((Presentation(PRESENTATION.load(Ordering::Relaxed)),));
         }
 
@@ -162,10 +240,15 @@ define_class!(
             completion: &DynBlock<dyn Fn()>,
         ) {
             // No unwind may cross into the framework's frames.
-            if catch_unwind(AssertUnwindSafe(|| report_tap(response))).is_err() {
-                log::error!("frust-notifications: panic while reporting a tap");
+            match catch_unwind(AssertUnwindSafe(|| report_response(response))) {
+                // The action's own path completes the response.
+                Ok(Some(action)) => answer_action(action, Completion(completion.copy())),
+                Ok(None) => completion.call(()),
+                Err(_) => {
+                    log::error!("frust-notifications: panic while reporting a response");
+                    completion.call(());
+                }
             }
-            completion.call(());
         }
     }
 );
@@ -178,31 +261,384 @@ impl Delegate {
     }
 }
 
-/// Pass a response to the event core if the user opened a remote notification or
-/// one of this crate's own; a dismissal, or a local notification posted by other
-/// code, is not a tap here.
-fn report_tap(response: &UNNotificationResponse) {
-    if response.actionIdentifier().to_string() != DEFAULT_ACTION {
-        return;
+// ---- responses -------------------------------------------------------------
+
+/// What a response's action identifier asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Response {
+    /// The notification itself was tapped.
+    Tap,
+    /// One of a category's buttons.
+    Action,
+    /// Nothing to report.
+    Dismissal,
+}
+
+fn response_kind(action: &str) -> Response {
+    match action {
+        DEFAULT_ACTION => Response::Tap,
+        DISMISS_ACTION => Response::Dismissal,
+        _ => Response::Action,
+    }
+}
+
+/// Where a tapped button goes; `options` is `None` when no stored category has
+/// the action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionRoute {
+    Listener,
+    Headless,
+}
+
+fn action_route(options: Option<ActionOptions>) -> ActionRoute {
+    match options {
+        Some(options) if options.contains(ActionOptions::Foreground) => ActionRoute::Listener,
+        _ => ActionRoute::Headless,
+    }
+}
+
+/// What a notification says about itself, in owned values.
+struct Source {
+    id: NotificationId,
+    payload: Option<String>,
+}
+
+/// A tapped button, waiting for its category's options.
+struct Action {
+    source: Source,
+    category: String,
+    action_id: String,
+}
+
+/// Whether `request` came from APNs. By trigger and not by the `userInfo` keys,
+/// which a server could send too.
+fn is_remote(request: &UNNotificationRequest) -> bool {
+    request
+        .trigger()
+        .is_some_and(|trigger| trigger.downcast::<UNPushNotificationTrigger>().is_ok())
+}
+
+/// The string under `key`.
+fn text(info: &NSDictionary, key: &str) -> Option<String> {
+    let value = info.objectForKey(&NSString::from_str(key))?;
+    value.downcast::<NSString>().ok().map(|s| s.to_string())
+}
+
+/// `None` for a local notification posted by other code.
+fn source(request: &UNNotificationRequest) -> Option<Source> {
+    let info = request.content().userInfo();
+    if is_remote(request) {
+        return Some(Source {
+            id: NotificationId::REMOTE,
+            payload: json(&info, 0),
+        });
+    }
+    let id = text(&info, ID_KEY)?.parse().ok()?;
+    Some(Source {
+        id: NotificationId::new(id),
+        payload: text(&info, PAYLOAD_KEY),
+    })
+}
+
+/// Pass a tap on a remote notification or one of this crate's own to the event
+/// core. A tap on a button is returned instead: where it goes is not known yet.
+fn report_response(response: &UNNotificationResponse) -> Option<Action> {
+    let action_id = response.actionIdentifier().to_string();
+    let kind = response_kind(&action_id);
+    if kind == Response::Dismissal {
+        return None;
     }
     let request = response.notification().request();
-    let info = request.content().userInfo();
-    // By trigger and not by the keys below, which a server could send too.
-    let remote = request
-        .trigger()
-        .is_some_and(|trigger| trigger.downcast::<UNPushNotificationTrigger>().is_ok());
-    if remote {
-        crate::event::tap(NotificationId::REMOTE, json(&info, 0));
+    let Some(source) = source(&request) else {
+        log::debug!("frust-notifications: ignored a tap on a foreign notification");
+        return None;
+    };
+    if kind == Response::Tap {
+        crate::event::tap(source.id, source.payload);
+        return None;
+    }
+    Some(Action {
+        source,
+        category: request.content().categoryIdentifier().to_string(),
+        action_id,
+    })
+}
+
+/// A response's completion handler, on its way back to the main queue.
+struct Completion(RcBlock<dyn Fn()>);
+
+// SAFETY: a heap copy of the block, which this module only moves between
+// threads; it is called, once, on the main queue.
+unsafe impl Send for Completion {}
+
+impl Completion {
+    fn call_on_main(self) {
+        DispatchQueue::main().exec_async(move || {
+            let completion = self;
+            completion.0.call(());
+        });
+    }
+}
+
+/// Read `action`'s options from the stored categories, which a process started
+/// for this response has too, then deliver it and complete the response.
+fn answer_action(action: Action, completion: Completion) {
+    let pending = Mutex::new(Some((action, completion)));
+    let found = RcBlock::new(move |categories: NonNull<NSSet<UNNotificationCategory>>| {
+        let taken = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some((action, completion)) = taken else {
+            return;
+        };
+        // No unwind may cross into the framework's frames.
+        let delivered = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: the center passes a set that lives for this call.
+            let categories = unsafe { categories.as_ref() };
+            let options = action_options(categories, &action.category, &action.action_id);
+            deliver_action(action, options, completion);
+        }));
+        if delivered.is_err() {
+            log::error!("frust-notifications: panic while reporting an action");
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationCategoriesWithCompletionHandler(&found);
+}
+
+fn action_options(
+    categories: &NSSet<UNNotificationCategory>,
+    category: &str,
+    action_id: &str,
+) -> Option<ActionOptions> {
+    let categories = categories.allObjects().to_vec();
+    let category = categories
+        .iter()
+        .find(|c| c.identifier().to_string() == category)?;
+    let actions = category.actions().to_vec();
+    let action = actions
+        .iter()
+        .find(|a| a.identifier().to_string() == action_id)?;
+    Some(action.options())
+}
+
+fn deliver_action(action: Action, options: Option<ActionOptions>, completion: Completion) {
+    let Action {
+        source: Source { id, payload },
+        action_id,
+        ..
+    } = action;
+    match action_route(options) {
+        ActionRoute::Listener => {
+            crate::event::action_tap(id, action_id, payload);
+            completion.call_on_main();
+        }
+        ActionRoute::Headless => {
+            let data = match &payload {
+                Some(json) if id == NotificationId::REMOTE => remote_data(json, true),
+                _ => BTreeMap::new(),
+            };
+            let event = BackgroundEvent::ActionTapped {
+                id,
+                action_id,
+                payload,
+                data,
+            };
+            // `UIApplication` is reached on the main thread.
+            DispatchQueue::main().exec_async(move || run_action(event, completion));
+        }
+    }
+}
+
+/// Run the headless handler on a background action under a `UIApplication`
+/// background task, then complete the response. Call on the main thread.
+fn run_action(event: BackgroundEvent, completion: Completion) {
+    // SAFETY: a constant UIKit exports and never writes.
+    let invalid = unsafe { UIBackgroundTaskInvalid };
+    let task = Arc::new(AtomicUsize::new(invalid));
+    if let Some(mtm) = MainThreadMarker::new() {
+        let expired = Arc::clone(&task);
+        let expiration = RcBlock::new(move || end_task(&expired));
+        let begun = UIApplication::sharedApplication(mtm)
+            .beginBackgroundTaskWithName_expirationHandler(
+                Some(&NSString::from_str("frust.notifications.action")),
+                Some(&expiration),
+            );
+        task.store(begun, Ordering::SeqCst);
+    }
+    off_main(move || {
+        report_outcome(dispatch_background(event, ACTION_BUDGET));
+        DispatchQueue::main().exec_async(move || {
+            let completion = completion;
+            completion.0.call(());
+            end_task(&task);
+        });
+    });
+}
+
+/// End the background task once, whether it finished or expired. Call on the
+/// main thread.
+fn end_task(task: &AtomicUsize) {
+    // SAFETY: a constant UIKit exports and never writes.
+    let invalid = unsafe { UIBackgroundTaskInvalid };
+    let id = task.swap(invalid, Ordering::SeqCst);
+    if id != invalid
+        && let Some(mtm) = MainThreadMarker::new()
+    {
+        UIApplication::sharedApplication(mtm).endBackgroundTask(id);
+    }
+}
+
+/// Run `work`, which blocks on the headless handler, on a system queue.
+fn off_main(work: impl FnOnce() + Send + 'static) {
+    DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(
+        DispatchQueueGlobalPriority::Default,
+    ))
+    .exec_async(work);
+}
+
+fn report_outcome(outcome: BackgroundOutcome) {
+    if outcome != BackgroundOutcome::Completed {
+        log::warn!("frust-notifications: the headless delivery ended as {outcome:?}");
+    }
+}
+
+// ---- remote notifications --------------------------------------------------
+
+/// Where a remote push goes from the app-delegate callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushRoute {
+    Listener,
+    Headless,
+    /// `willPresent` reports it, so the callback must not.
+    WillPresent,
+}
+
+/// The module doc's table: one push is never delivered twice.
+fn push_route(state: UIApplicationState, silent: bool) -> PushRoute {
+    if state != UIApplicationState::Active && state != UIApplicationState::Inactive {
+        PushRoute::Headless
+    } else if !silent {
+        PushRoute::WillPresent
+    } else if state == UIApplicationState::Active {
+        PushRoute::Listener
+    } else {
+        PushRoute::Headless
+    }
+}
+
+/// What routing and the headless handler need from a payload's `aps`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Aps {
+    /// It has an `alert`, a `sound` or a `badge`.
+    presentable: bool,
+    title: Option<String>,
+    body: Option<String>,
+}
+
+/// Read `aps` from the `userInfo` in `payload_json`. A payload that cannot be
+/// read has nothing to present.
+fn aps(payload_json: &str) -> Aps {
+    let Some(serialization) = AnyClass::get(c"NSJSONSerialization") else {
+        return Aps::default();
+    };
+    let text_value = NSString::from_str(payload_json);
+    // SAFETY: the declared signature: an `NSUInteger` encoding, a nullable
+    // `NSData` back.
+    let data: Option<Retained<NSObject>> =
+        unsafe { msg_send![&*text_value, dataUsingEncoding: UTF8] };
+    let Some(data) = data else {
+        return Aps::default();
+    };
+    // SAFETY: the declared signature: an `NSData`, `NSUInteger` options and an
+    // `NSError **` that may be null; it returns a nullable object.
+    let object: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            serialization,
+            JSONObjectWithData: &*data,
+            options: 0_usize,
+            error: ptr::null_mut::<*mut NSError>(),
+        ]
+    };
+    let member = |of: &NSDictionary, key: &str| of.objectForKey(&NSString::from_str(key));
+    let Some(aps) = object
+        .and_then(|object| object.downcast::<NSDictionary>().ok())
+        .and_then(|info| member(&info, "aps"))
+        .and_then(|aps| aps.downcast::<NSDictionary>().ok())
+    else {
+        return Aps::default();
+    };
+    let presentable = ["alert", "sound", "badge"]
+        .iter()
+        .any(|key| member(&aps, key).is_some());
+    // An alert is the body text itself, or a dictionary of title and body.
+    let (title, body) = match member(&aps, "alert") {
+        Some(alert) => match alert.downcast::<NSString>() {
+            Ok(body) => (None, Some(body.to_string())),
+            Err(alert) => alert
+                .downcast::<NSDictionary>()
+                .map_or((None, None), |alert| {
+                    (text(&alert, "title"), text(&alert, "body"))
+                }),
+        },
+        None => (None, None),
+    };
+    Aps {
+        presentable,
+        title,
+        body,
+    }
+}
+
+/// The app-delegate callback for a remote notification, on the main thread.
+fn remote_arrived(event: &AppDelegateEvent, payload_json: &str) {
+    let state = MainThreadMarker::new().map_or(UIApplicationState::Background, |mtm| {
+        UIApplication::sharedApplication(mtm).applicationState()
+    });
+    let Aps {
+        presentable,
+        title,
+        body,
+    } = aps(payload_json);
+    let data = || remote_data(payload_json, true);
+    match push_route(state, !presentable) {
+        PushRoute::WillPresent => {}
+        PushRoute::Listener => crate::event::remote_received(data(), None, None),
+        PushRoute::Headless => {
+            // Taken here: it is only offered during this callback.
+            let completion = event.take_completion();
+            let push = BackgroundEvent::RemoteReceived {
+                data: data(),
+                title,
+                body,
+            };
+            off_main(move || {
+                let outcome = dispatch_background(push, REMOTE_BUDGET);
+                report_outcome(outcome);
+                if let Some(completion) = completion {
+                    completion.complete(match outcome {
+                        BackgroundOutcome::Completed => CompletionResult::NewData,
+                        _ => CompletionResult::NoData,
+                    });
+                }
+            });
+        }
+    }
+}
+
+/// Report a remote push that arrived in the foreground.
+fn report_push(notification: &UNNotification) {
+    let request = notification.request();
+    if !is_remote(&request) {
         return;
     }
-    let text = |key| {
-        let value = info.objectForKey(&NSString::from_str(key))?;
-        value.downcast::<NSString>().ok().map(|s| s.to_string())
-    };
-    match text(ID_KEY).and_then(|id| id.parse().ok()) {
-        Some(id) => crate::event::tap(NotificationId::new(id), text(PAYLOAD_KEY)),
-        None => log::debug!("frust-notifications: ignored a tap on a foreign notification"),
-    }
+    let content = request.content();
+    let data = json(&content.userInfo(), 0)
+        .map(|json| remote_data(&json, true))
+        .unwrap_or_default();
+    let line = |text: Retained<NSString>| Some(text.to_string()).filter(|text| !text.is_empty());
+    crate::event::remote_received(data, line(content.title()), line(content.body()));
 }
 
 /// `value` as JSON, without the parts JSON cannot represent; `None` when nothing
@@ -295,6 +731,9 @@ fn subscribe() {
             AppDelegateEvent::RemoteNotificationRegistrationFailed(message) => {
                 crate::event::apns_failed(message);
             }
+            AppDelegateEvent::RemoteNotification { payload_json } => {
+                remote_arrived(event, payload_json);
+            }
             // A tap on a remote notification is reported by the delegate above.
             _ => {}
         }))
@@ -380,7 +819,8 @@ pub(crate) fn cancel(id: NotificationId) -> Result<(), NotificationError> {
         let ids = NSArray::from_retained_slice(&[request_id(id)]);
         center.removePendingNotificationRequestsWithIdentifiers(&ids);
         center.removeDeliveredNotificationsWithIdentifiers(&ids);
-        Ok(())
+        // A tagged notification is filed under its tag.
+        sweep(&center, id, None)
     })
 }
 
@@ -458,10 +898,149 @@ pub(crate) fn set_foreground_presentation(
     center().map(drop)
 }
 
+impl crate::Backend {
+    /// The system stores the set, so it outlives the process.
+    pub(crate) fn set_categories(
+        categories: &[NotificationCategory],
+    ) -> Result<(), NotificationError> {
+        autoreleasepool(|_| {
+            let center = center()?;
+            let categories: Vec<_> = categories.iter().map(category).collect();
+            center.setNotificationCategories(&NSSet::from_retained_slice(&categories));
+            Ok(())
+        })
+    }
+}
+
+fn category(category: &NotificationCategory) -> Retained<UNNotificationCategory> {
+    let actions: Vec<_> = category
+        .actions
+        .iter()
+        .map(|action| {
+            UNNotificationAction::actionWithIdentifier_title_options(
+                &NSString::from_str(&action.id),
+                &NSString::from_str(&action.title),
+                action_flags(action),
+            )
+        })
+        .collect();
+    UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str(&category.id),
+        &NSArray::from_retained_slice(&actions),
+        &NSArray::from_retained_slice(&[]),
+        UNNotificationCategoryOptions::empty(),
+    )
+}
+
+fn action_flags(action: &NotificationAction) -> ActionOptions {
+    let mut flags = ActionOptions::empty();
+    flags.set(ActionOptions::Foreground, action.foreground);
+    flags.set(ActionOptions::Destructive, action.destructive);
+    flags.set(
+        ActionOptions::AuthenticationRequired,
+        action.authentication_required,
+    );
+    flags
+}
+
 // ---- requests --------------------------------------------------------------
 
 fn request_id(id: NotificationId) -> Retained<NSString> {
     NSString::from_str(&id.request_identifier())
+}
+
+/// The identifier a notification is filed under; see the module docs.
+fn identifier(id: NotificationId, tag: Option<&str>) -> String {
+    match tag {
+        Some(tag) => format!("{TAG_PREFIX}{tag}"),
+        None => id.request_identifier(),
+    }
+}
+
+/// Numbers additions and sweeps in one increasing sequence.
+static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// The number of the latest addition under each identifier a sweep could
+/// match, so that a late sweep does not remove what was added after it began.
+static ADDED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+fn added() -> MutexGuard<'static, HashMap<String, u64>> {
+    ADDED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What one sweep looks for.
+struct Sweep {
+    /// The `userInfo` value of the id.
+    id: String,
+    /// The identifier to leave alone: the notification just added.
+    keep: Option<String>,
+    started: u64,
+}
+
+impl Sweep {
+    /// The identifier of `request` if it holds this id and is to be removed.
+    fn matches(&self, request: &UNNotificationRequest) -> Option<Retained<NSString>> {
+        if is_remote(request) || text(&request.content().userInfo(), ID_KEY)? != self.id {
+            return None;
+        }
+        let identifier = request.identifier();
+        let name = identifier.to_string();
+        let newer = added().get(&name).is_some_and(|at| *at > self.started);
+        (!newer && self.keep.as_ref() != Some(&name)).then_some(identifier)
+    }
+}
+
+/// Remove the pending and delivered notifications that carry `id` under any
+/// identifier but `keep`. Off the main thread this waits for both lists; on it,
+/// the removal happens later.
+fn sweep(
+    center: &UNUserNotificationCenter,
+    id: NotificationId,
+    keep: Option<String>,
+) -> Result<(), NotificationError> {
+    let sweep = Arc::new(Sweep {
+        id: id.value().to_string(),
+        keep,
+        started: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    });
+    let (done, finished) = sync_channel::<()>(2);
+
+    let (matching, tx): (_, SyncSender<()>) = (Arc::clone(&sweep), done.clone());
+    let pending = RcBlock::new(move |requests: NonNull<NSArray<UNNotificationRequest>>| {
+        // SAFETY: the center passes an array that lives for this call.
+        let requests = unsafe { requests.as_ref() }.to_vec();
+        let ids: Vec<_> = requests
+            .iter()
+            .filter_map(|request| matching.matches(request))
+            .collect();
+        UNUserNotificationCenter::currentNotificationCenter()
+            .removePendingNotificationRequestsWithIdentifiers(&NSArray::from_retained_slice(&ids));
+        let _ = tx.try_send(());
+    });
+    center.getPendingNotificationRequestsWithCompletionHandler(&pending);
+
+    let delivered = RcBlock::new(move |shown: NonNull<NSArray<UNNotification>>| {
+        // SAFETY: the center passes an array that lives for this call.
+        let shown = unsafe { shown.as_ref() }.to_vec();
+        let ids: Vec<_> = shown
+            .iter()
+            .filter_map(|notification| sweep.matches(&notification.request()))
+            .collect();
+        UNUserNotificationCenter::currentNotificationCenter()
+            .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&ids));
+        let _ = done.try_send(());
+    });
+    center.getDeliveredNotificationsWithCompletionHandler(&delivered);
+
+    if MainThreadMarker::new().is_some() {
+        return Ok(());
+    }
+    for _ in 0..2 {
+        finished.recv_timeout(REPLY_TIMEOUT).map_err(|_| {
+            NotificationError::Platform("the notification center did not answer".into())
+        })?;
+    }
+    Ok(())
 }
 
 /// Hand a request to the center; no trigger means now.
@@ -474,20 +1053,38 @@ fn add(
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&notification.title));
     content.setBody(&NSString::from_str(&notification.body));
+    if let Some(category) = &notification.category {
+        content.setCategoryIdentifier(&NSString::from_str(category));
+    }
+    if let Some(thread) = &notification.thread {
+        content.setThreadIdentifier(&NSString::from_str(thread));
+    }
     // Without a sound of its own, the notification is silent everywhere.
     content.setSound(Some(&UNNotificationSound::defaultSound()));
     let info = user_info(id, notification.payload.as_deref());
     // SAFETY: `userInfo` accepts property-list types only; every key and value
     // is an `NSString`.
     unsafe { content.setUserInfo(&info) };
+    let identifier = identifier(id, notification.tag.as_deref());
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-        &request_id(id),
+        &NSString::from_str(&identifier),
         &content,
         trigger,
     );
+    // Only an id the app chose can be on an earlier notification.
+    let chosen = notification.id.is_some();
+    if chosen || notification.tag.is_some() {
+        let number = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        added().insert(identifier.clone(), number);
+    }
     submit("post a notification", |done| {
         center.addNotificationRequest_withCompletionHandler(&request, Some(done));
-    })
+    })?;
+    // The same id may be filed under another tag, or under none.
+    if chosen && let Err(error) = sweep(&center, id, Some(identifier)) {
+        log::warn!("frust-notifications: an earlier notification may remain: {error}");
+    }
+    Ok(())
 }
 
 /// What `report_tap` reads back.
@@ -620,6 +1217,68 @@ fn typed_error(domain: &str, code: isize, message: String) -> NotificationError 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_identifier_is_a_tap_a_dismissal_or_a_button() {
+        assert_eq!(response_kind(DEFAULT_ACTION), Response::Tap);
+        assert_eq!(response_kind(DISMISS_ACTION), Response::Dismissal);
+        assert_eq!(response_kind("reply"), Response::Action);
+    }
+
+    #[test]
+    fn only_a_foreground_button_reaches_the_listener() {
+        let foreground = ActionOptions::Foreground | ActionOptions::Destructive;
+        assert_eq!(action_route(Some(foreground)), ActionRoute::Listener);
+        for options in [
+            Some(ActionOptions::empty()),
+            Some(ActionOptions::AuthenticationRequired),
+            None,
+        ] {
+            assert_eq!(action_route(options), ActionRoute::Headless);
+        }
+    }
+
+    #[test]
+    fn one_push_is_never_delivered_twice() {
+        use UIApplicationState as State;
+        // `willPresent` runs for what is presentable, in the foreground only.
+        for (state, silent, route) in [
+            (State::Active, false, PushRoute::WillPresent),
+            (State::Inactive, false, PushRoute::WillPresent),
+            (State::Background, false, PushRoute::Headless),
+            (State::Active, true, PushRoute::Listener),
+            (State::Inactive, true, PushRoute::Headless),
+            (State::Background, true, PushRoute::Headless),
+        ] {
+            assert_eq!(push_route(state, silent), route);
+        }
+    }
+
+    #[test]
+    fn aps_tells_a_silent_push_from_one_to_present() {
+        for silent in [
+            r#"{"aps":{"content-available":1},"alert":"x"}"#,
+            r#"{"k":"v"}"#,
+            "not json",
+        ] {
+            assert_eq!(aps(silent), Aps::default());
+        }
+        for key in ["sound", "badge"] {
+            assert!(aps(&format!(r#"{{"aps":{{"{key}":1}}}}"#)).presentable);
+        }
+        let plain = aps(r#"{"aps":{"alert":"b"}}"#);
+        assert_eq!((plain.title, plain.body.as_deref()), (None, Some("b")));
+        let full = aps(r#"{"aps":{"alert":{"title":"t","body":"b"}}}"#);
+        assert_eq!(full.title.as_deref(), Some("t"));
+        assert_eq!(full.body.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_tag_names_the_request_and_an_id_does_otherwise() {
+        let id = NotificationId::new(7);
+        assert_eq!(identifier(id, None), "frust.notifications.7");
+        assert_eq!(identifier(id, Some("7")), "frust.notifications.tag.7");
+    }
 
     #[test]
     fn a_not_allowed_request_is_permission_denied() {
