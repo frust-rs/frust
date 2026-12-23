@@ -28,11 +28,11 @@
 //! root of a plugin crate it compiles, but the entry is not certain to be linked
 //! and nothing reports it.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 /// One callback UIKit delivered to the application delegate.
@@ -85,17 +85,14 @@ impl AppDelegateEvent {
         if !matches!(self, Self::RemoteNotification { .. }) {
             return None;
         }
-        let offer = OFFER.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            match std::mem::replace(&mut *slot, Offer::Taken) {
-                Offer::Open { deadline, finish } => Some((deadline, finish)),
-                other => {
-                    *slot = other;
-                    None
-                }
+        let offer = match replace_offer(Offer::Taken) {
+            Offer::Open { deadline, finish } => Some((deadline, finish)),
+            other => {
+                drop(replace_offer(other));
+                None
             }
-        });
-        // Built outside the borrow: a failed timer answers in this call.
+        };
+        // Built outside the lock: a failed timer answers in this call.
         offer.map(|(deadline, finish)| CompletionToken::until(deadline, finish))
     }
 }
@@ -231,8 +228,23 @@ enum Offer {
     Taken,
 }
 
-thread_local! {
-    static OFFER: RefCell<Offer> = const { RefCell::new(Offer::None) };
+/// One offer per dispatching thread. A list under a lock, not a `thread_local!`
+/// static: each of those costs a process-wide pthread key on Android.
+static OFFERS: Mutex<Vec<(ThreadId, Offer)>> = Mutex::new(Vec::new());
+
+/// Swap this thread's offer for `next` and return the earlier one, which the
+/// caller drops after the lock is released.
+fn replace_offer(next: Offer) -> Offer {
+    let me = thread::current().id();
+    let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let earlier = match offers.iter().position(|(thread, _)| *thread == me) {
+        Some(at) => offers.swap_remove(at).1,
+        None => Offer::None,
+    };
+    if !matches!(next, Offer::None) {
+        offers.push((me, next));
+    }
+    earlier
 }
 
 /// Put a completion handler on offer to the subscribers of the remote
@@ -246,15 +258,14 @@ pub fn offer_fetch_completion(
         deadline: Instant::now() + cap.min(LONGEST_CAP),
         finish: Box::new(finish),
     };
-    // The replaced offer drops after the borrow ends.
-    drop(OFFER.with(|slot| slot.replace(offer)));
+    drop(replace_offer(offer));
 }
 
 /// End the offer. `true` when a subscriber took it and will answer; on `false`
 /// the handler given to [`offer_fetch_completion`] is dropped uncalled and the
 /// shell answers the OS itself. **Shell-facing**.
 pub fn withdraw_fetch_completion() -> bool {
-    matches!(OFFER.with(|slot| slot.replace(Offer::None)), Offer::Taken)
+    matches!(replace_offer(Offer::None), Offer::Taken)
 }
 
 type Callback = Box<dyn Fn(&AppDelegateEvent) + Send + Sync>;
