@@ -377,6 +377,24 @@ mean "not yet". In an app that never sets a listener, a tap that arrives while
 the app runs is held until the next `take_launch_notification()` call, even one
 made by a later app instance in the same process.
 
+## Tested platforms
+
+| Platform | Result |
+|---|---|
+| iPhone 13 mini, iOS 27 | passed: permission, show in the foreground, tap from the background, tap that starts the app, schedule and cancel |
+| iPhone Simulator, iOS 27 | passed: a simulated remote notification, tapped from the background and as the tap that starts the app |
+| Pixel 5, Android 14 | passed: permission, show, channels, tap from the background, tap that starts the app, schedule and cancel |
+| Android emulator, API 36 | passed: the same rows, and a pending schedule is lost on reboot as documented |
+| macOS, Linux, Windows, web | every call returns `Unsupported` (host tests) |
+
+Not run on any device: an APNs token and a real remote push, the whole Firebase
+path, the badge number on the app icon, and a tap delivered after Android
+destroyed the Activity while the process stayed alive.
+
+On iOS, `show` without permission returns `NotificationError::Platform` with the
+system's message. On Android it returns `PermissionDenied`. Check the permission
+first if you need to tell the cases apart.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
