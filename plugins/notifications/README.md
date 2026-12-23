@@ -1,7 +1,9 @@
 # frust-notifications
 
 Local notifications for Frust apps: show one now or later, cancel it, set the
-badge count, and learn when the user taps one. It also hands your app a push
+badge count, and learn when the user taps one, with an API for
+[action buttons](#categories-and-actions) and a
+[headless handler](#the-headless-handler). It also hands your app a push
 device token: from [APNs on iOS](#push-notifications-ios) and, with an optional
 feature, from [Firebase on Android](#push-notifications-android-with-firebase).
 
@@ -66,6 +68,8 @@ frust_notifications::cancel(id)?;
 | `set_foreground_presentation` | iOS banner, sound and badge in the foreground; `Ok` elsewhere |
 | `register_for_push`, `unregister_for_push` | start and stop remote notifications: iOS, and Android with `fcm`; `Unsupported` elsewhere |
 | `configure_fcm` | feature `fcm`: the Firebase project to use on Android; `Ok` elsewhere |
+| `set_categories` | replace the set of action buttons ([not on a device yet](#categories-and-actions)) |
+| `background_handler!` | register the function that runs with no UI ([not called yet](#the-headless-handler)) |
 | `set_listener` | receive events |
 | `take_launch_notification` | take the tap that started the app, once |
 
@@ -205,7 +209,7 @@ out, as is anything nested more than 128 levels deep.
 - a notification service or content extension (rich notifications);
 - Firebase on iOS: the token is an APNs token, not an FCM one;
 - background data handling: only the tap is reported, and a silent push reaches
-  no listener.
+  no listener and no [headless handler](#the-headless-handler).
 
 ## Push notifications (Android, with Firebase)
 
@@ -327,6 +331,135 @@ initialisation, so Firebase may create a new token by itself after
 `unregister_for_push()`; the plugin does not report one until the app registers
 again or restarts.
 
+## Categories and actions
+
+A category is a named set of buttons. A notification chooses one with
+`Notification::category`.
+
+**Status:** the API and its platform-independent core are here, but neither
+Android nor iOS shows action buttons yet: `set_categories` returns
+`NotificationError::Unsupported`, `category`, `tag` and `thread` are ignored, and
+no `ActionTapped` arrives. The rest of this section is how the API behaves.
+
+```rust
+use frust_notifications::{Notification, NotificationAction, NotificationCategory};
+
+// At every start, and again whenever the set changes. It replaces the whole set.
+frust_notifications::set_categories(vec![
+    NotificationCategory::new("message")
+        .action(NotificationAction::new("open", "Reply").foreground())
+        .action(NotificationAction::new("read", "Mark read"))
+        .action(
+            NotificationAction::new("delete", "Delete")
+                .destructive()
+                .authentication_required(),
+        ),
+])?;
+
+let note = Notification::new("Ada", "Are we still on?")
+    .category("message")
+    .tag("chat/ada") // a later one with this tag replaces it
+    .thread("chats"); // grouped with others of this thread
+frust_notifications::show(note)?;
+```
+
+| Builder | Effect |
+|---|---|
+| none | the action runs in the background, in the [headless handler](#the-headless-handler) |
+| `.foreground()` | the app opens, and the listener gets `ActionTapped` |
+| `.destructive()` | shown as destructive, where the OS has such a style |
+| `.authentication_required()` | the device must be unlocked first, where the OS supports that; not a security boundary |
+| `.keeps_notification()` | the notification stays; by default it is cancelled when the action is tapped |
+
+An empty id or title, or an id used twice, is `NotificationError::Invalid`.
+
+A foreground action is held like a tap while no listener is registered, and
+`take_launch_notification()` reports it with `action_id` set, so an app can tell
+which button started it.
+
+**Remote pushes on Android.** A remote notification gets buttons only when the
+plugin draws it itself, from a **data-only** message that carries these reserved
+keys. A message with a notification block is drawn by Firebase while the app is
+in the background, without buttons. (Drawing from data is not implemented yet: a
+data-only message is still ignored.) Each key is a constant in the crate, and all
+start with `DATA_KEY_PREFIX`, `frust.notifications.`:
+
+| Constant | Key | Meaning |
+|---|---|---|
+| `DATA_KEY_TITLE` | `frust.notifications.title` | the title line |
+| `DATA_KEY_BODY` | `frust.notifications.body` | the body text |
+| `DATA_KEY_CATEGORY` | `frust.notifications.category` | the category id |
+| `DATA_KEY_TAG` | `frust.notifications.tag` | as `Notification::tag` |
+| `DATA_KEY_CHANNEL` | `frust.notifications.channel` | as `Notification::channel` |
+
+## Remote data
+
+`Tapped`, `ActionTapped` and `RemoteReceived` carry the data of a remote
+notification as `data: BTreeMap<String, String>`:
+
+- only **string values** are kept: numbers, booleans, `null`, objects and arrays
+  are left out;
+- on iOS these are the top-level `userInfo` keys other than `aps`;
+- on Android this is the FCM data map, reserved keys included.
+
+A local notification has an empty `data`. `Tapped` still has the whole JSON
+object in `payload`. All of it is untrusted input.
+
+`NotificationEvent::RemoteReceived { data, title, body }` is for a push that
+arrives while the app is in the foreground. It is not held: with no listener it
+is dropped. **Neither platform reports it yet.**
+
+## The headless handler
+
+Background actions, and remote pushes that arrive with no UI, go to one function
+of your app. Register it in the app crate's root module (`src/lib.rs`), once:
+
+```rust
+use frust_notifications::BackgroundEvent;
+
+fn on_background(event: BackgroundEvent) {
+    match event {
+        BackgroundEvent::ActionTapped { action_id, data, .. } => {
+            if action_id == "read" {
+                if let Some(message) = data.get("message_id") {
+                    // Write it to the app's own storage, or send it to a server.
+                    let _ = message;
+                }
+            }
+        }
+        BackgroundEvent::RemoteReceived { data, .. } => {
+            // Sync what the push announced, with a timeout on every request.
+            let _ = data;
+        }
+        _ => {}
+    }
+}
+
+frust_notifications::background_handler!(on_background);
+```
+
+**Status:** the macro and the dispatcher work, but no platform code calls them
+yet.
+
+The macro registers the function at link time, so it exists before any app code
+runs, also in a process the system started only to deliver. A second invocation
+in one binary does not build. It works on Apple targets, Android and Linux;
+elsewhere it compiles and nothing calls it.
+
+The handler runs on a plugin-owned thread, never the UI thread, one event at a
+time, in order. Its limits:
+
+- **no frust runtime, no signals, no UI**, and no promise that other frust plugins
+  work; `std`, networking and the app's own storage are fine;
+- it must return within the platform's budget: about 9 seconds on Android; on iOS
+  at most 20 seconds for an action and under 30 for a remote push. The time spent
+  waiting behind an earlier event counts. A handler that is too slow is not
+  stopped, but the system may suspend or end the process;
+- a panic is caught, except in a build with `panic = "abort"`;
+- delivery to an app that is not running is **best-effort**: the system may delay
+  or drop it, for example after a force stop. Treat a push as a hint to sync, not
+  as the only copy of anything.
+
 ## Events and the delivery thread
 
 The listener runs on one plugin-owned thread, `frust-notifications-events`, in
@@ -355,7 +488,8 @@ frust::spawn_local_scoped(async move {
 
 ## Taps with no listener, and the tap that started the app
 
-While no listener is registered, the plugin holds the latest tap. It is
+While no listener is registered, the plugin holds the latest tap, on a
+notification (`Tapped`) or on a foreground action (`ActionTapped`). It is
 delivered exactly once: to the next listener set, or to
 `take_launch_notification()`, whichever comes first. A newer tap replaces the
 held one. The latest push token is held for the next listener in the same way,

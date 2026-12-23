@@ -1,7 +1,8 @@
 //! The listener slot, the held tap and the plugin-owned delivery thread.
 //!
-//! Backends call [`tap`] (or [`emit`]) from whatever thread the platform
-//! reports on, once per platform event. Neither runs the listener nor blocks.
+//! Backends call [`tap`], [`action_tap`], [`remote_received`] (or [`emit`]) from
+//! whatever thread the platform reports on, once per platform event. None runs
+//! the listener or blocks.
 //!
 //! # Delivery
 //!
@@ -11,6 +12,9 @@
 //! logged. The state lock is never held while a listener runs or is dropped.
 //!
 //! # The held tap
+//!
+//! A tap is a `Tapped` or an `ActionTapped` event: both are what started or
+//! reopened the app, so both are held by the rules below, in the one slot.
 //!
 //! While no listener is registered, the latest tap is held, for whichever comes
 //! first: [`take`] or the next [`register`]. A newer tap replaces it. A tap
@@ -35,11 +39,12 @@
 //! reported after it until [`mark_registered`]: a platform may still answer a
 //! registration the app has withdrawn.
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::types::token_hex;
+use crate::types::{remote_data, token_hex};
 use crate::{LaunchNotification, NotificationEvent, NotificationId, PushProvider};
 
 type Listener = Box<dyn Fn(NotificationEvent) + Send + Sync>;
@@ -109,14 +114,10 @@ impl State {
 
     /// Queue the held tap; it stays held if there is no room.
     fn replay_tap(&mut self) {
-        if let Some((number, launch)) = self.held.take() {
-            let event = NotificationEvent::Tapped {
-                id: launch.id,
-                payload: launch.payload.clone(),
-            };
-            if !send(Delivery::Event(number, event)) {
-                self.held = Some((number, launch));
-            }
+        if let Some((number, launch)) = self.held.take()
+            && !send(Delivery::Event(number, tap_event(launch.clone())))
+        {
+            self.held = Some((number, launch));
         }
     }
 
@@ -129,13 +130,38 @@ impl State {
         }
     }
 
+    fn hold(
+        &mut self,
+        number: u64,
+        id: NotificationId,
+        action_id: Option<String>,
+        payload: Option<String>,
+        data: BTreeMap<String, String>,
+    ) {
+        self.newest_tap = number;
+        let launch = LaunchNotification {
+            id,
+            payload,
+            action_id,
+            data,
+        };
+        self.held = Some((number, launch));
+    }
+
     /// Hold event `number` if it is the latest tap or push token; otherwise drop it.
     fn unheard(&mut self, number: u64, event: NotificationEvent) {
         match event {
             // An equal number is this tap, queued for a listener that left.
-            NotificationEvent::Tapped { id, payload } if number >= self.newest_tap => {
-                self.newest_tap = number;
-                self.held = Some((number, LaunchNotification { id, payload }));
+            NotificationEvent::Tapped { id, payload, data } if number >= self.newest_tap => {
+                self.hold(number, id, None, payload, data);
+            }
+            NotificationEvent::ActionTapped {
+                id,
+                action_id,
+                payload,
+                data,
+            } if number >= self.newest_tap => {
+                self.hold(number, id, Some(action_id), payload, data);
             }
             token @ NotificationEvent::TokenRefreshed { .. } if number == self.newest_token => {
                 self.held_token = Some((number, token));
@@ -210,7 +236,66 @@ pub(crate) fn take() -> Option<LaunchNotification> {
     allow(dead_code, reason = "called by the platform backends that report taps")
 )]
 pub(crate) fn tap(id: NotificationId, payload: Option<String>) {
-    emit(NotificationEvent::Tapped { id, payload });
+    let data = tap_data(id, payload.as_deref());
+    emit(NotificationEvent::Tapped { id, payload, data });
+}
+
+/// Report that the user tapped a foreground action. Callable from any thread. A
+/// remote notification must be reported with [`NotificationId::REMOTE`], as for
+/// [`tap`], for its `data` to be filled.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "for the platform backends that report actions")
+)]
+pub(crate) fn action_tap(id: NotificationId, action_id: String, payload: Option<String>) {
+    let data = tap_data(id, payload.as_deref());
+    emit(NotificationEvent::ActionTapped {
+        id,
+        action_id,
+        payload,
+        data,
+    });
+}
+
+/// Report a remote push that arrived in the foreground. `data` is what
+/// [`remote_data`] gives for the platform's message. Callable from any thread.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "for the platform backends that report pushes")
+)]
+pub(crate) fn remote_received(
+    data: BTreeMap<String, String>,
+    title: Option<String>,
+    body: Option<String>,
+) {
+    emit(NotificationEvent::RemoteReceived { data, title, body });
+}
+
+/// The `data` of a tap: a remote notification's payload is a JSON object.
+fn tap_data(id: NotificationId, payload: Option<&str>) -> BTreeMap<String, String> {
+    match payload {
+        Some(json) if id == NotificationId::REMOTE => remote_data(json, cfg!(target_os = "ios")),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The event a held tap is replayed as.
+fn tap_event(launch: LaunchNotification) -> NotificationEvent {
+    let LaunchNotification {
+        id,
+        payload,
+        action_id,
+        data,
+    } = launch;
+    match action_id {
+        Some(action_id) => NotificationEvent::ActionTapped {
+            id,
+            action_id,
+            payload,
+            data,
+        },
+        None => NotificationEvent::Tapped { id, payload, data },
+    }
 }
 
 /// Report an event under the module doc's rules. Callable from any thread.
@@ -332,6 +417,8 @@ pub(crate) fn mark_unregistered() {
 fn kind(event: &NotificationEvent) -> &'static str {
     match event {
         NotificationEvent::Tapped { .. } => "tapped",
+        NotificationEvent::ActionTapped { .. } => "actionTapped",
+        NotificationEvent::RemoteReceived { .. } => "remoteReceived",
         NotificationEvent::TokenRefreshed { .. } => "tokenRefreshed",
         NotificationEvent::RegistrationFailed { .. } => "registrationFailed",
         NotificationEvent::UnregistrationFailed { .. } => "unregistrationFailed",
@@ -406,7 +493,10 @@ fn deliver(number: u64, event: NotificationEvent) {
         return;
     };
     let listener = Arc::clone(listener);
-    if matches!(event, NotificationEvent::Tapped { .. }) {
+    if matches!(
+        event,
+        NotificationEvent::Tapped { .. } | NotificationEvent::ActionTapped { .. }
+    ) {
         state.handed_over(number);
     }
     drop(state);
@@ -473,6 +563,7 @@ mod tests {
         NotificationEvent::Tapped {
             id: NotificationId::new(id),
             payload: Some(format!("p{id}")),
+            data: BTreeMap::new(),
         }
     }
 
@@ -988,5 +1079,124 @@ mod tests {
         flush();
         report(2);
         assert_eq!(received(&rx), [tapped(2)]);
+    }
+
+    fn action(id: i32) -> NotificationEvent {
+        NotificationEvent::ActionTapped {
+            id: NotificationId::new(id),
+            action_id: format!("a{id}"),
+            payload: Some(format!("p{id}")),
+            data: BTreeMap::new(),
+        }
+    }
+
+    fn report_action(id: i32) {
+        action_tap(
+            NotificationId::new(id),
+            format!("a{id}"),
+            Some(format!("p{id}")),
+        );
+    }
+
+    #[test]
+    fn the_launch_action_is_taken_once_with_its_action_id() {
+        let _guard = test_guard();
+        report_action(1);
+        let launch = take().unwrap();
+        assert_eq!(launch.action_id.as_deref(), Some("a1"));
+        assert_eq!(launch.payload.as_deref(), Some("p1"));
+        assert_eq!(take(), None);
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), []);
+    }
+
+    #[test]
+    fn the_launch_action_goes_to_the_first_listener_and_is_then_not_taken() {
+        let _guard = test_guard();
+        report_action(1);
+        let (first_handle, first) = listen();
+        assert_eq!(received(&first), [action(1)]);
+        assert_eq!(taken_id(), None);
+        drop(first_handle);
+        let (_second_handle, second) = listen();
+        assert_eq!(received(&second), []);
+    }
+
+    #[test]
+    fn a_tap_and_an_action_share_the_held_slot() {
+        let _guard = test_guard();
+        report(1);
+        report_action(2);
+        assert_eq!(take().unwrap().action_id.as_deref(), Some("a2"));
+        report_action(3);
+        report(4);
+        assert_eq!(take().unwrap().action_id, None);
+        assert_eq!(take(), None);
+    }
+
+    #[test]
+    fn an_action_still_queued_when_the_handle_is_dropped_is_held() {
+        let _guard = test_guard();
+        let (handle, release) = listen_parked();
+        report_action(2);
+        drop(handle);
+        release.wait();
+        flush();
+        let (_handle, rx) = listen();
+        assert_eq!(received(&rx), [action(2)]);
+        assert_eq!(taken_id(), None);
+    }
+
+    #[test]
+    fn a_remote_tap_and_action_carry_the_data_of_their_payload() {
+        let _guard = test_guard();
+        let json = r#"{"aps":{"alert":"x"},"k":"v","n":1}"#;
+        let data: BTreeMap<String, String> = [("k".to_owned(), "v".to_owned())].into();
+        let id = NotificationId::REMOTE;
+        let (_handle, rx) = listen();
+        tap(id, Some(json.to_owned()));
+        action_tap(id, "a".to_owned(), Some(json.to_owned()));
+        // A local payload is the app's own text, whatever it looks like.
+        tap(NotificationId::new(1), Some(json.to_owned()));
+        let payload = Some(json.to_owned());
+        assert_eq!(
+            received(&rx),
+            [
+                NotificationEvent::Tapped {
+                    id,
+                    payload: payload.clone(),
+                    data: data.clone(),
+                },
+                NotificationEvent::ActionTapped {
+                    id,
+                    action_id: "a".to_owned(),
+                    payload: payload.clone(),
+                    data,
+                },
+                NotificationEvent::Tapped {
+                    id: NotificationId::new(1),
+                    payload,
+                    data: BTreeMap::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_foreground_push_reaches_the_listener_and_is_not_held() {
+        let _guard = test_guard();
+        let data: BTreeMap<String, String> = [("k".to_owned(), "v".to_owned())].into();
+        remote_received(data.clone(), None, None);
+        let (_handle, rx) = listen();
+        remote_received(data.clone(), Some("t".to_owned()), Some("b".to_owned()));
+        assert_eq!(
+            received(&rx),
+            [NotificationEvent::RemoteReceived {
+                data,
+                title: Some("t".to_owned()),
+                body: Some("b".to_owned()),
+            }]
+        );
+        assert_eq!(taken_id(), None);
     }
 }
