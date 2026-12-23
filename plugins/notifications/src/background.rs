@@ -1,22 +1,14 @@
 //! The headless handler: the app's function for what arrives with no UI.
 //!
-//! # The contract with the platform backends
-//!
 //! [`background_handler!`](crate::background_handler) emits one static in the
-//! app crate:
+//! app crate, which the backends reach through [`dispatch_background`]:
 //!
 //! - **symbol** `FRUST_NOTIFICATIONS_BACKGROUND_HANDLER`, unmangled, so that a
 //!   second one in a binary is a compile or link error;
-//! - **type** [`HandlerSlot`]: `repr(transparent)` over
-//!   `Option<fn(BackgroundEvent)>`, a Rust-ABI function pointer or null;
+//! - **type** [`HandlerSlot`], a Rust-ABI function pointer or null;
 //! - **section** `__DATA,__frust_bg` on Apple targets, `frust_notif_bg` on Linux
-//!   and Android.
-//!
-//! The section is how it is found: a binary without a handler has no symbol to
-//! name, but [`linked_handler`] puts an empty slot there, so the section and its
-//! bounds always exist. On other targets there is no handler to find.
-//!
-//! Backends call [`dispatch_background`] with the time the platform gives them.
+//!   and Android. A binary without a handler has no symbol to name, so
+//!   [`linked_handler`] puts an empty slot there. Other targets have none.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -94,12 +86,18 @@ pub enum BackgroundOutcome {
     TimedOut,
     /// The app registered no handler.
     NoHandler,
-    /// The handler panicked. A release build with `panic = "abort"` ends the
-    /// process instead.
+    /// The handler panicked; with `panic = "abort"` the process ends instead.
     Panicked,
 }
 
-/// The type of the static the macro emits; see the module docs.
+/// The type of the macro's static. A second one in a binary does not build:
+///
+/// ```compile_fail
+/// fn on_background(_: frust_notifications::BackgroundEvent) {}
+/// frust_notifications::background_handler!(on_background);
+/// frust_notifications::background_handler!(on_background);
+/// # fn main() {}
+/// ```
 #[repr(transparent)]
 pub struct HandlerSlot(Option<fn(BackgroundEvent)>);
 
@@ -123,42 +121,17 @@ pub const fn is_crate_root(module_path: &str) -> bool {
     true
 }
 
-/// Register the app's `fn(BackgroundEvent)` for what arrives with no UI:
-/// background actions and remote pushes. Invoke it **once, in the app crate's
-/// root module**. It registers at link time, so the handler exists before any
-/// app code runs, also in a process the system started only to deliver.
+/// Register the app's `fn(BackgroundEvent)` for background actions and remote
+/// pushes. Invoke it **once, in the app crate's root module**: it registers at
+/// link time, so a process started only to deliver has it too. The function
+/// runs on a plugin thread, one event at a time, with **no frust runtime,
+/// signals or UI**, and must return within the platform's budget (README).
 ///
 /// ```
-/// use frust_notifications::BackgroundEvent;
-///
-/// fn on_background(event: BackgroundEvent) {
-///     if let BackgroundEvent::ActionTapped { action_id, .. } = event {
-///         // Record it in the app's own storage, or send it to a server.
-///         let _ = action_id;
-///     }
-/// }
-///
-/// frust_notifications::background_handler!(on_background);
-/// # fn main() {}
-/// ```
-///
-/// A second invocation in one binary does not build:
-///
-/// ```compile_fail
 /// fn on_background(_: frust_notifications::BackgroundEvent) {}
 /// frust_notifications::background_handler!(on_background);
-/// frust_notifications::background_handler!(on_background);
 /// # fn main() {}
 /// ```
-///
-/// # What the handler may do
-///
-/// It runs on a plugin-owned thread, never the UI thread, one event at a time.
-/// **No frust runtime, no signals, no UI**, and no promise that other frust
-/// plugins work. `std`, networking and the app's own storage are fine. It must
-/// return within the platform's budget: about 9 seconds on Android; on iOS at
-/// most 20 seconds for an action and under 30 for a remote push. Delivery to an
-/// app that is not running is best-effort.
 #[macro_export]
 macro_rules! background_handler {
     ($handler:path $(,)?) => {
@@ -205,7 +178,7 @@ fn linked_handler() -> Option<fn(BackgroundEvent)> {
     }
     // A use, so that the linker takes the object holding the empty slot.
     std::hint::black_box(&EMPTY);
-    // `black_box`: neither address may be reasoned about as a separate object's.
+    // `black_box`: neither address is to be taken for a separate object's.
     let start = std::hint::black_box((&raw const START).expose_provenance());
     let end = std::hint::black_box((&raw const END).expose_provenance());
     let count = (end - start) / size_of::<HandlerSlot>();
@@ -227,6 +200,15 @@ fn linked_handler() -> Option<fn(BackgroundEvent)> {
 #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
 fn linked_handler() -> Option<fn(BackgroundEvent)> {
     None
+}
+
+/// Whether the binary was linked with a handler.
+#[cfg_attr(
+    not(any(test, target_os = "ios")),
+    allow(dead_code, reason = "only the iOS backend asks before it dispatches")
+)]
+pub(crate) fn has_handler() -> bool {
+    linked_handler().is_some()
 }
 
 /// One event waiting for the handler thread.
@@ -275,12 +257,9 @@ fn queue() -> Option<&'static Sender<Job>> {
         .as_ref()
 }
 
-/// Run the app's handler on `event` and wait at most `budget` for it, counting
-/// the time it waits behind earlier events. Blocks the caller for that long, so
-/// never call it on the UI thread.
-///
-/// An event whose handler thread could not be started is `TimedOut` too: either
-/// way it was not handled in time.
+/// Run the app's handler on `event`, waiting at most `budget`, queueing
+/// included. It blocks, so never call it on the UI thread. A handler thread that
+/// could not be started gives `TimedOut` too.
 pub fn dispatch_background(event: BackgroundEvent, budget: Duration) -> BackgroundOutcome {
     let Some(handler) = linked_handler() else {
         return BackgroundOutcome::NoHandler;
@@ -315,6 +294,12 @@ mod tests {
             dispatch_background(event, Duration::from_secs(1)),
             BackgroundOutcome::NoHandler
         );
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_empty_slot_is_not_a_handler() {
+        assert!(!has_handler());
     }
 
     #[test]
