@@ -12,8 +12,9 @@
 //!   declaration;
 //! - the module manifest declares no permission and declares the init
 //!   provider; the keep rules cover the host and the provider;
-//! - the Activity Result contracts, the persisted read grant and the single
-//!   in-flight slot launched on the main thread;
+//! - the Activity Result contracts, the persisted read grant (with write access
+//!   only for a write pick) and the single in-flight slot launched on the main
+//!   thread;
 //! - the Rust wait has no deadline and every blocking call refuses the UI
 //!   thread, `save_file` stays unsupported;
 //! - cancel reaches the host, ends the wait locally, stops copies between
@@ -21,7 +22,9 @@
 //! - a user dismissal stays distinct from a cancel;
 //! - progress is never forwarded under a lock on either side;
 //! - an entry lookup resolves one listed folder per segment by exact display
-//!   name, under the listing's name rules, and never builds a document id.
+//!   name, under the listing's name rules, and never builds a document id;
+//! - a folder write creates a document, returns the provider's name for it and
+//!   removes it on a cancel or failure.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,6 +53,7 @@ const SHARED_CODES: &[&str] = &[
     "ACCESS_LOST",
     "TOO_LARGE",
     "GRANT_FAILED",
+    "NOT_WRITABLE",
 ];
 
 fn read(rel: &str) -> String {
@@ -240,7 +244,11 @@ fn rust_calls_match_the_kotlin_declarations() {
             "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
             "fun exportFile(requestId: Long, sourcePath: String, suggestedName: String, mime: String): Int",
         ),
-        ("pickTree", "(J)I", "fun pickTree(requestId: Long): Int"),
+        (
+            "pickTree",
+            "(JZ)I",
+            "fun pickTree(requestId: Long, write: Boolean): Int",
+        ),
         (
             "listTree",
             "(JLjava/lang/String;ZII[Ljava/lang/String;Z)I",
@@ -261,11 +269,26 @@ fn rust_calls_match_the_kotlin_declarations() {
             "(JLjava/lang/String;Ljava/lang/String;J)I",
             "fun copyDocument(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int",
         ),
+        (
+            "copyDocumentPrefix",
+            "(JLjava/lang/String;Ljava/lang/String;J)I",
+            "fun copyDocumentPrefix(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int",
+        ),
+        (
+            "writeDocument",
+            "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+            "fun writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int",
+        ),
         ("cancel", "(J)V", "fun cancel(requestId: Long)"),
         (
             "isTreeGranted",
             "(Ljava/lang/String;)Z",
             "fun isTreeGranted(uri: String): Boolean",
+        ),
+        (
+            "isTreeWritable",
+            "(Ljava/lang/String;)Z",
+            "fun isTreeWritable(uri: String): Boolean",
         ),
         (
             "releaseTree",
@@ -302,10 +325,15 @@ fn rust_calls_match_the_kotlin_declarations() {
             .find(&call)
             .unwrap_or_else(|| panic!("src/android.rs must call `{method}`"));
         let after = &rust[at + call.len()..];
-        let line = after.lines().next().unwrap_or("").trim();
+        // rustfmt puts a long signature on its own line.
+        let call_sig: String = after
+            .split_once("),")
+            .map_or("", |(sig, _)| sig)
+            .split_whitespace()
+            .collect();
         assert_eq!(
-            line,
-            format!("jni_sig!(\"{sig}\"),"),
+            call_sig,
+            format!("jni_sig!(\"{sig}\""),
             "`{method}`'s JNI signature must match its Kotlin declaration"
         );
     }
@@ -390,17 +418,47 @@ fn the_dialogs_use_the_saf_contracts_and_persist_a_read_grant() {
     }
     let on_tree = function(&kotlin, "private fun onTree(");
     assert!(
-        on_tree
-            .contains("takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)"),
-        "a picked tree must take a persisted read grant"
+        on_tree.contains("takePersistableUriPermission(uri, access)"),
+        "a picked tree must take a persisted grant"
+    );
+    assert!(
+        kotlin.contains("private const val READ_ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION\n"),
+        "a read pick persists read access only"
+    );
+    assert!(
+        kotlin.contains(
+            "private const val READ_WRITE_ACCESS =\n        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION\n"
+        ),
+        "a write pick persists read and write access"
+    );
+    let pick = function(&kotlin, "fun pickTree(");
+    assert!(
+        pick.contains("val access = if (write) READ_WRITE_ACCESS else READ_ACCESS")
+            && pick.contains("onTree(ctx, requestId, uri, access)"),
+        "only a write pick persists the write flag"
+    );
+    let rust = read(RUST_ANDROID);
+    assert!(
+        function(&rust, "pub(crate) fn pick_folder(").contains("pick_tree(request, false)")
+            && function(&rust, "pub(crate) fn pick_folder_for_writing(")
+                .contains("pick_tree(request, true)"),
+        "pick_folder stays read only and pick_folder_for_writing asks for write"
     );
     assert!(
         function(&kotlin, "fun isTreeGranted(").contains("persistedUriPermissions"),
         "the grant check reads the persisted permissions"
     );
     assert!(
-        function(&kotlin, "fun releaseTree(").contains("releasePersistableUriPermission"),
-        "releasing drops the persisted permission"
+        function(&kotlin, "fun releaseTree(")
+            .contains("releaseAccess(ctx, tree, persistedAccess(ctx, tree))")
+            && function(&kotlin, "private fun releaseAccess(")
+                .contains("releasePersistableUriPermission(tree, access)"),
+        "releasing drops every persisted access the grant holds"
+    );
+    let held = function(&kotlin, "private fun persistedAccess(");
+    assert!(
+        held.contains("isReadPermission") && held.contains("isWritePermission"),
+        "both kinds of access are looked up"
     );
     let mimes = function(&kotlin, "fun mimesForExtensions(");
     assert!(mimes.contains("MimeTypeMap.getSingleton()") && mimes.contains("ANY_MIME"));
@@ -442,7 +500,8 @@ fn the_rust_wait_has_no_deadline_and_every_blocking_call_refuses_the_ui_thread()
     assert!(!rust.contains("wait_timeout"), "the wait has no deadline");
     for marker in [
         "pub(crate) fn show(",
-        "pub(crate) fn pick_folder(",
+        "fn pick_tree(",
+        "pub(crate) fn write_file(",
         "pub(crate) fn restore_folder(",
         "pub(crate) fn list_folder(",
         "pub(crate) fn resolve_entry(",
@@ -473,7 +532,7 @@ fn the_rust_wait_has_no_deadline_and_every_blocking_call_refuses_the_ui_thread()
 fn cancel_ends_the_wait_and_stops_the_work() {
     let kotlin = read(KOTLIN_HOST);
     let rust = code(&read(RUST_ANDROID));
-    let request = function(&rust, "fn run_request(");
+    let request = function(&rust, "fn request_answer(");
     assert!(
         request.contains("token.set_hook(move || cancel_request(request_id));"),
         "the hook must reach the host and end the wait"
@@ -489,7 +548,7 @@ fn cancel_ends_the_wait_and_stops_the_work() {
 
     let cancel = function(&kotlin, "fun cancel(requestId: Long)");
     assert!(cancel.contains("cancelInFlight(requestId)"));
-    assert!(cancel.contains("jobs[requestId]?.cancelled = true"));
+    assert!(cancel.contains("jobs[requestId]?.cancel()"));
 
     let cancel_in_flight = function(&kotlin, "private fun cancelInFlight(");
     assert!(cancel_in_flight.contains("current.answered = true"));
@@ -523,7 +582,7 @@ fn cancel_ends_the_wait_and_stops_the_work() {
     let opened = function(&kotlin, "private fun onOpened(");
     assert!(opened.contains("written.forEach { it.delete() }"));
     assert!(
-        function(&kotlin, "private fun onTree(").contains("releaseTree(uri.toString())"),
+        function(&kotlin, "private fun onTree(").contains("releaseAccess(ctx, uri, newlyTaken)"),
         "a grant taken behind a cancel is released"
     );
 }
@@ -535,6 +594,7 @@ fn work_runs_on_the_executor_never_the_main_thread() {
         "fun listTree(",
         "fun resolveEntry(",
         "fun copyDocument(",
+        "fun writeDocument(",
         "private fun onOpened(",
         "private fun onCreated(",
     ] {
@@ -691,12 +751,21 @@ fn a_cancel_race_releases_only_a_grant_the_request_newly_took() {
         "the late-result path never releases an older grant"
     );
     let tree = function(&kotlin, "private fun onTree(");
-    assert!(tree.contains("val alreadyGranted = isTreeGranted(text)"));
-    assert!(tree.contains("val newlyTaken = persisted && !alreadyGranted"));
-    assert!(tree.contains("cleanup = { if (newlyTaken) releaseTree(uri.toString()) }"));
-    assert!(tree.contains("TreeGrant(requestId, text)"));
+    assert!(
+        tree.find("val alreadyHeld = persistedAccess(ctx, uri)")
+            .unwrap()
+            < tree.find("takePersistableUriPermission(").unwrap(),
+        "the access an older grant holds is read before taking more"
+    );
+    assert!(
+        tree.contains("val newlyTaken = if (persisted) access and alreadyHeld.inv() else 0"),
+        "a write pick of a read-only folder newly takes just the write access"
+    );
+    assert!(tree.contains("cleanup = { releaseAccess(ctx, uri, newlyTaken) }"));
+    assert!(tree.contains("TreeGrant(requestId, text, newlyTaken)"));
     let release = function(&kotlin, "fun releaseNewTree(");
     assert!(release.contains("takeNewTreeGrant(requestId, uri)"));
+    assert!(release.contains("releaseAccess(ctx, Uri.parse(uri), grant.access)"));
     let take = function(&kotlin, "private fun takeNewTreeGrant(");
     assert!(
         take.contains("grant.requestId != requestId || grant.uri != uri"),
@@ -809,5 +878,78 @@ fn an_entry_lookup_resolves_one_listed_folder_per_segment() {
         rust_entry.contains("Ok(Some(folder_entry(entry)))")
             && rust_entry.contains("entry.relative_path == relative_path"),
         "one entry for the asked path maps through folder_entry"
+    );
+}
+
+#[test]
+fn a_grant_is_writable_only_by_its_persisted_permission() {
+    let kotlin = read(KOTLIN_HOST);
+    let rust = read(RUST_ANDROID);
+    let writable = function(&kotlin, "fun isTreeWritable(");
+    assert!(
+        writable.contains("persistedUriPermissions") && writable.contains("it.isWritePermission")
+    );
+    assert!(
+        function(&rust, "fn grant_for(").contains("is_tree_writable(&token)?")
+            && function(&rust, "pub(crate) fn restore_folder(").contains("grant_for("),
+        "a picked or restored grant asks the host, so a read-only token restores read only"
+    );
+    assert!(
+        function(&rust, "pub(crate) fn write_file(").contains("Err(FileDialogError::NotWritable)")
+    );
+    assert!(
+        function(&rust, "fn error_for(").contains("NOT_WRITABLE => FileDialogError::NotWritable,")
+    );
+}
+
+#[test]
+fn a_folder_write_creates_a_document_and_removes_it_unless_saved() {
+    let kotlin = read(KOTLIN_HOST);
+    let rust = code(&read(RUST_ANDROID));
+    let write = function(&kotlin, "private fun runWrite(");
+    let body = code(write);
+    assert!(
+        body.contains("DocumentsContract.createDocument(")
+            && !body.contains("readChildren(")
+            && !body.contains("findFile"),
+        "the provider picks a free name; nothing is looked up or replaced"
+    );
+    assert!(
+        body.find("FileInputStream(source)").unwrap()
+            < body.find("DocumentsContract.createDocument(").unwrap(),
+        "an unreadable source creates no document"
+    );
+    assert!(
+        body.contains("name = documentName(ctx, document)")
+            && function(&kotlin, "private fun documentName(")
+                .contains("DocumentsContract.Document.COLUMN_DISPLAY_NAME"),
+        "the name is read back from the created document"
+    );
+    assert!(body.contains("streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)"));
+    assert!(body.contains("catch (e: SecurityException) {\n            NOT_WRITABLE"));
+    assert!(
+        body.contains("created?.let { removeCreated(ctx, it, true) }"),
+        "a cancelled or failed write leaves no document"
+    );
+    assert!(
+        body.contains("job.deliverUnlessCancelled { notifyTree(requestId, name) }"),
+        "a cancel cannot fall between the last chunk and the answer"
+    );
+    assert!(
+        body.find("deliverUnlessCancelled").unwrap() < body.find("jobs.remove(requestId)").unwrap(),
+        "a cancel must find the job until its answer is delivered"
+    );
+    let job = function(&kotlin, "private class Job {");
+    assert!(
+        job.contains("@Synchronized\n        fun cancel()")
+            && job.contains("@Synchronized\n        fun deliverUnlessCancelled("),
+        "cancelling and delivering a success exclude each other"
+    );
+
+    let write = function(&rust, "pub(crate) fn write_file(");
+    assert!(
+        write.contains("request_answer(cancel, throttle.as_ref(),")
+            && write.contains("Ok(WrittenFile { name })"),
+        "a finished write stays finished, with the provider's name"
     );
 }

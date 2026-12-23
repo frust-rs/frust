@@ -48,21 +48,25 @@ import java.util.concurrent.Executors
  * |---|---|---|
  * | Rust to Kotlin | `openDocuments(requestId: Long, mimes: Array<String>, multiple: Boolean, destDir: String): Int` | [PENDING] after posting the launch, [NO_ACTIVITY], [BUSY] or [NOT_INITIALIZED] |
  * | Rust to Kotlin | `exportFile(requestId: Long, sourcePath: String, suggestedName: String, mime: String): Int` | as above |
- * | Rust to Kotlin | `pickTree(requestId: Long): Int` | as above |
+ * | Rust to Kotlin | `pickTree(requestId: Long, write: Boolean): Int` | as above; `write` also persists write access |
  * | Rust to Kotlin | `listTree(requestId: Long, uri: String, recursive: Boolean, maxDepth: Int, maxEntries: Int, extensions: Array<String>, includeHidden: Boolean): Int` | [PENDING] after queuing the walk, or [NOT_INITIALIZED] |
  * | Rust to Kotlin | `resolveEntry(requestId: Long, treeUri: String, segments: Array<String>): Int` | [PENDING] after queuing the lookup, or [NOT_INITIALIZED]; answered through [nativeOnListing] with zero entries (not found) or one |
  * | Rust to Kotlin | `treeDisplayName(requestId: Long, treeUri: String): Int` | [PENDING] after queuing the query, or [NOT_INITIALIZED]; answered through [nativeOnTree] carrying the tree root's display name (null when the provider has none), or [nativeOnCode] |
  * | Rust to Kotlin | `copyDocument(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int` | [PENDING] after queuing the copy, or [NOT_INITIALIZED]; a negative `maxBytes` means no limit |
+ * | Rust to Kotlin | `copyDocumentPrefix(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int` | as `copyDocument`, but a longer document is cut short at `maxBytes` |
+ * | Rust to Kotlin | `writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int` | [PENDING] after queuing the write, or [NOT_INITIALIZED]; answered through [nativeOnTree] carrying the name the provider gave the document, or [nativeOnCode] |
  * | Rust to Kotlin | `cancel(requestId: Long)` | nothing; an unknown or already-answered id is ignored |
  * | Rust to Kotlin | `isTreeGranted(uri: String): Boolean` | whether a persisted read grant covers `uri` |
- * | Rust to Kotlin | `releaseTree(uri: String)` | nothing; drops the persisted grant |
+ * | Rust to Kotlin | `isTreeWritable(uri: String): Boolean` | whether a persisted write grant covers `uri` |
+ * | Rust to Kotlin | `releaseTree(uri: String)` | nothing; drops the persisted grant, read and write |
+ * | Rust to Kotlin | `releaseNewTree(requestId: Long, uri: String)` | nothing; drops only the access the answer to `requestId` newly took |
  * | Rust to Kotlin | `mimesForExtensions(extensions: Array<String>): Array<String>` | the MIME types to filter by |
  * | Rust to Kotlin | `mimeForName(name: String): String` | the MIME type for a new document of that name |
  * | Rust to Kotlin | `cacheRoot(): String?` | the app cache directory |
  * | Kotlin to Rust | `nativeOnPaths(requestId: Long, paths: Array<String>)` | the copies; an empty array means dismissed |
  * | Kotlin to Rust | `nativeOnTree(requestId: Long, uri: String?)` | the persisted tree URI; null means dismissed |
  * | Kotlin to Rust | `nativeOnListing(requestId: Long, names: Array<String>, relativePaths: Array<String>, sizes: LongArray, modified: LongArray, uris: Array<String>)` | the listed files, parallel arrays with [NO_VALUE] for unknown |
- * | Kotlin to Rust | `nativeOnCode(requestId: Long, code: Int)` | [SAVED], [DISMISSED], [CANCELLED], [ERROR], [ACCESS_LOST], [TOO_LARGE], [LAUNCH_FAILED], [NO_ACTIVITY] or [GRANT_FAILED] |
+ * | Kotlin to Rust | `nativeOnCode(requestId: Long, code: Int)` | [SAVED], [DISMISSED], [CANCELLED], [ERROR], [ACCESS_LOST], [TOO_LARGE], [LAUNCH_FAILED], [NO_ACTIVITY], [GRANT_FAILED] or [NOT_WRITABLE] |
  * | Kotlin to Rust | `nativeOnProgress(requestId: Long, done: Int, items: Int, fraction: Double)` | copy progress, never an answer |
  *
  * Every request that returned [PENDING] gets exactly one answer.
@@ -79,8 +83,8 @@ import java.util.concurrent.Executors
  * Activity it launched from is destroyed while the dialog is up (its callback
  * can no longer fire), which answers as a dismissal so Rust never waits forever.
  *
- * [listTree], [resolveEntry] and [copyDocument] open no dialog and take no slot: each runs on
- * [workExecutor] under its own entry in [jobs].
+ * [listTree], [resolveEntry], [copyDocument] and [writeDocument] open no dialog and take no slot:
+ * each runs on [workExecutor] under its own entry in [jobs].
  *
  * ## Cancel and progress
  *
@@ -88,8 +92,10 @@ import java.util.concurrent.Executors
  * app, so while one is up [CANCELLED] is answered at once, the slot stays held
  * until the dialog's result arrives, and that result is ignored (an export's
  * just-created empty document is removed; a tree gets no persisted grant).
- * Copies, exports and listings run on [workExecutor], check the flag between
- * chunks or entries, remove their partial output and answer [CANCELLED]. A user
+ * Copies, exports, writes and listings run on [workExecutor], check the flag between
+ * chunks or entries, remove their partial output and answer [CANCELLED]. A finished
+ * [writeDocument] and a [cancel] exclude each other ([Job]): either the name is
+ * answered and the document stays, or the document is removed. A user
  * backing out of a dialog is not a cancel: it answers an empty [nativeOnPaths],
  * a null [nativeOnTree] or [DISMISSED]. Progress is reported from the copy
  * thread when copying starts, at most every [PROGRESS_INTERVAL_MS] and after
@@ -102,8 +108,11 @@ import java.util.concurrent.Executors
  * Rust-chosen `destDir`, named after its display name with path separators
  * replaced and duplicates numbered ([safeCopyName]). [exportFile] writes
  * through `CreateDocument` and removes the created document on a cancel or
- * error once it has been opened for writing. [pickTree] takes
- * `takePersistableUriPermission(FLAG_GRANT_READ_URI_PERMISSION)`.
+ * error once it has been opened for writing. [pickTree] persists
+ * `FLAG_GRANT_READ_URI_PERMISSION`, and `FLAG_GRANT_WRITE_URI_PERMISSION` too only
+ * for a write pick. [writeDocument] creates its document under the tree, never
+ * looks for or replaces an existing name, and answers the display name the
+ * provider chose.
  * [copyDocument] writes a sibling temporary file and renames it over `destPath`
  * only once complete. No log line carries a URI, name or path.
  */
@@ -137,6 +146,8 @@ object FrustFileDialogsHost {
     const val TOO_LARGE = 10
     /** The system refused to persist the folder grant (for example the per-app cap). */
     const val GRANT_FAILED = 11
+    /** The folder is readable but may not be written to. */
+    const val NOT_WRITABLE = 12
 
     /** [nativeOnListing]'s marker for an unknown size or time. */
     const val NO_VALUE = -1L
@@ -158,6 +169,13 @@ object FrustFileDialogsHost {
 
     /** The type of a new document whose extension is unknown. */
     private const val BINARY_MIME = "application/octet-stream"
+
+    /** What a read-only folder pick persists. */
+    private const val READ_ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION
+
+    /** What a folder pick for writing persists. */
+    private const val READ_WRITE_ACCESS =
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
     /** Longest copy name, leaving room below the 255-byte filesystem limit. */
     private const val MAX_NAME_BYTES = 200
@@ -196,13 +214,32 @@ object FrustFileDialogsHost {
         var answered: Boolean = false
     }
 
-    /** One [listTree] or [copyDocument] request; [cancelled] is read between chunks or entries. */
+    /** One background request, such as [listTree] or [copyDocument]; [cancelled] is read between chunks or entries. */
     private class Job {
         @Volatile
         var cancelled: Boolean = false
+            private set
+
+        @Synchronized
+        fun cancel() {
+            cancelled = true
+        }
+
+        /**
+         * Runs [deliver] unless the job was cancelled, and returns whether it ran.
+         * A concurrent [cancel] waits for it. Rust records its own cancel only
+         * after the host's `cancel` returned and the first answer wins, so a
+         * delivered success is never reported as cancelled.
+         */
+        @Synchronized
+        fun deliverUnlessCancelled(deliver: () -> Unit): Boolean {
+            if (cancelled) return false
+            deliver()
+            return true
+        }
     }
 
-    /** The folder grant the latest tree answer newly took, for [releaseNewTree]. */
+    /** The folder access the latest tree answer newly took, for [releaseNewTree]. */
     private var newTreeGrant: TreeGrant? = null
 
     /** Running background requests by id, separate from the dialog slot. */
@@ -292,17 +329,19 @@ object FrustFileDialogsHost {
     }
 
     /**
-     * Let the user pick a folder and persist read access to it. Any thread.
-     * Answered through [nativeOnTree] or [nativeOnCode].
+     * Let the user pick a folder and persist read access to it, and write
+     * access too when [write]. Any thread. Answered through [nativeOnTree] or
+     * [nativeOnCode].
      */
     @JvmStatic
-    fun pickTree(requestId: Long): Int {
+    fun pickTree(requestId: Long, write: Boolean): Int {
         val ctx = appContext ?: return NOT_INITIALIZED
         val activity = resumedActivity as? ComponentActivity ?: return NO_ACTIVITY
         if (!claimInFlight(requestId, Flow.TREE, activity)) return busy()
+        val access = if (write) READ_WRITE_ACCESS else READ_ACCESS
         mainHandler.post {
             launchDialog(requestId, activity, ActivityResultContracts.OpenDocumentTree(), null) { uri ->
-                onTree(ctx, requestId, uri)
+                onTree(ctx, requestId, uri, access)
             }
         }
         return PENDING
@@ -314,6 +353,14 @@ object FrustFileDialogsHost {
         val ctx = appContext ?: return false
         val tree = Uri.parse(uri)
         return ctx.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }
+    }
+
+    /** Whether a persisted write grant still covers [uri]. */
+    @JvmStatic
+    fun isTreeWritable(uri: String): Boolean {
+        val ctx = appContext ?: return false
+        val tree = Uri.parse(uri)
+        return ctx.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
     }
 
     /** List the files under [uri] on [workExecutor]. Answered through [nativeOnListing] or [nativeOnCode]. */
@@ -396,33 +443,71 @@ object FrustFileDialogsHost {
         return PENDING
     }
 
-    /** Drop the persisted grant on [uri]. Any thread. */
+    /**
+     * Create a document called [displayName] of type [mimeType] in [treeUri]'s
+     * root folder and copy [sourcePath] into it, on [workExecutor]. The provider
+     * picks a free name when [displayName] is taken. Answered through
+     * [nativeOnTree] with the document's display name, or through [nativeOnCode]
+     * ([NOT_WRITABLE] for a folder without write access).
+     */
+    @JvmStatic
+    fun writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int {
+        val ctx = appContext ?: return NOT_INITIALIZED
+        val job = Job()
+        jobs[requestId] = job
+        val source = File(sourcePath)
+        workExecutor.execute { runWrite(ctx, requestId, treeUri, displayName, mimeType, source, job) }
+        return PENDING
+    }
+
+    /** Drop the persisted grant on [uri], with write access when it holds that. Any thread. */
     @JvmStatic
     fun releaseTree(uri: String) {
         val ctx = appContext ?: return
+        val tree = Uri.parse(uri)
+        releaseAccess(ctx, tree, persistedAccess(ctx, tree))
+    }
+
+    /** The `FLAG_GRANT_*` access persisted for [tree], 0 for none. */
+    private fun persistedAccess(ctx: Context, tree: Uri): Int {
+        var access = 0
+        for (permission in ctx.contentResolver.persistedUriPermissions) {
+            if (permission.uri != tree) continue
+            if (permission.isReadPermission) access = access or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            if (permission.isWritePermission) access = access or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        }
+        return access
+    }
+
+    /** Drops [access] from the grant on [tree], keeping any other access it holds. */
+    private fun releaseAccess(ctx: Context, tree: Uri, access: Int) {
+        if (access == 0) return
         try {
-            ctx.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            ctx.contentResolver.releasePersistableUriPermission(tree, access)
         } catch (e: Exception) {
             Log.w(TAG, "frust-file-dialogs: releasing a folder grant failed: ${e.javaClass.name}")
         }
     }
 
     /**
-     * Drop the persisted grant on [uri] only if the tree answer to [requestId]
-     * newly took it: a folder that was already granted keeps the permission an
-     * older grant holds. Any thread.
+     * Drop only the access to [uri] the tree answer to [requestId] newly took:
+     * a folder that was already granted keeps what an older grant holds, so a
+     * write pick of a read-only folder gives back just the write access. Any
+     * thread.
      */
     @JvmStatic
     fun releaseNewTree(requestId: Long, uri: String) {
-        if (takeNewTreeGrant(requestId, uri)) releaseTree(uri)
+        val ctx = appContext ?: return
+        val grant = takeNewTreeGrant(requestId, uri) ?: return
+        releaseAccess(ctx, Uri.parse(uri), grant.access)
     }
 
     @Synchronized
-    private fun takeNewTreeGrant(requestId: Long, uri: String): Boolean {
-        val grant = newTreeGrant ?: return false
-        if (grant.requestId != requestId || grant.uri != uri) return false
+    private fun takeNewTreeGrant(requestId: Long, uri: String): TreeGrant? {
+        val grant = newTreeGrant ?: return null
+        if (grant.requestId != requestId || grant.uri != uri) return null
         newTreeGrant = null
-        return true
+        return grant
     }
 
     @Synchronized
@@ -437,7 +522,7 @@ object FrustFileDialogsHost {
     @JvmStatic
     fun cancel(requestId: Long) {
         if (cancelInFlight(requestId)) notifyCode(requestId, CANCELLED)
-        jobs[requestId]?.cancelled = true
+        jobs[requestId]?.cancel()
     }
 
     /** The app cache directory, or null before initialisation. */
@@ -477,7 +562,10 @@ object FrustFileDialogsHost {
     @JvmStatic
     external fun nativeOnPaths(requestId: Long, paths: Array<String>)
 
-    /** Answers [pickTree] with the persisted tree URI; null means dismissed. */
+    /**
+     * Answers [pickTree] with the persisted tree URI; null means dismissed. Also the
+     * string answer of [treeDisplayName] and [writeDocument].
+     */
     @JvmStatic
     external fun nativeOnTree(requestId: Long, uri: String?)
 
@@ -743,27 +831,27 @@ object FrustFileDialogsHost {
         }
     }
 
-    /** The folder dialog answered with [uri] (null when dismissed). Main thread. */
-    private fun onTree(ctx: Context, requestId: Long, uri: Uri?) {
+    /** The folder dialog answered with [uri] (null when dismissed); persists [access]. Main thread. */
+    private fun onTree(ctx: Context, requestId: Long, uri: Uri?, access: Int) {
         val flight = claimResult(requestId) ?: return
         if (uri == null) {
             answer(flight) { notifyTree(requestId, null) }
             return
         }
         val text = uri.toString()
-        val alreadyGranted = isTreeGranted(text)
+        val alreadyHeld = persistedAccess(ctx, uri)
         val persisted = try {
-            ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            ctx.contentResolver.takePersistableUriPermission(uri, access)
             true
         } catch (e: Exception) {
             // Typically the per-app cap on persisted grants; the reason is the class only.
             Log.w(TAG, "frust-file-dialogs: persisting the folder grant failed: ${e.javaClass.name}")
             false
         }
-        val newlyTaken = persisted && !alreadyGranted
-        answer(flight, cleanup = { if (newlyTaken) releaseTree(uri.toString()) }) {
+        val newlyTaken = if (persisted) access and alreadyHeld.inv() else 0
+        answer(flight, cleanup = { releaseAccess(ctx, uri, newlyTaken) }) {
             if (persisted) {
-                recordNewTreeGrant(if (newlyTaken) TreeGrant(requestId, text) else null)
+                recordNewTreeGrant(if (newlyTaken != 0) TreeGrant(requestId, text, newlyTaken) else null)
                 notifyTree(requestId, text)
             } else {
                 notifyCode(requestId, GRANT_FAILED)
@@ -826,6 +914,73 @@ object FrustFileDialogsHost {
         if (code != SAVED) partial.delete()
         jobs.remove(requestId)
         notifyCode(requestId, code)
+    }
+
+    /**
+     * One [writeDocument], on [workExecutor]: answers Rust exactly once. The source is
+     * opened first, so an unreadable one creates nothing. Any failure or cancel removes
+     * the created document before answering. A [SecurityException] is [NOT_WRITABLE]; a
+     * provider that creates nothing, does not support creating or fails to copy is [ERROR].
+     */
+    private fun runWrite(
+        ctx: Context,
+        requestId: Long,
+        treeUri: String,
+        displayName: String,
+        mimeType: String,
+        source: File,
+        job: Job,
+    ) {
+        var created: Uri? = null
+        var name: String? = null
+        var code = try {
+            if (!isTreeGranted(treeUri)) {
+                ACCESS_LOST
+            } else if (!isTreeWritable(treeUri)) {
+                NOT_WRITABLE
+            } else {
+                FileInputStream(source).use { input ->
+                    val progress = Progress(requestId, 1)
+                    progress.totalBytes = source.length()
+                    progress.send()
+                    if (job.cancelled) {
+                        CANCELLED
+                    } else {
+                        val tree = Uri.parse(treeUri)
+                        val folder =
+                            DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                        val document =
+                            DocumentsContract.createDocument(ctx.contentResolver, folder, mimeType, displayName)
+                                ?: throw IOException("no document created")
+                        created = document
+                        name = documentName(ctx, document) ?: throw IOException("no display name")
+                        openForWrite(ctx, document).use { sink ->
+                            streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
+                        }
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            NOT_WRITABLE
+        } catch (e: Exception) {
+            Log.w(TAG, "frust-file-dialogs: writing a document failed: ${e.javaClass.name}")
+            ERROR
+        }
+        if (code == SAVED && !job.deliverUnlessCancelled { notifyTree(requestId, name) }) code = CANCELLED
+        if (code != SAVED) {
+            created?.let { removeCreated(ctx, it, true) }
+            notifyCode(requestId, code)
+        }
+        // After the answer: until then a cancel must find the job.
+        jobs.remove(requestId)
+    }
+
+    /** The name the provider reports for [document], or null when it reports none. */
+    private fun documentName(ctx: Context, document: Uri): String? {
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        return ctx.contentResolver.query(document, columns, null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
     }
 
     /** What the provider reports about one document before it is copied. */
@@ -934,7 +1089,8 @@ object FrustFileDialogsHost {
         val uris = ArrayList<String>()
     }
 
-    private class TreeGrant(val requestId: Long, val uri: String)
+    /** [access] holds the `FLAG_GRANT_*` bits the answer to [requestId] added for [uri]. */
+    private class TreeGrant(val requestId: Long, val uri: String, val access: Int)
 
     private class PendingDir(val documentId: String, val relative: String, val depth: Int)
 
