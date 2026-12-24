@@ -495,6 +495,50 @@ fn long_begin_is_guarded_and_forgets_a_refused_task() {
     assert!(accepted < cleared && begin[cleared..].contains("return false"));
 }
 
+/// The README's opt-out removes `FOREGROUND_SERVICE`. A service started without it cannot
+/// reach the foreground, and the system crashes the app for that.
+#[test]
+fn long_available_requires_the_foreground_service_permission_first() {
+    let host = code(&read(LONG_HOST));
+    let available = body(&host, "fun available(");
+    let first = available.trim().lines().next().unwrap();
+    assert_eq!(
+        first,
+        "if (!holds(context, Manifest.permission.FOREGROUND_SERVICE)) return GRANT_NONE"
+    );
+    let holds = &host[index_of(&host, "private fun holds(")..];
+    let check = "context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED";
+    assert_eq!(holds.lines().nth(1).unwrap().trim(), check);
+}
+
+#[test]
+fn long_begin_never_starts_the_service_without_the_permissions() {
+    let host = code(&read(LONG_HOST));
+    assert_eq!(host.matches("startForegroundService(").count(), 1);
+    let begin = body(&host, "fun begin(");
+    let first = begin.trim().lines().next().unwrap();
+    assert_eq!(first, "if (available(context) == GRANT_NONE) {");
+    let refusal = body(begin, "if (available(context) == GRANT_NONE)");
+    assert!(refusal.trim().ends_with("return false"));
+    assert!(!refusal.contains("startForegroundService"));
+}
+
+#[test]
+fn the_readme_opt_out_removes_the_permission_and_both_services() {
+    let readme = read("README.md");
+    let section = &readme[index_of(&readme, "## Opting out on Android")..];
+    let snippet = section.split("```").nth(1).expect("a manifest snippet");
+    for name in [
+        "android.permission.FOREGROUND_SERVICE",
+        "dev.frust.backgroundtask.FrustBackgroundTaskService",
+        "dev.frust.backgroundtask.FrustLongTaskService",
+    ] {
+        let entry = &snippet[index_of(snippet, &format!("android:name=\"{name}\""))..];
+        let entry = &entry[..index_of(entry, "/>")];
+        assert!(entry.contains("tools:node=\"remove\""), "{name}");
+    }
+}
+
 #[test]
 fn the_cancel_intent_is_explicit_and_immutable() {
     let service = code(&read(LONG_SERVICE));

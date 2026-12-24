@@ -57,6 +57,12 @@ class FrustLongTaskService : Service() {
             inForeground = true
         } catch (e: Exception) {
             FrustLongTaskHost.refused(e)
+            // Stopping is safe after the refusals that can happen here: a start from the
+            // background, a missing service-type permission or a spent time limit. The
+            // system takes this call as the promised `startForeground` before it checks
+            // those. It checks `FOREGROUND_SERVICE` earlier, and then neither stopping nor
+            // staying is safe, so `FrustLongTaskHost.begin` never starts the service
+            // without that permission.
             stopNow()
             return START_NOT_STICKY
         }

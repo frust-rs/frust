@@ -51,9 +51,16 @@ object FrustLongTaskHost {
     private var updatePending = false
     private var lastShownMs = 0L
 
-    /** Whether the app may run the service type this Android version uses. */
+    /**
+     * Whether the app may run a foreground service of the type this Android version uses.
+     *
+     * An app that opted out of foreground services does not hold `FOREGROUND_SERVICE`, and
+     * its service must never be started: `startForeground` would throw, and the system
+     * then crashes the app whether the service stops or not.
+     */
     @JvmStatic
     fun available(context: Context): Int {
+        if (!holds(context, Manifest.permission.FOREGROUND_SERVICE)) return GRANT_NONE
         val permission = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
                 Manifest.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING
@@ -61,9 +68,11 @@ object FrustLongTaskHost {
                 Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC
             else -> return GRANT_LONG
         }
-        val held = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-        return if (held) GRANT_LONG else GRANT_NONE
+        return if (holds(context, permission)) GRANT_LONG else GRANT_NONE
     }
+
+    private fun holds(context: Context, permission: String): Boolean =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     /**
      * Record task [id] and start the service. Returns whether the start was accepted; the
@@ -73,7 +82,7 @@ object FrustLongTaskHost {
     @JvmStatic
     fun begin(context: Context, id: Long, title: String, subtitle: String?): Boolean {
         if (available(context) == GRANT_NONE) {
-            logRefusal("the service type", "permission not declared")
+            logRefusal("the foreground service", "permission not declared")
             return false
         }
         synchronized(lock) { task = Task(id, title, subtitle) }

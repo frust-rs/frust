@@ -95,8 +95,9 @@ no exemption for `shortService`, so file that declaration before you ship.
 
 ## Opting out on Android
 
-To keep the plugin (say, for another platform) without the service or the
-declaration, remove both entries from your app's manifest:
+To keep the plugin (say, for another platform) without the services or the
+declaration, remove these entries from your app's manifest. The last one exists only
+with the [`long-task` feature](#long-tasks):
 
 ```xml
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -108,11 +109,16 @@ declaration, remove both entries from your app's manifest:
         <service
             android:name="dev.frust.backgroundtask.FrustBackgroundTaskService"
             tools:node="remove" />
+        <service
+            android:name="dev.frust.backgroundtask.FrustLongTaskService"
+            tools:node="remove" />
     </application>
 </manifest>
 ```
 
-Every `begin` is then refused and the work runs unprotected.
+Every `begin` is then refused, for short and long tasks, and the work runs
+unprotected. If you added the `long-task` feature, also delete the two
+`FOREGROUND_SERVICE_*` permission lines it wrote to your manifest.
 
 ## Wiring the Gradle module by hand
 
@@ -157,7 +163,9 @@ Then call `frust_background_task::install()` as above. The feature adds:
 
 An `Info.plist` that already has `BGTaskSchedulerPermittedIdentifiers` is not
 changed: add the identifier to its array by hand. The long service also needs the
-base module's `FOREGROUND_SERVICE`, so the opt-out above refuses long tasks too.
+base module's `FOREGROUND_SERVICE`, so the opt-out above refuses long tasks too:
+without that permission `LongTask::available()` is `None` on every Android version and
+the service is never started.
 
 ### Use it
 
@@ -239,9 +247,9 @@ notification is updated at most twice a second.
 | Grant | When |
 |---|---|
 | `Unrestricted` | desktop, which does not suspend the app |
-| `Long` | Android: the long-task module is in the app, the service-type permission this version needs is declared (none before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
+| `Long` | Android: the long-task module is in the app, `FOREGROUND_SERVICE` and the service-type permission this version needs are declared (no type permission before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
 | `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task or does not start it within 3 seconds. A UIKit background assertion covers the task |
-| `None` | a second task while one is live, on any platform; Android without the module, without the service-type permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
+| `None` | a second task while one is live, on any platform; Android without the module, without either permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
 
 The work is yours to run in every case, `None` included. `LongTask::available()`
 is the grant to expect before you begin: `Long` or `None` on Android, `Long` or
