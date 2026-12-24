@@ -3,7 +3,11 @@
 
 use frust_clipboard::{Clipboard, ClipboardError};
 
-use crate::{ShareError, ShareOutcome};
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
+
+use crate::oneshot::Sender;
+use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult};
 
 /// Copy `text` to the clipboard. The clipboard error is reduced to its kind
 /// (never its message) so nothing payload-derived reaches `ShareError`.
@@ -17,6 +21,22 @@ pub(crate) fn share(text: &str) -> Result<ShareOutcome, ShareError> {
         ShareError::Platform(kind.to_string())
     })?;
     Ok(ShareOutcome::CopiedToClipboard)
+}
+
+/// Copy `text` and resolve `sender` with how that went.
+pub(crate) fn share_text_with_result(text: &str, _anchor: Option<&ShareAnchor>, sender: Sender) {
+    sender.send(share(text).map(|_| ShareResult::CopiedToClipboard));
+}
+
+/// Resolve `sender` with what [`share_files`] reports.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn share_files_with_result(
+    _paths: Vec<PathBuf>,
+    _subject: Option<&str>,
+    _anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    sender.send(share_files().map(|_| ShareResult::Unknown));
 }
 
 /// Linux and Windows have no file share sheet and no clipboard fallback for

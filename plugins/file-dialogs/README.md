@@ -22,7 +22,7 @@ app's `Cargo.toml` next to `frust`; the facade does not re-export it.
 | `open_file`, `open_files` | the user's original files | app-private copies |
 | `save_file` | a destination path | `Unsupported`: use `export_file` |
 | `export_file` | save dialog, then a copy | the platform's export UI |
-| `pick_folder` | a `FolderGrant` over the path | a persistable grant (iOS security-scoped bookmark, Android tree URI) |
+| `pick_folder`, `pick_folder_for_writing` | a `FolderGrant` over the path | a persistable grant (iOS security-scoped bookmark, Android tree URI) |
 
 ### Linux runtime requirements
 
@@ -47,8 +47,8 @@ let picked = FileDialog::new()
 ```
 
 Terminal calls: `open_file()`, `open_files()`, `save_file(Some("name.png"))`
-(the suggested file name is the argument), `pick_folder()` and
-`export_file(&source, Some("name.png"))`. `None`, an empty `Vec` or
+(the suggested file name is the argument), `pick_folder()`,
+`pick_folder_for_writing()` and `export_file(&source, Some("name.png"))`. `None`, an empty `Vec` or
 `ExportOutcome::Cancelled` means the user cancelled. Filter extensions are
 normalised (`*.PNG`, `.png` and `png` are equal).
 
@@ -137,14 +137,164 @@ skipped, at most 8 levels and 10 000 entries when those caps apply; a listing
 that reaches `max_entries` is cut short. `local_path()` is `None` on Android,
 where `FolderEntry::location` is `EntryLocation::ContentUri`.
 
+### Writing into a picked folder
+
+| Call | What it does |
+|------|--------------|
+| `FileDialog::pick_folder_for_writing()` | picks a folder, like `pick_folder()`, and returns a grant that can be written to |
+| `grant.is_writable()` | whether the grant allows writing; does not block |
+| `grant.write_file(&source, name, &options)` | copies the file at `source` into the folder's top level and returns a `WrittenFile` |
+| `WriteOptions::new().cancel(token).on_progress(f)` | the write's cancel token and progress callback, both optional |
+
+`name` is one file name, not a path: an empty name, `.`, `..` or a name with a
+path separator or NUL is refused with `Io`. On Windows so is a name holding any
+of `<>:"|?*` or a control character, ending in a dot or a space, or naming a
+device (`CON`, `LPT1.txt`).
+
+**Nothing is overwritten.** When `name` is taken, the file gets a free one, so
+use `WrittenFile::name` afterwards, not the name you asked for. Desktop and iOS
+copy to a hidden `.partial` file and give it the name, numbered if taken
+(`photo-1.png`), once the copy is complete; on a volume without hard links (FAT,
+exFAT) a file created at that instant could be replaced. On Android the document
+provider chooses the name it reports back.
+
+**Progress and cancel.** A write is one item: `FileProgress::fraction` goes from
+`0.0` to `1.0` for that file, and the callback may run on any thread. A token
+that fires during the copy makes the call return `Cancelled` and leaves no
+partial file; one that is already cancelled fails before anything is created.
+On Android a cancelled write returns only once the host has removed the
+unfinished document, or has failed to (logged), so a slow provider can delay it.
+A process killed during a write does leave a partial file: see
+`file-dialogs-write-leftover-after-kill` in
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md).
+
+**`write_file` blocks.** Run it in `frust::spawn_blocking`, off the main thread;
+on Android and iOS a call on the UI thread is refused with `UiThread`.
+
+**Persistence.** The token of a grant from `pick_folder_for_writing()` restores
+a writable grant. On Android and iOS a token from `pick_folder()` restores a
+read-only one, on which `write_file` answers `NotWritable`: pick the folder again
+with `pick_folder_for_writing()`. Two cases differ:
+
+- On desktop a grant is a plain path, so every grant is writable, whichever call
+  picked it. The folder's own filesystem permissions can still fail a write.
+- Android records write access per folder. While the app holds it, a
+  `pick_folder()` grant or token for that same folder is writable too.
+
+A write fails with `AccessLost` when the grant is no longer honoured (on desktop
+and iOS, also when the folder is gone). A folder that refuses new files is
+`NotWritable` on desktop and iOS. On Android it is `NotWritable` when the app
+holds no persisted write grant for the folder or the system raises a security
+error; a provider that creates nothing, answers a document outside the picked
+folder, does not support creating, or fails the copy is `Io`.
+
+On Android 11 and later the system folder picker refuses the storage root,
+`Download`, `Android/data` and `Android/obb`, so the user cannot grant those.
+
+Device results for Android, iOS and macOS are under [Tested platforms](#tested-platforms).
+
+A button that asks for a folder and writes a file into it:
+
+```rust
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use frust::{
+    AsyncValue, Component, Get, UseTask, View, button, column, spawn_blocking, text, use_task,
+};
+use frust_file_dialogs::{CancelToken, FileDialog, FileDialogError, WriteOptions};
+
+/// Saves a copy of `source` into a folder the user picks.
+pub struct SaveCopy {
+    pub source: PathBuf,
+}
+
+pub struct SaveCopyState {
+    /// Set by a press; the task's mount-time run finds it clear and does nothing.
+    pressed: Arc<AtomicBool>,
+    /// The running save's token, replaced by each press: a token is single-use.
+    cancel: Arc<Mutex<CancelToken>>,
+    saved: UseTask<String>,
+}
+
+impl SaveCopy {
+    /// Blocks: call inside `spawn_blocking`.
+    fn save(source: &Path, cancel: CancelToken) -> Result<String, FileDialogError> {
+        let picked = FileDialog::new()
+            .cancel(cancel.clone())
+            .pick_folder_for_writing()?;
+        let Some(grant) = picked else {
+            return Ok("Nothing picked".to_string());
+        };
+        let options = WriteOptions::new().cancel(cancel);
+        let written = grant.write_file(source, "copy.txt", &options)?;
+        Ok(format!("Saved as {}", written.name))
+    }
+}
+
+impl Component for SaveCopy {
+    type State = SaveCopyState;
+
+    fn init(&self) -> SaveCopyState {
+        let pressed = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(Mutex::new(CancelToken::new()));
+        let source = self.source.clone();
+        let (pressed_in, cancel_in) = (pressed.clone(), cancel.clone());
+        let saved = use_task(move || {
+            let run = pressed_in.swap(false, Ordering::SeqCst);
+            let token = cancel_in.lock().expect("token poisoned").clone();
+            let source = source.clone();
+            spawn_blocking(move || match run.then(|| Self::save(&source, token)) {
+                None => String::new(),
+                Some(Ok(line)) => line,
+                Some(Err(err)) => format!("Not saved: {err}"),
+            })
+        });
+        SaveCopyState {
+            pressed,
+            cancel,
+            saved,
+        }
+    }
+
+    fn build(&self, state: &mut SaveCopyState) -> impl View<SaveCopyState> {
+        let (busy, line) = match state.saved.signal().get() {
+            AsyncValue::Ready(line) => (false, line),
+            AsyncValue::Error(err) => (false, err.to_string()),
+            AsyncValue::Loading(_) => (true, "Saving...".to_string()),
+            AsyncValue::Idle => (false, String::new()),
+        };
+        column()
+            .child(
+                button("Save a copy", |state: &mut SaveCopyState| {
+                    *state.cancel.lock().expect("token poisoned") = CancelToken::new();
+                    state.pressed.store(true, Ordering::SeqCst);
+                    state.saved.restart();
+                })
+                .disabled(busy),
+            )
+            .child(
+                button("Cancel", |state: &mut SaveCopyState| {
+                    state.cancel.lock().expect("token poisoned").cancel();
+                })
+                .disabled(!busy),
+            )
+            .child(text(line))
+    }
+}
+```
+
 ### Cancel and progress
 
 `FileDialog::cancel(token)` and `ListOptions::cancel(token)` take a `CancelToken`
 (clone it, hand one clone to the call and fire the other from any thread). A
 cancelled call returns `FileDialogError::Cancelled`, which is distinct from the
 user dismissing a dialog (`Ok(None)`, an empty `Vec`, `ExportOutcome::Cancelled`).
-A token is single-use; a token that is already cancelled fails every call before
-any dialog appears.
+A token is for one call: give each call its own, above all calls that can
+overlap (the folder example above hands one token to a pick and then to the
+write, which never run at once). A token that is already cancelled fails every
+call before any dialog appears.
 
 `FileDialog::on_progress(|p| ...)` reports `FileProgress { items, done, fraction }`
 (at most about 20 calls per second; the first and final calls always arrive;
@@ -200,6 +350,21 @@ folder pick and restore across relaunch), with release on the iPhone and cancel 
 Windows export, folder pick and restore, 2026-11-09. Not measured: GPS location through an Android
 folder read; the export and folder legs on Linux; cancel on any desktop. Web only reports
 `Unsupported`. See the *File-dialogs manual test* in `docs/PLUGINS_DEVELOPMENT.md`.
+
+Writable folders, on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33),
+playground debug build, 2026-12-24: a folder picked for writing under `Documents` is writable;
+three writes under one name come back as `name.txt`, `name (1).txt` and `name (2).txt` (the system
+documents provider's naming); a 200 MB write cancelled part-way reports `Cancelled` and leaves no
+file; the picker refuses the storage root and `Download` with "Can't use this folder"; after a
+force-stop and relaunch the restored grant still writes; a later read-only pick of the same folder
+does not remove its write access. Not checked: a write through a grant from the read-only pick of
+a different folder (the system shows that grant as read-only).
+
+Writable folders on an iPhone 13 mini (iOS 27.3) and on macOS 27.2.1, playground debug build,
+2026-12-24: three writes under one name come back as `name.txt`, `name-1.txt` and `name-2.txt`; a
+200 MB write cancelled part-way reports `Cancelled` and leaves no file; after a relaunch the
+restored grant still writes; on the iPhone a folder in iCloud Drive picked for writing takes
+files too. Not checked: a write through a grant from the read-only pick.
 
 ## Security
 

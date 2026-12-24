@@ -17,15 +17,18 @@
 //! |---|---|---|
 //! | `openDocuments` | `(long requestId, String[] mimes, boolean multiple, String destDir) -> int` | [`PENDING`], [`NO_ACTIVITY`], [`BUSY`] or [`NOT_INITIALIZED`]; answered through `nativeOnPaths` or `nativeOnCode` |
 //! | `exportFile` | `(long requestId, String sourcePath, String suggestedName, String mime) -> int` | as above; answered through `nativeOnCode` ([`SAVED`], [`DISMISSED`], ...) |
-//! | `pickTree` | `(long requestId) -> int` | as above; answered through `nativeOnTree` or `nativeOnCode` |
+//! | `pickTree` | `(long requestId, boolean write) -> int` | as above; `write` also persists write access; answered through `nativeOnTree` or `nativeOnCode` |
 //! | `listTree` | `(long requestId, String uri, boolean recursive, int maxDepth, int maxEntries, String[] extensions, boolean includeHidden) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnListing` or `nativeOnCode` |
 //! | `resolveEntry` | `(long requestId, String treeUri, String[] segments) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnListing` with zero entries (not found) or one, or `nativeOnCode` |
 //! | `treeDisplayName` | `(long requestId, String treeUri) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnTree` carrying the root's display name (null for none), or `nativeOnCode` |
 //! | `copyDocument` | `(long requestId, String uri, String destPath, long maxBytes) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnCode`; a negative `maxBytes` means no limit |
+//! | `copyDocumentPrefix` | `(long requestId, String uri, String destPath, long maxBytes) -> int` | as `copyDocument`, but a longer document is cut short at `maxBytes` |
+//! | `writeDocument` | `(long requestId, String treeUri, String displayName, String mimeType, String sourcePath) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnTree` carrying the name the provider gave the document, or `nativeOnCode` |
 //! | `cancel` | `(long requestId) -> void` | nothing; an unknown or already-answered id is ignored |
 //! | `isTreeGranted` | `(String uri) -> boolean` | whether a persisted read grant covers `uri` |
-//! | `releaseTree` | `(String uri) -> void` | nothing; drops the persisted grant |
-//! | `releaseNewTree` | `(long requestId, String uri) -> void` | nothing; drops the persisted grant only if the answer to `requestId` newly took it |
+//! | `isTreeWritable` | `(String uri) -> boolean` | whether a persisted write grant covers `uri` |
+//! | `releaseTree` | `(String uri) -> void` | nothing; drops the persisted grant, read and write |
+//! | `releaseNewTree` | `(long requestId, String uri) -> void` | nothing; drops only the access the answer to `requestId` newly took |
 //! | `mimesForExtensions` | `(String[] extensions) -> String[]` | the MIME types to filter by (`*/*` when any extension is unknown) |
 //! | `mimeForName` | `(String name) -> String` | the MIME type for a new document of that name |
 //! | `cacheRoot` | `() -> String` | the app cache directory, or null before initialisation |
@@ -35,7 +38,7 @@
 //! - `nativeOnPaths(requestId: jlong, paths: String[])`: the app-private copies; an empty
 //!   array means the user dismissed the dialog.
 //! - `nativeOnTree(requestId: jlong, uri: String)`: the persisted tree URI; null means the
-//!   user dismissed the dialog.
+//!   user dismissed the dialog. Also the string answer of `treeDisplayName` and `writeDocument`.
 //! - `nativeOnListing(requestId: jlong, names: String[], relativePaths: String[], sizes: long[],
 //!   modified: long[], uris: String[])`: parallel arrays, with [`NO_VALUE`] for an unknown size or time.
 //! - `nativeOnCode(requestId: jlong, code: jint)`: every other outcome.
@@ -71,9 +74,11 @@
 //! `cancel` and then records a local cancel, so the wait ends at once without
 //! depending on the host. A system dialog already showing cannot be closed
 //! from the app: it stays up, the host frees its slot when the result arrives,
-//! and that result is discarded. Copies, exports and listings stop between
-//! chunks or entries and remove their partial output. A user dismissing a
-//! dialog keeps its own result (`Ok(None)`, an empty `Vec` or
+//! and that result is discarded. Copies, exports, writes and listings stop between
+//! chunks or entries and remove their partial output. A write is the exception to the
+//! local cancel ([`CancelEnd::Host`]): it waits for the host's own answer, which is
+//! either the name of a document that stays or a cancel whose document is already
+//! removed. A user dismissing a dialog keeps its own result (`Ok(None)`, an empty `Vec` or
 //! [`ExportOutcome::Cancelled`]); [`FileDialogError::Cancelled`] means the
 //! token fired. The progress export only stores the latest value in the
 //! request's slot and wakes the waiter, which forwards it through a
@@ -95,6 +100,14 @@
 //! under a held grant surfaces as [`FileDialogError::AccessLost`] from the
 //! first [`FolderGrant::list`](crate::FolderGrant::list). The system caps the
 //! persisted grants per app and silently drops the oldest beyond the cap.
+//! Only [`pick_folder_for_writing`] persists write access. The token is the same
+//! either way: whether a grant is writable is asked of the persisted permission
+//! when it is picked or restored, and kept in [`GrantState`]. [`write_file`]
+//! creates a document in the tree's root folder and returns the name the provider
+//! reports for it, since providers pick a free name in their own way. The system
+//! picker refuses the storage root, `Download`, `Android/data` and `Android/obb`
+//! from Android 11 on.
+//!
 //! [`resolve_entry`] finds one file by its relative path without a full
 //! listing: the host lists one folder per segment and matches display names
 //! exactly, never building a document id from the path text.
@@ -117,7 +130,7 @@ use crate::cancel::ProgressThrottle;
 use crate::export::io_error;
 use crate::{
     CallOptions, CancelToken, EntryLocation, ExportOutcome, FileDialogError, FileProgress,
-    FolderEntry, FolderGrant, Kind, ListOptions, Request,
+    FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// The Kotlin host's fully-qualified class name, in the dotted form
@@ -152,6 +165,8 @@ const ACCESS_LOST: jint = 9;
 const TOO_LARGE: jint = 10;
 /// The system refused to persist the folder grant (for example the per-app cap).
 const GRANT_FAILED: jint = 11;
+/// The folder is readable but may not be written to.
+const NOT_WRITABLE: jint = 12;
 
 /// `copyDocument`'s `maxBytes` when there is no limit.
 const NO_LIMIT: jlong = -1;
@@ -180,13 +195,24 @@ static NEXT_CALL_DIR: AtomicU64 = AtomicU64::new(0);
 struct Slot {
     answer: Option<Answer>,
     progress: Option<FileProgress>,
+    cancel_end: CancelEnd,
+}
+
+/// What ends a request's wait once its token fired and the host was told.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CancelEnd {
+    /// The cancel itself: the host may be behind a system dialog.
+    #[default]
+    Local,
+    /// Only the host's answer, which comes after it cleaned up.
+    Host,
 }
 
 /// The answer to one request.
 enum Answer {
     /// `nativeOnPaths`: the copies (empty when dismissed).
     Paths(Vec<String>),
-    /// `nativeOnTree`: the persisted tree URI (`None` when dismissed).
+    /// `nativeOnTree`: the persisted tree URI (`None` when dismissed), or a name.
     Tree(Option<String>),
     /// `nativeOnListing`: the listed files.
     Listing(Vec<HostEntry>),
@@ -205,8 +231,11 @@ struct HostEntry {
     uri: String,
 }
 
-/// Android keeps nothing per grant: the persisted permission is the grant.
-pub(crate) struct GrantState;
+/// The persisted permission is the grant; this is only what it allowed when the
+/// folder was picked or restored.
+pub(crate) struct GrantState {
+    writable: bool,
+}
 
 /// The crate root's dialog arm: opens one or many documents.
 pub(crate) fn show(request: Request) -> Result<Vec<PathBuf>, FileDialogError> {
@@ -285,6 +314,18 @@ fn open_into(request: &Request, dir: &Path) -> Result<Vec<PathBuf>, FileDialogEr
 
 /// Picks a folder and takes a persisted read grant on it.
 pub(crate) fn pick_folder(request: Request) -> Result<Option<FolderGrant>, FileDialogError> {
+    pick_tree(request, false)
+}
+
+/// Picks a folder and takes a persisted read and write grant on it.
+pub(crate) fn pick_folder_for_writing(
+    request: Request,
+) -> Result<Option<FolderGrant>, FileDialogError> {
+    pick_tree(request, true)
+}
+
+/// One `pickTree` request and its wait.
+fn pick_tree(request: Request, write: bool) -> Result<Option<FolderGrant>, FileDialogError> {
     refuse_ui_thread()?;
     note_ignored_hints(&request);
     let answer = run_request(request.options.cancel.as_ref(), None, |env, class, id| {
@@ -292,15 +333,75 @@ pub(crate) fn pick_folder(request: Request) -> Result<Option<FolderGrant>, FileD
             env.call_static_method(
                 class,
                 jni_str!("pickTree"),
-                jni_sig!("(J)I"),
-                &[JValue::Long(id)],
+                jni_sig!("(JZ)I"),
+                &[JValue::Long(id), JValue::Bool(write)],
             )?
             .i()
         })
     })?;
     match answer {
-        Answer::Tree(Some(uri)) => Ok(Some(grant_for(uri))),
+        Answer::Tree(Some(uri)) => grant_for(uri).map(Some),
         Answer::Tree(None) => Ok(None),
+        other => Err(failure(other)),
+    }
+}
+
+/// Whether the persisted permission allowed writing when the grant was made.
+pub(crate) fn is_writable(grant: &FolderGrant) -> bool {
+    grant.state.writable
+}
+
+/// Copies `source` into a new document in the grant's folder. The provider picks the final
+/// name, which the host reads back and answers through `nativeOnTree`.
+pub(crate) fn write_file(
+    grant: &FolderGrant,
+    name: &str,
+    source: &Path,
+    options: &WriteOptions,
+) -> Result<WrittenFile, FileDialogError> {
+    refuse_ui_thread()?;
+    if !is_writable(grant) {
+        return Err(FileDialogError::NotWritable);
+    }
+    if !source.is_file() {
+        log::warn!("frust-file-dialogs: the source to write is not a readable file");
+        return Err(FileDialogError::Io);
+    }
+    let source = utf8(source)?;
+    let throttle = throttle_for(&options.call);
+    let cancel = options.call.cancel.as_ref();
+    // A cancelled write returns only once the host removed the document.
+    let cancel_end = CancelEnd::Host;
+    let answer = request_answer(cancel, throttle.as_ref(), cancel_end, |env, class, id| {
+        let mime = mime_for_name(env, class, name)?;
+        run_jni(env, "FrustFileDialogsHost.writeDocument", |env| {
+            let uri = env.new_string(&grant.token)?;
+            let name = env.new_string(name)?;
+            let source = env.new_string(source)?;
+            env.call_static_method(
+                class,
+                jni_str!("writeDocument"),
+                jni_sig!(
+                    "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"
+                ),
+                &[
+                    JValue::Long(id),
+                    JValue::Object(&uri),
+                    JValue::Object(&name),
+                    JValue::Object(&mime),
+                    JValue::Object(&source),
+                ],
+            )?
+            .i()
+        })
+    })?;
+    match answer {
+        // Even when the token fired meanwhile: the host keeps the document it named.
+        Answer::Tree(Some(name)) => {
+            report_finished(throttle.as_ref(), 1);
+            Ok(WrittenFile { name })
+        }
+        _ if cancel.is_some_and(CancelToken::is_cancelled) => Err(FileDialogError::Cancelled),
         other => Err(failure(other)),
     }
 }
@@ -321,7 +422,7 @@ pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError
         })
     })?;
     if granted {
-        Ok(grant_for(token.to_owned()))
+        grant_for(token.to_owned())
     } else {
         Err(FileDialogError::AccessLost)
     }
@@ -457,16 +558,7 @@ pub(crate) fn export_file(
         request.options.cancel.as_ref(),
         throttle.as_ref(),
         |env, class, id| {
-            let mime = run_jni(env, "FrustFileDialogsHost.mimeForName", |env| {
-                let name = env.new_string(name)?;
-                env.call_static_method(
-                    class,
-                    jni_str!("mimeForName"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                    &[JValue::Object(&name)],
-                )?
-                .l()
-            })?;
+            let mime = mime_for_name(env, class, name)?;
             run_jni(env, "FrustFileDialogsHost.exportFile", |env| {
                 let source = env.new_string(source)?;
                 let name = env.new_string(name)?;
@@ -535,6 +627,24 @@ pub(crate) fn read_prefix_content_uri(
     result
 }
 
+/// The MIME type for a new document called `name`, from its extension.
+fn mime_for_name<'local>(
+    env: &mut Env<'local>,
+    class: &Global<JClass<'static>>,
+    name: &str,
+) -> Result<JObject<'local>, FileDialogError> {
+    run_jni(env, "FrustFileDialogsHost.mimeForName", |env| {
+        let name = env.new_string(name)?;
+        env.call_static_method(
+            class,
+            jni_str!("mimeForName"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&name)],
+        )?
+        .l()
+    })
+}
+
 /// The system dialogs take neither a title nor a filesystem starting directory.
 fn note_ignored_hints(request: &Request) {
     if request.title.is_some() || request.directory.is_some() {
@@ -597,15 +707,46 @@ fn copy_document(
 
 // --- The request cycle ----------------------------------------------------
 
-/// One host call and its wait: mints the id, arms the slot, starts the request
-/// through `start`, then blocks until the host answers or the token fires.
+/// [`request_answer`] for a call whose late success is given up when its token fired.
 fn run_request(
     cancel: Option<&CancelToken>,
     throttle: Option<&ProgressThrottle>,
     start: impl FnOnce(&mut Env<'_>, &Global<JClass<'static>>, jlong) -> Result<jint, FileDialogError>,
 ) -> Result<Answer, FileDialogError> {
+    let mut request_id = 0;
+    let answer = request_answer(cancel, throttle, CancelEnd::Local, |env, class, id| {
+        request_id = id as u64;
+        start(env, class, id)
+    })?;
+    // A cancel that raced the host's answer still wins, except over a finished
+    // export: once the host reported `SAVED` the document exists, so that stays
+    // the outcome (as on iOS).
+    if cancel.is_some_and(CancelToken::is_cancelled) && !matches!(answer, Answer::Code(SAVED)) {
+        if let Answer::Tree(Some(uri)) = &answer {
+            // Only access this request newly took: a re-picked folder keeps
+            // what an older `FolderGrant` holds.
+            release_new_tree(request_id, uri);
+        }
+        return Ok(Answer::Cancelled);
+    }
+    Ok(answer)
+}
+
+/// One host call and its wait: mints the id, arms the slot, starts the request
+/// through `start`, then blocks until the host answers or, with
+/// [`CancelEnd::Local`], the token fires. Returns whichever came first.
+fn request_answer(
+    cancel: Option<&CancelToken>,
+    throttle: Option<&ProgressThrottle>,
+    cancel_end: CancelEnd,
+    start: impl FnOnce(&mut Env<'_>, &Global<JClass<'static>>, jlong) -> Result<jint, FileDialogError>,
+) -> Result<Answer, FileDialogError> {
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-    lock(&WAITS).insert(request_id, Slot::default());
+    let slot = Slot {
+        cancel_end,
+        ..Slot::default()
+    };
+    lock(&WAITS).insert(request_id, slot);
 
     // `u64` -> `jlong` reinterprets the same 64 bits; the host treats the id
     // as opaque and the exports cast it back.
@@ -629,22 +770,12 @@ fn run_request(
     if let Some(token) = cancel {
         token.clear_hook();
     }
-    // A cancel that raced the host's answer still wins, except over a finished
-    // export: once the host reported `SAVED` the document exists, so that stays
-    // the outcome (as on iOS).
-    if cancel.is_some_and(CancelToken::is_cancelled) && !matches!(answer, Answer::Code(SAVED)) {
-        if let Answer::Tree(Some(uri)) = &answer {
-            // Only a permission this request newly took: a re-picked folder
-            // keeps the grant an older `FolderGrant` holds.
-            release_new_tree(request_id, uri);
-        }
-        return Ok(Answer::Cancelled);
-    }
     Ok(answer)
 }
 
-/// The cancel hook for `request_id`: tell the host, then end the wait
-/// locally. Runs on whichever thread called [`CancelToken::cancel`].
+/// The cancel hook for `request_id`: tell the host, then end the wait locally
+/// unless only the host may end it. A [`CancelEnd::Host`] request the host could
+/// not be told of goes on, and the host still answers it. Runs on whichever thread called [`CancelToken::cancel`].
 fn cancel_request(request_id: u64) {
     let sent = with_host(|env, class| {
         run_jni(env, "FrustFileDialogsHost.cancel", |env| {
@@ -659,6 +790,12 @@ fn cancel_request(request_id: u64) {
     });
     if let Err(err) = sent {
         log::warn!("frust-file-dialogs: cancelling the request on the host failed: {err}");
+    }
+    let host_ends = lock(&WAITS)
+        .get(&request_id)
+        .is_some_and(|slot| slot.cancel_end == CancelEnd::Host);
+    if host_ends {
+        return;
     }
     deliver(request_id, Answer::Cancelled);
 }
@@ -688,7 +825,8 @@ fn next_event(request_id: u64) -> (Option<FileProgress>, Option<Answer>) {
                 waits.get(&request_id),
                 Some(Slot {
                     answer: None,
-                    progress: None
+                    progress: None,
+                    ..
                 })
             )
         })
@@ -729,6 +867,7 @@ fn record_progress(request_id: u64, progress: FileProgress) {
     if let Some(Slot {
         answer: None,
         progress: latest,
+        ..
     }) = waits.get_mut(&request_id)
     {
         *latest = Some(progress);
@@ -765,6 +904,7 @@ fn error_for(code: jint) -> FileDialogError {
         CANCELLED => FileDialogError::Cancelled,
         ACCESS_LOST => FileDialogError::AccessLost,
         ERROR => FileDialogError::Io,
+        NOT_WRITABLE => FileDialogError::NotWritable,
         TOO_LARGE => {
             log::warn!("frust-file-dialogs: the document exceeds the read limit");
             // The caller fills in the limit and any size it knows.
@@ -792,12 +932,30 @@ fn error_for(code: jint) -> FileDialogError {
     }
 }
 
-fn grant_for(token: String) -> FolderGrant {
-    FolderGrant {
+/// The grant on the tree URI `token`, writable when its persisted permission is.
+fn grant_for(token: String) -> Result<FolderGrant, FileDialogError> {
+    let writable = is_tree_writable(&token)?;
+    Ok(FolderGrant {
         token,
         local_path: None,
-        state: GrantState,
-    }
+        state: GrantState { writable },
+    })
+}
+
+/// Whether the persisted permission for `uri` includes write access.
+fn is_tree_writable(uri: &str) -> Result<bool, FileDialogError> {
+    with_host(|env, class| {
+        run_jni(env, "FrustFileDialogsHost.isTreeWritable", |env| {
+            let uri = env.new_string(uri)?;
+            env.call_static_method(
+                class,
+                jni_str!("isTreeWritable"),
+                jni_sig!("(Ljava/lang/String;)Z"),
+                &[JValue::Object(&uri)],
+            )?
+            .z()
+        })
+    })
 }
 
 fn folder_entry(entry: HostEntry) -> FolderEntry {
@@ -1053,8 +1211,8 @@ fn release_tree(uri: &str) {
     }
 }
 
-/// Drops the persisted grant on `uri` only if the host's answer to `request_id`
-/// newly took it; a failure is only logged.
+/// Drops only the access to `uri` the host's answer to `request_id` newly took;
+/// a failure is only logged.
 fn release_new_tree(request_id: u64, uri: &str) {
     let released = with_host(|env, class| {
         run_jni(env, "FrustFileDialogsHost.releaseNewTree", |env| {
@@ -1188,7 +1346,7 @@ pub extern "system" fn Java_dev_frust_filedialogs_FrustFileDialogsHost_nativeOnP
     .resolve::<LogErrorAndDefault>();
 }
 
-/// `nativeOnTree`: the persisted tree URI for `request_id` (null = dismissed).
+/// `nativeOnTree`: the persisted tree URI for `request_id` (null = dismissed), or a name.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_filedialogs_FrustFileDialogsHost_nativeOnTree<'local>(
     mut env: EnvUnowned<'local>,

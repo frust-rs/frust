@@ -58,6 +58,10 @@
 //! limited access the fetch sees only what the user shared, so an existing album
 //! may not be found and a new one of the same name is created.
 //!
+//! A cancel token is honoured up to the moment the change is submitted. Photos has no call
+//! that withdraws a submitted change, so a later cancel is ignored and the call returns the
+//! save's own result.
+//!
 //! The change block and the completion handler both run on Photos' own serial
 //! queue. `PHAssetCreationRequest` throws outside a change block, so every change
 //! request is made inside it. Its `addResourceWithType:fileURL:options:` reports
@@ -1108,6 +1112,10 @@ mod saving {
                 let _ = tx.send(outcome);
             });
 
+            // The last point a cancel can take effect: from here Photos owns the write.
+            if request.is_cancelled() {
+                return Err(PhotoError::Cancelled);
+            }
             // SAFETY: `sharedPhotoLibrary` is a class-method getter on a class
             // checked above. The selector and argument types match
             // `PHPhotoLibrary.h`: a `void (^)(void)` change block and a

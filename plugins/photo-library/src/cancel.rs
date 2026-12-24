@@ -4,11 +4,17 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::PickProgress;
 
-type Hook = Box<dyn FnOnce() + Send>;
+/// One call's platform hook. A call blocks the thread it runs on and sets and clears its hook
+/// there, so the thread tells overlapping calls apart.
+struct Hook {
+    owner: ThreadId,
+    run: Box<dyn FnOnce() + Send>,
+}
 
 struct Inner {
     cancelled: AtomicBool,
@@ -30,9 +36,11 @@ struct Inner {
 /// - [`PhotoLibrary::decode_asset`](crate::PhotoLibrary::decode_asset), through
 ///   [`DecodeOptions::cancel`](crate::DecodeOptions::cancel) (checked before the export, after
 ///   it and during the decode) and [`ExportOptions::cancel`](crate::ExportOptions::cancel)
-///   (which stops the export itself).
+///   (which stops the export itself);
+/// - [`PhotoLibrary::save`](crate::PhotoLibrary::save), through
+///   [`SaveRequest::cancel`](crate::SaveRequest::cancel).
 ///
-/// Clones share one state. Hand a clone to the call and call [`cancel`](Self::cancel) from any
+/// Clones share one state, and a token equals its clones and nothing else. Hand a clone to the call and call [`cancel`](Self::cancel) from any
 /// thread. A token that is already cancelled makes the call return
 /// [`PhotoError::Cancelled`](crate::PhotoError::Cancelled) at once.
 #[derive(Clone)]
@@ -53,7 +61,7 @@ impl CancelToken {
         self.0.cancelled.store(true, Ordering::SeqCst);
         let hook = lock(&self.0.hook).take();
         if let Some(hook) = hook {
-            hook();
+            (hook.run)();
         }
     }
 
@@ -69,19 +77,33 @@ impl CancelToken {
         {
             let mut slot = lock(&self.0.hook);
             if !self.is_cancelled() {
-                *slot = Some(Box::new(f));
+                *slot = Some(Hook {
+                    owner: thread::current().id(),
+                    run: Box::new(f),
+                });
                 return;
             }
         }
         f();
     }
 
-    /// Drops the registered hook so a token reused across calls never fires a stale one.
+    /// Drops the hook the calling thread registered, so a token reused across calls never fires
+    /// a stale one. The hook of a call on another thread stays.
     #[allow(dead_code)] // Used by the mobile arms.
     pub(crate) fn clear_hook(&self) {
-        lock(&self.0.hook).take();
+        let owner = thread::current().id();
+        lock(&self.0.hook).take_if(|hook| hook.owner == owner);
     }
 }
+
+/// Identity: two tokens are equal when they are clones of each other.
+impl PartialEq for CancelToken {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CancelToken {}
 
 impl Default for CancelToken {
     fn default() -> Self {
@@ -225,12 +247,45 @@ mod tests {
     }
 
     #[test]
+    fn a_call_clears_only_the_hook_it_set() {
+        let t = CancelToken::new();
+        let n = Arc::new(AtomicUsize::new(0));
+        let count = |by: usize| {
+            let n = n.clone();
+            move || {
+                n.fetch_add(by, Ordering::SeqCst);
+            }
+        };
+        t.set_hook(count(1));
+        thread::scope(|scope| {
+            // The second call, on its own thread, takes the token over.
+            scope.spawn(|| t.set_hook(count(10)));
+        });
+        t.clear_hook();
+        t.cancel();
+        assert_eq!(n.load(Ordering::SeqCst), 10);
+    }
+
+    #[test]
     fn clones_share_state_and_debug_shows_flag() {
         let t = CancelToken::new();
         let c = t.clone();
         c.cancel();
         assert!(t.is_cancelled());
         assert_eq!(format!("{t:?}"), "CancelToken { cancelled: true }");
+    }
+
+    #[test]
+    fn a_token_equals_its_clones_and_nothing_else() {
+        let t = CancelToken::new();
+        let c = t.clone();
+        assert_eq!(t, c);
+        assert_ne!(t, CancelToken::new());
+        c.cancel();
+        assert_eq!(t, c);
+        let other = CancelToken::new();
+        other.cancel();
+        assert_ne!(t, other, "equal state is not equality");
     }
 
     type Log = Arc<Mutex<Vec<PickProgress>>>;

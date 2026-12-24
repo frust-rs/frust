@@ -163,6 +163,9 @@ pub struct SaveRequest {
     pub album: Option<String>,
     /// Name for the saved asset; the source's file name when `None`. A bare name, never a path.
     pub file_name: Option<String>,
+    /// Lets the caller abort the save; see [`SaveRequest::cancel`]. Requests compare it by
+    /// identity: a token equals only its own clones.
+    pub cancel: Option<CancelToken>,
 }
 
 impl SaveRequest {
@@ -173,6 +176,7 @@ impl SaveRequest {
             kind: None,
             album: None,
             file_name: None,
+            cancel: None,
         }
     }
 
@@ -192,6 +196,28 @@ impl SaveRequest {
     pub fn file_name(mut self, name: impl Into<String>) -> Self {
         self.file_name = Some(name.into());
         self
+    }
+
+    /// Lets the caller cancel the save through `token`. A cancelled save returns
+    /// [`PhotoError::Cancelled`] and adds nothing to the library. A token that is already
+    /// cancelled does so before the platform is touched. A token is for one call: give each
+    /// save its own.
+    ///
+    /// - **Android:** a running save stops at the next chunk and removes its unfinished entry;
+    ///   one still queued behind another save ends at once. A cancel that comes too late to stop
+    ///   the entry being published is ignored, and the save returns `Ok`.
+    /// - **iOS:** the token is honoured until the change is submitted to Photos. Photos then
+    ///   owns the write, so a later cancel is ignored and the call returns the save's own
+    ///   result.
+    pub fn cancel(mut self, token: CancelToken) -> Self {
+        self.cancel = Some(token);
+        self
+    }
+
+    /// Whether the request's token is already cancelled.
+    #[cfg_attr(not(feature = "save"), allow(dead_code))]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
     }
 }
 
@@ -337,6 +363,21 @@ mod tests {
         t.cancel();
         assert!(is_cancelled(&o));
         assert!(!is_cancelled(&ExportOptions::new()));
+    }
+
+    #[test]
+    fn save_request_stores_its_token_and_compares_it_by_identity() {
+        let plain = SaveRequest::new("a.jpg");
+        assert!(plain.cancel.is_none() && !plain.is_cancelled());
+        let t = CancelToken::new();
+        let r = plain.clone().cancel(t.clone());
+        assert_eq!(r.cancel, Some(t.clone()));
+        assert_eq!(r, r.clone());
+        assert_ne!(r, plain);
+        assert_ne!(r, plain.cancel(CancelToken::new()));
+        assert!(!r.is_cancelled());
+        t.cancel();
+        assert!(r.is_cancelled());
     }
 
     #[test]

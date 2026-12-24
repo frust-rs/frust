@@ -78,6 +78,21 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   widget keep a drag along a scroll surface's own axis for one press: a surface at rest takes
   nothing over, even when its content overflows. Plain `claim_drag` and the default behaviour are
   unchanged ([gestures](docs/widgets/gestures.md)).
+- `frust-paths`: `temp_dir()` and `available_bytes(path)`, also as `frust::paths`. On Apple
+  platforms disk-space calls are a required-reason API: an app that calls `available_bytes` to check
+  space before writing declares reason `E174.1` in its privacy manifest, and Frust generates none.
+  Both ran on Android, macOS and the iOS Simulator; neither ran on a physical iPhone.
+- `frust-share`: `Share::files_with_result` and `Share::text_with_result` return a future of
+  `ShareResult`. Android reports the chosen target, and `Unknown`, never `Cancelled`, when the
+  chooser ends silently. Keep the source files until the future resolves. The awaited calls ran on
+  Android, an iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
+- `frust-file-dialogs`: writable folders, with `FileDialog::pick_folder_for_writing`,
+  `FolderGrant::is_writable` and `write_file`, `WriteOptions`, `WrittenFile` and
+  `FileDialogError::NotWritable`. A write never overwrites a file. Writing ran on Android, an
+  iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
+- `frust-photo-library`: `SaveRequest::cancel` cancels a save until the platform takes over the
+  write. It ran on Android; on iOS a cancel that takes effect could not be shown (a 200 MB save
+  finishes in about 0.7 s). The iOS byte check passed with full photo access.
 - `frust-glyph`: `glyph_list_row` takes `fill`, `corner_radius` and `selected_style` (with the
   `GlyphRowFill` and `GlyphRowSelected` enums); `segmented_control` takes `container_radius`,
   `segment_radius`, `height` and `stretch`; `glyph_stepper` takes `button_radius` and `value_size`;
@@ -110,6 +125,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   framework. Begin a task while the app is visible; Android 15+ limits its time and Play requires a
   declaration for both service types. New iOS dependency: `objc2-background-tasks` 0.3.2. Checked
   on Android 15 and 13 and on iOS 27.3; iOS 26.x was not run.
+
+### Fixed
+
+- `frust-reactive`: `push_deep_link` no longer panics when it is called before the reactive runtime
+  is initialized, on any thread; the link is dropped with a logged warning.
 
 ## 0.6.10 — 2026-12-21
 

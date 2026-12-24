@@ -6,7 +6,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{CancelToken, FileDialogError};
+use crate::cancel::ProgressThrottle;
+use crate::{CallOptions, CancelToken, FileDialogError, FileProgress};
 
 /// What [`FileDialog::export_file`](crate::FileDialog::export_file) did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,37 +45,151 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<(), FileDia
 /// cancel or failure leaves no partial file and an existing destination keeps its contents.
 /// The sibling's name does not depend on the destination's (a long destination name cannot
 /// overflow the filename limit) and is unique per copy in progress, so two copies to one
-/// destination never share it. On Unix it is created with mode 0600 and takes the source's
-/// mode just before the rename; failing to apply that mode fails the copy.
+/// destination never share it. See [`stage_copy`] for its mode.
 pub(crate) fn copy_file_with(
     source: &Path,
     destination: &Path,
     cancel: Option<&CancelToken>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), FileDialogError> {
-    let cancelled = || cancel.is_some_and(CancelToken::is_cancelled);
-    if cancelled() {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(FileDialogError::Cancelled);
     }
     // Writing onto the source's own path would truncate it.
     if is_same_file(source, destination) {
         return Ok(());
     }
+    stage_copy(source, destination, cancel, progress)?
+        .replace(destination)
+        .map_err(io_error)
+}
+
+/// Copies `source` into a staging sibling of `destination`, as [`copy_file_with`] does, and
+/// returns it complete. `destination` itself is not touched.
+///
+/// On Unix the staging file is created with mode 0600 and takes the source's mode once complete.
+pub(crate) fn stage_copy(
+    source: &Path,
+    destination: &Path,
+    cancel: Option<&CancelToken>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Staged, FileDialogError> {
+    let cancelled = || cancel.is_some_and(CancelToken::is_cancelled);
     let mut reader = File::open(source).map_err(io_error)?;
     let metadata = reader.metadata().map_err(io_error)?;
-    let total = metadata.len();
-    let (partial, mut writer) = create_partial(destination)?;
-    let result = copy_chunks(&mut reader, &mut writer, total, &cancelled, progress)
-        .and_then(|()| writer.sync_all().map_err(io_error))
-        .and_then(|()| apply_mode(&writer, &metadata))
-        .and_then(|()| {
-            drop(writer);
-            std::fs::rename(&partial, destination).map_err(io_error)
-        });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
+    let (partial, writer) = create_partial(destination)?;
+    let staged = Staged {
+        path: partial,
+        moved: false,
+    };
+    // Bound after the guard, so that on a failure the file is closed before it is removed.
+    let mut writer = writer;
+    copy_chunks(
+        &mut reader,
+        &mut writer,
+        metadata.len(),
+        &cancelled,
+        progress,
+    )?;
+    writer.sync_all().map_err(io_error)?;
+    apply_mode(&writer, &metadata)?;
+    Ok(staged)
+}
+
+/// A complete staging file. Its name is removed when this drops, also on unwind, unless the file
+/// was moved away.
+pub(crate) struct Staged {
+    path: PathBuf,
+    moved: bool,
+}
+
+impl Staged {
+    /// Moves the file over `destination`, replacing what is there.
+    fn replace(mut self, destination: &Path) -> std::io::Result<()> {
+        std::fs::rename(&self.path, destination)?;
+        self.moved = true;
+        Ok(())
     }
-    result
+
+    /// Gives the file the name `destination`, or fails with [`ErrorKind::AlreadyExists`] and
+    /// leaves what is there alone. May be tried again with another name.
+    ///
+    /// Where the volume has hard links (APFS, ext4, NTFS and most others, on macOS, iOS, Linux
+    /// and Windows alike) this is one atomic step that cannot replace anything. A volume without
+    /// them (FAT and exFAT, some network shares) or a sandbox that denies them gets
+    /// [`claim_then_move`](Self::claim_then_move), with its short window.
+    pub(crate) fn move_to_new(&mut self, destination: &Path) -> std::io::Result<()> {
+        match std::fs::hard_link(&self.path, destination) {
+            // The staging name goes when this drops.
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Err(err),
+            Err(_) => self.claim_then_move(destination),
+        }
+    }
+
+    /// Creates `destination` empty, which fails if it exists, and renames over it at once. Only a
+    /// file put there between those two calls could be replaced.
+    fn claim_then_move(&mut self, destination: &Path) -> std::io::Result<()> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        if let Err(err) = std::fs::rename(&self.path, destination) {
+            // Only the claim made above, which is empty.
+            if std::fs::symlink_metadata(destination).is_ok_and(|meta| meta.len() == 0) {
+                let _ = std::fs::remove_file(destination);
+            }
+            return Err(err);
+        }
+        self.moved = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.moved {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Reports a one-file copy through the call's throttled callback.
+#[allow(dead_code)] // Used by the desktop and iOS arms.
+pub(crate) struct CopyProgress(Option<ProgressThrottle>);
+
+#[allow(dead_code)] // Used by the desktop and iOS arms.
+impl CopyProgress {
+    /// Reports the start.
+    pub(crate) fn start(options: &CallOptions) -> Self {
+        let progress = Self(options.progress.clone().map(ProgressThrottle::new));
+        progress.report(0, 0.0);
+        progress
+    }
+
+    /// Reports `copied` of `total` bytes. An empty file has no fraction before it is finished.
+    pub(crate) fn copied(&self, copied: u64, total: u64) {
+        let fraction = if total == 0 {
+            0.0
+        } else {
+            copied as f64 / total as f64
+        };
+        self.report(0, fraction);
+    }
+
+    pub(crate) fn finish(&self) {
+        self.report(1, 1.0);
+    }
+
+    fn report(&self, done: usize, fraction: f64) {
+        if let Some(throttle) = &self.0 {
+            throttle.report(FileProgress {
+                items: 1,
+                done,
+                fraction,
+            });
+        }
+    }
 }
 
 /// Applies the source's access bits to the staged file, without setuid, setgid or sticky.
@@ -256,6 +371,50 @@ mod tests {
             std::fs::read(&source).unwrap()
         );
         assert_eq!(leftovers(&dir).len(), 2);
+    }
+
+    #[test]
+    fn a_panicking_progress_callback_leaves_no_partial_file() {
+        let dir = TestDir::new();
+        let source = big_source(&dir);
+        let destination = dir.write("out.bin", b"old");
+        let caught = std::panic::catch_unwind(|| {
+            copy_file_with(&source, &destination, None, &mut |_, _| panic!("callback"))
+        });
+        assert!(caught.is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old");
+        assert_eq!(leftovers(&dir).len(), 2);
+    }
+
+    /// Both ways a staged file takes a new name, the second as on a volume without hard links.
+    #[test]
+    fn a_staged_file_takes_only_a_free_name() {
+        type Step = fn(&mut Staged, &Path) -> std::io::Result<()>;
+        for step in [Staged::move_to_new as Step, Staged::claim_then_move] {
+            let dir = TestDir::new();
+            let source = dir.write("source", b"new");
+            let taken = dir.write("taken", b"theirs");
+            let free = dir.path().join("free");
+            let mut staged = stage_copy(&source, &taken, None, &mut |_, _| {}).unwrap();
+            let refused = step(&mut staged, &taken).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+            step(&mut staged, &free).unwrap();
+            drop(staged);
+            assert_eq!(std::fs::read(&free).unwrap(), b"new");
+            assert_eq!(leftovers(&dir).len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_failed_move_removes_only_its_own_claim() {
+        let dir = TestDir::new();
+        let mut gone = Staged {
+            path: dir.path().join("gone"),
+            moved: false,
+        };
+        assert!(gone.claim_then_move(&dir.path().join("out")).is_err());
+        assert!(leftovers(&dir).is_empty());
     }
 
     #[test]

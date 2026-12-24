@@ -1,15 +1,24 @@
 //! The Android backend: `Intent(ACTION_SEND)` wrapped in
 //! `Intent.createChooser`, started with `Context.startActivity`; plain JNI.
+//! Files, and any share that reports its result, go through the Kotlin
+//! `FrustShareHost`, which answers a result by request id through
+//! `nativeOnShareResult`; `requests` in the crate root keeps those ids.
 //!
 //! The shell hands us the *application* `Context`, so the chooser carries
 //! `FLAG_ACTIVITY_NEW_TASK` (mandatory, same reason as `frust-url-launcher`).
 //! Exceptions are mapped to the exception class name only: messages can echo
 //! the intent extras, i.e. the shared payload.
 
-use jni::objects::{JObject, JValue};
-use jni::{Env, jni_sig, jni_str};
+use std::path::PathBuf;
 
-use crate::{ShareError, ShareOutcome};
+use jni::errors::LogErrorAndDefault;
+use jni::objects::{JClass, JObject, JString, JValue};
+use jni::sys::{jint, jlong};
+use jni::{Env, EnvUnowned, jni_sig, jni_str};
+
+use crate::oneshot::Sender;
+use crate::requests::{host_error, outcome, request, resolve};
+use crate::{ShareAnchor, ShareError, ShareOutcome};
 
 /// `android.content.Intent.ACTION_SEND`.
 const ACTION_SEND: &str = "android.intent.action.SEND";
@@ -31,6 +40,8 @@ const SIGNATURES: &[&str] = &[
     "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
     "(Landroid/content/Intent;)V",
     SHARE_FILES_SIG,
+    SHARE_FILES_FOR_RESULT_SIG,
+    SHARE_TEXT_FOR_RESULT_SIG,
     "(Ljava/lang/String;)Ljava/lang/Class;",
 ];
 
@@ -152,21 +163,94 @@ const HOST_CLASS_BINARY: &str = "dev.frust.share.FrustShareHost";
 #[cfg(test)]
 const SHARE_FILES_SIG: &str = "(Landroid/content/Context;[Ljava/lang/String;Ljava/lang/String;)I";
 
+/// `shareFilesForResult(Context, Long, String[], String): Int`.
+#[cfg(test)]
+const SHARE_FILES_FOR_RESULT_SIG: &str =
+    "(Landroid/content/Context;J[Ljava/lang/String;Ljava/lang/String;)I";
+/// `shareTextForResult(Context, Long, String): Int`.
+#[cfg(test)]
+const SHARE_TEXT_FOR_RESULT_SIG: &str = "(Landroid/content/Context;JLjava/lang/String;)I";
+
 /// Shown when the host class is absent (an app scaffolded before the module).
 const NOT_WIRED: &str = "frust-share Android module not wired; re-run Add Plugin";
 
-/// Synchronous host return codes (`FrustShareHost.ERR_*`); 0 means the share
-/// was validated and enqueued. Staging and chooser-launch failures happen later
-/// on the host's background thread, are logged under tag `FrustShare` and show
-/// no chooser.
-fn host_error(code: i32) -> ShareError {
-    let what = match code {
-        1 => "invalid file list",
-        2 => "could not stage a file for sharing",
-        3 => "could not start the share chooser",
-        _ => "unexpected host result",
+/// Load `FrustShareHost` through the application's class loader. A missing
+/// class means the Gradle module is not wired into the app.
+fn host_class<'local>(
+    env: &mut Env<'local>,
+    context: &JObject,
+) -> Result<JClass<'local>, ShareError> {
+    let loader = run_jni(env, |env| {
+        env.call_method(
+            context,
+            jni_str!("getClassLoader"),
+            jni_sig!("()Ljava/lang/ClassLoader;"),
+            &[],
+        )?
+        .l()
+    })?;
+    let class = match run_jni(env, |env| {
+        let name = env.new_string(HOST_CLASS_BINARY)?;
+        env.call_method(
+            &loader,
+            jni_str!("loadClass"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+            &[JValue::Object(&name)],
+        )?
+        .l()
+    }) {
+        Ok(class) => class,
+        Err(ShareError::Platform(message))
+            if message.ends_with("java.lang.ClassNotFoundException") =>
+        {
+            return Err(ShareError::Platform(NOT_WIRED.to_string()));
+        }
+        Err(other) => return Err(other),
     };
-    ShareError::Platform(format!("Android file share failed: {what} (code {code})"))
+    run_jni(env, |env| env.cast_local::<JClass>(class))
+}
+
+/// Run one host call; a status code other than 0 is an error of `operation`.
+fn with_host(
+    operation: &str,
+    call: impl FnOnce(&mut Env, &JObject, &JClass) -> Result<jint, jni::errors::Error>,
+) -> Result<(), ShareError> {
+    with_context(|env, context| {
+        let class = host_class(env, context)?;
+        match run_jni(env, |env| call(env, context, &class))? {
+            0 => Ok(()),
+            code => Err(host_error(operation, code)),
+        }
+    })
+}
+
+/// `paths` as a `String[]`.
+fn path_array<'local>(
+    env: &mut Env<'local>,
+    paths: &[PathBuf],
+) -> Result<JObject<'local>, jni::errors::Error> {
+    let string_class = env.find_class(jni_str!("java/lang/String"))?;
+    let array = env.new_object_array(
+        i32::try_from(paths.len()).unwrap_or(i32::MAX),
+        &string_class,
+        JObject::null(),
+    )?;
+    for (index, path) in paths.iter().enumerate() {
+        let value = env.new_string(path.to_string_lossy())?;
+        array.set_element(env, index, &value)?;
+    }
+    Ok(array.into())
+}
+
+/// `text` as a `String`, or null.
+fn nullable_string<'local>(
+    env: &mut Env<'local>,
+    text: Option<&str>,
+) -> Result<JObject<'local>, jni::errors::Error> {
+    Ok(match text {
+        Some(text) => env.new_string(text)?.into(),
+        None => JObject::null(),
+    })
 }
 
 /// Share `paths` through `FrustShareHost`, which validates them and returns at
@@ -175,74 +259,98 @@ fn host_error(code: i32) -> ShareError {
 /// therefore means enqueued: a later staging or launch failure is logged under
 /// tag `FrustShare` and shows no chooser, and a launch Android refuses because
 /// the app went to the background shows no chooser and logs nothing.
-/// Exceptions map to the class name only; a missing host class means the
-/// Gradle module is not wired into the app.
+/// Exceptions map to the class name only.
 pub(crate) fn share_files(
-    paths: &[std::path::PathBuf],
+    paths: &[PathBuf],
     subject: Option<&str>,
 ) -> Result<ShareOutcome, ShareError> {
-    with_context(|env, context| {
-        let loader = run_jni(env, |env| {
-            env.call_method(
-                context,
-                jni_str!("getClassLoader"),
-                jni_sig!("()Ljava/lang/ClassLoader;"),
-                &[],
-            )?
-            .l()
-        })?;
-        let class = match run_jni(env, |env| {
-            let name = env.new_string(HOST_CLASS_BINARY)?;
-            env.call_method(
-                &loader,
-                jni_str!("loadClass"),
-                jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-                &[JValue::Object(&name)],
-            )?
-            .l()
-        }) {
-            Ok(class) => class,
-            Err(ShareError::Platform(message))
-                if message.ends_with("java.lang.ClassNotFoundException") =>
-            {
-                return Err(ShareError::Platform(NOT_WIRED.to_string()));
-            }
-            Err(other) => return Err(other),
-        };
-        let class = run_jni(env, |env| env.cast_local::<jni::objects::JClass>(class))?;
-        let code = run_jni(env, |env| {
-            let string_class = env.find_class(jni_str!("java/lang/String"))?;
-            let array = env.new_object_array(
-                i32::try_from(paths.len()).unwrap_or(i32::MAX),
-                &string_class,
-                JObject::null(),
-            )?;
-            for (index, path) in paths.iter().enumerate() {
-                let value = env.new_string(path.to_string_lossy())?;
-                array.set_element(env, index, &value)?;
-            }
-            let subject = match subject {
-                Some(subject) => JObject::from(env.new_string(subject)?),
-                None => JObject::null(),
-            };
+    with_host("file share", |env, context, class| {
+        let paths = path_array(env, paths)?;
+        let subject = nullable_string(env, subject)?;
+        env.call_static_method(
+            class,
+            jni_str!("shareFiles"),
+            jni_sig!("(Landroid/content/Context;[Ljava/lang/String;Ljava/lang/String;)I"),
+            &[
+                JValue::Object(context),
+                JValue::Object(&paths),
+                JValue::Object(&subject),
+            ],
+        )?
+        .i()
+    })
+    .map(|()| ShareOutcome::Presented)
+}
+
+/// Start a text chooser; `sender` resolves when it ends.
+pub(crate) fn share_text_with_result(text: &str, _anchor: Option<&ShareAnchor>, sender: Sender) {
+    request(sender, |id| {
+        with_host("share", |env, context, class| {
+            let text = env.new_string(text)?;
             env.call_static_method(
-                &class,
-                jni_str!("shareFiles"),
-                jni_sig!("(Landroid/content/Context;[Ljava/lang/String;Ljava/lang/String;)I"),
+                class,
+                jni_str!("shareTextForResult"),
+                jni_sig!("(Landroid/content/Context;JLjava/lang/String;)I"),
                 &[
                     JValue::Object(context),
-                    JValue::Object(&array),
+                    JValue::Long(id),
+                    JValue::Object(&text),
+                ],
+            )?
+            .i()
+        })
+    });
+}
+
+/// Stage `paths` and start a chooser; `sender` resolves when the chooser ends,
+/// or when staging or the launch fails, so never while a file is being copied.
+pub(crate) fn share_files_with_result(
+    paths: Vec<PathBuf>,
+    subject: Option<&str>,
+    _anchor: Option<&ShareAnchor>,
+    sender: Sender,
+) {
+    request(sender, |id| {
+        with_host("share", |env, context, class| {
+            let paths = path_array(env, &paths)?;
+            let subject = nullable_string(env, subject)?;
+            env.call_static_method(
+                class,
+                jni_str!("shareFilesForResult"),
+                jni_sig!("(Landroid/content/Context;J[Ljava/lang/String;Ljava/lang/String;)I"),
+                &[
+                    JValue::Object(context),
+                    JValue::Long(id),
+                    JValue::Object(&paths),
                     JValue::Object(&subject),
                 ],
             )?
             .i()
-        })?;
-        if code == 0 {
-            Ok(ShareOutcome::Presented)
+        })
+    });
+}
+
+/// `FrustShareHost.nativeOnShareResult`: on the main thread, the staging thread
+/// or a thread of the result receiver, once per request that started.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_share_FrustShareHost_nativeOnShareResult<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    request_id: jlong,
+    kind: jint,
+    activity: JString<'local>,
+) {
+    env.with_env(|env| {
+        // An unreadable name still ends the share, unnamed.
+        let activity = if activity.is_null() {
+            None
         } else {
-            Err(host_error(code))
-        }
+            activity.try_to_string(env).ok()
+        };
+        resolve(request_id, outcome(kind, activity));
+        Ok::<(), jni::errors::Error>(())
     })
+    .resolve::<LogErrorAndDefault>();
 }
 
 #[cfg(test)]
@@ -259,13 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn host_codes_map_without_payload() {
-        for code in 1..=4 {
-            let ShareError::Platform(message) = host_error(code) else {
-                panic!("expected Platform");
-            };
-            assert!(message.contains(&format!("code {code}")));
-        }
+    fn the_host_is_named_and_its_absence_explained() {
         assert!(NOT_WIRED.contains("re-run Add Plugin"));
         assert_eq!(HOST_CLASS_BINARY, "dev.frust.share.FrustShareHost");
     }

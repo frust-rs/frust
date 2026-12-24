@@ -25,19 +25,25 @@
 //! # Share, QR and Maps groups
 //!
 //! The same page also hosts the manual-check surface for `frust-share`
-//! (share text / URL / anchored to the button), `frust-qr` (a 160 px code of
+//! (share text / URL / anchored to the button, plus a text and a file share
+//! that await how the sheet ended), `frust-qr` (a 160 px code of
 //! an editable payload, defaulting to the playground's section deep link)
 //! and `frust-url-launcher`'s `Maps` (https directions by coordinate and by
 //! address, plus the native `geo:` URI). Every call writes its `Debug`
-//! result into [`status_sig`].
+//! result into [`status_sig`], except the two awaited shares, which each
+//! have a status line of their own under their button.
+
+use std::future::Future;
+use std::path::PathBuf;
 
 use frust::authoring::Rect;
 use frust::{
     ButtonStyle, Color, EdgeInsets, FlexChild, Get, GetUntracked, Padding, RwSignal, Set, SizedBox,
-    Theme, View, button, column, deep_links, inflexible, row, text, text_input, use_context,
+    Theme, View, button, column, deep_links, inflexible, row, spawn_local, text, text_input,
+    use_context,
 };
 use frust_qr::qr_code;
-use frust_share::{Share, ShareAnchor};
+use frust_share::{Share, ShareAnchor, ShareError, ShareResult};
 use frust_url_launcher::{Maps, UrlLauncher};
 
 use crate::PlaygroundState;
@@ -70,6 +76,10 @@ macro_rules! local_sig {
 // The last `open_external` call's `Debug`-formatted result — empty until the
 // first button press.
 local_sig!(status_sig, String, String::new());
+
+// The status lines of the two awaited shares.
+local_sig!(text_result_sig, String, String::new());
+local_sig!(file_result_sig, String, String::new());
 
 // The QR group's editable payload.
 local_sig!(qr_payload_sig, String, DEEP_LINK_URL.to_string());
@@ -150,6 +160,85 @@ impl UrlLauncherPage {
         .small()
     }
 
+    /// Show "waiting" in `status`, then how `share` ended. The sheet is
+    /// already up: the share call presents it, the future only reports.
+    fn await_share(
+        call: &'static str,
+        status: RwSignal<String>,
+        share: impl Future<Output = Result<ShareResult, ShareError>> + 'static,
+    ) {
+        status.set(format!("{call} -> waiting"));
+        spawn_local(async move {
+            let result = share.await;
+            status.set(format!("{call} -> {result:?}"));
+        });
+    }
+
+    /// Write the small text file the awaited file share sends. It is left in
+    /// place, so it outlives the share however long the sheet stays open. The
+    /// folder is not `frust-share`, which is the plugin's own staging folder
+    /// on Android.
+    fn write_share_file() -> std::io::Result<PathBuf> {
+        let dir = frust::paths::cache_dir()
+            .ok_or_else(|| std::io::Error::other("no cache directory"))?
+            .join("playground-share");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("share-check.txt");
+        std::fs::write(&path, "Frust playground share check\n")?;
+        Ok(path)
+    }
+
+    /// The two buttons that await the share's result, each with its status.
+    fn awaited_shares() -> impl View<PlaygroundState> {
+        let text_status = text_result_sig().get();
+        let file_status = file_result_sig().get();
+        column()
+            .child(
+                button(
+                    "Share text (await result)",
+                    |_state: &mut PlaygroundState| {
+                        let anchor = ShareAnchor {
+                            rect: SHARE_ANCHOR_RECT,
+                        };
+                        Self::await_share(
+                            "Share::text_with_result",
+                            text_result_sig(),
+                            Share::text_with_result("Awaited share check", Some(&anchor)),
+                        );
+                    },
+                )
+                .style(ButtonStyle::Secondary)
+                .small(),
+            )
+            .child(text(text_status).size(12.0))
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                button(
+                    "Share file (await result)",
+                    |_state: &mut PlaygroundState| {
+                        let path = match Self::write_share_file() {
+                            Ok(path) => path,
+                            Err(error) => {
+                                file_result_sig().set(format!("writing the file -> {error:?}"));
+                                return;
+                            }
+                        };
+                        let anchor = ShareAnchor {
+                            rect: SHARE_ANCHOR_RECT,
+                        };
+                        Self::await_share(
+                            "Share::files_with_result",
+                            file_result_sig(),
+                            Share::files_with_result(&[path.as_path()], None, Some(&anchor)),
+                        );
+                    },
+                )
+                .style(ButtonStyle::Secondary)
+                .small(),
+            )
+            .child(text(file_status).size(12.0))
+    }
+
     fn share_group() -> impl View<PlaygroundState> {
         column()
             .child(text(SHARE_LABEL).size(13.0).color(accent()))
@@ -183,6 +272,8 @@ impl UrlLauncherPage {
                         },
                     )),
             )
+            .child(SizedBox(None, Some(8.0)))
+            .child(Self::awaited_shares())
     }
 
     fn qr_group() -> impl View<PlaygroundState> {
@@ -366,6 +457,8 @@ mod tests {
             "Share text",
             "Share URL",
             "Share anchored",
+            "Share text (await result)",
+            "Share file (await result)",
             "Deep-link QR code",
             "Directions (lat/lng)",
             "Directions (address)",

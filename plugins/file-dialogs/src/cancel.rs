@@ -3,22 +3,30 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use crate::FileProgress;
 
-type Hook = Box<dyn FnOnce() + Send>;
+/// One call's platform hook. A call blocks the thread it runs on and sets and clears its hook
+/// there, so the thread tells overlapping calls apart.
+struct Hook {
+    owner: ThreadId,
+    run: Box<dyn FnOnce() + Send>,
+}
 
 struct Inner {
     cancelled: AtomicBool,
     hook: Mutex<Option<Hook>>,
 }
 
-/// A handle that cancels an in-flight [`FileDialog`](crate::FileDialog) call or
-/// [`FolderGrant::list`](crate::FolderGrant::list).
+/// A handle that cancels an in-flight [`FileDialog`](crate::FileDialog) call,
+/// [`FolderGrant::list`](crate::FolderGrant::list) or
+/// [`FolderGrant::write_file`](crate::FolderGrant::write_file).
 ///
-/// Clones share one state. Hand a clone to [`FileDialog::cancel`](crate::FileDialog::cancel)
-/// or [`ListOptions::cancel`](crate::ListOptions::cancel) and call [`cancel`](Self::cancel)
+/// Clones share one state. Hand a clone to [`FileDialog::cancel`](crate::FileDialog::cancel),
+/// [`ListOptions::cancel`](crate::ListOptions::cancel) or
+/// [`WriteOptions::cancel`](crate::WriteOptions::cancel) and call [`cancel`](Self::cancel)
 /// from any thread. A token that is already cancelled makes the call return
 /// [`FileDialogError::Cancelled`](crate::FileDialogError::Cancelled) at once. Two tokens are
 /// equal when they are clones of one another.
@@ -40,7 +48,7 @@ impl CancelToken {
         self.0.cancelled.store(true, Ordering::SeqCst);
         let hook = lock(&self.0.hook).take();
         if let Some(hook) = hook {
-            hook();
+            (hook.run)();
         }
     }
 
@@ -56,17 +64,22 @@ impl CancelToken {
         {
             let mut slot = lock(&self.0.hook);
             if !self.is_cancelled() {
-                *slot = Some(Box::new(f));
+                *slot = Some(Hook {
+                    owner: thread::current().id(),
+                    run: Box::new(f),
+                });
                 return;
             }
         }
         f();
     }
 
-    /// Drops the registered hook so a token reused across calls never fires a stale one.
+    /// Drops the hook the calling thread registered, so a token reused across calls never fires
+    /// a stale one. The hook of a call on another thread stays.
     #[allow(dead_code)] // Used by the mobile arms.
     pub(crate) fn clear_hook(&self) {
-        lock(&self.0.hook).take();
+        let owner = thread::current().id();
+        lock(&self.0.hook).take_if(|hook| hook.owner == owner);
     }
 }
 
@@ -217,6 +230,26 @@ mod tests {
         t.clear_hook();
         t.cancel();
         assert_eq!(n.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_call_clears_only_the_hook_it_set() {
+        let t = CancelToken::new();
+        let n = Arc::new(AtomicUsize::new(0));
+        let count = |by: usize| {
+            let n = n.clone();
+            move || {
+                n.fetch_add(by, Ordering::SeqCst);
+            }
+        };
+        t.set_hook(count(1));
+        thread::scope(|scope| {
+            // The second call, on its own thread, takes the token over.
+            scope.spawn(|| t.set_hook(count(10)));
+        });
+        t.clear_hook();
+        t.cancel();
+        assert_eq!(n.load(Ordering::SeqCst), 10);
     }
 
     #[test]

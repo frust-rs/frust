@@ -1167,6 +1167,11 @@ fn originals_jni_calls_match_the_kotlin_declarations() {
             "saveToLibrary",
             "(JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;)I",
         ),
+        (
+            "@JvmStatic\n    fun cancelSave(requestId: Long) {",
+            "cancelSave",
+            "(J)V",
+        ),
     ] {
         assert!(kotlin.contains(decl), "Kotlin host must declare `{decl}`");
         let at = rust
@@ -1254,6 +1259,10 @@ fn originals_exports_match_their_kotlin_externals() {
             "the Kotlin host's contract table must list `{member}`"
         );
     }
+    assert!(
+        kotlin.contains("`cancelSave(requestId: Long)` — `(J)V`") && rust.contains("`cancelSave("),
+        "the Kotlin host's table and the originals module doc must list `cancelSave`"
+    );
 }
 
 #[test]
@@ -1521,7 +1530,9 @@ fn the_writer_publishes_or_deletes_every_row() {
         .find("resolver.insert(collection(isVideo), values)")
         .unwrap();
     assert!(pending < insert_at);
-    let write = insert.find("writeRow(resolver, row, source)").unwrap();
+    let write = insert
+        .find("writeRow(resolver, row, source, flight)")
+        .unwrap();
     let publish = insert
         .find("put(MediaStore.MediaColumns.IS_PENDING, 0)")
         .unwrap();
@@ -1559,6 +1570,103 @@ fn the_writer_publishes_or_deletes_every_row() {
         "every save answers once"
     );
     assert!(save.contains("catch (e: Throwable)"));
+}
+
+#[test]
+fn a_cancelled_save_deletes_its_pending_row_and_answers_cancelled() {
+    const CHECK: &str = "if (flight.cancelled.get()) throw SaveCancelled()";
+    let writer = read(KOTLIN_WRITER);
+
+    let insert = function(&writer, "private fun insertRow(");
+    assert!(
+        insert.find(CHECK).unwrap() < insert.find("resolver.insert(").unwrap(),
+        "a cancelled save inserts nothing"
+    );
+    let write = insert
+        .find("writeRow(resolver, row, source, flight)")
+        .unwrap();
+    let last_check = insert.rfind(CHECK).unwrap();
+    let publish = insert.find("resolver.update(row, published").unwrap();
+    assert!(
+        write < last_check && last_check < publish,
+        "the flag is checked once more before the row is published"
+    );
+    let cleanup = &insert[insert.find("} catch (e: Throwable) {").unwrap()..];
+    assert!(publish < insert.len() - cleanup.len());
+    assert!(
+        cleanup.find("deleteRow(resolver, row)").unwrap() < cleanup.find("throw e").unwrap(),
+        "a cancel deletes the pending row before it is reported"
+    );
+
+    let write_row = function(&writer, "private fun writeRow(");
+    let body = &write_row[write_row.find("while (true) {").unwrap()..];
+    assert!(
+        body.find(CHECK).unwrap() < body.find("from.read(buffer)").unwrap(),
+        "the flag is checked before every chunk"
+    );
+    assert!(
+        write_row.find("output.use {").unwrap() < write_row.find(CHECK).unwrap(),
+        "a cancel closes the stream on its way out"
+    );
+
+    let save = function(&writer, "fun save(");
+    assert!(
+        save.find("saves[requestId] = flight").unwrap()
+            < save.find("saveExecutor.execute {").unwrap(),
+        "a cancel finds the save as soon as the host answered PENDING"
+    );
+    assert!(save.contains("if (!flight.started.compareAndSet(false, true)) return@execute"));
+    let cancelled = save.find("catch (e: SaveCancelled) {").unwrap();
+    assert!(
+        save[cancelled..]
+            .split_once('{')
+            .unwrap()
+            .1
+            .trim_start()
+            .starts_with("FrustPhotoLibraryHost.CANCELLED"),
+        "a cancelled save answers CANCELLED"
+    );
+    assert!(cancelled < save.find("catch (e: Throwable)").unwrap());
+    assert!(save.find("saves.remove(requestId)").unwrap() < save.find("notifySaveDone(").unwrap());
+
+    let cancel = function(&writer, "fun cancel(requestId: Long) {");
+    assert!(cancel.contains("flight.cancelled.set(true)"));
+    assert!(
+        cancel.contains("if (flight.started.compareAndSet(false, true)) {")
+            && cancel.contains("notifySaveDone(requestId, FrustPhotoLibraryHost.CANCELLED, null)"),
+        "a cancel that wins the race against a queued save answers it"
+    );
+    let kotlin = read(KOTLIN_HOST);
+    assert!(
+        function(&kotlin, "fun cancelSave(requestId: Long) {")
+            .contains("MediaStoreWriter.cancel(requestId)")
+    );
+}
+
+#[test]
+fn a_save_cancel_reaches_the_host_and_never_overrides_its_answer() {
+    let rust = rust_code(&read(RUST_ANDROID_ORIGINALS));
+    let save = function(&rust, "pub(crate) fn save(");
+    let pending = save.find("ensure_pending(request_id, code)?").unwrap();
+    let hook = save
+        .find("token.set_hook(move || cancel_save(request_id));")
+        .expect("the save installs its cancel hook");
+    let wait = save.find("await_answer(request_id, None)").unwrap();
+    let clear = save.find("token.clear_hook();").unwrap();
+    assert!(
+        pending < hook && hook < wait && wait < clear,
+        "the hook lives from PENDING to the answer"
+    );
+    assert!(
+        !save[wait..].contains("is_cancelled") && !save[wait..].contains("PhotoError::Cancelled"),
+        "a cancel after the row was published still returns Ok"
+    );
+    let cancel = function(&rust, "fn cancel_save(");
+    assert!(cancel.contains("jni_str!(\"cancelSave\")"));
+    assert!(
+        !cancel.contains("deliver("),
+        "only the host knows whether the row was published"
+    );
 }
 
 #[test]

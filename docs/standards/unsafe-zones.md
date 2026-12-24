@@ -3,7 +3,7 @@
 The register of platform-FFI boundaries where `unsafe` is allowed, with what each zone contains.
 
 Owning crates: every crate with an `unsafe` zone (`frust-gpu`, `frust-shell-*`, `frust-plugin`, the
-platform plugins, `frust-assets`, `frust-text`, `frust-hotpatch`)
+platform plugins, `frust-assets`, `frust-text`, `frust-hotpatch`, `frust-paths`)
 
 Read when: adding or touching an `unsafe` block, an `unsafe impl Send`, or a `# Safety` note.
 
@@ -126,3 +126,8 @@ The zones inside the platform plugin crates under `plugins/` are in
     constants, a `ComPtr` guard). `#![deny(unsafe_code)]` at `oracle/mod.rs`, per-file
     `#![allow(unsafe_code)]` + zone header, a `// SAFETY:` note per block, and guard tests in
     `oracle/mod.rs` failing on any `unsafe` outside it.
+  - `frust-paths`'s `available_bytes` (`lib.rs`) — the free-space query, a platform-FFI boundary
+    with no safe `std` API: `statvfs` on Unix (a NUL-terminated `CString` path that outlives the
+    call, and a `MaybeUninit<statvfs>` read only after a zero return) and `GetDiskFreeSpaceExW` on
+    Windows (a NUL-terminated UTF-16 buffer that outlives the call, a writable `u64` out-parameter,
+    and the two optional totals passed as null). Each block is `SAFETY`-noted.

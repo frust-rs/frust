@@ -86,17 +86,17 @@ Media location has no user-facing switch on Android 14: it is granted along with
 
 ### `photo-library-android-save-no-deadline` — one stuck Android save blocks later saves and its caller
 
-**Observed**: saves run one at a time on a single executor and the Rust wait has no deadline, because the host answers every request exactly once. A save stuck in a slow or hung provider write blocks the saves queued behind it and the thread that called `save`; there is no cancel and no deadline.
+**Observed**: saves run one at a time on a single executor and the Rust wait has no deadline, because the host answers every request exactly once. `SaveRequest::cancel` ends a save until the system publishes the item: a running save stops at the next chunk and removes its unfinished entry, a queued one ends at once, and a cancel that comes after publishing returns the save's own result and leaves the item. What remains is that there is no deadline and a write hung inside the provider is not interrupted: that save, the thread that called `save` and the saves queued behind it wait until the provider returns.
 
 **Applies to**: Android; apps that save large videos or save while storage is stalled.
 
-**Workaround**: call `save` from a task the UI can abandon, and do not queue saves behind a large one.
+**Workaround**: give a long save a `SaveRequest::cancel` token, call `save` from a task the UI can abandon, and do not queue saves behind a large one.
 
 **Why accepted**: a `MediaStore` row cannot be half-published safely, and a deadline would have to abandon a write the provider may still complete.
 
-**Trigger for removal**: a cancel or deadline for `save`.
+**Trigger for removal**: a deadline for `save`, or a way to interrupt a write blocked in the provider.
 
-**Evidence**: (2026-11-09) `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/MediaStoreWriter.kt`; `plugins/photo-library/src/android_originals.rs` (module docs).
+**Evidence**: (2026-11-09) `plugins/photo-library/platform/android/src/main/kotlin/dev/frust/photolibrary/MediaStoreWriter.kt`; `plugins/photo-library/src/android_originals.rs` (module docs). (2026-12-24) OnePlus 9 (Android 15, API 35) and Pixel 4 (Android 13, API 33): a 200 MB save cancelled during the copy reported `Cancelled` and left no item; a cancel after the system had published the item returned the save's own result and the item stayed. A write hung inside a provider was not run.
 
 ### `photo-library-android-serial-exports` — Android exports run one at a time
 

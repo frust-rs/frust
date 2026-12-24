@@ -56,6 +56,75 @@ Findings, all open:
 - The pushed page's title draws under the status bar; corner labels can overlap data at extremes.
 - The playground page cannot produce an isolated sample between two gaps on demand.
 
+## Export helpers: share result, writable folder, paths, save cancel
+
+Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33).
+
+- **Android — passed** (2026-12-24), share result: for a file and for text, a chosen target
+  resolves `Completed` with the target's component name; Back and a tap outside the chooser resolve
+  `Unknown` between 0.3 s and 1.0 s after the app is back in front (about 0.55 s on the OnePlus 9),
+  with no callback from the system. The chooser's Copy action reports `copy` on API 35 and
+  `Unknown` on API 33. Rotating the phone under an open chooser and then choosing still resolves
+  `Completed`; two shares in a row each get their own result. Nothing is logged under `FrustShare`.
+- **Android — passed** (2026-12-24), file lifetime: on the Pixel 4 the source file was deleted
+  after the future resolved and the receiving app's copy was intact. On the OnePlus 9 no target
+  that shows a file's content was available, so only the plugin's staged copy was confirmed.
+- **Android — passed** (2026-12-24), writable folder: a folder picked for writing under
+  `Documents` reads writable, and three writes under one name come back as `name.txt`,
+  `name (1).txt`, `name (2).txt`. A 200 MB write cancelled part-way reports `Cancelled` and leaves
+  no file. The picker refuses the storage root and `Download`. After a force-stop and relaunch the
+  restored grant still writes. A later read-only pick of the same folder does not remove its write
+  access.
+- **Android — passed** (2026-12-24), paths: `temp_dir()` is `<cache dir>/tmp`; `available_bytes`
+  matched `df` exactly on the OnePlus 9 and within 78 KB on the Pixel 4, and agreed with Settings.
+- **Android — passed** (2026-12-24), photo library: a saved JPEG with trailing bytes (245 bytes)
+  and an uncompressed TIFF (186 bytes) export byte for byte on both phones. A 200 MB save
+  cancelled during the copy reports `Cancelled` and leaves no item; a cancel after the system has
+  published the item returns the save's own result and the item stays.
+- **Android — passed** (2026-12-25), re-check on the OnePlus 9 after the review fixes: four shares
+  with a chosen target each resolve `Completed`, none `Unknown`; Back and a tap outside resolve
+  `Unknown` about 0.5 s after the app is back in front. Three writes under one name and a write
+  with a restored grant pass. The cancelled 200 MB write above was judged by the folder listing
+  alone: with the document removed after its stream closed, the removal lost a race with the
+  system's media scan in 4 of 6 cancels across two builds, the name stayed unusable and later
+  large writes to that folder failed. With the document removed before the stream closes, 11 of
+  11 cancels left no file and no name (`stat` says so), and the next large write took the plain
+  name. Not covered: a copy that fails without a cancel, and a cancel landing after the copy is
+  complete, which still removes the document after the close.
+- **Not run:** the chooser's Edit action and Copy for a file (neither phone offers them); a write
+  through a grant from the read-only pick of a different folder (the playground has no control for
+  it; the system shows that grant as read-only).
+- **iOS — passed** (2026-12-24, iPhone 13 mini, iOS 27.3), share result: for a file and for text,
+  Copy resolves `Completed` with `com.apple.UIKit.activity.CopyToPasteboard` and Save to Files with
+  `com.apple.DocumentManagerUICore.SaveToFiles`; a tap outside the sheet and a swipe down resolve
+  `Cancelled`. Choosing Mail and cancelling its composer returns to the sheet with the result still
+  pending; it resolves `Cancelled` only when the sheet itself closes. Two shares in a row each get
+  their own result, and the file saved through Save to Files arrived whole. On an iPad Pro 13-inch
+  simulator (iOS 27.0) the sheets open as a popover at the anchor rect and resolve the same way.
+- **iOS — passed** (2026-12-24), writable folder: a folder picked for writing under On My iPhone
+  reads writable, and three writes under one name come back as `name.txt`, `name-1.txt`,
+  `name-2.txt`. A 200 MB write takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled`
+  and leaves no file. After a terminate and relaunch the restored grant still writes. A folder in
+  iCloud Drive picked for writing takes three files. The write-marker and bookmark unit tests pass
+  on the Simulator (`frust-file-dialogs`, 82 library tests).
+- **iOS — passed** (2026-12-24), photo library: with full access, a saved JPEG with trailing bytes
+  (245 bytes) and an uncompressed TIFF (186 bytes) export byte for byte.
+- **macOS — passed** (2026-12-24, macOS 27.2.1), share result: a chosen service resolves
+  `Completed` with the service's title (`Copy`, `Notes`) at the moment of choice; Escape resolves
+  `Cancelled` within 1 s; text resolves `CopiedToClipboard` and is on the clipboard.
+- **macOS — passed** (2026-12-24), writable folder: three writes under one name come back as
+  `name.txt`, `name-1.txt`, `name-2.txt`, each byte for byte the source. A 200 MB write cancelled
+  at once reports `Cancelled` and leaves no file. After a relaunch the restored folder still
+  writes.
+- **macOS and iOS Simulator — passed** (2026-12-24), paths: `temp_dir()` is `$TMPDIR` on macOS and
+  the device's `data/tmp` in the Simulator; `available_bytes` matched `df` exactly on both.
+- **Not run on Apple platforms:** a save cancel that takes effect on iOS (a 200 MB save finishes in
+  about 0.7 s, and a cancel sent at about that moment returned the save's own result); the save
+  and compare with add-only photo access; a write through a grant from the read-only pick (the
+  playground has no control for it); `temp_dir()` and `available_bytes` on a physical iPhone;
+  dismissing the macOS picker by a click outside it; Mail and AirDrop as macOS services; a
+  physical iPad.
+
 ## Writing a plugin outside this repository
 
 The device gate (fixture scaffolded into a scratch app, steps 1 to 9, built from a checkout's

@@ -66,9 +66,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * | Rust → Kotlin | `exportOriginal(requestId: Long, uri: String, destPath: String): Int` — `(JLjava/lang/String;Ljava/lang/String;)I` | [PENDING] after queuing the copy, [NOT_INITIALIZED], or [NOT_FOUND] for an id that is not a `MediaStore` image or video item on an external volume |
  * | Rust → Kotlin | `cancelExport(requestId: Long)` — `(J)V` | nothing; an unknown or already-answered id is ignored |
  * | Rust → Kotlin | `saveToLibrary(requestId: Long, sourcePath: String, isVideo: Boolean, displayName: String, album: String?): Int` — `(JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;)I` | [PENDING] after queuing the save, or [NOT_INITIALIZED] |
+ * | Rust → Kotlin | `cancelSave(requestId: Long)` — `(J)V` | nothing; an unknown or already-answered id is ignored |
  * | Kotlin → Rust | `nativeOnExportProgress(requestId: Long, done: Long, total: Long)` | bytes copied, once per chunk; absent when the size is unknown |
  * | Kotlin → Rust | `nativeOnExportDone(requestId: Long, code: Int, mime: String?, name: String?)` | [OK] with the provider's MIME type and display name, or [CANCELLED], [NOT_FOUND], [PERMISSION_DENIED], [EXPORT_FAILED] |
- * | Kotlin → Rust | `nativeOnSaveDone(requestId: Long, code: Int, uri: String?)` | [OK] with the new asset's URI, or [PERMISSION_DENIED], [SAVE_FAILED] |
+ * | Kotlin → Rust | `nativeOnSaveDone(requestId: Long, code: Int, uri: String?)` | [OK] with the new asset's URI, or [CANCELLED], [PERMISSION_DENIED], [SAVE_FAILED] |
  * | Rust → Kotlin | `decodeHeader(requestId: Long, path: String, maxDimension: Int): DecodeHeader` | a [DecodeHeader]; `code` is [OK], [NOT_FOUND], [NOT_INITIALIZED], [PERMISSION_DENIED], [NO_DECODER] or [DECODE_FAILED] |
  * | Rust → Kotlin | `decodeInto(requestId: Long, path: String, width: Int, height: Int, srgb: Boolean, pixels: ByteBuffer): DecodeResult` | a [DecodeResult]; the same codes plus [CANCELLED] |
  * | Rust → Kotlin | `cancelDecode(requestId: Long)` — `(J)V` | nothing; an unknown or finished id is ignored |
@@ -96,7 +97,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * `UnsupportedOperationException` falls back to the plain URI, because an
  * export never fails over location. `MediaStore` has no rendition split and
  * its files are local, so the rendition and network options are ignored here.
- * [saveToLibrary] runs in [MediaStoreWriter].
+ * [saveToLibrary] and [cancelSave] run in [MediaStoreWriter], which keeps its
+ * own request map and executor.
  *
  * ## Decoding
  *
@@ -206,7 +208,7 @@ object FrustPhotoLibraryHost {
     const val LAUNCH_FAILED = 4
     /** A chosen item could not be copied. */
     const val COPY_FAILED = 5
-    /** The pick, export, decode or thumbnail was cancelled. */
+    /** The pick, export, save, decode or thumbnail was cancelled. */
     const val CANCELLED = 6
     /** A browse call succeeded; the result object carries its data. */
     const val OK = 7
@@ -635,6 +637,12 @@ object FrustPhotoLibraryHost {
         val ctx = appContext ?: return NOT_INITIALIZED
         MediaStoreWriter.save(ctx, requestId, File(sourcePath), isVideo, displayName, album)
         return PENDING
+    }
+
+    /** Cancels save [requestId] ([MediaStoreWriter]). Any thread; an unknown id is ignored. */
+    @JvmStatic
+    fun cancelSave(requestId: Long) {
+        MediaStoreWriter.cancel(requestId)
     }
 
     /**

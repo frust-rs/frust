@@ -22,10 +22,12 @@
 //!
 //! # Cancel and progress
 //!
-//! [`FileDialog::cancel`] and [`ListOptions::cancel`] take a [`CancelToken`] that another
-//! thread fires; the call then returns [`FileDialogError::Cancelled`], which is distinct from
-//! the user dismissing a dialog. [`FileDialog::on_progress`] reports [`FileProgress`] while
-//! chosen items load or a file is exported.
+//! [`FileDialog::cancel`], [`ListOptions::cancel`] and [`WriteOptions::cancel`] take a
+//! [`CancelToken`] that another thread fires; the call then returns
+//! [`FileDialogError::Cancelled`], which is distinct from the user dismissing a dialog. A token
+//! is for one call. [`FileDialog::on_progress`] reports [`FileProgress`] while chosen items load
+//! or a file is exported, and [`WriteOptions::on_progress`] while [`FolderGrant::write_file`]
+//! copies; a cancelled write leaves no partial file.
 
 mod cancel;
 mod export;
@@ -83,7 +85,7 @@ use std::sync::Arc;
 pub use cancel::CancelToken;
 pub use export::ExportOutcome;
 pub use filter::FileFilter;
-pub use folder::{EntryLocation, FolderEntry, FolderGrant, ListOptions};
+pub use folder::{EntryLocation, FolderEntry, FolderGrant, ListOptions, WriteOptions, WrittenFile};
 
 /// Why a dialog call failed. Never carries paths; the detail goes to the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -123,6 +125,9 @@ pub enum FileDialogError {
     /// its own result (`Ok(None)`, an empty `Vec` or [`ExportOutcome::Cancelled`]).
     #[error("the file dialog call was cancelled")]
     Cancelled,
+    /// The [`FolderGrant`] cannot be written to (see [`FolderGrant::is_writable`]).
+    #[error("the folder cannot be written to")]
+    NotWritable,
 }
 
 fn too_large_message(limit: u64, size: Option<u64>) -> String {
@@ -307,6 +312,19 @@ impl FileDialog {
         backend::pick_folder(self.folder_request())
     }
 
+    /// Like [`pick_folder`](Self::pick_folder), but the grant can also be written to with
+    /// [`FolderGrant::write_file`]. Blocks; `Ok(None)` means cancelled. Filters are ignored.
+    ///
+    /// A grant from this call is writable, and so is one restored from its
+    /// [`FolderGrant::token`] while the grant is still honoured. On Android write access is a
+    /// permission persisted per folder, so [releasing](FolderGrant::release) any grant on the
+    /// folder ends it; see [`FolderGrant::is_writable`]. A platform without writable folder
+    /// access returns [`FileDialogError::Unsupported`].
+    pub fn pick_folder_for_writing(self) -> Result<Option<FolderGrant>, FileDialogError> {
+        self.options.check()?;
+        backend::pick_folder_for_writing(self.folder_request())
+    }
+
     /// Lets the user choose where a copy of `source` goes, pre-filling
     /// `suggested_name` or else `source`'s own name, and writes it. Blocks.
     pub fn export_file(
@@ -445,6 +463,7 @@ mod tests {
             FileDialogError::Io,
             FileDialogError::Platform,
             FileDialogError::Cancelled,
+            FileDialogError::NotWritable,
         ] {
             let text = error.to_string();
             assert!(!text.is_empty() && !text.contains(['/', '\\']), "{text}");
@@ -477,6 +496,10 @@ mod tests {
         assert_eq!(dialog().save_file(None), Err(FileDialogError::Cancelled));
         assert!(matches!(
             dialog().pick_folder(),
+            Err(FileDialogError::Cancelled)
+        ));
+        assert!(matches!(
+            dialog().pick_folder_for_writing(),
             Err(FileDialogError::Cancelled)
         ));
         assert_eq!(

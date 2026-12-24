@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{ExportOutcome, FileDialogError, FolderEntry, FolderGrant, ListOptions, Request};
+use crate::{
+    ExportOutcome, FileDialogError, FolderEntry, FolderGrant, ListOptions, Request, WriteOptions,
+    WrittenFile,
+};
 
 /// Uninhabited: no grant is ever issued on these targets.
 pub(crate) enum GrantState {}
@@ -14,6 +17,25 @@ pub(crate) fn show(_request: Request) -> Result<Vec<PathBuf>, FileDialogError> {
 }
 
 pub(crate) fn pick_folder(_request: Request) -> Result<Option<FolderGrant>, FileDialogError> {
+    Err(FileDialogError::Unsupported)
+}
+
+pub(crate) fn pick_folder_for_writing(
+    _request: Request,
+) -> Result<Option<FolderGrant>, FileDialogError> {
+    Err(FileDialogError::Unsupported)
+}
+
+pub(crate) fn is_writable(_grant: &FolderGrant) -> bool {
+    false
+}
+
+pub(crate) fn write_file(
+    _grant: &FolderGrant,
+    _name: &str,
+    _source: &Path,
+    _options: &WriteOptions,
+) -> Result<WrittenFile, FileDialogError> {
     Err(FileDialogError::Unsupported)
 }
 
@@ -76,6 +98,10 @@ mod tests {
     fn folder_and_export_calls_are_unsupported() {
         assert!(matches!(
             FileDialog::new().pick_folder(),
+            Err(FileDialogError::Unsupported)
+        ));
+        assert!(matches!(
+            FileDialog::new().pick_folder_for_writing(),
             Err(FileDialogError::Unsupported)
         ));
         assert!(matches!(

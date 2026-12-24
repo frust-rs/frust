@@ -271,6 +271,20 @@ other apps, and a focus move during the wait.
 
 **Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`).
 
+### `file-dialogs-write-leftover-after-kill` — a process kill during `write_file` leaves a partial file in the user's folder
+
+**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
+
+**Applies to**: every platform with `FolderGrant::write_file`.
+
+**Workaround**: after an abnormal exit, remove the leftover (desktop and iOS apps can, under the grant's `local_path()` while the grant lives); on Android ask the user to delete it.
+
+**Why accepted**: no cleanup runs in a killed process, and the plugin keeps no record of a write across runs.
+
+**Trigger for removal**: a sweep of unfinished writes on the next restore or write.
+
+**Evidence**: (2026-12-24, traced by reading) `plugins/file-dialogs/src/folder.rs` (`write_into`), `export.rs` (`create_partial`), `FrustFileDialogsHost.kt` (`runWrite`).
+
 ### `file-dialogs-entry-reopen-follows-links` — a listed entry is reopened by path
 
 **Observed**: `list` neither follows nor lists links, but `copy_to` and `read_to_vec` reopen the entry by its path. A file replaced by a link between the listing and the read is opened through the link.
@@ -336,3 +350,31 @@ other apps, and a focus move during the wait.
 **Trigger for removal**: `rfd` surfaces backend failures through its synchronous API, or the plugin probes for a backend before showing the dialog.
 
 **Evidence**: `plugins/file-dialogs/src/lib.rs` (*Blocking contract*); `plugins/file-dialogs/README.md` (*Linux runtime requirements*; the threading paragraph under *Blocking contract*).
+
+### `file-dialogs-android-writable-folder-refusals` — Android refuses some folder roots, and a provider can refuse writes
+
+**Observed**: from Android 11 the system folder picker refuses the storage root, `Download`, `Android/data` and `Android/obb`, so no grant on them can be made. On a picked folder `write_file` answers `NotWritable` when the app holds no persisted write grant for it or the system raises a security error, and `Io` when the document provider creates nothing, does not support creating, or fails the copy. `is_writable` reports the grant's permission, not what the provider accepts, so a write can fail on a grant that reads writable.
+
+**Applies to**: Android; folder picks and `FolderGrant::write_file`.
+
+**Workaround**: ask for a folder the picker accepts, such as one under `Documents`; handle `NotWritable` and `Io`; offer `export_file` for a single file.
+
+**Why accepted**: the refused roots are the platform's privacy rule and a write is the provider's to accept; the plugin can override neither.
+
+**Trigger for removal**: the platform lifts the refusals and every provider accepts creation.
+
+**Evidence**: (2026-12-24) `FrustFileDialogsHost.kt` (`runWrite`); `plugins/file-dialogs/README.md` (*Writing into a picked folder*). On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) the picker refused the storage root and `Download` with "Can't use this folder". `Android/data`, `Android/obb` and a provider that refuses writes were not run on a device.
+
+### `file-dialogs-mobile-read-only-pick-restores-read-only` — a token from `pick_folder()` restores read-only on Android and iOS
+
+**Observed**: on Android and iOS a token from `pick_folder()` restores a read-only grant, on which `write_file` answers `NotWritable`. Android persists write access as a permission per folder, not per grant: while the app holds it for a folder already picked for writing, a later `pick_folder()` of that folder, and a token from it, are writable too, and releasing any grant on the folder ends write access for all of them. On iOS the writable mark is part of the token, so a token from `pick_folder()` stays read-only. Desktop grants are plain paths, writable whichever call made them. On iOS this is shown by the token unit tests run on the Simulator, not by a device run.
+
+**Applies to**: Android and iOS; apps that stored a `pick_folder()` token and later want to write.
+
+**Workaround**: pick the folder again with `pick_folder_for_writing()` and persist the new grant's token.
+
+**Why accepted**: a read pick asks for read access only; the plugin does not take write access the app did not ask for.
+
+**Trigger for removal**: none planned; the contract is deliberate.
+
+**Evidence**: (2026-12-24) `plugins/file-dialogs/src/folder.rs` (`FolderGrant::is_writable`), `android.rs`, `ios_bookmark.rs`. On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) a later read-only pick of a folder picked for writing did not remove its write access. A write through a grant from the read-only pick of a different folder was not run (the system shows that grant as read-only). On an iPhone 13 mini (iOS 27.3) a write grant survived a relaunch and a later read-only pick of the same folder; a write through a read-only grant was not run.
