@@ -578,7 +578,10 @@ pub struct LongPressMoveDetails {
     pub local_position: Point,
     /// The pointer position in window coordinates.
     pub global_position: Point,
-    /// The movement since the position at which the long press fired.
+    /// The movement since the position at which the long press fired, in the
+    /// detector's coordinates. If the detector itself moves in the window
+    /// during the press (a layout change above it, a scroll), this differs
+    /// from the pointer's movement on screen by that shift.
     pub offset_from_origin: Vec2,
 
     /// The modifier chord held at the event that produced this callback.
