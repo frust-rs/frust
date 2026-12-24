@@ -2,7 +2,8 @@
 
 Keeps a short piece of work alive after your app leaves the screen. Backs
 `frust::BackgroundTask` with a real platform service; without this plugin the
-guard is a no-op.
+guard is a no-op. It also backs `frust::LongTask`, for one long, user-started
+job: see [Long tasks](#long-tasks).
 
 More about Frust: <https://frust.dev> and <https://github.com/frust-rs/frust>.
 
@@ -29,7 +30,7 @@ recreation returns `false` harmlessly. A `BackgroundTask::begin` before
 
 ## Use it
 
-App code only ever touches `frust::BackgroundTask`. Take the guard on the UI
+For short work, app code only touches `frust::BackgroundTask`. Take the guard on the UI
 thread, inside a flush-on-background callback, and move it to the blocking work:
 
 ```rust
@@ -128,6 +129,178 @@ implementation(project(":frust-background-task"))
 ```
 
 If the module is missing, `install()` logs a warning and returns `false`.
+
+## Long tasks
+
+`frust::LongTask` is one piece of work the user started and expects to go on
+after they leave the app: an export, a large download. The platform is asked to
+keep the app running, shows the task with its progress, and can tell the app to
+stop. `BackgroundTask` is different: it silently covers a write of a few seconds
+with no progress and no way for the user to stop it. A `LongTask` runs nothing
+itself; your code does the work and reports on it.
+
+### Setup
+
+```sh
+frust plugin add background-task --feature long-task
+```
+
+Then call `frust_background_task::install()` as above. The feature adds:
+
+- the Android module `:frust-background-task-long`, which holds the foreground
+  service, kept apart so only apps with this feature ship it;
+- three permission declarations: `FOREGROUND_SERVICE_MEDIA_PROCESSING`,
+  `FOREGROUND_SERVICE_DATA_SYNC` and `POST_NOTIFICATIONS`;
+- `$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task` in the `Info.plist` array
+  `BGTaskSchedulerPermittedIdentifiers`, with no `UIBackgroundModes` entry;
+- the `BackgroundTasks` framework link on iOS.
+
+An `Info.plist` that already has `BGTaskSchedulerPermittedIdentifiers` is not
+changed: add the identifier to its array by hand. The long service also needs the
+base module's `FOREGROUND_SERVICE`, so the opt-out above refuses long tasks too.
+
+### Use it
+
+`LongTask` comes from `frust`. Begin it on the UI thread and move it to the work:
+
+```rust
+use frust::{
+    Component, Get, LongTask, LongTaskRequest, RwSignal, Set, View, button, column, spawn_blocking,
+    spawn_local_scoped, text,
+};
+
+#[derive(Default)]
+struct Export;
+
+struct ExportState {
+    status: RwSignal<String>,
+}
+
+impl Component for Export {
+    type State = ExportState;
+
+    fn init(&self) -> ExportState {
+        ExportState {
+            status: RwSignal::new("Idle".to_string()),
+        }
+    }
+
+    fn build(&self, state: &mut ExportState) -> impl View<ExportState> {
+        column()
+            .child(text(state.status.get()))
+            .child(button("Export", |state: &mut ExportState| {
+                Self::start(state.status)
+            }))
+    }
+}
+
+impl Export {
+    fn start(status: RwSignal<String>) {
+        let request = LongTaskRequest::new("export", "Exporting").subtitle("100 parts");
+        let task = LongTask::begin(&request);
+        status.set(format!("Exporting, grant {:?}", task.grant()));
+        spawn_local_scoped(async move {
+            if let Ok(done) = spawn_blocking(move || Self::export(task)).await {
+                let end = if done { "Exported" } else { "Stopped" };
+                status.set(end.to_string());
+            }
+        });
+    }
+
+    fn export(task: LongTask) -> bool {
+        for part in 1..=100 {
+            if task.stop_requested().is_some() {
+                task.finish(false);
+                return false;
+            }
+            Self::write_part(part);
+            task.set_progress(part, 100);
+        }
+        task.finish(true);
+        true
+    }
+
+    fn write_part(_part: u64) {
+        // Your work.
+    }
+}
+```
+
+`set_progress(done, total)` and `set_text(title, subtitle)` work from any thread,
+as do `finish` and dropping the task. Dropping an unfinished task reports failure.
+`set_progress` and `set_text` are ignored once the task has ended. On Android the
+notification is updated at most twice a second.
+
+### Grants
+
+`task.grant()` says how much protection the task has. It can change after
+`begin`, so read it again when it matters.
+
+| Grant | When |
+|---|---|
+| `Unrestricted` | desktop, which does not suspend the app |
+| `Long` | Android: the long-task module is in the app, the service-type permission this version needs is declared (none before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
+| `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task or does not start it within 3 seconds. A UIKit background assertion covers the task |
+| `None` | a second task while one is live, on any platform; Android without the module, without the permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
+
+The work is yours to run in every case, `None` included. `LongTask::available()`
+is the grant to expect before you begin: `Long` or `None` on Android, `Long` or
+`ShortGrace` on iOS. It cannot predict a refusal and does not count a task that
+is already live.
+
+### Rules
+
+- Begin from a user action, while the app is visible.
+- One long task per process.
+- Report progress regularly.
+- When `stop_requested()` returns a value, stop the work and call
+  `finish(false)`.
+
+| `stop_requested()` | Reported on |
+|---|---|
+| `UserCancelled` | Android: the notification's Cancel action. The service stays until you finish |
+| `Expired` | Android: the system's time for the service ran out; the service is already stopped. iOS `ShortGrace`: the background assertion ran out |
+| `CancelledOrExpired` | iOS `Long`: the system does not say which of the two happened |
+
+A task with `Unrestricted` or `None` from the start is never asked to stop.
+
+### Android
+
+The service type is `mediaProcessing` on Android 15+ and `dataSync` below. On
+Android 15+ the system limits a type to 6 hours in 24, shared across all of the
+app's services of that type; when it runs out, the task reports `Expired`.
+
+Play requires apps targeting API 34+ to declare in the Play Console the
+foreground service types they use, and both `mediaProcessing` and `dataSync` can
+apply.
+
+### The notification
+
+The feature declares the notification permission, but nothing requests it.
+Without the runtime grant, on Android 13+ the notification shows only in the Task
+Manager. `frust_permissions::request(Permission::Notifications)` requests it:
+
+```sh
+frust plugin add permissions --feature notifications
+```
+
+A message when the job ends is your app's call to `frust_notifications::show`
+(`frust plugin add notifications`); the long task posts none.
+
+### iOS, as observed
+
+On an iPhone 13 mini with iOS 27.3 (2026-12-24, a probe app rather than a Frust
+build):
+
+- the system expired a stalled task about 47 s after progress last advanced while
+  the app was in the background, so report progress at least every 30 s or so;
+- a user stop and a stall expiry reached the app the same way;
+- after an expiry the system kept a "Task failed" row showing the request's
+  original title;
+- no `UIBackgroundModes` entry was needed.
+
+The Android long task has not run on a device yet, and neither has a
+Frust-built iOS app with it.
 
 ## License
 

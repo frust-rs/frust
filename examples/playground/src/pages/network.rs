@@ -26,10 +26,19 @@
 //! firings interleave with lifecycle rows. The flagged timers fire inside the
 //! foreground-exit callback; the marker variant writes a file synchronously
 //! there, and the page reports the marker found at launch.
+//!
+//! # Long task
+//!
+//! A Long task block runs a counting job under a [`LongTask`]: a worker takes
+//! about a step a second up to [`LONG_STEPS`], reports progress and watches for
+//! a stop. The worker sends its state over a second channel to a scoped
+//! UI-thread loop, and posts a local notification saying how the job ended. The
+//! page holds the sender of the job's stop channel, so leaving the page ends the
+//! job.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,11 +46,14 @@ use frust::paths::{atomic_write, data_dir};
 use frust::time::{Duration, Timer, sleep};
 use frust::{
     AppExitResponse, AppLifecycleListener, BackgroundTask, ButtonStyle, Component, EdgeInsets, Get,
-    Padding, RwSignal, Set, SizedBox, Theme, Update, View, app_lifecycle, button, checkbox, column,
-    component, radio, spawn_blocking, spawn_local, spawn_local_scoped, text, use_context,
+    LongTask, LongTaskGrant, LongTaskRequest, LongTaskStop, Padding, RwSignal, Set, SizedBox,
+    Theme, Update, View, app_lifecycle, button, checkbox, column, component, radio, spawn_blocking,
+    spawn_local, spawn_local_scoped, text, use_context,
 };
 use frust_connectivity::{Connectivity, ConnectivityEvent, ListenerHandle, NetworkPath};
 use frust_database::{Database, DatabaseError, Value};
+use frust_notifications::{Notification, NotificationId};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Most rows the log keeps; the oldest fall off the end.
 const LOG_CAP: usize = 50;
@@ -70,6 +82,21 @@ const DEFAULT_WRITE_MS: u64 = 200;
 /// Length of the save-shaped leg's transaction.
 const SAVE_SHAPED_MS: u64 = 25;
 
+/// Steps of the long job, one per [`LONG_STEP`].
+const LONG_STEPS: u64 = 300;
+
+/// The pause between two steps of the long job.
+const LONG_STEP: Duration = Duration::from_secs(1);
+
+/// The long job replaces its subtitle every this many steps.
+const LONG_SUBTITLE_EVERY: u64 = 30;
+
+/// The long job's title, on the system's surface and in its end notification.
+const LONG_TITLE: &str = "Playground long job";
+
+/// The end notification's id; the Notifications page uses 1 and 2.
+const LONG_NOTIFICATION_ID: NotificationId = NotificationId::new(3);
+
 /// The grep prefix every row carries in the platform log.
 const LOG_PREFIX: &str = "frust-gate network:";
 
@@ -94,6 +121,29 @@ impl RowSink {
     }
 }
 
+/// How the long job ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LongEnd {
+    Finished,
+    /// The platform asked for a stop.
+    Stopped(LongTaskStop),
+    /// The page's Stop button.
+    ByApp,
+    /// The page, and with it the stop channel's sender, is gone.
+    PageClosed,
+}
+
+/// The long job as the page shows it.
+#[derive(Clone, Debug)]
+struct LongJob {
+    grant: LongTaskGrant,
+    step: u64,
+    /// `None` while the job runs.
+    end: Option<LongEnd>,
+    /// What became of the end notification.
+    notification: Option<String>,
+}
+
 #[derive(Default)]
 struct NetworkPage;
 
@@ -105,6 +155,11 @@ struct NetworkPageState {
     sink: RowSink,
     timers: Vec<Timer>,
     write_ms: RwSignal<u64>,
+    long_job: RwSignal<Option<LongJob>>,
+    /// The answer to the latest long-task button that did not start the job.
+    long_note: RwSignal<String>,
+    long_reports: UnboundedSender<LongJob>,
+    long_stop: Option<Sender<()>>,
     _lifecycle: AppLifecycleListener,
     _connectivity: ListenerHandle,
 }
@@ -129,6 +184,9 @@ impl Component for NetworkPage {
         let connectivity = Self::connectivity(&sink);
         let current = RwSignal::new(Connectivity::current());
         Self::drain(rx, log, current);
+        let (long_reports, long_rx) = unbounded_channel();
+        let long_job = RwSignal::new(None);
+        Self::receive_long(long_rx, long_job);
 
         NetworkPageState {
             log,
@@ -138,6 +196,10 @@ impl Component for NetworkPage {
             sink,
             timers: Vec::new(),
             write_ms: RwSignal::new(DEFAULT_WRITE_MS),
+            long_job,
+            long_note: RwSignal::new(String::new()),
+            long_reports,
+            long_stop: None,
             _lifecycle: lifecycle,
             _connectivity: connectivity,
         }
@@ -181,6 +243,21 @@ impl Component for NetworkPage {
                 .child(text("Write length (guarded and unguarded legs)").size(11.0))
                 .child(Self::write_length_selector(state))
                 .child(Self::timer_buttons(state))
+                .child(SizedBox(None, Some(12.0)))
+                .child(text("Long task").size(13.0).color(accent))
+                .child(
+                    text(
+                        "A 300-step job under a long task. Request the notification \
+                         permission on the Notifications page first. Leaving this page \
+                         stops the job.",
+                    )
+                    .size(11.0)
+                    .color(muted),
+                )
+                .child(text(format!("Available: {:?}", LongTask::available())).size(13.0))
+                .child(text(Self::long_line(state.long_job.get().as_ref())).size(13.0))
+                .child(text(state.long_note.get()).size(11.0))
+                .child(Self::long_buttons())
                 .child(SizedBox(None, Some(8.0)))
                 .child(rows),
         )
@@ -623,6 +700,172 @@ impl NetworkPage {
             .child(cancel)
     }
 
+    /// The UI-thread loop that moves the long job's state into its signal. It
+    /// ends with the page: cleaning up the component aborts a scoped future.
+    fn receive_long(mut rx: UnboundedReceiver<LongJob>, job: RwSignal<Option<LongJob>>) {
+        spawn_local_scoped(async move {
+            while let Some(report) = rx.recv().await {
+                job.set(Some(report));
+            }
+        });
+    }
+
+    fn long_request() -> LongTaskRequest {
+        LongTaskRequest::new("playground-count", LONG_TITLE).subtitle(Self::long_subtitle(0))
+    }
+
+    fn long_subtitle(step: u64) -> String {
+        format!("{step} of {LONG_STEPS} steps")
+    }
+
+    fn long_running(job: Option<&LongJob>) -> bool {
+        job.is_some_and(|job| job.end.is_none())
+    }
+
+    fn long_end_text(end: LongEnd) -> String {
+        match end {
+            LongEnd::Finished => "finished".to_string(),
+            LongEnd::Stopped(reason) => format!("{reason:?}"),
+            LongEnd::ByApp => "stopped from the app".to_string(),
+            LongEnd::PageClosed => "page closed".to_string(),
+        }
+    }
+
+    /// The status line: the grant, the current step and how the job ended.
+    fn long_line(job: Option<&LongJob>) -> String {
+        let Some(job) = job else {
+            return "Job: none started".to_string();
+        };
+        let end = job
+            .end
+            .map_or_else(|| "running".to_string(), Self::long_end_text);
+        let mut line = format!(
+            "Job: grant {:?}, step {} of {LONG_STEPS}, {end}",
+            job.grant, job.step
+        );
+        if let Some(notification) = &job.notification {
+            line.push_str(&format!(", notification {notification}"));
+        }
+        line
+    }
+
+    fn long_buttons() -> impl View<NetworkPageState> {
+        let start = button("Start long job", |state: &mut NetworkPageState| {
+            Self::start_long_job(state);
+        })
+        .small();
+        let stop = button("Stop", |state: &mut NetworkPageState| {
+            if let Some(stop) = &state.long_stop {
+                // Fails once the job has ended, with nothing left to stop.
+                let _ = stop.send(());
+            }
+        })
+        .style(ButtonStyle::Secondary)
+        .small();
+        let second = button("Start second job", |state: &mut NetworkPageState| {
+            Self::start_second_job(state);
+        })
+        .small();
+        column().child(start).child(stop).child(second)
+    }
+
+    /// Begins the long task on the UI thread and moves it to a worker.
+    fn start_long_job(state: &mut NetworkPageState) {
+        if Self::long_running(state.long_job.get().as_ref()) {
+            state.long_note.set("A job is already running".to_string());
+            return;
+        }
+        state.long_note.set(String::new());
+        let task = LongTask::begin(&Self::long_request());
+        let (stop, stopped) = channel();
+        state.long_stop = Some(stop);
+        state.long_job.set(Some(LongJob {
+            grant: task.grant(),
+            step: 0,
+            end: None,
+            notification: None,
+        }));
+        state
+            .sink
+            .emit(&format!("long job begin: grant {:?}", task.grant()));
+        let reports = state.long_reports.clone();
+        let sink = state.sink.clone();
+        drop(spawn_blocking(move || {
+            Self::run_long_job(task, &stopped, &reports, &sink);
+        }));
+    }
+
+    /// Begins a second task while the job holds the process's one live slot, to
+    /// show the grant it gets. Ending that task leaves the job's alone.
+    fn start_second_job(state: &mut NetworkPageState) {
+        let note = if Self::long_running(state.long_job.get().as_ref()) {
+            let second = LongTask::begin(&Self::long_request());
+            let grant = second.grant();
+            second.finish(false);
+            format!("Second job: grant {grant:?}")
+        } else {
+            "Second job: start the long job first".to_string()
+        };
+        state.sink.emit(&note);
+        state.long_note.set(note);
+    }
+
+    /// Blocking: count to [`LONG_STEPS`] under `task`, then end it and post the
+    /// notification. A message on `stopped` is the Stop button.
+    fn run_long_job(
+        task: LongTask,
+        stopped: &Receiver<()>,
+        reports: &UnboundedSender<LongJob>,
+        sink: &RowSink,
+    ) {
+        let mut step = 0;
+        let end = loop {
+            if let Some(reason) = task.stop_requested() {
+                break LongEnd::Stopped(reason);
+            }
+            task.set_progress(step, LONG_STEPS);
+            if step > 0 && step % LONG_SUBTITLE_EVERY == 0 {
+                task.set_text(LONG_TITLE, Some(&Self::long_subtitle(step)));
+                sink.emit(&format!("long job step {step}: grant {:?}", task.grant()));
+            }
+            // Fails only once the page is gone, as for every report below.
+            let _ = reports.send(LongJob {
+                grant: task.grant(),
+                step,
+                end: None,
+                notification: None,
+            });
+            if step == LONG_STEPS {
+                break LongEnd::Finished;
+            }
+            match stopped.recv_timeout(LONG_STEP) {
+                Err(RecvTimeoutError::Timeout) => step += 1,
+                Ok(()) => break LongEnd::ByApp,
+                Err(RecvTimeoutError::Disconnected) => break LongEnd::PageClosed,
+            }
+        };
+        let grant = task.grant();
+        task.finish(end == LongEnd::Finished);
+        let how = Self::long_end_text(end);
+        let body = format!("{how} at step {step} of {LONG_STEPS}");
+        // `PermissionDenied` is an expected answer: the line shows it.
+        let notification = match frust_notifications::show(
+            Notification::new(LONG_TITLE, body).id(LONG_NOTIFICATION_ID),
+        ) {
+            Ok(_) => "posted".to_string(),
+            Err(error) => format!("not posted ({error})"),
+        };
+        sink.emit(&format!(
+            "long job end: {how} at step {step}, notification {notification}"
+        ));
+        let _ = reports.send(LongJob {
+            grant,
+            step,
+            end: Some(end),
+            notification: Some(notification),
+        });
+    }
+
     fn clear_button(state: &NetworkPageState) -> impl View<NetworkPageState> {
         let log = state.log;
         button("Clear log", move |_state: &mut NetworkPageState| {
@@ -640,6 +883,29 @@ mod tests {
     #[test]
     fn unavailable_network_reads_none() {
         assert_eq!(NetworkPage::network_line(None), "Connectivity: none");
+    }
+
+    #[test]
+    fn the_long_job_line_names_the_grant_the_step_and_the_end() {
+        assert_eq!(NetworkPage::long_line(None), "Job: none started");
+        let mut job = LongJob {
+            grant: LongTaskGrant::Long,
+            step: 12,
+            end: None,
+            notification: None,
+        };
+        assert!(NetworkPage::long_running(Some(&job)));
+        assert_eq!(
+            NetworkPage::long_line(Some(&job)),
+            "Job: grant Long, step 12 of 300, running"
+        );
+        job.end = Some(LongEnd::Stopped(LongTaskStop::UserCancelled));
+        job.notification = Some("posted".to_string());
+        assert!(!NetworkPage::long_running(Some(&job)));
+        assert_eq!(
+            NetworkPage::long_line(Some(&job)),
+            "Job: grant Long, step 12 of 300, UserCancelled, notification posted"
+        );
     }
 
     #[test]
