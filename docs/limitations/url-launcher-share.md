@@ -172,10 +172,10 @@ desktop-stanza comment; IAP plugin implementation.
 
 **Applies to**: Android; every `Share::files` / `files_anchored` call.
 
-**Workaround**: none for the missing chooser; an app that needs a delivery signal cannot get one from the platform. Shares started while the app stays in the foreground are unaffected.
+**Workaround**: use `Share::files_with_result` and await it. It resolves `Err` when staging or the chooser launch fails, and `Completed` with the chosen target's flattened component name when the user picks one. Android sends nothing when the chooser ends silently (Back, or a tap outside it), so the result is then `Unknown`, never `Cancelled`, about half a second after the app is back in front (0.53 to 0.55 s on a OnePlus 9, Android 15; between 0.3 s and 1.0 s on a Pixel 4, Android 13). A chooser Android refuses because the app moved to the background raises no error, so by the code that share also ends `Unknown` once the app is back in front (not checked on a device). The chooser's Copy action for text reports `copy` on API 35 and `Unknown` on API 33. Keep the source files until the future resolves. Shares started while the app stays in the foreground do not meet the refused chooser.
 
 **Why accepted**: staging a large file before returning would block the caller for as long as the copy takes, and a receiver needs the copy to outlive the call.
 
-**Trigger for removal**: an outcome callback for file shares, or a staging lifetime tied to receiver completion.
+**Trigger for removal**: a staging lifetime tied to receiver completion. The outcome callback half is met by `Share::files_with_result`; the sync `Share::files` still returns at enqueue.
 
-**Evidence**: (2026-11-08) `plugins/share/platform/android/src/main/kotlin/dev/frust/share/FrustShareHost.kt` (`shareFiles`, `stageAndLaunch`, `prune`); device gates on Pixel 5 (Android 14) and Xiaomi 12 passed for the enqueue-and-chooser path.
+**Evidence**: (2026-11-08) `plugins/share/platform/android/src/main/kotlin/dev/frust/share/FrustShareHost.kt` (`shareFiles`, `stageAndLaunch`, `prune`); device gates on Pixel 5 (Android 14) and Xiaomi 12 passed for the enqueue-and-chooser path. (2026-12-24) `FrustShareHost.kt` (`shareFilesForResult`, `SilentEnd`); playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) for the awaited results above.

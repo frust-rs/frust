@@ -313,9 +313,11 @@ impl FileDialog {
     /// Like [`pick_folder`](Self::pick_folder), but the grant can also be written to with
     /// [`FolderGrant::write_file`]. Blocks; `Ok(None)` means cancelled. Filters are ignored.
     ///
-    /// Whether a grant is writable is fixed here, at pick time, and survives
-    /// [`FolderGrant::token`] and [`FolderGrant::restore`]. A platform without writable
-    /// folder access returns [`FileDialogError::Unsupported`].
+    /// A grant from this call is writable, and so is one restored from its
+    /// [`FolderGrant::token`] while the grant is still honoured. On Android write access is a
+    /// permission persisted per folder, so [releasing](FolderGrant::release) any grant on the
+    /// folder ends it; see [`FolderGrant::is_writable`]. A platform without writable folder
+    /// access returns [`FileDialogError::Unsupported`].
     pub fn pick_folder_for_writing(self) -> Result<Option<FolderGrant>, FileDialogError> {
         self.options.check()?;
         backend::pick_folder_for_writing(self.folder_request())

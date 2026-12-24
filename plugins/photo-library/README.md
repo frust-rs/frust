@@ -229,8 +229,14 @@ or media kind is `PhotoError::InvalidRequest` before any platform call. The regi
 
 `SaveRequest::cancel(token)` takes the same `CancelToken` as an export; a cancelled save returns
 `PhotoError::Cancelled` and adds nothing to the library. On Android it stops at the next chunk and removes the
-pending row; on iOS it applies only before Photos starts the write, and a later cancel is ignored. There is
-still no deadline (`photo-library-android-save-no-deadline`).
+pending row; a cancel that comes after the item is published returns the save's own result, and the item
+stays. On iOS it applies only before Photos starts the write, and a later cancel is ignored (not yet checked
+on a device). There is still no deadline (`photo-library-android-save-no-deadline`).
+
+On Android, a JPEG with 245 bytes after its end-of-image marker and an uncompressed TIFF (186 bytes) were
+stored unmodified: after a save, each exported byte for byte on a OnePlus 9 (Android 15, API 35) and a Pixel 4
+(Android 13, API 33), 2026-12-24. This is a measurement of those two files on those devices, not a guarantee
+for every format or device. On iOS this is not yet checked on a device.
 
 - **iOS:** export needs read-write access (Limited counts) and streams to a hidden `.<name>.part` file that
   takes its final name only once complete, never replacing an existing file (a taken name gets `-2`,
@@ -517,6 +523,7 @@ frust::app!(Gallery);
 | iPhone 13 mini, iOS 27.2 | passed: `assets_by_id` on inserted, updated and deleted change-feed deltas (a HEIC answers `image/heic` from `mime_type()`); 1 id in 20 to 67 ms against 40.6 s for a full listing of 6,157 with details |
 | iPhone 13 mini, iOS 27.2.1 | passed: RAW discovery and export (JPEG, HEIC, a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; exports byte-identical) |
 | Pixel 5, Android 14 | passed: RAW discovery and export (a JPEG, two DNGs and a JPEG plus DNG pair as two rows; the photo picker offers DNGs) |
+| OnePlus 9, Android 15; Pixel 4, Android 13 (2026-12-24) | passed: a JPEG with trailing bytes and an uncompressed TIFF export byte for byte after a save; a 200 MB save cancelled during the copy returns `Cancelled` and leaves no item; a cancel after publishing returns the save's own result |
 | macOS | passed through the file dialog; `decode` has a host test that encoded and decoded a HEIC through ImageIO |
 | `with_details`, the new `Asset` fields, `asset_metadata` and `thumbnail_shared` (including a thumbnail cancel) | not device-tested; covered by host tests and the Android contract test only |
 | `decode` on iOS and Android devices, Android 10/11 fallback picker, Linux, Windows | not device-tested (the API 29/30 leg is owed; so are API 29 paging and a second API 31+ device for browsing) |

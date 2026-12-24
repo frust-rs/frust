@@ -11,11 +11,17 @@ Read when: changing a dialog or folder grant, the share sheet, or their desktop 
 
 `share` opens the platform share sheet for text, a URL or files (Android chooser, iOS activity
 sheet, a clipboard copy of text and URLs on desktop, a macOS sharing picker for files).
+`Share::files_with_result` and `text_with_result` are awaited and resolve a `ShareResult`; on
+Android the choice reaches the module's `FrustShareResultReceiver`, and a chooser that ends with no
+report resolves `Unknown`.
 
 `photo-library` picks photos and videos through the system picker.
 
 `file-dialogs` shows native open, export and folder-choosing dialogs on desktop, Android and iOS,
 blocking its caller until the user dismisses them.
+`pick_folder_for_writing` returns a grant that `FolderGrant::write_file` writes into; on Android
+the write grant is a permission persisted per folder, and the document provider chooses a new
+file's name.
 
 `FolderGrant::display_name()` is `Result<Option<String>, FileDialogError>`: a label for the user,
 never a path to join or look the folder up by. Where the grant has a `local_path` (desktop and iOS)

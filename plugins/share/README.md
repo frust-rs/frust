@@ -115,6 +115,23 @@ On every platform, keep the source files until the future resolves. A resolved
 future does not promise that the receiver has finished reading them: on macOS
 it resolves before the chosen service has shared anything.
 
+### Tested
+
+On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33), playground debug build,
+2026-12-24:
+
+- A chosen target resolves `Completed` with its flattened component name.
+- Back and a tap outside the chooser resolve `Unknown` after the app is back in front: 0.53 to
+  0.55 s on the OnePlus 9, between 0.3 s and 1.0 s on the Pixel 4.
+- The chooser's Copy action for text reports `copy` on API 35 and resolves `Unknown` on API 33.
+- Rotating under an open chooser and then choosing resolves `Completed`, and two shares in a row
+  each get their own result.
+- A source file deleted after the future resolved left the receiver's copy intact on the Pixel 4;
+  on the OnePlus 9 only the plugin's staged copy could be confirmed.
+
+Neither phone offered the chooser's Edit action or Copy for a file, so those are not checked. The
+awaited calls on iOS and macOS are not yet checked on a device.
+
 ### Example
 
 A component that shares a file the app has already written, and shows how the

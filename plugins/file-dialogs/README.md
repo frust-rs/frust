@@ -182,6 +182,9 @@ provider that creates nothing, does not support creating, or fails the copy is
 On Android 11 and later the system folder picker refuses the storage root,
 `Download`, `Android/data` and `Android/obb`, so the user cannot grant those.
 
+On iOS and macOS, writing into a picked folder is not yet checked on a device; the Android results
+are under [Tested platforms](#tested-platforms).
+
 A button that asks for a folder and writes a file into it:
 
 ```rust
@@ -337,6 +340,16 @@ folder pick and restore across relaunch), with release on the iPhone and cancel 
 Windows export, folder pick and restore, 2026-11-09. Not measured: GPS location through an Android
 folder read; the export and folder legs on Linux; cancel on any desktop. Web only reports
 `Unsupported`. See the *File-dialogs manual test* in `docs/PLUGINS_DEVELOPMENT.md`.
+
+Writable folders, on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33),
+playground debug build, 2026-12-24: a folder picked for writing under `Documents` is writable;
+three writes under one name come back as `name.txt`, `name (1).txt` and `name (2).txt` (the system
+documents provider's naming); a 200 MB write cancelled part-way reports `Cancelled` and leaves no
+file; the picker refuses the storage root and `Download` with "Can't use this folder"; after a
+force-stop and relaunch the restored grant still writes; a later read-only pick of the same folder
+does not remove its write access. Not checked: a write through a grant from the read-only pick of
+a different folder (the system shows that grant as read-only). On iOS and macOS, writable folders
+are not yet checked on a device.
 
 ## Security
 
