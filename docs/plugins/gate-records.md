@@ -73,3 +73,22 @@ and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accept
   submitted again after completion. Submitting before registering, and registering twice, abort
   the process. A user stop and a stall expiry (about 47 s without progress) are indistinguishable
   to the app. Not checked: system load, an iOS 26.x device, a frust-built app.
+- **Android — passed** (2026-12-24): playground debug build on a OnePlus 9 (Android 15, API 35)
+  and a Pixel 4 (Android 13, API 33). With the app in the background for about 210 s, the screen
+  off for over two minutes of it (on USB power), the job advanced one step per second and the
+  service stayed in the foreground. The service type reads media processing on the OnePlus 9; the
+  Pixel 4's `dumpsys` does not print the type. With the notification permission granted, the
+  progress notification is in the drawer with title, subtitle, a bar that advances and Cancel;
+  denied, the job still runs and shows only under "Active apps" in quick settings, and the app's
+  own end notification is not posted. Cancel in the notification reports `UserCancelled` and the
+  service is gone within a second. A job that finishes in the background removes its notification
+  and service, and the app's end notification appears. A second job while one runs gets `None`.
+- **Android — passed** (2026-12-24), expiry and refusal on the OnePlus 9: with the media
+  processing time limit set to 20 s for the test, the limit did not count while the app was on
+  top and fired 20 s after it left; the job reported `Expired`, the service stopped, and there was
+  no crash or ANR. A build without the two service type permissions shows `None`, starts no
+  service and logs one refusal line; the same build on the Pixel 4 shows `Long` and runs, as those
+  permissions do not exist before Android 14. An app scaffolded without the feature has no
+  long-task service in its merged manifest. The short task still passes on both phones.
+- **Not run:** a phone on battery in deep Doze; a denied-permission job in the background.
+- **Owed:** iOS in a framework-built app.
