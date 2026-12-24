@@ -342,7 +342,9 @@ pub fn legacy_cache_dir() -> Option<PathBuf> {
 /// The system may empty the directory while the app is not running, so keep
 /// nothing there that must survive. Do not count on the system to empty it
 /// either: callers remove their own files. The directory can be shared with
-/// other apps and users, so create files under unique names.
+/// other apps and users, so create files there under unique names and with
+/// [`create_new`](std::fs::OpenOptions::create_new), which fails on a name that
+/// is taken, also by a link, instead of opening what someone else put there.
 pub fn temp_dir() -> Option<PathBuf> {
     #[cfg(target_os = "android")]
     {
@@ -1113,7 +1115,12 @@ mod tests {
     // --- data_dir_from / cache_dir_from (Unix) ---------------------------
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn data_dir_from_absolute_xdg_wins() {
         assert_eq!(
             data_dir_from(Some("/custom/data"), Some("/home/user")),
@@ -1122,7 +1129,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn data_dir_from_relative_xdg_is_ignored_falls_back_to_home() {
         assert_eq!(
             data_dir_from(Some("relative/data"), Some("/home/user")),
@@ -1131,7 +1143,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn data_dir_from_no_xdg_falls_back_to_home() {
         assert_eq!(
             data_dir_from(None, Some("/home/user")),
@@ -1140,7 +1157,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn data_dir_from_unresolvable_is_none() {
         assert_eq!(data_dir_from(None, None), None);
         // A relative XDG var with no HOME to fall back to is also None.
@@ -1148,7 +1170,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn cache_dir_from_absolute_xdg_wins() {
         assert_eq!(
             cache_dir_from(Some("/custom/cache"), Some("/home/user")),
@@ -1157,7 +1184,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn cache_dir_from_relative_xdg_is_ignored_falls_back_to_home() {
         assert_eq!(
             cache_dir_from(Some("relative/cache"), Some("/home/user")),
@@ -1166,7 +1198,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn cache_dir_from_no_xdg_falls_back_to_home() {
         assert_eq!(
             cache_dir_from(None, Some("/home/user")),
@@ -1175,7 +1212,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn cache_dir_from_unresolvable_is_none() {
         assert_eq!(cache_dir_from(None, None), None);
     }
@@ -1861,7 +1903,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
     fn unix_dirs_reject_empty_and_relative_home() {
         for bad in ["", "rel/home"] {
             assert_eq!(data_dir_from(None, Some(bad)), None, "{bad:?}");
