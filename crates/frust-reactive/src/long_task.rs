@@ -255,7 +255,10 @@ fn warn_no_backend() {
     {
         log::warn!(
             "frust: LongTask::begin ran with no backend installed, so the work is \
-             unprotected; add the `frust-background-task` plugin and call its `install()`"
+             unprotected. Add the plugin with its `long-task` feature (`frust plugin add \
+             background-task --feature long-task`) and call \
+             `frust_background_task::install()`; the plugin without that feature is the \
+             likely cause on Android"
         );
     }
 }
@@ -293,6 +296,9 @@ pub struct LongTask {
 
 impl LongTask {
     /// The grant a task begun now can expect. UI-thread-only once the runtime exists.
+    ///
+    /// This does not count a task that is already live: while one is, [`begin`](Self::begin)
+    /// returns a task with [`LongTaskGrant::None`] whatever this answers.
     pub fn available() -> LongTaskGrant {
         assert_ui_thread("LongTask::available");
         match backend() {

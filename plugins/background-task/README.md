@@ -248,8 +248,19 @@ notification is updated at most twice a second.
 |---|---|
 | `Unrestricted` | desktop, which does not suspend the app |
 | `Long` | Android: the long-task module is in the app, `FOREGROUND_SERVICE` and the service-type permission this version needs are declared (no type permission before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
-| `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task or does not start it within 3 seconds. A UIKit background assertion covers the task |
+| `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task; and the two cases below. A UIKit background assertion covers the task |
 | `None` | a second task while one is live, on any platform; Android without the module, without either permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
+
+On iOS 26+, with the identifier and the framework in place, two causes of
+`ShortGrace` remain:
+
+- the task began after an earlier one was finished but before the system had started
+  that earlier one. It keeps `ShortGrace` to its end;
+- the system took the request but did not start the task within 3 seconds. The grant
+  becomes `Long` if the system starts it later. When the task began within about 5
+  seconds of another one completing, the system may have dropped the request, so the
+  plugin submits it once more while the app is in the foreground. This retry and a late
+  start are covered by host tests only; neither has been seen on a device.
 
 The work is yours to run in every case, `None` included. `LongTask::available()`
 is the grant to expect before you begin: `Long` or `None` on Android, `Long` or
