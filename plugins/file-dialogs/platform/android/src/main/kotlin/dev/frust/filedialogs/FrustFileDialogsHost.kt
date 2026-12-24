@@ -2,6 +2,7 @@ package dev.frust.filedialogs
 
 import android.app.Activity
 import android.app.Application
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
@@ -95,7 +96,8 @@ import java.util.concurrent.Executors
  * Copies, exports, writes and listings run on [workExecutor], check the flag between
  * chunks or entries, remove their partial output and answer [CANCELLED]. A finished
  * [writeDocument] and a [cancel] exclude each other ([Job]): either the name is
- * answered and the document stays, or the document is removed. A user
+ * answered and the document stays, or the document is removed. A write that is
+ * still queued is answered from [cancel] and creates nothing. A user
  * backing out of a dialog is not a cancel: it answers an empty [nativeOnPaths],
  * a null [nativeOnTree] or [DISMISSED]. Progress is reported from the copy
  * thread when copying starts, at most every [PROGRESS_INTERVAL_MS] and after
@@ -112,7 +114,7 @@ import java.util.concurrent.Executors
  * `FLAG_GRANT_READ_URI_PERMISSION`, and `FLAG_GRANT_WRITE_URI_PERMISSION` too only
  * for a write pick. [writeDocument] creates its document under the tree, never
  * looks for or replaces an existing name, and answers the display name the
- * provider chose.
+ * provider chose. A document outside that tree is refused and left alone.
  * [copyDocument] writes a sibling temporary file and renames it over `destPath`
  * only once complete. No log line carries a URI, name or path.
  */
@@ -220,16 +222,33 @@ object FrustFileDialogsHost {
         var cancelled: Boolean = false
             private set
 
+        /** Set while a cancel may answer in the place of a run that has not begun. */
+        private var queued: Boolean = false
+
         @Synchronized
-        fun cancel() {
+        fun queue() {
+            queued = true
+        }
+
+        /** Starts a [queue]d job; false once it was cancelled, and so answered, while it waited. */
+        @Synchronized
+        fun begin(): Boolean {
+            queued = false
+            return !cancelled
+        }
+
+        /** Returns whether the caller has to answer, because a [queue]d job will never run. */
+        @Synchronized
+        fun cancel(): Boolean {
+            val skipped = queued && !cancelled
             cancelled = true
+            return skipped
         }
 
         /**
          * Runs [deliver] unless the job was cancelled, and returns whether it ran.
-         * A concurrent [cancel] waits for it. Rust records its own cancel only
-         * after the host's `cancel` returned and the first answer wins, so a
-         * delivered success is never reported as cancelled.
+         * A concurrent [cancel] waits for it, so a delivered success is never
+         * reported as cancelled.
          */
         @Synchronized
         fun deliverUnlessCancelled(deliver: () -> Unit): Boolean {
@@ -454,6 +473,7 @@ object FrustFileDialogsHost {
     fun writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int {
         val ctx = appContext ?: return NOT_INITIALIZED
         val job = Job()
+        job.queue()
         jobs[requestId] = job
         val source = File(sourcePath)
         workExecutor.execute { runWrite(ctx, requestId, treeUri, displayName, mimeType, source, job) }
@@ -522,7 +542,10 @@ object FrustFileDialogsHost {
     @JvmStatic
     fun cancel(requestId: Long) {
         if (cancelInFlight(requestId)) notifyCode(requestId, CANCELLED)
-        jobs[requestId]?.cancel()
+        if (jobs[requestId]?.cancel() == true) {
+            jobs.remove(requestId)
+            notifyCode(requestId, CANCELLED)
+        }
     }
 
     /** The app cache directory, or null before initialisation. */
@@ -824,7 +847,9 @@ object FrustFileDialogsHost {
     private fun removeCreated(ctx: Context, uri: Uri, opened: Boolean) {
         try {
             if (opened || describe(ctx, uri).size == 0L) {
-                DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+                if (!DocumentsContract.deleteDocument(ctx.contentResolver, uri)) {
+                    Log.w(TAG, "frust-file-dialogs: the provider did not remove a partial document")
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "frust-file-dialogs: removing a partial document failed: ${e.javaClass.name}")
@@ -920,7 +945,8 @@ object FrustFileDialogsHost {
      * One [writeDocument], on [workExecutor]: answers Rust exactly once. The source is
      * opened first, so an unreadable one creates nothing. Any failure or cancel removes
      * the created document before answering. A [SecurityException] is [NOT_WRITABLE]; a
-     * provider that creates nothing, does not support creating or fails to copy is [ERROR].
+     * provider that creates nothing, answers a document outside the tree, does not support
+     * creating or fails to copy is [ERROR].
      */
     private fun runWrite(
         ctx: Context,
@@ -931,6 +957,9 @@ object FrustFileDialogsHost {
         source: File,
         job: Job,
     ) {
+        // Cancelled while it was queued: `cancel` answered and nothing was created.
+        if (!job.begin()) return
+        // Only ever a document of the granted tree, since the cleanup deletes it.
         var created: Uri? = null
         var name: String? = null
         var code = try {
@@ -952,8 +981,10 @@ object FrustFileDialogsHost {
                         val document =
                             DocumentsContract.createDocument(ctx.contentResolver, folder, mimeType, displayName)
                                 ?: throw IOException("no document created")
+                        if (!isInTree(tree, document)) throw IOException("document outside the tree")
                         created = document
-                        name = documentName(ctx, document) ?: throw IOException("no display name")
+                        name = documentName(ctx, document)?.let { safeWrittenName(it, displayName) }
+                            ?: throw IOException("no display name")
                         openForWrite(ctx, document).use { sink ->
                             streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
                         }
@@ -973,6 +1004,22 @@ object FrustFileDialogsHost {
         }
         // After the answer: until then a cancel must find the job.
         jobs.remove(requestId)
+    }
+
+    /**
+     * Whether [document], which a provider answered, is a `content` URI of the same provider
+     * and picked folder as [tree]. A URI that names no tree throws, which also refuses it.
+     */
+    private fun isInTree(tree: Uri, document: Uri): Boolean =
+        document.scheme == ContentResolver.SCHEME_CONTENT &&
+            document.authority == tree.authority &&
+            DocumentsContract.getTreeDocumentId(document) == DocumentsContract.getTreeDocumentId(tree)
+
+    /** The provider's name for a written document when it is a file name, else [requested]. */
+    private fun safeWrittenName(reported: String, requested: String): String {
+        if (isSafeEntryName(reported)) return reported
+        Log.w(TAG, "frust-file-dialogs: the provider reported a document name that is not a file name")
+        return requested
     }
 
     /** The name the provider reports for [document], or null when it reports none. */

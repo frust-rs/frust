@@ -75,10 +75,10 @@
 //! depending on the host. A system dialog already showing cannot be closed
 //! from the app: it stays up, the host frees its slot when the result arrives,
 //! and that result is discarded. Copies, exports, writes and listings stop between
-//! chunks or entries and remove their partial output. The host's `cancel` waits for
-//! a `writeDocument` answer being delivered, so a write reports either the name of
-//! a document that stays or a cancel whose document is removed. A user dismissing a
-//! dialog keeps its own result (`Ok(None)`, an empty `Vec` or
+//! chunks or entries and remove their partial output. A write is the exception to the
+//! local cancel ([`CancelEnd::Host`]): it waits for the host's own answer, which is
+//! either the name of a document that stays or a cancel whose document is already
+//! removed. A user dismissing a dialog keeps its own result (`Ok(None)`, an empty `Vec` or
 //! [`ExportOutcome::Cancelled`]); [`FileDialogError::Cancelled`] means the
 //! token fired. The progress export only stores the latest value in the
 //! request's slot and wakes the waiter, which forwards it through a
@@ -195,6 +195,17 @@ static NEXT_CALL_DIR: AtomicU64 = AtomicU64::new(0);
 struct Slot {
     answer: Option<Answer>,
     progress: Option<FileProgress>,
+    cancel_end: CancelEnd,
+}
+
+/// What ends a request's wait once its token fired and the host was told.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CancelEnd {
+    /// The cancel itself: the host may be behind a system dialog.
+    #[default]
+    Local,
+    /// Only the host's answer, which comes after it cleaned up.
+    Host,
 }
 
 /// The answer to one request.
@@ -359,7 +370,9 @@ pub(crate) fn write_file(
     let source = utf8(source)?;
     let throttle = throttle_for(&options.call);
     let cancel = options.call.cancel.as_ref();
-    let answer = request_answer(cancel, throttle.as_ref(), |env, class, id| {
+    // A cancelled write returns only once the host removed the document.
+    let cancel_end = CancelEnd::Host;
+    let answer = request_answer(cancel, throttle.as_ref(), cancel_end, |env, class, id| {
         let mime = mime_for_name(env, class, name)?;
         run_jni(env, "FrustFileDialogsHost.writeDocument", |env| {
             let uri = env.new_string(&grant.token)?;
@@ -701,7 +714,7 @@ fn run_request(
     start: impl FnOnce(&mut Env<'_>, &Global<JClass<'static>>, jlong) -> Result<jint, FileDialogError>,
 ) -> Result<Answer, FileDialogError> {
     let mut request_id = 0;
-    let answer = request_answer(cancel, throttle, |env, class, id| {
+    let answer = request_answer(cancel, throttle, CancelEnd::Local, |env, class, id| {
         request_id = id as u64;
         start(env, class, id)
     })?;
@@ -720,15 +733,20 @@ fn run_request(
 }
 
 /// One host call and its wait: mints the id, arms the slot, starts the request
-/// through `start`, then blocks until the host answers or the token fires.
-/// Returns whichever came first.
+/// through `start`, then blocks until the host answers or, with
+/// [`CancelEnd::Local`], the token fires. Returns whichever came first.
 fn request_answer(
     cancel: Option<&CancelToken>,
     throttle: Option<&ProgressThrottle>,
+    cancel_end: CancelEnd,
     start: impl FnOnce(&mut Env<'_>, &Global<JClass<'static>>, jlong) -> Result<jint, FileDialogError>,
 ) -> Result<Answer, FileDialogError> {
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-    lock(&WAITS).insert(request_id, Slot::default());
+    let slot = Slot {
+        cancel_end,
+        ..Slot::default()
+    };
+    lock(&WAITS).insert(request_id, slot);
 
     // `u64` -> `jlong` reinterprets the same 64 bits; the host treats the id
     // as opaque and the exports cast it back.
@@ -755,8 +773,9 @@ fn request_answer(
     Ok(answer)
 }
 
-/// The cancel hook for `request_id`: tell the host, then end the wait
-/// locally. Runs on whichever thread called [`CancelToken::cancel`].
+/// The cancel hook for `request_id`: tell the host, then end the wait locally
+/// unless only the host may end it. A [`CancelEnd::Host`] request the host could
+/// not be told of goes on, and the host still answers it. Runs on whichever thread called [`CancelToken::cancel`].
 fn cancel_request(request_id: u64) {
     let sent = with_host(|env, class| {
         run_jni(env, "FrustFileDialogsHost.cancel", |env| {
@@ -771,6 +790,12 @@ fn cancel_request(request_id: u64) {
     });
     if let Err(err) = sent {
         log::warn!("frust-file-dialogs: cancelling the request on the host failed: {err}");
+    }
+    let host_ends = lock(&WAITS)
+        .get(&request_id)
+        .is_some_and(|slot| slot.cancel_end == CancelEnd::Host);
+    if host_ends {
+        return;
     }
     deliver(request_id, Answer::Cancelled);
 }
@@ -800,7 +825,8 @@ fn next_event(request_id: u64) -> (Option<FileProgress>, Option<Answer>) {
                 waits.get(&request_id),
                 Some(Slot {
                     answer: None,
-                    progress: None
+                    progress: None,
+                    ..
                 })
             )
         })
@@ -841,6 +867,7 @@ fn record_progress(request_id: u64, progress: FileProgress) {
     if let Some(Slot {
         answer: None,
         progress: latest,
+        ..
     }) = waits.get_mut(&request_id)
     {
         *latest = Some(progress);

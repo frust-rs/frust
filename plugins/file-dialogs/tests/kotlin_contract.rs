@@ -24,7 +24,8 @@
 //! - an entry lookup resolves one listed folder per segment by exact display
 //!   name, under the listing's name rules, and never builds a document id;
 //! - a folder write creates a document, returns the provider's name for it and
-//!   removes it on a cancel or failure.
+//!   removes it on a cancel or failure, waits for that removal, and neither
+//!   writes nor removes a document outside the granted tree.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -948,8 +949,75 @@ fn a_folder_write_creates_a_document_and_removes_it_unless_saved() {
 
     let write = function(&rust, "pub(crate) fn write_file(");
     assert!(
+        write.contains("let cancel_end = CancelEnd::Host;")
+            && rust.matches(" = CancelEnd::Host;").count() == 1,
+        "a cancelled write waits for the host; no other request does"
+    );
+    let hook = function(&rust, "fn cancel_request(");
+    assert!(
+        hook.find("slot.cancel_end == CancelEnd::Host").unwrap()
+            < hook.find("deliver(request_id, Answer::Cancelled)").unwrap(),
+        "the local cancel must not end a wait only the host may end"
+    );
+    assert!(
         write.contains("request_answer(cancel, throttle.as_ref(),")
             && write.contains("Ok(WrittenFile { name })"),
         "a finished write stays finished, with the provider's name"
     );
+}
+
+#[test]
+fn a_folder_write_touches_only_a_document_of_the_granted_tree() {
+    let kotlin = read(KOTLIN_HOST);
+    let body = code(function(&kotlin, "private fun runWrite("));
+    let order = [
+        "DocumentsContract.createDocument(",
+        "if (!isInTree(tree, document)) throw IOException(",
+        "created = document",
+        "openForWrite(ctx, document)",
+        "created?.let { removeCreated(",
+    ]
+    .map(|step| body.find(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(
+        body.matches("created = ").count(),
+        1,
+        "the cleanup sees no other document"
+    );
+
+    let check = function(&kotlin, "private fun isInTree(");
+    let check = &check[..check.find("/**").unwrap_or(check.len())];
+    for part in [
+        "document.scheme == ContentResolver.SCHEME_CONTENT &&",
+        "document.authority == tree.authority &&",
+        "DocumentsContract.getTreeDocumentId(document) == DocumentsContract.getTreeDocumentId(tree)",
+    ] {
+        assert!(check.contains(part), "`{part}`");
+    }
+
+    assert!(body.contains("?.let { safeWrittenName(it, displayName) }"));
+    let name = function(&kotlin, "private fun safeWrittenName(");
+    assert!(name.contains("if (isSafeEntryName(reported)) return reported"));
+    assert!(name.contains("return requested"));
+    assert!(!name.contains('$'), "the log line names nothing");
+}
+
+#[test]
+fn a_write_cancelled_while_queued_is_answered_once_and_never_runs() {
+    let kotlin = read(KOTLIN_HOST);
+    let start = function(&kotlin, "fun writeDocument(");
+    assert!(start.find("job.queue()").unwrap() < start.find("jobs[requestId] = job").unwrap());
+    let run = code(function(&kotlin, "private fun runWrite("));
+    assert!(
+        run.find("if (!job.begin()) return").unwrap() < run.find("isTreeGranted").unwrap(),
+        "a skipped write touches nothing"
+    );
+    let cancel = function(&kotlin, "fun cancel(requestId: Long)");
+    let order = [
+        "if (jobs[requestId]?.cancel() == true) {",
+        "jobs.remove(requestId)",
+        "notifyCode(requestId, CANCELLED)\n        }",
+    ]
+    .map(|step| cancel.find(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
 }
