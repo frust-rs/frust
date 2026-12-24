@@ -1,5 +1,6 @@
 //! Backs `frust::BackgroundTask` with a platform service, for apps that opt in. On Android
-//! it also backs `frust::LongTask` when the app includes the optional long-task module.
+//! it also backs `frust::LongTask` when the app includes the optional long-task module; on
+//! iOS it always does.
 //!
 //! Call [`install`] once, from `frust::app!(setup = { .. })` or the root
 //! `Component::init`. Both run on the UI thread after the reactive runtime exists, and a
@@ -19,7 +20,10 @@
 //!   strip both with `tools:node="remove"`; `begin` is then refused and the work runs
 //!   unprotected. See the README.
 //! - **iOS**: `beginBackgroundTask`/`endBackgroundTask` hold a UIKit assertion per guard;
-//!   nothing is added to the app's manifest or `Info.plist`.
+//!   nothing is added to the app's manifest or `Info.plist`. A `frust::LongTask` runs as a
+//!   continued processing task on iOS 26 and later, if the app's `Info.plist` permits its
+//!   identifier and the app links BackgroundTasks.framework; otherwise it gets the same
+//!   short assertion and reports `LongTaskGrant::ShortGrace`.
 //! - **Everything else**: [`install`] returns `false`.
 //!
 //! `BackgroundTask::expired` is the app's signal on Android. It reads `true` when the
@@ -42,6 +46,8 @@ use android as platform;
 
 #[cfg(target_os = "ios")]
 mod apple;
+#[cfg(any(target_os = "ios", test))]
+mod apple_long;
 #[cfg(target_os = "ios")]
 use apple as platform;
 
@@ -56,7 +62,7 @@ use unsupported as platform;
 /// runtime exists.
 ///
 /// On Android this also installs the `frust::LongTask` backend if the app includes the
-/// optional long-task module, which does not affect the result.
+/// optional long-task module, and on iOS always; neither affects the result.
 pub fn install() -> bool {
     platform::install()
 }
