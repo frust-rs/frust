@@ -90,6 +90,13 @@ and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accept
   service and logs one refusal line; the same build on the Pixel 4 shows `Long` and runs, as those
   permissions do not exist before Android 14. An app scaffolded without the feature has no
   long-task service in its merged manifest. The short task still passes on both phones.
+- **Android — passed** (2026-12-25), opt-out on the OnePlus 9: three playground debug builds whose
+  manifest removes `FOREGROUND_SERVICE` and the short-task service. Before the fix, with the long
+  service still declared, the page showed `Long` and starting a job killed the app
+  (`ForegroundServiceDidNotStartInTimeException`). With the fix the same manifest shows `None`,
+  the job gets `None` and runs unprotected, no service starts, one refusal line is logged and the
+  app stays up. With the README's snippet, which also removes the long service, the result is the
+  same. Not run on the Pixel 4.
 - **Not run:** a phone on battery in deep Doze; a denied-permission job in the background.
 - **iOS — passed** (2026-12-24): playground debug build on an iPhone 13 mini, iOS 27.3. The app
   links `BackgroundTasks` and its built `Info.plist` carries the expanded identifier. `available`
