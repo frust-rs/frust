@@ -13,7 +13,9 @@
 //     implementation(project(":frust-background-task-long"))
 //
 // The base module is still needed: it declares `FOREGROUND_SERVICE`. The app declares the
-// two type permissions named in this module's `AndroidManifest.xml`.
+// two type permissions named in this module's `AndroidManifest.xml`, and
+// `android.permission.POST_NOTIFICATIONS`. The `long-task` feature declares all three;
+// the notification permission is declared, not requested.
 plugins {
     id("com.android.library")
 }

@@ -56,7 +56,16 @@ Read when: adding or touching `unsafe` in a plugin crate, or changing `backgroun
   `SAFETY`-noted and `catch_unwind`-wrapped. Its `android` holds only two JNI
   `#[unsafe(no_mangle)]`.
 - `frust-background-task`'s `apple` backend reads `UIBackgroundTaskInvalid`; its `android` holds
-  only a JNI `#[unsafe(no_mangle)]`.
+  only a JNI `#[unsafe(no_mangle)]`. `apple_long` (the iOS long task), `SAFETY`-noted:
+  `unsafe impl Send for TaskHandle` (configured on the launch handler's thread before it is stored,
+  messaged only on the main thread afterwards; elsewhere only atomic retain and release),
+  `Retained::retain` of the launch handler's task (valid for the call), the handler registration
+  (permitted identifier, the process's only one, a block capturing nothing), the request's build and
+  submit (class looked up, live strings copied, handler registered first), the expiration handler
+  (set while one thread uses the task; its capture is `Send + Sync`), the title update (live task,
+  main thread), `setTaskCompletedWithSuccess` (once per task, on its only user) and the
+  `UIBackgroundTaskInvalid` read. `android_long` holds only two JNI `#[unsafe(no_mangle)]` exports,
+  `nativeOnLongTaskStop` and `nativeOnLongTaskRefused`.
 - `frust-auth-session`'s `apple` backend — the `objc2-authentication-services` calls (the
   deprecated `ASWebAuthenticationSession` initializer, its setters, `-start`), the completion
   handler's raw `NSURL`/`NSError` derefs and error-domain `extern` static, the `define_class!`

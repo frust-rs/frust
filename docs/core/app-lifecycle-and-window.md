@@ -23,7 +23,9 @@ on the UI thread. `request_app_exit` asks every `on_exit_requested` listener wit
 short-circuiting; any `AppExitResponse::Cancel` cancels the exit. Which shells push which states,
 and which exits are asked, is in [SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md).
 `BackgroundTask` is the lifecycle-adjacent guard (backends from the background-task plugin: iOS
-assertion, Android short foreground service; no-op otherwise).
+assertion, Android short foreground service; no-op otherwise). `frust::LongTask` is its
+counterpart for one long, user-started job: the platform shows its progress and can ask it to stop,
+and `LongTaskGrant` says how much protection it got (same plugin's backends).
 
 `MemoryPressure` (`Moderate`: trim cheaply rebuilt caches; `Critical`: release everything off
 screen; `#[non_exhaustive]`) is a separate event, independent of the state machine. Shells call

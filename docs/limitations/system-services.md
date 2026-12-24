@@ -275,6 +275,62 @@ shows the guard works, not that it was needed. Notification display was not obse
 `POST_NOTIFICATIONS`, so none can appear on API 33+. API 29-33 and a start after the grace period were not exercised.
 `plugins/background-task`.
 
+### `long-task-ios-short-grace-before-26` — before iOS 26 a `LongTask` gets only a short grace
+
+**Observed**: on iOS before 26 a `frust::LongTask` holds only a UIKit background assertion and reports `LongTaskGrant::ShortGrace`: an unspecified short time after backgrounding, then `Expired`. iOS 26+ falls back the same way when the identifier is not permitted, `BackgroundTasks` is not linked, or the system refuses the task or does not start it within 3 seconds. This is the design; it is not yet checked on a device.
+
+**Applies to**: iOS.
+
+**Workaround**: read `grant()`, keep the work resumable, and stop on `stop_requested()`.
+
+**Why accepted**: continued processing tasks exist from iOS 26 only.
+
+**Trigger for removal**: iOS 26 becomes the minimum, which leaves only the refusal cases.
+
+**Evidence**: `plugins/background-task/src/apple_long.rs` and its host tests. Not yet checked on a device.
+
+### `long-task-ios-stop-reason-merged` — iOS does not say who stopped a long task
+
+**Observed**: iOS does not say whether the user or the system stopped a `Long` task, so `stop_requested()` returns `CancelledOrExpired`. The `ShortGrace` fallback reports `Expired`. The framework's iOS backend is not yet checked on a device.
+
+**Applies to**: iOS.
+
+**Workaround**: treat every value as "stop, then `finish(false)`", and do not tell the user they cancelled.
+
+**Why accepted**: the system's expiration handler carries no reason.
+
+**Trigger for removal**: iOS reports the reason.
+
+**Evidence**: (2026-12-24) probe app on an iPhone 13 mini, iOS 27.3: a user stop and a stall expiry reached the app the same way; `plugins/background-task/src/apple_long.rs` (`watch_expiry`).
+
+### `long-task-one-per-process` — one `LongTask` is live per process
+
+**Observed**: a `LongTask::begin` while another task is live returns one with `LongTaskGrant::None`. It never reaches the platform, shows nothing, and nothing queues it.
+
+**Applies to**: all platforms.
+
+**Workaround**: run several pieces of work under one task, or begin the next after the first ends.
+
+**Why accepted**: iOS silently drops a request submitted while a task is live, and the Android backend runs one service and one notification.
+
+**Trigger for removal**: every backend can show and stop tasks independently.
+
+**Evidence**: (2026-12-24) `crates/frust-reactive/src/long_task.rs` (`a_second_task_is_refused_until_the_first_ends`); Android device checks: a second job got `None`.
+
+### `long-task-android-budget-and-declaration` — Android limits, declares and may hide a long task
+
+**Observed**: on Android 15+ the system allows each service type 6 hours in 24, shared across the app's services of that type; then the task reports `Expired`. With the limit shortened for a test, it did not count while the app was on top. Start a task only while the app is in the foreground. Play requires a declaration for both types, `mediaProcessing` and `dataSync`. Without the notification permission the progress notification is not in the drawer, the task shows only under quick settings' "Active apps", and the app's own end notification is not posted either.
+
+**Applies to**: Android (time limit on 15+; Play declaration on targetSdk 34+; notification permission on 13+).
+
+**Workaround**: begin from a user action, request the notification permission, and keep the work resumable.
+
+**Why accepted**: these are platform policy.
+
+**Trigger for removal**: Android lifts the limit and the declaration, and shows the notification without the permission.
+
+**Evidence**: (2026-12-24) OnePlus 9 (Android 15) and Pixel 4 (Android 13), debug build on USB power; expiry on the OnePlus 9 only. Not exercised: a background start, a phone on battery in deep Doze, a denied-permission job in the background. The `dataSync` type is not confirmed directly on Android 13, whose system dump does not print it. `plugins/background-task/README.md`.
+
 ### `a11y-click-is-positional` — an accessibility tap action lands at the centre of the node for widgets that do not answer it
 
 **Observed**: a click action from a screen reader (an activate on TalkBack or VoiceOver) is offered to the publishing widget first as a routed `Semantics(Click)`; it is positional, a pointer tap at the centre of the node's bounds, only when no widget answers it (or the node does not advertise it, is disabled, or sits outside the open modal). A tappable child that does not cover the node's centre, or a node whose centre is covered by another view, then receives no tap. Focus is synthesized the same way.

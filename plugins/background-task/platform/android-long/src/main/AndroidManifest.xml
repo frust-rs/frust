@@ -8,6 +8,9 @@
   `FOREGROUND_SERVICE_DATA_SYNC` (used on Android 14), both restricted by Google
   Play; without the one its version needs, a long task runs unprotected.
   `FOREGROUND_SERVICE` comes from the plugin's base module.
+
+  The `long-task` feature also declares `android.permission.POST_NOTIFICATIONS`,
+  for the progress notification. It is declared, not requested.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 

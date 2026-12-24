@@ -241,12 +241,13 @@ notification is updated at most twice a second.
 | `Unrestricted` | desktop, which does not suspend the app |
 | `Long` | Android: the long-task module is in the app, the service-type permission this version needs is declared (none before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
 | `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task or does not start it within 3 seconds. A UIKit background assertion covers the task |
-| `None` | a second task while one is live, on any platform; Android without the module, without the permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
+| `None` | a second task while one is live, on any platform; Android without the module, without the service-type permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
 
 The work is yours to run in every case, `None` included. `LongTask::available()`
 is the grant to expect before you begin: `Long` or `None` on Android, `Long` or
 `ShortGrace` on iOS. It cannot predict a refusal and does not count a task that
-is already live.
+is already live. The iOS rows describe the design; the framework's iOS
+backend is not yet checked on a device.
 
 ### Rules
 
@@ -277,8 +278,10 @@ apply.
 ### The notification
 
 The feature declares the notification permission, but nothing requests it.
-Without the runtime grant, on Android 13+ the notification shows only in the Task
-Manager. `frust_permissions::request(Permission::Notifications)` requests it:
+Without the runtime grant, on Android 13+ the job still runs, but the notification
+is not in the drawer: the task is listed only under quick settings' "Active apps",
+and a notification your app posts when the job ends is not shown either.
+`frust_permissions::request(Permission::Notifications)` requests it:
 
 ```sh
 frust plugin add permissions --feature notifications
@@ -286,6 +289,38 @@ frust plugin add permissions --feature notifications
 
 A message when the job ends is your app's call to `frust_notifications::show`
 (`frust plugin add notifications`); the long task posts none.
+
+### Android, as checked on devices
+
+The playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4
+(Android 13, API 33), both on USB power (2026-12-24):
+
+- the grant was `Long`. With the app in the background for about 210 s and the
+  screen off for over two minutes of it, the job advanced one step per second and
+  the service stayed in the foreground;
+- the service type read `mediaProcessing` on the OnePlus 9. The Pixel 4's system
+  dump does not print the type, so `dataSync` is not confirmed directly there;
+- with the notification permission granted, the drawer showed the title, subtitle,
+  an advancing bar and Cancel. With it denied, the job still ran, nothing was in
+  the drawer, the task showed only under "Active apps", and the app's own end
+  notification was not posted;
+- Cancel reported `UserCancelled` and the service was gone within a second. A job
+  that finished in the background removed its notification and service, and the
+  app's end notification appeared. A second job while one ran got `None`;
+- expiry, on the OnePlus 9 only, with the system's media-processing time limit set
+  to 20 s for the test: the limit did not count while the app was on top and fired
+  20 s after it left. The job reported `Expired` and the service stopped, with no
+  crash or ANR;
+- a build without the two service-type permissions: on Android 15 `available`
+  was `None`, no service started, one refusal line was logged and the app did not
+  crash. On Android 13 the same build reported `Long` and ran, because those
+  permissions do not exist before Android 14;
+- an app scaffolded without the feature had no long-task service in its merged
+  manifest; with it, the manifest had the service and the three permission
+  declarations. The short task still passed.
+
+Not run: a phone on battery in deep Doze, and a denied-permission job in the
+background.
 
 ### iOS, as observed
 
@@ -299,8 +334,8 @@ build):
   original title;
 - no `UIBackgroundModes` entry was needed.
 
-The Android long task has not run on a device yet, and neither has a
-Frust-built iOS app with it.
+These are facts about the probe. The framework's own iOS backend is not yet
+checked on a device.
 
 ## License
 
