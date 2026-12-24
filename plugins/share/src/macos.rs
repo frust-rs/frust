@@ -21,7 +21,10 @@
 //! weakly and nothing else owns the picker, so both are held in the main
 //! thread's [`LIVE`] slot until that callback. A miss that keeps the picker
 //! from being shown resolves [`ShareError::NoPresenter`], whichever thread the
-//! call came from. [`share_files`] sets no delegate.
+//! call came from. AppKit does not report whether showing worked, so the test
+//! is the window: if the view is in no visible window before the call, or once
+//! it returned with no choice made, nothing was presented and the slot is
+//! released ([`give_up`]). [`share_files`] sets no delegate.
 //!
 //! # Anchor
 //!
@@ -45,7 +48,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
 
 use crate::oneshot::Sender;
-use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult};
+use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult, report_not_presented};
 
 /// Enqueue the picker on the main queue (module doc's *Main-thread dispatch*).
 ///
@@ -110,7 +113,7 @@ fn present_on_main(
     anchor: Option<&ShareAnchor>,
     sender: Option<Sender>,
 ) {
-    let Some(view) = content_view(mtm) else {
+    let Some(view) = content_view(mtm).filter(|view| is_on_screen(view)) else {
         report_not_presented(sender);
         return;
     };
@@ -135,9 +138,7 @@ fn present_on_main(
         view.isFlipped(),
     );
     // Before showing: the callback may run before the call below returns.
-    if let Some(sender) = sender {
-        report_choice(mtm, &picker, sender);
-    }
+    let waiting = sender.map(|sender| report_choice(mtm, &picker, sender));
     picker.showRelativeToRect_ofView_preferredEdge(
         NSRect::new(
             NSPoint::new(rect.x0, rect.y0),
@@ -146,22 +147,42 @@ fn present_on_main(
         &view,
         NSRectEdge::MinY,
     );
-}
-
-/// Resolve a result-reporting call whose picker will not be shown.
-fn report_not_presented(sender: Option<Sender>) {
-    if let Some(sender) = sender {
-        sender.send(Err(ShareError::NoPresenter));
+    if let Some(key) = waiting
+        && !is_on_screen(&view)
+    {
+        give_up(key);
     }
 }
 
-/// Set a delegate resolving `sender` on `picker`, and hold both in [`LIVE`].
-fn report_choice(mtm: MainThreadMarker, picker: &Retained<NSSharingServicePicker>, sender: Sender) {
+/// Whether `view` is in a window a picker can be shown from.
+fn is_on_screen(view: &NSView) -> bool {
+    view.window().is_some_and(|window| window.isVisible())
+}
+
+/// Release the picker held under `key` and resolve its call as not presented.
+/// Nothing happens if the delegate was called already.
+fn give_up(key: u64) {
+    let Some((_picker, delegate)) = LIVE.with_borrow_mut(|live| live.release(key)) else {
+        return;
+    };
+    // The cell is not borrowed while the sender runs the caller's waker.
+    let sender = delegate.ivars().sender.borrow_mut().take();
+    report_not_presented(sender);
+}
+
+/// Set a delegate resolving `sender` on `picker`, and hold both in [`LIVE`]
+/// under the key returned.
+fn report_choice(
+    mtm: MainThreadMarker,
+    picker: &Retained<NSSharingServicePicker>,
+    sender: Sender,
+) -> u64 {
     // No borrow of the slot is held across a message send.
     let key = LIVE.with_borrow_mut(KeepAlive::reserve);
     let delegate = PickerDelegate::new(mtm, key, sender);
     picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     LIVE.with_borrow_mut(|live| live.hold(key, (Retained::clone(picker), delegate)));
+    key
 }
 
 /// Values held until something releases them, each under its own counter key.

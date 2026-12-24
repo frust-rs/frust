@@ -12,6 +12,8 @@ const RECEIVER: &str =
 const MANIFEST: &str = "platform/android/src/main/AndroidManifest.xml";
 const CONSUMER_RULES: &str = "platform/android/consumer-rules.pro";
 const RUST_ANDROID: &str = "src/android.rs";
+/// Holds the `requests` module: the result kinds and what the host's codes mean.
+const RUST_ROOT: &str = "src/lib.rs";
 
 /// The one Kotlin function Rust implements.
 const NATIVE: &str = "nativeOnShareResult";
@@ -119,14 +121,14 @@ fn rust_calls(rust: &str) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-/// `const val NAME = <int>` (Kotlin) and `const NAME: jint = <int>;` (Rust), by name.
+/// `const val NAME = <int>` (Kotlin) and `const NAME: i32 = <int>;` (Rust), by name.
 fn int_consts(src: &str) -> BTreeMap<&str, i32> {
     src.lines()
         .filter_map(|line| {
             let (_, declaration) = line.split_once("const ")?;
             let (name, value) = declaration.split_once('=')?;
             let name = name.trim().trim_start_matches("val ");
-            let name = name.trim_end_matches(": jint");
+            let name = name.trim_end_matches(": i32");
             Some((name, value.trim().trim_end_matches(';').parse().ok()?))
         })
         .collect()
@@ -195,8 +197,8 @@ fn the_native_method_and_the_rust_export_agree() {
 
 #[test]
 fn the_result_kinds_are_the_same_on_both_sides() {
-    let (host, rust) = (code(HOST), code(RUST_ANDROID));
-    let (kotlin, rust) = (int_consts(&host), int_consts(&rust));
+    let (host, root) = (code(HOST), code(RUST_ROOT));
+    let (kotlin, rust) = (int_consts(&host), int_consts(&root));
     for kind in ["KIND_COMPLETED", "KIND_UNKNOWN"] {
         assert!(kotlin.contains_key(kind), "{kind}");
         assert_eq!(kotlin.get(kind), rust.get(kind), "{kind}");
@@ -204,6 +206,14 @@ fn the_result_kinds_are_the_same_on_both_sides() {
     // Rust maps a failure kind as it maps the host's return code.
     assert_eq!(kotlin["KIND_COPY_FAILED"], kotlin["ERR_COPY_FAILED"]);
     assert_eq!(kotlin["KIND_LAUNCH_FAILED"], kotlin["ERR_LAUNCH_FAILED"]);
+    let host_error = body(&root, "fn host_error(");
+    for (kind, meaning) in [
+        ("KIND_COPY_FAILED", "could not stage a file for sharing"),
+        ("KIND_LAUNCH_FAILED", "could not start the share chooser"),
+    ] {
+        let arm = format!("{} => \"{meaning}\"", kotlin[kind]);
+        assert!(host_error.contains(&arm), "{kind}: `{arm}`");
+    }
 }
 
 #[test]
@@ -226,38 +236,62 @@ fn the_result_intent_is_mutable_explicit_and_checked() {
     let intent = body(&host, "fun resultIntent(");
     assert!(intent.contains("PendingIntent.getBroadcast("));
     assert!(intent.contains("Intent(context, FrustShareResultReceiver::class.java)"));
-    assert!(intent.contains("PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE"));
+    for flag in ["ONE_SHOT", "UPDATE_CURRENT", "MUTABLE"] {
+        assert!(
+            intent.contains(&format!("PendingIntent.FLAG_{flag}")),
+            "{flag}"
+        );
+    }
     assert!(intent.contains(".putExtra(EXTRA_TOKEN, token)"));
     let check = &host[index_of(&host, "fun requestOf(")..];
     assert!(check.contains("intent.getStringExtra(EXTRA_TOKEN) == token"));
 }
 
 #[test]
-fn the_receiver_checks_the_intent_then_loads_the_library_then_reports() {
+fn the_receiver_claims_the_share_before_its_thread_loads_and_reports() {
     let receiver = code(RECEIVER);
     let receive = body(&receiver, "fun onReceive(");
     let order = [
         "FrustShareHost.requestOf(intent) ?: return",
+        "if (!FrustShareHost.claim(requestId)) return",
         "goAsync()",
+        "Thread({",
         "FrustNativeLibrary.ensureLoaded(",
-        "FrustShareHost.report(",
+        "FrustShareHost.reportChoice(requestId, ",
+        "unreported(requestId, e)",
         "pending.finish()",
     ]
     .map(|step| index_of(receive, step));
     assert!(order.is_sorted(), "{order:?}");
+    assert!(
+        body(&receiver, "fun unreported(").contains("FrustShareHost.reportUnknown(requestId)"),
+        "a claimed share whose choice is lost still ends"
+    );
 }
 
 #[test]
 fn a_started_share_is_reported_once_and_stops_watching() {
     let host = code(HOST);
-    let report = body(&host, "fun report(");
+    let claim = body(&host, "fun claim(");
     let order = [
-        "waiting.remove(requestId) ?: return",
-        ".stop()",
-        "nativeOnShareResult(",
+        "waiting.remove(requestId) ?: return false",
+        "silentEnd.stop()",
+        "return true",
     ]
-    .map(|step| index_of(report, step));
+    .map(|step| index_of(claim, step));
     assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(host.matches("waiting.remove(").count(), 1);
+    // The silent end reports only what it claimed, and retires the intent.
+    let end = body(&host, "val end = Runnable");
+    let order = [
+        "if (claim(requestId)) {",
+        "result.cancel()",
+        "reportUnknown(requestId)",
+    ]
+    .map(|step| index_of(end, step));
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(body(&host, "fun reportUnknown(").contains("(requestId, KIND_UNKNOWN, null)"));
+    assert!(host.contains("nativeOnShareResult(requestId, KIND_COMPLETED, activity)"));
     let stop = body(&host, "fun stop()");
     assert!(stop.contains("unregisterActivityLifecycleCallbacks(this)"));
     assert!(stop.contains("removeCallbacks(end)"));

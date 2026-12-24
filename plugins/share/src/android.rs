@@ -2,17 +2,14 @@
 //! `Intent.createChooser`, started with `Context.startActivity`; plain JNI.
 //! Files, and any share that reports its result, go through the Kotlin
 //! `FrustShareHost`, which answers a result by request id through
-//! `nativeOnShareResult`.
+//! `nativeOnShareResult`; `requests` in the crate root keeps those ids.
 //!
 //! The shell hands us the *application* `Context`, so the chooser carries
 //! `FLAG_ACTIVITY_NEW_TASK` (mandatory, same reason as `frust-url-launcher`).
 //! Exceptions are mapped to the exception class name only: messages can echo
 //! the intent extras, i.e. the shared payload.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -20,7 +17,8 @@ use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 use crate::oneshot::Sender;
-use crate::{ShareAnchor, ShareError, ShareOutcome, ShareResult};
+use crate::requests::{host_error, outcome, request, resolve};
+use crate::{ShareAnchor, ShareError, ShareOutcome};
 
 /// `android.content.Intent.ACTION_SEND`.
 const ACTION_SEND: &str = "android.intent.action.SEND";
@@ -173,41 +171,8 @@ const SHARE_FILES_FOR_RESULT_SIG: &str =
 #[cfg(test)]
 const SHARE_TEXT_FOR_RESULT_SIG: &str = "(Landroid/content/Context;JLjava/lang/String;)I";
 
-// Twins of the `KIND_*` constants in `FrustShareHost.kt`. The failure kinds are
-// the `ERR_*` codes [`host_error`] maps.
-const KIND_COMPLETED: jint = 0;
-const KIND_UNKNOWN: jint = 1;
-
-/// The shares awaiting a result, by request id. An id is removed by the one
-/// answer it gets; a later one finds nothing.
-static WAITS: LazyLock<Mutex<HashMap<jlong, Sender>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// The next request id. Starts at 1 so a zeroed id is never live.
-static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(1);
-
-fn waits() -> MutexGuard<'static, HashMap<jlong, Sender>> {
-    WAITS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// Shown when the host class is absent (an app scaffolded before the module).
 const NOT_WIRED: &str = "frust-share Android module not wired; re-run Add Plugin";
-
-/// Host return codes (`FrustShareHost.ERR_*`); 0 means the share was validated
-/// and enqueued. Without a result to report to, staging and chooser-launch failures happen later
-/// on the host's background thread, are logged under tag `FrustShare` and show
-/// no chooser. `operation` names the call in the message.
-fn host_error(operation: &str, code: jint) -> ShareError {
-    let what = match code {
-        1 => "invalid file list",
-        2 => "could not stage a file for sharing",
-        3 => "could not start the share chooser",
-        _ => "unexpected host result",
-    };
-    ShareError::Platform(format!("Android {operation} failed: {what} (code {code})"))
-}
 
 /// Load `FrustShareHost` through the application's class loader. A missing
 /// class means the Gradle module is not wired into the app.
@@ -317,25 +282,6 @@ pub(crate) fn share_files(
     .map(|()| ShareOutcome::Presented)
 }
 
-/// File `sender` under a fresh request id and `start` that request. If it did
-/// not start, the host reports nothing for the id, so the error is sent here.
-fn request(sender: Sender, start: impl FnOnce(jlong) -> Result<(), ShareError>) {
-    let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
-    waits().insert(id, sender);
-    if let Err(error) = start(id) {
-        resolve(id, Err(error));
-    }
-}
-
-/// Answer request `id`, if it still waits. The sender is used after the lock is
-/// released: it may poll the caller's future on the spot.
-fn resolve(id: jlong, result: Result<ShareResult, ShareError>) {
-    let sender = waits().remove(&id);
-    if let Some(sender) = sender {
-        sender.send(result);
-    }
-}
-
 /// Start a text chooser; `sender` resolves when it ends.
 pub(crate) fn share_text_with_result(text: &str, _anchor: Option<&ShareAnchor>, sender: Sender) {
     request(sender, |id| {
@@ -384,15 +330,6 @@ pub(crate) fn share_files_with_result(
     });
 }
 
-/// What the host's report of a share means to its caller.
-fn outcome(kind: jint, activity: Option<String>) -> Result<ShareResult, ShareError> {
-    match kind {
-        KIND_COMPLETED => Ok(ShareResult::Completed { activity }),
-        KIND_UNKNOWN => Ok(ShareResult::Unknown),
-        failure => Err(host_error("share", failure)),
-    }
-}
-
 /// `FrustShareHost.nativeOnShareResult`: on the main thread, the staging thread
 /// or a thread of the result receiver, once per request that started.
 #[unsafe(no_mangle)]
@@ -430,28 +367,8 @@ mod tests {
     }
 
     #[test]
-    fn host_codes_map_without_payload() {
-        for code in 1..=4 {
-            let ShareError::Platform(message) = host_error("share", code) else {
-                panic!("expected Platform");
-            };
-            assert!(message.contains(&format!("code {code}")));
-        }
+    fn the_host_is_named_and_its_absence_explained() {
         assert!(NOT_WIRED.contains("re-run Add Plugin"));
         assert_eq!(HOST_CLASS_BINARY, "dev.frust.share.FrustShareHost");
-    }
-
-    #[test]
-    fn a_request_is_answered_once() {
-        let (sender, _receiver) = crate::oneshot::channel();
-        let mut started = 0;
-        request(sender, |id| {
-            started = id;
-            Ok(())
-        });
-        assert!(waits().contains_key(&started));
-        resolve(started, outcome(KIND_UNKNOWN, None));
-        assert!(!waits().contains_key(&started));
-        resolve(started, outcome(KIND_COMPLETED, None));
     }
 }

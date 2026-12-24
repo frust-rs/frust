@@ -30,10 +30,12 @@
 //! `completionWithItemsHandler` before presenting. It resolves the future
 //! once: [`ShareResult::Completed`] with the activity type when UIKit reports
 //! completion, [`ShareResult::Cancelled`] otherwise (an error is logged by
-//! domain and code). A miss that keeps the sheet from being presented resolves
-//! [`ShareError::NoPresenter`], whichever thread the call came from. Should
-//! UIKit release the block without calling it, the dropped sender resolves
-//! [`ShareResult::Unknown`]. The synchronous calls set no handler.
+//! domain and code). Finding no presenter (or no popover source on an iPad)
+//! resolves [`ShareError::NoPresenter`], whichever thread the call came from.
+//! Should UIKit release the block without calling it, as when it declines the
+//! presentation itself because the presenter is in a transition, the dropped
+//! sender resolves [`ShareResult::Unknown`]. The synchronous calls set no
+//! handler.
 //!
 //! # iPad popover
 //!
@@ -62,7 +64,10 @@ use objc2_ui_kit::{
 };
 
 use crate::oneshot::Sender;
-use crate::{PayloadKind, ShareAnchor, ShareError, ShareOutcome, ShareResult, popover_source};
+use crate::{
+    PayloadKind, ShareAnchor, ShareError, ShareOutcome, ShareResult, popover_source,
+    report_not_presented,
+};
 
 /// Enqueue the activity sheet on the main queue (module doc's *Main-thread
 /// dispatch*).
@@ -250,13 +255,6 @@ fn present_on_main(
     presenter
         .controller
         .presentViewController_animated_completion(&controller, true, None);
-}
-
-/// Resolve a result-reporting call whose sheet will not be presented.
-fn report_not_presented(sender: Option<Sender>) {
-    if let Some(sender) = sender {
-        sender.send(Err(ShareError::NoPresenter));
-    }
 }
 
 /// Set `controller`'s completion handler to a block that resolves `sender` on

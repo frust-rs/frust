@@ -193,17 +193,21 @@ impl Share {
     /// thread rules. Dropping the future does not dismiss the sheet.
     ///
     /// # File lifetime
-    /// On every platform, keep the source files until the future resolves. A
-    /// resolved future does not show that a receiver has read the content, so
-    /// a caller that must be certain of that keeps the files for as long as
-    /// the receiver may still read them.
+    /// Keep the source files until the future resolves, and on macOS for longer:
+    /// there it resolves when a service is chosen, before the service has read
+    /// the files, so keep them until the service has finished. On no platform
+    /// does a resolved future show that a receiver has read the content, so a
+    /// caller that must be certain of that keeps the files for as long as the
+    /// receiver may still read them.
     ///
     /// # Resolution
     /// - iOS: when UIKit calls the activity sheet's completion handler:
     ///   [`ShareResult::Completed`] with the activity type if it reports
     ///   completion, otherwise [`ShareResult::Cancelled`] (a reported error is
-    ///   logged). [`ShareResult::Unknown`] if UIKit releases the handler
-    ///   without calling it.
+    ///   logged). [`ShareError::NoPresenter`] when there is no view controller
+    ///   to present from, and [`ShareResult::Unknown`] when UIKit releases the
+    ///   handler without calling it, as when it declines to present because
+    ///   that controller is in a transition.
     /// - Android: [`ShareResult::Completed`] when the chooser reports a choice,
     ///   with the chosen component's flattened name, `copy`, `edit` or no
     ///   `activity`. [`ShareResult::Unknown`] when the app has been back in
@@ -215,11 +219,11 @@ impl Share {
     ///   [`ShareResult::Completed`] with the service's title, or
     ///   [`ShareResult::Cancelled`] when AppKit reports no service. Whether the
     ///   service then finishes sharing is not reported.
+    ///   [`ShareError::NoPresenter`] when no visible window can show the picker.
     /// - Linux, Windows and other targets: at once, with
     ///   [`ShareError::Unsupported`] for files that pass validation.
     ///
-    /// On iOS and macOS a sheet or picker that cannot be presented resolves
-    /// [`ShareError::NoPresenter`], whichever thread made the call.
+    /// [`ShareError::NoPresenter`] is reported whichever thread made the call.
     ///
     /// # Errors
     /// The future resolves to the validation and presentation errors of
@@ -246,17 +250,12 @@ impl Share {
     ///
     /// # File lifetime
     /// This call takes no files. For any files an app holds for a share, the
-    /// rule of [`Self::files_with_result`] applies on every platform: keep them
-    /// until the future resolves. A resolved future does not show that a
-    /// receiver has read the content, so a caller that must be certain of that
-    /// keeps its files while the receiver may still read them.
+    /// rule of [`Self::files_with_result`] applies.
     ///
     /// # Resolution
     /// - iOS and Android: as [`Self::files_with_result`] describes for the
-    ///   activity sheet and the chooser; no file is copied. An iOS sheet that
-    ///   cannot be presented resolves [`ShareError::NoPresenter`], and on
-    ///   Android a failure to start the chooser resolves
-    ///   [`ShareError::Platform`].
+    ///   activity sheet and the chooser; no file is copied. On Android a
+    ///   failure to start the chooser resolves [`ShareError::Platform`].
     /// - macOS, Linux and Windows: this call copies the text to the clipboard,
     ///   so the future is resolved when it returns:
     ///   [`ShareResult::CopiedToClipboard`], or [`ShareError::Platform`] if the
@@ -311,6 +310,128 @@ fn popover_source(anchor: Option<&ShareAnchor>, bounds: kurbo::Rect) -> PopoverS
             rect: kurbo::Rect::from_center_size(bounds.center(), (0.0, 0.0)),
             arrows: false,
         },
+    }
+}
+
+/// Resolve a result-reporting call whose sheet or picker will not be presented.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn report_not_presented(sender: Option<oneshot::Sender>) {
+    if let Some(sender) = sender {
+        sender.send(Err(ShareError::NoPresenter));
+    }
+}
+
+/// The shares awaiting the Android host's report, and what its codes mean. Free of JNI, so
+/// that its tests run on any host.
+#[cfg(any(target_os = "android", test))]
+mod requests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{LazyLock, Mutex, MutexGuard};
+
+    use crate::oneshot::Sender;
+    use crate::{ShareError, ShareResult};
+
+    // Twins of the `KIND_*` constants in `FrustShareHost.kt`. The failure kinds are
+    // the `ERR_*` codes [`host_error`] maps.
+    const KIND_COMPLETED: i32 = 0;
+    const KIND_UNKNOWN: i32 = 1;
+
+    /// The shares awaiting a result, by request id. An id is removed by the one
+    /// answer it gets; a later one finds nothing.
+    static WAITS: LazyLock<Mutex<HashMap<i64, Sender>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// The next request id. Starts at 1 so a zeroed id is never live.
+    static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(1);
+
+    fn waits() -> MutexGuard<'static, HashMap<i64, Sender>> {
+        WAITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// File `sender` under a fresh request id and `start` that request. If it did
+    /// not start, the host reports nothing for the id, so the error is sent here.
+    pub(crate) fn request(sender: Sender, start: impl FnOnce(i64) -> Result<(), ShareError>) {
+        let id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+        waits().insert(id, sender);
+        if let Err(error) = start(id) {
+            resolve(id, Err(error));
+        }
+    }
+
+    /// Answer request `id`, if it still waits. The sender is used after the lock is
+    /// released: it may poll the caller's future on the spot.
+    pub(crate) fn resolve(id: i64, result: Result<ShareResult, ShareError>) {
+        let sender = waits().remove(&id);
+        if let Some(sender) = sender {
+            sender.send(result);
+        }
+    }
+
+    /// What the host's report of a share means to its caller.
+    pub(crate) fn outcome(kind: i32, activity: Option<String>) -> Result<ShareResult, ShareError> {
+        match kind {
+            KIND_COMPLETED => Ok(ShareResult::Completed { activity }),
+            KIND_UNKNOWN => Ok(ShareResult::Unknown),
+            failure => Err(host_error("share", failure)),
+        }
+    }
+
+    /// Host return codes (`FrustShareHost.ERR_*`); 0 means the share was validated
+    /// and enqueued. Without a result to report to, staging and chooser-launch failures happen
+    /// later on the host's background thread, are logged under tag `FrustShare` and show
+    /// no chooser. `operation` names the call in the message.
+    pub(crate) fn host_error(operation: &str, code: i32) -> ShareError {
+        let what = match code {
+            1 => "invalid file list",
+            2 => "could not stage a file for sharing",
+            3 => "could not start the share chooser",
+            _ => "unexpected host result",
+        };
+        ShareError::Platform(format!("Android {operation} failed: {what} (code {code})"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::oneshot::{channel, tests::block_on};
+
+        #[test]
+        fn host_codes_map_without_payload() {
+            for code in 1..=4 {
+                let ShareError::Platform(message) = host_error("share", code) else {
+                    panic!("expected Platform");
+                };
+                assert!(message.contains(&format!("code {code}")));
+            }
+        }
+
+        #[test]
+        fn a_request_is_answered_once_by_its_first_answer() {
+            let (sender, receiver) = channel();
+            let mut started = 0;
+            request(sender, |id| {
+                started = id;
+                Ok(())
+            });
+            assert!(waits().contains_key(&started));
+            resolve(started, outcome(KIND_COMPLETED, Some("copy".to_owned())));
+            assert!(!waits().contains_key(&started));
+            resolve(started, outcome(KIND_UNKNOWN, None));
+            let Ok(ShareResult::Completed { activity }) = block_on(receiver) else {
+                panic!("expected the first answer");
+            };
+            assert_eq!(activity.as_deref(), Some("copy"));
+        }
+
+        #[test]
+        fn a_request_that_did_not_start_resolves_its_error() {
+            let (sender, receiver) = channel();
+            request(sender, |_| Err(host_error("share", 3)));
+            assert!(matches!(block_on(receiver), Err(ShareError::Platform(_))));
+        }
     }
 }
 

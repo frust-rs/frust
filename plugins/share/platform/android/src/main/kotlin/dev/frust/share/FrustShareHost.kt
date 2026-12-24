@@ -165,9 +165,10 @@ object FrustShareHost {
         send: Intent,
         created: List<File>,
     ) {
+        val result: PendingIntent
         try {
-            val sender = resultIntent(app, requestId).intentSender
-            val chooser = Intent.createChooser(send, null, sender)
+            result = resultIntent(app, requestId)
+            val chooser = Intent.createChooser(send, null, result.intentSender)
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             app.startActivity(chooser)
         } catch (e: Exception) {
@@ -176,14 +177,15 @@ object FrustShareHost {
             nativeOnShareResult(requestId, KIND_LAUNCH_FAILED, null)
             return
         }
-        val silentEnd = SilentEnd(app, requestId)
+        val silentEnd = SilentEnd(app, requestId, result)
         waiting[requestId] = silentEnd
         app.registerActivityLifecycleCallbacks(silentEnd)
     }
 
     /**
      * What the chooser sends once the user chose. Mutable, because the system adds the
-     * choice to it; Android 14 therefore requires the explicit component.
+     * choice to it; Android 14 therefore requires the explicit component. One shot: a
+     * share has one choice.
      */
     private fun resultIntent(context: Context, requestId: Long): PendingIntent {
         val intent = Intent(context, FrustShareResultReceiver::class.java)
@@ -195,7 +197,7 @@ object FrustShareHost {
             context,
             requestId.toInt(),
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         )
     }
 
@@ -207,11 +209,32 @@ object FrustShareHost {
             null
         }
 
-    /** Reports a started share, unless it was reported already. The library has to be loaded. */
-    internal fun report(requestId: Long, kind: Int, activity: String?) {
-        val silentEnd = waiting.remove(requestId) ?: return
+    /**
+     * Takes a started share away from its [SilentEnd], which can no longer report it; false
+     * if it ended already. Whoever claims a share has to report it, once. Main thread, where
+     * the silent end runs too, so exactly one of the two gets the share.
+     */
+    internal fun claim(requestId: Long): Boolean {
+        val silentEnd = waiting.remove(requestId) ?: return false
         silentEnd.stop()
-        nativeOnShareResult(requestId, kind, activity)
+        return true
+    }
+
+    /** Reports a [claim]ed share the user made a choice for. The library has to be loaded. */
+    internal fun reportChoice(requestId: Long, activity: String?) =
+        nativeOnShareResult(requestId, KIND_COMPLETED, activity)
+
+    /**
+     * Ends a [claim]ed share whose choice could not be reported. This process loaded the
+     * library before it could start the share, so the call has a receiver; Rust drops an
+     * answer to a request that has one already.
+     */
+    internal fun reportUnknown(requestId: Long) {
+        try {
+            nativeOnShareResult(requestId, KIND_UNKNOWN, null)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.w(TAG, "share end not reported: " + e.javaClass.simpleName)
+        }
     }
 
     /** [kind] is one of the `KIND_*` values; [activity] is set only with [KIND_COMPLETED]. */
@@ -221,13 +244,20 @@ object FrustShareHost {
     /**
      * Reports [KIND_UNKNOWN] once an Activity of the app has stayed resumed for
      * [SILENT_END_GRACE_MS]. A pause starts the wait over: an Activity recreated under
-     * the open chooser, as on rotation, is resumed and paused again at once.
+     * the open chooser, as on rotation, is resumed and paused again at once. [result] is
+     * cancelled then: a later choice has no share to report to.
      */
     private class SilentEnd(
         private val app: Application,
         private val requestId: Long,
+        private val result: PendingIntent,
     ) : Application.ActivityLifecycleCallbacks {
-        private val end = Runnable { report(requestId, KIND_UNKNOWN, null) }
+        private val end = Runnable {
+            if (claim(requestId)) {
+                result.cancel()
+                reportUnknown(requestId)
+            }
+        }
 
         fun stop() {
             app.unregisterActivityLifecycleCallbacks(this)

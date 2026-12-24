@@ -14,24 +14,26 @@ import dev.frust.FrustNativeLibrary
  * Told by the system chooser what the user chose, for a share started with a result.
  *
  * An intent this process did not make is ignored: the share it belongs to ended with
- * its process. If the report cannot be passed on, the share still ends, as unknown,
- * when the app is next in front.
+ * its process. An accepted one claims its share at once, so that the wait for a silent
+ * end cannot win while the report is on its way. If the report cannot be passed on, the
+ * share still ends, as unknown.
  */
 class FrustShareResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
         val requestId = FrustShareHost.requestOf(intent) ?: return
+        if (!FrustShareHost.claim(requestId)) return
         val pending = goAsync()
         // Loading the library may block, and the report wakes the app's own code. Nothing
         // here waits for that code, so the broadcast's time limit needs no budget.
         Thread({
             try {
                 FrustNativeLibrary.ensureLoaded(app)
-                FrustShareHost.report(requestId, FrustShareHost.KIND_COMPLETED, activityOf(intent))
+                FrustShareHost.reportChoice(requestId, activityOf(intent))
             } catch (e: UnsatisfiedLinkError) {
-                unreported(e)
+                unreported(requestId, e)
             } catch (e: RuntimeException) {
-                unreported(e)
+                unreported(requestId, e)
             } finally {
                 pending.finish()
             }
@@ -56,8 +58,9 @@ class FrustShareResultReceiver : BroadcastReceiver() {
         )?.flattenToShortString()
     }
 
-    /** Logs the class name only: a message may quote what the intent carried. */
-    private fun unreported(e: Throwable) {
+    /** Logs the class name only, as a message may quote what the intent carried, and ends the share. */
+    private fun unreported(requestId: Long, e: Throwable) {
         Log.w("FrustShare", "share result not reported: " + e.javaClass.simpleName)
+        FrustShareHost.reportUnknown(requestId)
     }
 }
