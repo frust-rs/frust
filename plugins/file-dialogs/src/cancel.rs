@@ -20,11 +20,13 @@ struct Inner {
     hook: Mutex<Option<Hook>>,
 }
 
-/// A handle that cancels an in-flight [`FileDialog`](crate::FileDialog) call or
-/// [`FolderGrant::list`](crate::FolderGrant::list).
+/// A handle that cancels an in-flight [`FileDialog`](crate::FileDialog) call,
+/// [`FolderGrant::list`](crate::FolderGrant::list) or
+/// [`FolderGrant::write_file`](crate::FolderGrant::write_file).
 ///
-/// Clones share one state. Hand a clone to [`FileDialog::cancel`](crate::FileDialog::cancel)
-/// or [`ListOptions::cancel`](crate::ListOptions::cancel) and call [`cancel`](Self::cancel)
+/// Clones share one state. Hand a clone to [`FileDialog::cancel`](crate::FileDialog::cancel),
+/// [`ListOptions::cancel`](crate::ListOptions::cancel) or
+/// [`WriteOptions::cancel`](crate::WriteOptions::cancel) and call [`cancel`](Self::cancel)
 /// from any thread. A token that is already cancelled makes the call return
 /// [`FileDialogError::Cancelled`](crate::FileDialogError::Cancelled) at once. Two tokens are
 /// equal when they are clones of one another.

@@ -22,10 +22,12 @@
 //!
 //! # Cancel and progress
 //!
-//! [`FileDialog::cancel`] and [`ListOptions::cancel`] take a [`CancelToken`] that another
-//! thread fires; the call then returns [`FileDialogError::Cancelled`], which is distinct from
-//! the user dismissing a dialog. [`FileDialog::on_progress`] reports [`FileProgress`] while
-//! chosen items load or a file is exported.
+//! [`FileDialog::cancel`], [`ListOptions::cancel`] and [`WriteOptions::cancel`] take a
+//! [`CancelToken`] that another thread fires; the call then returns
+//! [`FileDialogError::Cancelled`], which is distinct from the user dismissing a dialog. A token
+//! is for one call. [`FileDialog::on_progress`] reports [`FileProgress`] while chosen items load
+//! or a file is exported, and [`WriteOptions::on_progress`] while [`FolderGrant::write_file`]
+//! copies; a cancelled write leaves no partial file.
 
 mod cancel;
 mod export;
