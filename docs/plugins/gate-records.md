@@ -109,5 +109,11 @@ and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accept
 - **iOS, system behaviour:** after the app is killed with a live job, Notification Center keeps a
   "Task failed" row and the pill; it was still there 15 minutes later, and a later job's row
   stacks under it.
+- **iOS, run again after the late-launch and restart changes** (2026-12-24, same phone): the long
+  grant, the background pace, the system stop, the refused second job, a start after leaving the
+  page and after killing the app, and the build without the identifier all passed again. Twenty
+  stop-and-start cycles with gaps of 2.2 to 2.4 s each got `Long` at once, so the fallback, the
+  resubmit and the late-launch upgrade were not seen on the device. A separate probe app showed
+  that two submits of one identifier in a row give one launch, with no error.
 - **Not run on iOS:** a restart within one second of a stop; a job with the notification
   permission denied; an iOS 26.x device; a stall expiry in a framework-built app.
