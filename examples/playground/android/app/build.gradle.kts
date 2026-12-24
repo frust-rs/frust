@@ -312,6 +312,9 @@ dependencies {
     // frust-background-task: the short foreground service host the Network page's
     // background-work leg (`frust::BackgroundTask`) runs under.
     implementation(project(":frust-background-task"))
+    // frust-background-task's `long-task` feature: the foreground service the
+    // Network page's long task (`frust::LongTask`) runs under.
+    implementation(project(":frust-background-task-long"))
     // frust-file-dialogs: the Storage Access Framework host
     // (`FrustFileDialogsHost`) + its process-start init provider.
     implementation(project(":frust-file-dialogs"))

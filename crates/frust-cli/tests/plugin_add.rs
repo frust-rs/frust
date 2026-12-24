@@ -3,8 +3,8 @@
 //! project whose plugin has no native module, so no package lookup runs and
 //! no network is needed. `frust plugin list|sync` (and `add` of a plugin a
 //! dependency describes in its own manifest) run against a path-only fixture
-//! whose `cargo metadata` needs no network either; cargo is kept offline
-//! throughout.
+//! whose `cargo metadata` needs no network either. A feature add runs on an app
+//! scaffolded against this checkout; cargo is kept offline throughout.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -72,6 +72,96 @@ fn adds_a_plugin_and_a_rerun_is_idempotent() {
         manifest
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A feature end to end on a scaffolded app: plain `add` writes none of what
+/// `long-task` contributes, and `--feature long-task` writes all of it. The app
+/// depends on this checkout by path, so the plugin directory follows from that path
+/// when offline cargo cannot resolve the graph: no registry cache is needed.
+#[test]
+fn adds_a_plugin_feature_to_a_scaffolded_app() {
+    const SETTINGS: &str = "android/settings.gradle.kts";
+    const GRADLE: &str = "android/app/build.gradle.kts";
+    const PLIST: &str = "ios/Runner/Info.plist";
+    const PBXPROJ: &str = "ios/Runner.xcodeproj/project.pbxproj";
+    const PERMISSIONS: [&str; 3] = [
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.POST_NOTIFICATIONS",
+    ];
+    const MODULE: &str = "include(\":frust-background-task-long\")";
+    const DEPENDENCY: &str = "implementation(project(\":frust-background-task-long\"))";
+    const KEY: &str = "<key>BGTaskSchedulerPermittedIdentifiers</key>";
+    const IDENTIFIER: &str = "<string>$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task</string>";
+
+    let root = scratch("feature");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let created = frust(
+        &root,
+        &[
+            "create",
+            "app",
+            "--project-name",
+            "feature_app",
+            "--frust-path",
+            checkout.to_str().expect("a UTF-8 checkout path"),
+            "--no-sync",
+        ],
+    );
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let app = root.join("app");
+    let read = |rel: &str| std::fs::read_to_string(app.join(rel)).unwrap();
+
+    let plain = frust(&app, &["plugin", "add", "background-task"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stderr));
+    let manifest = read(MANIFEST);
+    for permission in PERMISSIONS {
+        assert!(!manifest.contains(permission), "{manifest}");
+    }
+    assert!(!read(SETTINGS).contains(MODULE));
+    assert!(!read(GRADLE).contains(DEPENDENCY));
+    assert!(!read(PLIST).contains("BGTaskSchedulerPermittedIdentifiers"));
+    assert!(!read(PBXPROJ).contains("BackgroundTasks"));
+
+    let args = ["plugin", "add", "background-task", "--feature", "long-task"];
+    let with_feature = frust(&app, &args);
+    assert_eq!(
+        with_feature.status.code(),
+        Some(0),
+        "{}",
+        text(&with_feature.stderr)
+    );
+    let manifest = read(MANIFEST);
+    for permission in PERMISSIONS {
+        let line = format!("<uses-permission android:name=\"{permission}\" />");
+        assert_eq!(manifest.matches(&line).count(), 1, "{manifest}");
+    }
+    assert!(read(SETTINGS).contains(MODULE));
+    assert!(read(GRADLE).contains(DEPENDENCY));
+    let plist = read(PLIST);
+    assert_eq!(plist.matches(KEY).count(), 1, "{plist}");
+    let array = plist.split_once(KEY).unwrap().1;
+    let array = array.split_once("</array>").expect("an array value").0;
+    assert!(array.contains(IDENTIFIER), "{plist}");
+    assert!(!plist.contains("UIBackgroundModes"), "{plist}");
+    // One `-framework BackgroundTasks` pair in every `OTHER_LDFLAGS` list.
+    let pbxproj = read(PBXPROJ);
+    let lists = pbxproj.matches("OTHER_LDFLAGS = (").count();
+    assert!(lists > 0, "{pbxproj}");
+    let lines: Vec<&str> = pbxproj.lines().map(str::trim).collect();
+    let links = lines
+        .windows(2)
+        .filter(|pair| pair == &["\"-framework\",", "BackgroundTasks,"])
+        .count();
+    assert_eq!(links, lists, "{pbxproj}");
+
+    let again = frust(&app, &args);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    assert!(!text(&again.stdout).contains("[applied]"));
+    assert_eq!(read(MANIFEST), manifest);
+    assert_eq!(read(PLIST), plist);
+    assert_eq!(read(PBXPROJ), pbxproj);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

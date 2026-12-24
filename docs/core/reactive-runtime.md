@@ -15,6 +15,7 @@ per-thread state.
 | `frust-reactive::runtime` | Process-wide `ReactiveRuntime`: background executor, root `Owner`, and the `FrameWaker` rebuild-wake bridge |
 | `frust-reactive::tracked` | `TrackedScope` — dependency tracking that wakes the shell when a tracked signal it read later changes |
 | `frust-reactive::repaint_scope` | `RepaintScope` — `TrackedScope`'s sibling subscriber whose change only runs a callback: it never marks signals dirty and never fires the `FrameWaker`, so it forces no rebuild |
+| `frust-reactive::long_task` | `LongTask` beside the `BackgroundTask` guard: its request, grant and stop types, the `LongTaskState` shared with the `LongTaskBackend` seam, and the two installers. `LongTask::available`, `begin` and the installers are UI-thread-only once the runtime exists; the other calls and drop work on any thread. One task is live per process: a second `begin` gets `LongTaskGrant::None` and never reaches the backend |
 | `frust-reactive::task` / `time` / `deep_link` / `back` / `app_lifecycle` | `AsyncValue`/`use_task` heavy-work idiom, `time`: main-thread sleep / Timer; callbacks under the arming owner, plus process-wide deep-link, back-press and app-lifecycle sources (`app_lifecycle` is a Flutter-parity state machine, see App Lifecycle) — each delivered `DeepLink` carries a monotonic per-process `sequence`; consumers dedupe a delivery by comparing `sequence`, not the URL text |
 
 ## Data Flow

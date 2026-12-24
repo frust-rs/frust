@@ -15,6 +15,13 @@ and the no-op `frust::BackgroundTask` guard live in `frust-reactive`, and the pl
 on `frust-reactive` directly, installs the platform backend once at setup. Nothing in a shell
 installs one.
 
+The long task uses the same shape: the `LongTaskBackend` seam and the `frust::LongTask` handle are
+in `frust-reactive`, and `install()` installs the platform backend: on iOS always, on Android only
+when the app includes the second module, `platform/android-long`. The registry feature `long-task`
+adds that module, three permission declarations (the two foreground-service types and
+`POST_NOTIFICATIONS`; the plugin requests none), the iOS task identifier and the `BackgroundTasks`
+framework link. Checked on an iPhone 13 mini (iOS 27.3), 2026-12-24.
+
 ## Module Structure
 
 | Module | Responsibility |
@@ -24,7 +31,7 @@ installs one.
 | `plugins/connectivity` | Network reachability events (`Available`/`Lost`, a current-path query) over a process-wide monitor: Android `ConnectivityManager.registerDefaultNetworkCallback` (a network counts only with `INTERNET`+`VALIDATED`; Kotlin `FrustConnectivityHost` plus JNI) or Network.framework `nw_path_monitor` called from Rust (`src/apple.rs`); Linux, Windows and web are no-ops |
 | `plugins/device-info` | Device-memory query (`DeviceMemory::query()`: total RAM, Android low-RAM flag, system-available memory on Android/Linux/Windows, iOS per-process headroom) over `ActivityManager.getMemoryInfo`/`isLowRamDevice` (plain JNI, no Gradle module), `sysctl hw.memsize` + `os_proc_available_memory` (Apple), `/proc/meminfo`, `GlobalMemoryStatusEx`; web reports nothing |
 | `plugins/permissions` | Runtime-permission API (`status` / `request` / `open_settings` over `Permission::{Photos(ReadWrite\|AddOnly), Camera, Microphone, MediaLocation, Notifications}` and `PermissionStatus::{NotDetermined, Granted, Limited, Denied, Blocked, Restricted}`; each permission an opt-in cargo feature, `FeatureDisabled` when off). Android: a Kotlin `FrustPermissionsHost` in the plugin's own Gradle module (no `uses-permission` in the module manifest) launches the prompt through the resumed `ComponentActivity`'s `activityResultRegistry` and answers a request-id keyed relay (one request at a time, 120 s timeout, then re-reads status); Apple: `AVCaptureDevice` for camera/microphone, `PHPhotoLibrary` through `msg_send!` for Photos (no extra crate) and, on iOS, `UNUserNotificationCenter` through `objc2-user-notifications` for notifications (see *Notification permission* below). On Android 13+ Photos read-write checks and requests the subset of `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` the app manifest declares (`NotDeclared` only when neither is), which the `photos-images` / `photos-videos` registry options write. `MediaLocation` is the location already stored in photos, never device position: Android grants it only alongside full photo access (else `Denied`); iOS mirrors Photos read access. `frust-camera`'s own permission flow and `frust-permissions` are independent today; convergence is a later step |
-| `plugins/background-task` | Backend for `frust::BackgroundTask` (`install()` -> bool; opt-in via the TUI's Add Plugin dialog): a UIKit background-task assertion per guard on iOS (`end` marshalled to the main queue), one Android `shortService` foreground service through a Kotlin `FrustBackgroundTaskService` in the plugin's own Gradle module (low-priority notification, 150 s watchdog, refused start degrades to the no-op guard), and `false` with no backend on desktop and web |
+| `plugins/background-task` | Backend for `frust::BackgroundTask` (`install()` -> bool; opt-in via the TUI's Add Plugin dialog): a UIKit background-task assertion per guard on iOS (`end` marshalled to the main queue), one Android `shortService` foreground service through a Kotlin `FrustBackgroundTaskService` in the plugin's own Gradle module (low-priority notification, 150 s watchdog, refused start degrades to the no-op guard), and `false` with no backend on desktop and web. Also backs `frust::LongTask`: a `BGContinuedProcessingTask` on iOS 26+ (else the short assertion), and with the `long-task` feature a `mediaProcessing` (Android 15+) or `dataSync` foreground service with a progress notification and Cancel |
 
 ## Layer Dependencies
 

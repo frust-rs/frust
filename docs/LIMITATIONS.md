@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 422
+Entries: 426
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -45,7 +45,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 20 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
-| [limitations/system-services.md](limitations/system-services.md) | 19 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
+| [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 17 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts and text scale. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 13 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |

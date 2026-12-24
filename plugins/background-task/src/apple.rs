@@ -93,7 +93,7 @@ impl BackgroundTaskBackend for IosBackgroundTasks {
 /// Release `id` on the main thread: directly when already there, otherwise through the main
 /// queue. The expiration handler also comes through here, so a release is never dropped
 /// even if UIKit ran that handler off the main thread against its documented behaviour.
-fn end_on_main(id: UIBackgroundTaskIdentifier) {
+pub(crate) fn end_on_main(id: UIBackgroundTaskIdentifier) {
     if let Some(mtm) = MainThreadMarker::new() {
         UIApplication::sharedApplication(mtm).endBackgroundTask(id);
         return;
@@ -106,6 +106,9 @@ fn end_on_main(id: UIBackgroundTaskIdentifier) {
 }
 
 /// Register the UIKit backend if none is installed yet; an app-installed backend is kept.
+/// Then do the same for the long-task backend. The result is the short task's alone.
 pub(crate) fn install() -> bool {
-    frust_reactive::install_background_task_backend(Arc::new(IosBackgroundTasks))
+    let installed = frust_reactive::install_background_task_backend(Arc::new(IosBackgroundTasks));
+    crate::apple_long::install();
+    installed
 }

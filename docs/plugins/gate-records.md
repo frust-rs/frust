@@ -63,3 +63,64 @@ The device gate (fixture scaffolded into a scratch app, steps 1 to 9, built from
 and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accepted gate findings
 (`sync` counting one item fewer than `list`, the unchecked entitlement capability) are in
 [LIMITATIONS.md](../LIMITATIONS.md).
+
+## Long background task (Android + iOS)
+
+- **iOS probe — passed** (2026-12-24): iPhone 13 mini, iOS 27.3. A continued-processing task
+  registered at first use (not at launch) started and ran to completion in the background with no
+  `UIBackgroundModes` key; the `$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task` entry in
+  `BGTaskSchedulerPermittedIdentifiers` was expanded by Xcode; the same identifier could be
+  submitted again after completion. Submitting before registering, and registering twice, abort
+  the process. A user stop and a stall expiry (about 47 s without progress) are indistinguishable
+  to the app. Not checked: system load, an iOS 26.x device, a frust-built app.
+- **Android — passed** (2026-12-24): playground debug build on a OnePlus 9 (Android 15, API 35)
+  and a Pixel 4 (Android 13, API 33). With the app in the background for about 210 s, the screen
+  off for over two minutes of it (on USB power), the job advanced one step per second and the
+  service stayed in the foreground. The service type reads media processing on the OnePlus 9; the
+  Pixel 4's `dumpsys` does not print the type. With the notification permission granted, the
+  progress notification is in the drawer with title, subtitle, a bar that advances and Cancel;
+  denied, the job still runs and shows only under "Active apps" in quick settings, and the app's
+  own end notification is not posted. Cancel in the notification reports `UserCancelled` and the
+  service is gone within a second. A job that finishes in the background removes its notification
+  and service, and the app's end notification appears. A second job while one runs gets `None`.
+- **Android — passed** (2026-12-24), expiry and refusal on the OnePlus 9: with the media
+  processing time limit set to 20 s for the test, the limit did not count while the app was on
+  top and fired 20 s after it left; the job reported `Expired`, the service stopped, and there was
+  no crash or ANR. A build without the two service type permissions shows `None`, starts no
+  service and logs one refusal line; the same build on the Pixel 4 shows `Long` and runs, as those
+  permissions do not exist before Android 14. An app scaffolded without the feature has no
+  long-task service in its merged manifest. The short task still passes on both phones.
+- **Android — passed** (2026-12-25), opt-out on the OnePlus 9: three playground debug builds whose
+  manifest removes `FOREGROUND_SERVICE` and the short-task service. Before the fix, with the long
+  service still declared, the page showed `Long` and starting a job killed the app
+  (`ForegroundServiceDidNotStartInTimeException`). With the fix the same manifest shows `None`,
+  the job gets `None` and runs unprotected, no service starts, one refusal line is logged and the
+  app stays up. With the README's snippet, which also removes the long service, the result is the
+  same. Not run on the Pixel 4.
+- **Not run:** a phone on battery in deep Doze; a denied-permission job in the background.
+- **iOS — passed** (2026-12-24): playground debug build on an iPhone 13 mini, iOS 27.3. The app
+  links `BackgroundTasks` and its built `Info.plist` carries the expanded identifier. `available`
+  is `Long` and a job gets `Long`. In the background the job advanced 120 steps in 125 s, the same
+  rate as in the foreground, and one ran its last 171 s to completion there. The system shows a
+  pill in the status bar and a row in Notification Center with the title, the subtitle, a progress
+  ring and a stop button. A job that finishes, or is stopped from the app, removes its row; the
+  row's stop button reports `CancelledOrExpired`. The app's own end notification appears in
+  Notification Center after a background end and as a banner after a foreground end. A new job
+  starts after a finished one; a second job while one runs gets `None`. The short task still
+  passes.
+- **iOS — passed** (2026-12-24), robustness and refusal on the same phone: no abort in stop and
+  restart (seven times, the shortest gap 2.2 s), in leaving the page and starting again, or in
+  killing the app with a live job and starting again after relaunch. A build without the
+  identifier shows `ShortGrace`, logs one warning, runs the job under the short assertion with no
+  system row, and reports `Expired` 26.5 s after the app left the foreground.
+- **iOS, system behaviour:** after the app is killed with a live job, Notification Center keeps a
+  "Task failed" row and the pill; it was still there 15 minutes later, and a later job's row
+  stacks under it.
+- **iOS, run again after the late-launch and restart changes** (2026-12-24, same phone): the long
+  grant, the background pace, the system stop, the refused second job, a start after leaving the
+  page and after killing the app, and the build without the identifier all passed again. Twenty
+  stop-and-start cycles with gaps of 2.2 to 2.4 s each got `Long` at once, so the fallback, the
+  resubmit and the late-launch upgrade were not seen on the device. A separate probe app showed
+  that two submits of one identifier in a row give one launch, with no error.
+- **Not run on iOS:** a restart within one second of a stop; a job with the notification
+  permission denied; an iOS 26.x device; a stall expiry in a framework-built app.
