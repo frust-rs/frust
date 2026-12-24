@@ -980,9 +980,21 @@ fn a_folder_write_touches_only_a_document_of_the_granted_tree() {
     .map(|step| body.find(step).unwrap_or_else(|| panic!("no `{step}`")));
     assert!(order.is_sorted(), "{order:?}");
     assert_eq!(
-        body.matches("created = ").count(),
+        body.matches("created = ").count() - body.matches("created = null").count(),
         1,
         "the cleanup sees no other document"
+    );
+    let early = [
+        "openForWrite(ctx, document).use { sink ->",
+        "if (copied != SAVED) {",
+        "removeCreated(ctx, document, true)",
+        "created = null",
+        "copied\n",
+    ]
+    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(
+        early.is_sorted(),
+        "a copy that stops early removes its document before the stream closes: {early:?}"
     );
 
     let check = function(&kotlin, "private fun isInTree(");

@@ -944,7 +944,8 @@ object FrustFileDialogsHost {
     /**
      * One [writeDocument], on [workExecutor]: answers Rust exactly once. The source is
      * opened first, so an unreadable one creates nothing. Any failure or cancel removes
-     * the created document before answering. A [SecurityException] is [NOT_WRITABLE]; a
+     * the created document before answering, and a copy that stops early removes it
+     * before its stream is closed. A [SecurityException] is [NOT_WRITABLE]; a
      * provider that creates nothing, answers a document outside the tree, does not support
      * creating or fails to copy is [ERROR].
      */
@@ -986,7 +987,21 @@ object FrustFileDialogsHost {
                         name = documentName(ctx, document)?.let { safeWrittenName(it, displayName) }
                             ?: throw IOException("no display name")
                         openForWrite(ctx, document).use { sink ->
-                            streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
+                            // A copy that stops early removes its document while the stream is
+                            // still open. Closing a written file starts a media scan, and a
+                            // delete that races that scan can fail and leave the name unusable.
+                            val copied = try {
+                                streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
+                            } catch (e: Exception) {
+                                removeCreated(ctx, document, true)
+                                created = null
+                                throw e
+                            }
+                            if (copied != SAVED) {
+                                removeCreated(ctx, document, true)
+                                created = null
+                            }
+                            copied
                         }
                     }
                 }

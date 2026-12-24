@@ -81,6 +81,16 @@ Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Androi
   and an uncompressed TIFF (186 bytes) export byte for byte on both phones. A 200 MB save
   cancelled during the copy reports `Cancelled` and leaves no item; a cancel after the system has
   published the item returns the save's own result and the item stays.
+- **Android — passed** (2026-12-25), re-check on the OnePlus 9 after the review fixes: four shares
+  with a chosen target each resolve `Completed`, none `Unknown`; Back and a tap outside resolve
+  `Unknown` about 0.5 s after the app is back in front. Three writes under one name and a write
+  with a restored grant pass. The cancelled 200 MB write above was judged by the folder listing
+  alone: with the document removed after its stream closed, the removal lost a race with the
+  system's media scan in 4 of 6 cancels across two builds, the name stayed unusable and later
+  large writes to that folder failed. With the document removed before the stream closes, 11 of
+  11 cancels left no file and no name (`stat` says so), and the next large write took the plain
+  name. Not covered: a copy that fails without a cancel, and a cancel landing after the copy is
+  complete, which still removes the document after the close.
 - **Not run:** the chooser's Edit action and Copy for a file (neither phone offers them); a write
   through a grant from the read-only pick of a different folder (the playground has no control for
   it; the system shows that grant as read-only).
