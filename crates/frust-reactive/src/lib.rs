@@ -32,6 +32,7 @@ mod back;
 mod background_task;
 mod deep_link;
 mod executor;
+mod long_task;
 mod menu;
 mod owner_id;
 mod repaint_scope;
@@ -56,6 +57,10 @@ pub use background_task::{
     set_background_task_backend,
 };
 pub use deep_link::{DeepLink, DeepLinks, deep_links, push_deep_link};
+pub use long_task::{
+    LongTask, LongTaskBackend, LongTaskGrant, LongTaskRequest, LongTaskState, LongTaskStop,
+    install_long_task_backend, set_long_task_backend,
+};
 pub use menu::{MenuEvent, MenuEvents, menu_events, push_menu_event};
 pub use owner_id::OwnerId;
 pub use repaint_scope::{OnChange, RepaintScope};
