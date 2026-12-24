@@ -277,7 +277,7 @@ shows the guard works, not that it was needed. Notification display was not obse
 
 ### `long-task-ios-short-grace-before-26` — before iOS 26 a `LongTask` gets only a short grace
 
-**Observed**: on iOS before 26 a `frust::LongTask` holds only a UIKit background assertion and reports `LongTaskGrant::ShortGrace`: an unspecified short time after backgrounding, then `Expired`. iOS 26+ falls back the same way when the identifier is not permitted, `BackgroundTasks` is not linked, or the system refuses the task or does not start it within 3 seconds. This is the design; it is not yet checked on a device.
+**Observed**: on iOS before 26 a `frust::LongTask` holds only a UIKit background assertion and reports `LongTaskGrant::ShortGrace`: an unspecified short time after backgrounding, then `Expired`. iOS 26+ falls back the same way when the identifier is not permitted, `BackgroundTasks` is not linked, or the system refuses the task or does not start it within 3 seconds. Seen on an iPhone 13 mini (iOS 27.3) without the identifier: `Expired` 26.5 s after backgrounding.
 
 **Applies to**: iOS.
 
@@ -287,11 +287,11 @@ shows the guard works, not that it was needed. Notification display was not obse
 
 **Trigger for removal**: iOS 26 becomes the minimum, which leaves only the refusal cases.
 
-**Evidence**: `plugins/background-task/src/apple_long.rs` and its host tests. Not yet checked on a device.
+**Evidence**: `plugins/background-task/src/apple_long.rs` and its host tests; iPhone 13 mini (iOS 27.3), 2026-12-24.
 
 ### `long-task-ios-stop-reason-merged` — iOS does not say who stopped a long task
 
-**Observed**: iOS does not say whether the user or the system stopped a `Long` task, so `stop_requested()` returns `CancelledOrExpired`. The `ShortGrace` fallback reports `Expired`. The framework's iOS backend is not yet checked on a device.
+**Observed**: iOS does not say whether the user or the system stopped a `Long` task, so `stop_requested()` returns `CancelledOrExpired`. The `ShortGrace` fallback reports `Expired`. Seen on an iPhone 13 mini (iOS 27.3): the system row's stop button gave `CancelledOrExpired`.
 
 **Applies to**: iOS.
 

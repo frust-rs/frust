@@ -246,8 +246,12 @@ notification is updated at most twice a second.
 The work is yours to run in every case, `None` included. `LongTask::available()`
 is the grant to expect before you begin: `Long` or `None` on Android, `Long` or
 `ShortGrace` on iOS. It cannot predict a refusal and does not count a task that
-is already live. The iOS rows describe the design; the framework's iOS
-backend is not yet checked on a device.
+is already live. On an iPhone 13 mini (iOS 27.3), 2026-12-24, a
+job got `Long`, kept its pace in the background and ran to completion there; a
+build without the identifier got `ShortGrace` and `Expired` 26.5 s after
+backgrounding. iOS 26.x and older iOS were not run. If the app
+is killed while a task is live, iOS keeps a "Task failed" row in Notification
+Center that the app cannot remove.
 
 ### Rules
 

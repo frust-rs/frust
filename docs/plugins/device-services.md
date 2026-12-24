@@ -20,7 +20,7 @@ in `frust-reactive`, and `install()` installs the platform backend: on iOS alway
 when the app includes the second module, `platform/android-long`. The registry feature `long-task`
 adds that module, three permission declarations (the two foreground-service types and
 `POST_NOTIFICATIONS`; the plugin requests none), the iOS task identifier and the `BackgroundTasks`
-framework link. The iOS backend is not yet checked on a device.
+framework link. Checked on an iPhone 13 mini (iOS 27.3), 2026-12-24.
 
 ## Module Structure
 

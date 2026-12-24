@@ -91,4 +91,23 @@ and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accept
   permissions do not exist before Android 14. An app scaffolded without the feature has no
   long-task service in its merged manifest. The short task still passes on both phones.
 - **Not run:** a phone on battery in deep Doze; a denied-permission job in the background.
-- **Owed:** iOS in a framework-built app.
+- **iOS — passed** (2026-12-24): playground debug build on an iPhone 13 mini, iOS 27.3. The app
+  links `BackgroundTasks` and its built `Info.plist` carries the expanded identifier. `available`
+  is `Long` and a job gets `Long`. In the background the job advanced 120 steps in 125 s, the same
+  rate as in the foreground, and one ran its last 171 s to completion there. The system shows a
+  pill in the status bar and a row in Notification Center with the title, the subtitle, a progress
+  ring and a stop button. A job that finishes, or is stopped from the app, removes its row; the
+  row's stop button reports `CancelledOrExpired`. The app's own end notification appears in
+  Notification Center after a background end and as a banner after a foreground end. A new job
+  starts after a finished one; a second job while one runs gets `None`. The short task still
+  passes.
+- **iOS — passed** (2026-12-24), robustness and refusal on the same phone: no abort in stop and
+  restart (seven times, the shortest gap 2.2 s), in leaving the page and starting again, or in
+  killing the app with a live job and starting again after relaunch. A build without the
+  identifier shows `ShortGrace`, logs one warning, runs the job under the short assertion with no
+  system row, and reports `Expired` 26.5 s after the app left the foreground.
+- **iOS, system behaviour:** after the app is killed with a live job, Notification Center keeps a
+  "Task failed" row and the pill; it was still there 15 minutes later, and a later job's row
+  stacks under it.
+- **Not run on iOS:** a restart within one second of a stop; a job with the notification
+  permission denied; an iOS 26.x device; a stall expiry in a framework-built app.
