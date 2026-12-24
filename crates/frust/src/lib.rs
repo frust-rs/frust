@@ -2428,6 +2428,16 @@ pub use frust_reactive::{
     request_app_exit,
 };
 
+/// [`LongTask`] is one long, user-started piece of work (an export, a large download): it
+/// asks the platform to keep the app running, reports progress and relays a request to
+/// stop. [`LongTaskGrant`] says how much protection it got. With no backend installed it
+/// is [`LongTaskGrant::None`] on Android, iOS and web, and
+/// [`LongTaskGrant::Unrestricted`] elsewhere. The pattern: on a user action, call
+/// `LongTask::begin(&LongTaskRequest::new("export", "Exporting"))` on the UI thread, move
+/// the task to the work, check [`LongTask::stop_requested`] as it goes (every
+/// [`LongTaskStop`] means stop and `finish(false)`), and end with `finish(success)`.
+pub use frust_reactive::{LongTask, LongTaskGrant, LongTaskRequest, LongTaskStop};
+
 /// The Android back-press source (`frust-reactive`'s
 /// process-wide back source — see its `back` module docs). A mobile shell
 /// delivers a hardware/gesture back press via [`push_back_press`], and the
@@ -4559,6 +4569,54 @@ mod background_task_reexport {
         assert!(backend.ends.lock().unwrap().is_empty());
         task.end();
         assert_eq!(*backend.ends.lock().unwrap(), vec![42]);
+    }
+}
+
+/// Facade-level check that the long-task types resolve through the `frust` facade and
+/// drive an installed backend: begin passes the request, finish reaches it once.
+#[cfg(test)]
+mod long_task_reexport {
+    use std::sync::{Arc, Mutex};
+
+    use frust_reactive::{LongTaskBackend, LongTaskState};
+
+    use crate::{LongTask, LongTaskGrant, LongTaskRequest, LongTaskStop};
+
+    #[derive(Default)]
+    struct Recording {
+        begins: Mutex<Vec<String>>,
+        finishes: Mutex<Vec<(u64, bool)>>,
+    }
+
+    impl LongTaskBackend for Recording {
+        fn available(&self) -> LongTaskGrant {
+            LongTaskGrant::Long
+        }
+        fn begin(&self, request: &LongTaskRequest, state: &Arc<LongTaskState>) -> u64 {
+            self.begins.lock().unwrap().push(request.name().to_owned());
+            state.request_stop(LongTaskStop::Expired);
+            42
+        }
+        fn set_progress(&self, _id: u64, _done: u64, _total: u64) {}
+        fn set_text(&self, _id: u64, _title: &str, _subtitle: Option<&str>) {}
+        fn finish(&self, id: u64, success: bool, _state: &Arc<LongTaskState>) {
+            self.finishes.lock().unwrap().push((id, success));
+        }
+    }
+
+    #[test]
+    fn long_task_begins_and_finishes_through_facade() {
+        frust_reactive::ReactiveRuntime::init(Arc::new(|| {}));
+        let backend = Arc::new(Recording::default());
+        // Nothing else in this test binary installs a backend, so this one takes the slot.
+        let installed = frust_reactive::install_long_task_backend(backend.clone());
+        assert!(installed, "no other test in this binary installs a backend");
+        let task = LongTask::begin(&LongTaskRequest::new("export", "Exporting"));
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        assert_eq!(task.stop_requested(), Some(LongTaskStop::Expired));
+        task.finish(false);
+        assert_eq!(*backend.begins.lock().unwrap(), vec!["export".to_owned()]);
+        assert_eq!(*backend.finishes.lock().unwrap(), vec![(42, false)]);
     }
 }
 

@@ -302,6 +302,8 @@
 					PhotosUI,
 					"-framework",
 					UniformTypeIdentifiers,
+					"-framework",
+					BackgroundTasks,
 				);
 				FRUST_DISPLAY_NAME = Playground;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.playground";
@@ -357,6 +359,8 @@
 					PhotosUI,
 					"-framework",
 					UniformTypeIdentifiers,
+					"-framework",
+					BackgroundTasks,
 				);
 				FRUST_DISPLAY_NAME = Playground;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.playground";
@@ -413,6 +417,8 @@
 					PhotosUI,
 					"-framework",
 					UniformTypeIdentifiers,
+					"-framework",
+					BackgroundTasks,
 				);
 				FRUST_DISPLAY_NAME = Playground;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.playground";

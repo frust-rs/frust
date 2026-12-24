@@ -206,6 +206,19 @@ gradle.lifecycle.beforeProject {
     }
 }
 
+// frust-background-task's `long-task` feature: its separate module, the typed
+// foreground service behind `frust::LongTask`. The service needs the
+// FOREGROUND_SERVICE_* permissions this app's manifest declares.
+include(":frust-background-task-long")
+project(":frust-background-task-long").projectDir =
+    file("../../../plugins/background-task/platform/android-long")
+
+gradle.lifecycle.beforeProject {
+    if (path == ":frust-background-task-long") {
+        layout.buildDirectory.set(rootDir.resolve("../build/android/frust-background-task-long"))
+    }
+}
+
 // frust-file-dialogs: the same include/projectDir/build-dir-redirect trio as
 // `:frust-share` above. The module supplies the Storage Access Framework host
 // (`FrustFileDialogsHost`) and its process-start init provider, and declares no

@@ -99,5 +99,10 @@
 	     app-side key, not something the plugin can add. -->
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
+	<!-- frust-background-task: the identifier of the task iOS runs a long task under. -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task</string>
+	</array>
 </dict>
 </plist>

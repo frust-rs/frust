@@ -22,9 +22,11 @@ jni = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = { workspace = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSArray", "NSError", "NSProgress", "NSString"] }
 # `UIApplication` does not enable `UIResponder`, which gates the struct.
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIResponder", "UIApplication", "block2"] }
+# The long task (iOS 26+). 0.3.2 is the first release with the continued-processing types.
+objc2-background-tasks = { version = "0.3.2", default-features = false, features = ["std", "BGTask", "BGTaskRequest", "BGTaskScheduler", "block2", "dispatch2"] }
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # `endBackgroundTask` goes to the main queue when the guard drops on a blocking thread.
 dispatch2 = { workspace = true }

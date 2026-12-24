@@ -112,6 +112,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   finishes launching.
 - iOS shell: forwards the launch and remote-notification callbacks to `frust_plugin::apple` and runs
   the launch hooks.
+- `frust` / `frust-reactive`: `frust::LongTask` for one long, user-started job, with
+  `LongTaskRequest`, `LongTaskGrant` and `LongTaskStop`. It reports progress, relays a request to
+  stop and says how much protection it got. `frust-reactive` has the `LongTaskBackend` seam. One
+  task is live per process.
+- `frust-background-task`: `LongTask` backends for Android (a `mediaProcessing` or `dataSync`
+  foreground service with a progress notification and Cancel) and iOS (a continued processing task
+  on iOS 26+, else a short background assertion). Add them with
+  `frust plugin add background-task --feature long-task`, which adds a second Android module, the
+  `FOREGROUND_SERVICE_MEDIA_PROCESSING`, `FOREGROUND_SERVICE_DATA_SYNC` and `POST_NOTIFICATIONS`
+  declarations (none is requested by the plugin), the iOS task identifier and the `BackgroundTasks`
+  framework. Begin a task while the app is visible; Android 15+ limits its time and Play requires a
+  declaration for both service types. New iOS dependency: `objc2-background-tasks` 0.3.2. Checked
+  on Android 15 and 13 and on iOS 27.3; iOS 26.x was not run.
 
 ### Fixed
 

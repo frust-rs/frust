@@ -293,3 +293,290 @@ fn the_notification_is_secret_on_the_lock_screen() {
     let service = code(&read(SERVICE));
     assert!(service.contains("setVisibility(NotificationCompat.VISIBILITY_SECRET)"));
 }
+
+const LONG_HOST: &str =
+    "platform/android-long/src/main/kotlin/dev/frust/backgroundtask/FrustLongTaskHost.kt";
+const LONG_SERVICE: &str =
+    "platform/android-long/src/main/kotlin/dev/frust/backgroundtask/FrustLongTaskService.kt";
+const LONG_MANIFEST: &str = "platform/android-long/src/main/AndroidManifest.xml";
+const LONG_CONSUMER_RULES: &str = "platform/android-long/consumer-rules.pro";
+const RUST_ANDROID_LONG: &str = "src/android_long.rs";
+
+/// `xml` without its `<!-- -->` comments.
+fn without_xml_comments(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        out.push_str(before);
+        rest = comment.split_once("-->").expect("unclosed comment").1;
+    }
+    out + rest
+}
+
+#[test]
+fn long_host_entry_points_match_the_rust_calls() {
+    let host = code(&read(LONG_HOST));
+    let rust = code(&read(RUST_ANDROID_LONG));
+    assert!(host.contains("package dev.frust.backgroundtask\n"));
+    assert!(host.contains("object FrustLongTaskHost {"));
+    assert!(rust.contains("\"dev.frust.backgroundtask.FrustLongTaskHost\""));
+    for (name, kotlin, signature) in [
+        (
+            "available",
+            "(context: Context): Int",
+            "(Landroid/content/Context;)I",
+        ),
+        (
+            "begin",
+            "(context: Context, id: Long, title: String, subtitle: String?): Boolean",
+            "(Landroid/content/Context;JLjava/lang/String;Ljava/lang/String;)Z",
+        ),
+        (
+            "setProgress",
+            "(id: Long, done: Long, total: Long)",
+            "(JJJ)V",
+        ),
+        (
+            "setText",
+            "(id: Long, title: String, subtitle: String?)",
+            "(JLjava/lang/String;Ljava/lang/String;)V",
+        ),
+        (
+            "finish",
+            "(context: Context, id: Long, success: Boolean)",
+            "(Landroid/content/Context;JZ)V",
+        ),
+    ] {
+        assert!(
+            host.contains(&format!("@JvmStatic\n    fun {name}{kotlin}")),
+            "{name}"
+        );
+        let call = &rust[index_of(&rust, &format!("jni_str!(\"{name}\")"))..];
+        let end = index_of(call, "&[");
+        assert!(
+            call[..end].contains(&format!("jni_sig!(\"{signature}\")")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn long_native_callbacks_match_their_rust_exports() {
+    let host = code(&read(LONG_HOST));
+    let rust = code(&read(RUST_ANDROID_LONG));
+    for (name, kotlin, args) in [
+        (
+            "nativeOnLongTaskStop",
+            "(id: Long, reason: Int)",
+            "id: jlong,\n    reason: jint,\n)",
+        ),
+        ("nativeOnLongTaskRefused", "(id: Long)", "id: jlong,\n)"),
+    ] {
+        assert!(
+            host.contains(&format!("@JvmStatic\n    external fun {name}{kotlin}")),
+            "{name}"
+        );
+        let export = format!(
+            "#[unsafe(no_mangle)]\npub extern \"system\" fn \
+             Java_dev_frust_backgroundtask_FrustLongTaskHost_{name}<"
+        );
+        let export = &rust[index_of(&rust, &export)..];
+        assert!(export[..index_of(export, " {\n")].contains(args), "{name}");
+    }
+}
+
+#[test]
+fn long_host_codes_match_on_both_sides() {
+    let host = code(&read(LONG_HOST));
+    let rust = code(&read(RUST_ANDROID_LONG));
+    for (name, value) in [
+        ("GRANT_LONG", 1),
+        ("STOP_USER_CANCELLED", 1),
+        ("STOP_EXPIRED", 2),
+    ] {
+        assert!(
+            host.contains(&format!("const val {name} = {value}\n")),
+            "{name}"
+        );
+        assert!(
+            rust.contains(&format!("const {name}: jint = {value};")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_long_host_call_clears_a_pending_exception() {
+    let rust = code(&read(RUST_ANDROID_LONG));
+    for function in ["fn call_host", "fn pin_host_class"] {
+        let scope = body(&rust, function);
+        assert!(scope.contains("env.exception_clear()"), "{function}");
+    }
+    let calls = rust.matches("env.call_static_method(").count();
+    assert_eq!(calls, rust.matches(" call_host(\"").count());
+}
+
+#[test]
+fn the_long_backend_does_not_change_what_install_returns() {
+    let rust = code(&read(RUST_ANDROID));
+    let install = body(&rust, "pub(crate) fn install() -> bool");
+    let lines: Vec<&str> = install.trim().lines().map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "let installed = install_short();",
+            "crate::android_long::install();",
+            "installed",
+        ]
+    );
+}
+
+#[test]
+fn long_manifest_declares_one_private_typed_service_and_no_permission() {
+    let manifest = without_xml_comments(&read(LONG_MANIFEST));
+    assert_eq!(manifest.matches("<service").count(), 1);
+    assert!(manifest.contains("android:name=\"dev.frust.backgroundtask.FrustLongTaskService\""));
+    assert!(manifest.contains("android:foregroundServiceType=\"mediaProcessing|dataSync\""));
+    assert!(manifest.contains("android:exported=\"false\""));
+    assert!(!manifest.contains("uses-permission"));
+}
+
+#[test]
+fn the_base_manifest_gains_no_long_service() {
+    let manifest = without_xml_comments(&read(MANIFEST));
+    assert_eq!(manifest.matches("<service").count(), 1);
+    assert_eq!(manifest.matches("<uses-permission").count(), 1);
+    assert!(!manifest.contains("mediaProcessing"));
+    assert!(!manifest.contains("dataSync"));
+}
+
+#[test]
+fn long_service_handles_both_timeouts_by_reporting_then_stopping() {
+    let service = code(&read(LONG_SERVICE));
+    for signature in [
+        "override fun onTimeout(startId: Int) {",
+        "override fun onTimeout(startId: Int, fgsType: Int) {",
+    ] {
+        assert_eq!(body(&service, signature).trim(), "expire()", "{signature}");
+    }
+    let expire = body(&service, "private fun expire()");
+    assert!(index_of(expire, "FrustLongTaskHost.expired()") < index_of(expire, "stopNow()"));
+    let stop = body(&service, "private fun stopNow()");
+    assert!(index_of(stop, "stopForeground(") < index_of(stop, "stopSelf(lastStartId)"));
+}
+
+/// `ServiceCompat.startForeground` masks out types newer than its androidx.core release,
+/// `mediaProcessing` among them, so the service must call the platform method.
+#[test]
+fn long_start_foreground_is_guarded_and_keeps_its_type() {
+    let service = code(&read(LONG_SERVICE));
+    assert!(!service.contains("ServiceCompat.startForeground"));
+    let command = body(&service, "override fun onStartCommand");
+    let guarded = body(command, "try {");
+    assert!(guarded.contains("startForeground(NOTIFICATION_ID, buildNotification(), type)"));
+    let newer = index_of(guarded, "Build.VERSION_CODES.VANILLA_ICE_CREAM");
+    let media = index_of(guarded, "FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING");
+    let data = index_of(guarded, "FOREGROUND_SERVICE_TYPE_DATA_SYNC");
+    assert!(newer < media && media < data);
+    let refusal = body(command, "catch (e: Exception)");
+    assert!(index_of(refusal, "FrustLongTaskHost.refused(e)") < index_of(refusal, "stopNow()"));
+    assert!(!command.contains("START_STICKY"));
+}
+
+#[test]
+fn long_begin_is_guarded_and_forgets_a_refused_task() {
+    let host = code(&read(LONG_HOST));
+    let begin = body(&host, "fun begin(");
+    let permitted = body(begin, "if (available(context) == GRANT_NONE)");
+    assert!(permitted.contains("return false"));
+    assert!(body(begin, "try {").contains("context.startForegroundService("));
+    let accepted = index_of(begin, "if (started) return true");
+    let cleared = index_of(begin, "synchronized(lock) { task = null }");
+    assert!(accepted < cleared && begin[cleared..].contains("return false"));
+}
+
+/// The README's opt-out removes `FOREGROUND_SERVICE`. A service started without it cannot
+/// reach the foreground, and the system crashes the app for that.
+#[test]
+fn long_available_requires_the_foreground_service_permission_first() {
+    let host = code(&read(LONG_HOST));
+    let available = body(&host, "fun available(");
+    let first = available.trim().lines().next().unwrap();
+    assert_eq!(
+        first,
+        "if (!holds(context, Manifest.permission.FOREGROUND_SERVICE)) return GRANT_NONE"
+    );
+    let holds = &host[index_of(&host, "private fun holds(")..];
+    let check = "context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED";
+    assert_eq!(holds.lines().nth(1).unwrap().trim(), check);
+}
+
+#[test]
+fn long_begin_never_starts_the_service_without_the_permissions() {
+    let host = code(&read(LONG_HOST));
+    assert_eq!(host.matches("startForegroundService(").count(), 1);
+    let begin = body(&host, "fun begin(");
+    let first = begin.trim().lines().next().unwrap();
+    assert_eq!(first, "if (available(context) == GRANT_NONE) {");
+    let refusal = body(begin, "if (available(context) == GRANT_NONE)");
+    assert!(refusal.trim().ends_with("return false"));
+    assert!(!refusal.contains("startForegroundService"));
+}
+
+#[test]
+fn the_readme_opt_out_removes_the_permission_and_both_services() {
+    let readme = read("README.md");
+    let section = &readme[index_of(&readme, "## Opting out on Android")..];
+    let snippet = section.split("```").nth(1).expect("a manifest snippet");
+    for name in [
+        "android.permission.FOREGROUND_SERVICE",
+        "dev.frust.backgroundtask.FrustBackgroundTaskService",
+        "dev.frust.backgroundtask.FrustLongTaskService",
+    ] {
+        let entry = &snippet[index_of(snippet, &format!("android:name=\"{name}\""))..];
+        let entry = &entry[..index_of(entry, "/>")];
+        assert!(entry.contains("tools:node=\"remove\""), "{name}");
+    }
+}
+
+#[test]
+fn the_cancel_intent_is_explicit_and_immutable() {
+    let service = code(&read(LONG_SERVICE));
+    let intent = &service[index_of(&service, "PendingIntent.getService(")..];
+    let intent = &intent[..index_of(intent, "\n    )")];
+    assert!(intent.contains("Intent(this, FrustLongTaskService::class.java)"));
+    assert!(intent.contains(".setAction(ACTION_CANCEL)"));
+    assert!(intent.contains("PendingIntent.FLAG_IMMUTABLE"));
+    assert!(!service.contains("FLAG_MUTABLE"));
+    assert!(service.contains("getString(android.R.string.cancel), cancelIntent(task.id)"));
+}
+
+#[test]
+fn the_long_notification_has_its_own_channel_and_id() {
+    let service = code(&read(LONG_SERVICE));
+    assert!(service.contains("const val CHANNEL_ID = \"frust_long_task\""));
+    assert!(service.contains("const val NOTIFICATION_ID = 0x46524C54"));
+    assert!(service.contains("\"Ongoing work\""));
+    assert!(service.contains("NotificationManager.IMPORTANCE_LOW"));
+}
+
+#[test]
+fn long_updates_are_spaced_and_a_finish_cancels_a_pending_one() {
+    let host = code(&read(LONG_HOST));
+    assert!(host.contains("const val UPDATE_INTERVAL_MS = 500L"));
+    let change = body(&host, "private fun change(");
+    assert!(index_of(change, "if (updatePending) return") < index_of(change, "postDelayed(update"));
+    assert!(body(&host, "fun clearLocked()").contains("removeCallbacks(update)"));
+    let finish = body(&host, "fun finish(");
+    assert!(finish.contains("mainHandler.post"));
+    assert!(finish.contains("clearLocked()") && finish.contains("stopIfForeground()"));
+}
+
+#[test]
+fn long_keep_rules_cover_both_classes() {
+    let rules = read(LONG_CONSUMER_RULES);
+    for class in ["FrustLongTaskHost", "FrustLongTaskService"] {
+        let rule = format!("\n-keep class dev.frust.backgroundtask.{class} {{ *; }}");
+        assert!(rules.contains(&rule), "{class}");
+    }
+}

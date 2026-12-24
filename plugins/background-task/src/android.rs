@@ -79,9 +79,17 @@ impl BackgroundTaskBackend for AndroidBackgroundTasks {
     }
 }
 
+/// Install the short-task backend, then the long-task one when its optional module is in
+/// the app. The result is the short task's alone.
+pub(crate) fn install() -> bool {
+    let installed = install_short();
+    crate::android_long::install();
+    installed
+}
+
 /// Pin the host class, then install the backend (install-if-absent). Without the class
 /// nothing could ever start the service, so the guard stays the core no-op.
-pub(crate) fn install() -> bool {
+fn install_short() -> bool {
     if let Err(reason) = pin_host_class() {
         log::warn!("frust-background-task: backend not installed: {reason}");
         return false;
@@ -95,7 +103,7 @@ fn pin_host_class() -> Result<(), String> {
         return Ok(());
     }
     let class = frust_plugin::android::with_jni_env(|env, context| {
-        let loaded = load_host_class(env, context);
+        let loaded = load_host_class(env, context, HOST_CLASS_BINARY);
         if env.exception_check() {
             env.exception_clear();
             return Err(
@@ -113,9 +121,10 @@ fn pin_host_class() -> Result<(), String> {
 
 /// `context.getClassLoader().loadClass(..)`, promoted to a global reference. Plain
 /// `FindClass` would resolve against the system loader off the main thread.
-fn load_host_class(
+pub(crate) fn load_host_class(
     env: &mut Env<'_>,
     context: &JObject,
+    binary_name: &str,
 ) -> Result<Global<JClass<'static>>, jni::errors::Error> {
     let loader = env
         .call_method(
@@ -125,7 +134,7 @@ fn load_host_class(
             &[],
         )?
         .l()?;
-    let name = env.new_string(HOST_CLASS_BINARY)?;
+    let name = env.new_string(binary_name)?;
     let class = env
         .call_method(
             &loader,

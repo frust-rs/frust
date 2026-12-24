@@ -61,11 +61,13 @@ app="$tmp/kotlincheck"
 }
 
 for id in "${plugins[@]}"; do
-  # secure-storage includes its Android module only through its biometric-gate feature, and
-  # notifications a second one, platform/android-fcm, only through its fcm feature.
+  # secure-storage includes its Android module only through its biometric-gate feature,
+  # notifications a second one, platform/android-fcm, only through its fcm feature, and
+  # background-task a second one, platform/android-long, only through its long-task feature.
   feature=()
   [ "$id" = secure-storage ] && feature=(--feature biometric-gate)
   [ "$id" = notifications ] && feature=(--feature fcm)
+  [ "$id" = background-task ] && feature=(--feature long-task)
   if ! (cd "$app" && "$frust" plugin add "$id" ${feature[@]+"${feature[@]}"}) >"$tmp/add-$id.log" 2>&1; then
     cat "$tmp/add-$id.log" >&2
     echo "frust plugin add $id failed" >&2
@@ -79,7 +81,7 @@ while IFS= read -r m; do
   modules+=("$m")
 done < <(sed -n 's/^[[:space:]]*include(":\([^"]*\)").*/\1/p' "$app/android/settings.gradle.kts" | grep -vx app | sort -u)
 # Every listed plugin must have landed as a module, not merely been accepted by `plugin add`.
-for id in "${plugins[@]}" notifications-fcm; do
+for id in "${plugins[@]}" notifications-fcm background-task-long; do
   printf '%s\n' "${modules[@]}" | grep -qx "frust-$id" || {
     echo "plugin $id added but module frust-$id is not in settings.gradle.kts (found: ${modules[*]})" >&2
     exit 1

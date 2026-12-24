@@ -1628,6 +1628,63 @@ const BACKGROUND_TASK_BASE: &[Contribution] = &[
     },
 ];
 
+/// The `long-task` feature: what `frust::LongTask` needs beyond the base.
+///
+/// - The second Android module, `platform/android-long`, whose own manifest
+///   declares the service and no permission.
+/// - The two foreground-service type permissions it runs under (both restricted
+///   by Google Play), and `POST_NOTIFICATIONS`, which its progress notification
+///   needs on Android 13+ (`lintDebug` fails without the declaration). It is a
+///   declaration only: the plugin never requests it.
+/// - The iOS task identifier, and the `BackgroundTasks` framework link: the
+///   backend looks its classes up at run time, so nothing else links it.
+///
+/// No `UIBackgroundModes` entry: the iOS task runs without one.
+const BACKGROUND_TASK_LONG_TASK: &[Contribution] = &[
+    Contribution::GradleModule {
+        gradle_name: Cow::Borrowed(":frust-background-task-long"),
+        rel_path: Cow::Borrowed("plugins/background-task/platform/android-long"),
+    },
+    Contribution::ManifestPermission {
+        permission: Cow::Borrowed("android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"),
+    },
+    Contribution::ManifestPermission {
+        permission: Cow::Borrowed("android.permission.FOREGROUND_SERVICE_DATA_SYNC"),
+    },
+    Contribution::ManifestPermission {
+        permission: Cow::Borrowed("android.permission.POST_NOTIFICATIONS"),
+    },
+    Contribution::PlistArrayEntry {
+        key: Cow::Borrowed("BGTaskSchedulerPermittedIdentifiers"),
+        values: Cow::Borrowed(&[Cow::Borrowed(
+            "$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task",
+        )]),
+        comment: Cow::Borrowed(
+            "frust-background-task: the identifier of the task iOS runs a long \
+              task under.",
+        ),
+    },
+    Contribution::IosFramework {
+        name: Cow::Borrowed("BackgroundTasks"),
+    },
+];
+
+const BACKGROUND_TASK_FEATURES: &[FeatureSpec] = &[FeatureSpec {
+    id: Cow::Borrowed("long-task"),
+    summary: Cow::Borrowed(
+        "Long tasks (frust::LongTask): adds the `:frust-background-task-long` \
+          Android module, the Play-restricted FOREGROUND_SERVICE_MEDIA_PROCESSING \
+          and FOREGROUND_SERVICE_DATA_SYNC permissions, POST_NOTIFICATIONS \
+          (declared, not requested), the iOS BackgroundTasks framework and \
+          BGTaskSchedulerPermittedIdentifiers. An Info.plist that already has \
+          BGTaskSchedulerPermittedIdentifiers is not changed: add \
+          <string>$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task</string> to its \
+          array by hand.",
+    ),
+    contributions: Cow::Borrowed(BACKGROUND_TASK_LONG_TASK),
+    ..FeatureSpec::DEFAULT
+}];
+
 const BACKGROUND_TASK: PluginSpec = PluginSpec {
     id: Cow::Borrowed("background-task"),
     summary: Cow::Borrowed(
@@ -1637,7 +1694,7 @@ const BACKGROUND_TASK: PluginSpec = PluginSpec {
     ),
     crate_dir: Cow::Borrowed("background-task"),
     base: Cow::Borrowed(BACKGROUND_TASK_BASE),
-    optional_features: Cow::Borrowed(&[]),
+    optional_features: Cow::Borrowed(BACKGROUND_TASK_FEATURES),
     requires_sibling: None,
     ..PluginSpec::DEFAULT
 };
@@ -1950,6 +2007,61 @@ mod tests {
         assert!(matches!(&spec.base[1], Contribution::ManifestPermission {
                 permission
             } if permission == "android.permission.INTERNET"));
+    }
+
+    /// The base stays the dependency and the short-task module; `long-task` is
+    /// the second module, three permissions, the iOS identifier and the
+    /// framework link, and nothing else.
+    #[test]
+    fn background_task_long_task_feature_contributions_match_the_final_accounting() {
+        let spec = find_plugin("background-task").unwrap();
+        assert_eq!(
+            &*spec.base,
+            [
+                Contribution::CargoDep {
+                    name: Cow::Borrowed("frust-background-task"),
+                },
+                Contribution::GradleModule {
+                    gradle_name: Cow::Borrowed(":frust-background-task"),
+                    rel_path: Cow::Borrowed("plugins/background-task/platform/android"),
+                },
+            ]
+        );
+        let ids: Vec<&str> = spec.optional_features.iter().map(|f| &*f.id).collect();
+        assert_eq!(ids, ["long-task"]);
+        let feature = &spec.optional_features[0];
+        let permission = |name: &'static str| Contribution::ManifestPermission {
+            permission: Cow::Borrowed(name),
+        };
+        assert!(
+            matches!(&feature.contributions[..], [
+                module,
+                media,
+                data,
+                notifications,
+                Contribution::PlistArrayEntry { key, values, comment },
+                Contribution::IosFramework { name },
+            ] if *module == Contribution::GradleModule {
+                    gradle_name: Cow::Borrowed(":frust-background-task-long"),
+                    rel_path: Cow::Borrowed("plugins/background-task/platform/android-long"),
+                }
+                && *media
+                    == permission("android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING")
+                && *data == permission("android.permission.FOREGROUND_SERVICE_DATA_SYNC")
+                && *notifications == permission("android.permission.POST_NOTIFICATIONS")
+                && key == "BGTaskSchedulerPermittedIdentifiers"
+                && values[..]
+                    == [Cow::Borrowed("$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task")]
+                && !comment.contains("--")
+                && name == "BackgroundTasks"),
+            "{:?}",
+            feature.contributions
+        );
+        assert!(
+            feature
+                .summary
+                .contains("already has BGTaskSchedulerPermittedIdentifiers")
+        );
     }
 
     /// No registry entry or feature states a platform floor except `onnx`'s
