@@ -47,7 +47,7 @@ mod ios_bookmark;
 
 use std::cell::Cell;
 use std::ffi::{OsStr, c_void};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ pub(crate) use ios_bookmark::GrantState;
 
 use crate::cancel::ProgressThrottle;
 use crate::export::{copy_file_with, io_error};
-use crate::folder::reserve_unique_name;
+use crate::folder::write_into;
 use crate::{
     CallOptions, CancelToken, ExportOutcome, FileDialogError, FileFilter, FileProgress,
     FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
@@ -937,84 +937,6 @@ pub(crate) fn write_file(
     let root = grant.local_path().ok_or(FileDialogError::AccessLost)?;
     let _scope = grant.state.enter_scope();
     write_into(root, name, source, &options.call)
-}
-
-/// Copies `source` into `root` under a free name, as one item. A cancel or failure removes what
-/// was created.
-fn write_into(
-    root: &Path,
-    name: &str,
-    source: &Path,
-    options: &CallOptions,
-) -> Result<WrittenFile, FileDialogError> {
-    if !root.is_dir() {
-        return Err(FileDialogError::AccessLost);
-    }
-    if !source.is_file() {
-        log::warn!("frust-file-dialogs: the source to write is not a readable file");
-        return Err(FileDialogError::Io);
-    }
-    let destination = reserve_unique_name(root, name).map_err(|error| write_error(root, error))?;
-    let progress = Progress::new(options, 1);
-    progress.report(0, 0.0);
-    let written = copy_file_with(
-        source,
-        &destination,
-        options.cancel.as_ref(),
-        &mut |copied, total| {
-            let fraction = if total == 0 {
-                0.0
-            } else {
-                copied as f64 / total as f64
-            };
-            progress.report(0, fraction);
-        },
-    )
-    .and_then(|()| {
-        destination
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .ok_or(FileDialogError::Io)
-    });
-    match written {
-        Ok(name) => {
-            progress.report(1, 1.0);
-            Ok(WrittenFile { name })
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&destination);
-            Err(write_error(root, error))
-        }
-    }
-}
-
-/// Turns an [`FileDialogError::Io`] into [`FileDialogError::NotWritable`] when `root` refuses
-/// new files. The shared copy steps report no error kind, so the folder is asked again.
-fn write_error(root: &Path, error: FileDialogError) -> FileDialogError {
-    if error == FileDialogError::Io && refuses_writes(root) {
-        FileDialogError::NotWritable
-    } else {
-        error
-    }
-}
-
-/// Whether creating a file in `dir` is denied, found by creating one and removing it.
-fn refuses_writes(dir: &Path) -> bool {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let probe = dir.join(format!(".frust-{}-{stamp:x}.probe", std::process::id()));
-    match OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            false
-        }
-        Err(error) => matches!(
-            error.kind(),
-            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-        ),
-    }
 }
 
 pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError> {

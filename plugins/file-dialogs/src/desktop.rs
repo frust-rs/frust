@@ -1,15 +1,13 @@
 //! Desktop backend: maps a [`Request`] onto `rfd`'s synchronous dialog; a folder
 //! grant is just its absolute path.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cancel::ProgressThrottle;
-use crate::export::copy_file_with;
-use crate::folder::reserve_unique_name;
+use crate::export::{CopyProgress, copy_file_with};
+use crate::folder::write_into;
 use crate::{
-    CallOptions, ExportOutcome, FileDialogError, FileProgress, FolderEntry, FolderGrant, Kind,
-    ListOptions, Request, WriteOptions, WrittenFile,
+    CallOptions, ExportOutcome, FileDialogError, FolderEntry, FolderGrant, Kind, ListOptions,
+    Request, WriteOptions, WrittenFile,
 };
 
 /// A desktop grant holds nothing beyond its path.
@@ -50,8 +48,6 @@ pub(crate) fn is_writable(_grant: &FolderGrant) -> bool {
     true
 }
 
-/// Reserves a free name in the folder, then copies `source` over that placeholder. A cancel or
-/// failure removes it again.
 pub(crate) fn write_file(
     grant: &FolderGrant,
     name: &str,
@@ -59,28 +55,7 @@ pub(crate) fn write_file(
     options: &WriteOptions,
 ) -> Result<WrittenFile, FileDialogError> {
     let root = grant.local_path().ok_or(FileDialogError::AccessLost)?;
-    if !root.is_dir() {
-        return Err(FileDialogError::AccessLost);
-    }
-    if !source.is_file() {
-        log::warn!("frust-file-dialogs: the source to write is not a readable file");
-        return Err(FileDialogError::Io);
-    }
-    let destination = reserve_unique_name(root, name)?;
-    let written = copy_reporting(source, &destination, &options.call).and_then(|()| {
-        destination
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .ok_or(FileDialogError::Io)
-    });
-    match written {
-        Ok(name) => Ok(WrittenFile { name }),
-        Err(err) => {
-            let _ = fs::remove_file(&destination);
-            Err(err)
-        }
-    }
+    write_into(root, name, source, &options.call)
 }
 
 pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError> {
@@ -135,31 +110,14 @@ fn copy_reporting(
     destination: &Path,
     options: &CallOptions,
 ) -> Result<(), FileDialogError> {
-    let throttle = options.progress.clone().map(ProgressThrottle::new);
-    let report = |done: usize, fraction: f64| {
-        if let Some(throttle) = &throttle {
-            throttle.report(FileProgress {
-                items: 1,
-                done,
-                fraction,
-            });
-        }
-    };
-    report(0, 0.0);
+    let progress = CopyProgress::start(options);
     copy_file_with(
         source,
         destination,
         options.cancel.as_ref(),
-        &mut |copied, total| {
-            let fraction = if total == 0 {
-                0.0
-            } else {
-                copied as f64 / total as f64
-            };
-            report(0, fraction);
-        },
+        &mut |copied, total| progress.copied(copied, total),
     )?;
-    report(1, 1.0);
+    progress.finish();
     Ok(())
 }
 
@@ -454,6 +412,23 @@ mod tests {
         }
         assert_eq!(folder_names(dir.path()), ["sub"]);
         assert!(folder_names(&dir.path().join("sub")).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_file_refuses_a_name_windows_cannot_store() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        let grant = grant_on(&dir);
+        for name in ["a:b", "a?", "a\tb", "a.", "a ", "NUL", "com1.txt"] {
+            assert_eq!(
+                grant.write_file(name, &source, &WriteOptions::new()),
+                Err(FileDialogError::Io),
+                "{name:?}"
+            );
+        }
+        assert!(folder_names(dir.path()).is_empty());
     }
 
     #[test]
