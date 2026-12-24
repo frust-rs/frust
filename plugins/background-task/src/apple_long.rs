@@ -10,11 +10,25 @@
 //! registered at most once per process, before the first submit, and a request goes in
 //! only while the [`System`] slot is idle.
 //!
+//! A launch normally follows its submit within milliseconds. When it has not come after a
+//! few seconds, the task falls back to a background assertion and the slot is idle again.
+//! If the task began right after another one completed, the system may have dropped its
+//! request because it still counted the other as live, so the request goes in once more,
+//! under the assertion. Launches of one identifier cannot be told apart, so a launch that
+//! still arrives late is used by what is live then:
+//!
+//! - the task that fell back takes it: its grant becomes `Long` and its assertion ends;
+//! - a newer task still waiting for its own launch takes it;
+//! - while another system task runs, it is completed at once, as a success: the work it
+//!   was requested for is running or has reported its own result;
+//! - otherwise it is completed with the result of the last task that ended.
+//!
 //! The launch handler runs off the main thread; the task it delivers is configured there,
 //! handed over once, and from then on messaged only on the main thread. The lock is never
 //! held across a [`Platform`] call.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use frust_reactive::{
     LongTaskBackend, LongTaskGrant, LongTaskRequest, LongTaskState, LongTaskStop,
@@ -25,6 +39,10 @@ use frust_reactive::{
 fn request_identifier(bundle_id: &str) -> String {
     format!("{bundle_id}.frust-long-task")
 }
+
+/// How soon after a completion the system may still count the completed task as live. An
+/// estimate: a submit 2.2 s after a completion has been seen to launch.
+const RESTART_WINDOW: Duration = Duration::from_secs(5);
 
 /// What the app last asked the system to show.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +74,9 @@ trait Platform: Send + Sync + 'static {
     fn supported(&self) -> bool;
     /// Register the launch handler. A second call aborts the process.
     fn register(&self) -> bool;
+    /// Whether the app is out of the background, where a request may be submitted. Main
+    /// thread.
+    fn in_foreground(&self) -> bool;
     /// Submit a request. Aborts the process when no handler is registered.
     fn submit(&self, shown: &Shown) -> Result<(), String>;
     /// Ask `state` to stop when the system expires `task`.
@@ -105,6 +126,13 @@ enum System<T> {
     },
 }
 
+impl<T> System<T> {
+    /// Whether the system has started a task for `id` that the app has not finished.
+    fn runs(&self, id: u64) -> bool {
+        matches!(self, Self::Launching { id: own, .. } | Self::Running { id: own, .. } if *own == id)
+    }
+}
+
 /// The task the app holds.
 struct Live {
     id: u64,
@@ -115,6 +143,10 @@ struct Live {
     progress_changed: bool,
     /// Held instead of a system task on the fallback path.
     assertion: Option<usize>,
+    /// Begun within [`RESTART_WINDOW`] of a completion, and not yet submitted again.
+    may_resubmit: bool,
+    /// Its launch timeout has passed, so a late launch is still welcome.
+    overdue: bool,
 }
 
 struct Inner<T> {
@@ -122,6 +154,35 @@ struct Inner<T> {
     last_id: u64,
     system: System<T>,
     live: Option<Live>,
+    /// When the last system task was completed.
+    completed_at: Option<Instant>,
+    /// How the last task ended, for a launch that arrives after it.
+    last_result: bool,
+}
+
+impl<T> Inner<T> {
+    /// Hand the result of task `id` to its system task. Returns whether that task runs, so
+    /// that a [`Job::Complete`] is due.
+    fn end(&mut self, id: u64, success: bool) -> bool {
+        self.last_result = success;
+        let system = std::mem::replace(&mut self.system, System::Idle);
+        self.system = match system {
+            System::Waiting { id: own, .. } if own == id => System::Waiting {
+                id,
+                finished: Some(success),
+            },
+            System::Launching { id: own, .. } if own == id => System::Launching {
+                id,
+                finished: Some(success),
+            },
+            System::Running { id: own, task } if own == id => {
+                self.system = System::Ending { task, success };
+                return true;
+            }
+            other => other,
+        };
+        false
+    }
 }
 
 struct LongTasks<P: Platform> {
@@ -138,6 +199,8 @@ impl<P: Platform> LongTasks<P> {
                 last_id: 0,
                 system: System::Idle,
                 live: None,
+                completed_at: None,
+                last_result: false,
             }),
         }
     }
@@ -169,27 +232,33 @@ impl<P: Platform> LongTasks<P> {
     }
 
     /// Submit a request for the live task `id`. On `false` nothing was submitted.
-    fn submit(&self, id: u64, shown: &Shown, state: &LongTaskState) -> bool {
+    fn submit(&self, id: u64) -> bool {
         if !self.platform.supported() || !self.registered() {
             return false;
         }
-        {
+        let shown = {
             let mut inner = self.inner();
-            if !matches!(inner.system, System::Idle) {
+            let Inner { system, live, .. } = &mut *inner;
+            let (System::Idle, Some(live)) = (&system, live.as_ref().filter(|live| live.id == id))
+            else {
                 return false;
-            }
+            };
             // Before the call: the launch handler may run before `submit` returns.
-            inner.system = System::Waiting { id, finished: None };
-        }
-        state.set_grant(LongTaskGrant::Long);
-        match self.platform.submit(shown) {
+            *system = System::Waiting { id, finished: None };
+            live.shown.clone()
+        };
+        match self.platform.submit(&shown) {
             Ok(()) => {
                 self.platform.arm_launch_timeout(id);
                 true
             }
             Err(reason) => {
                 log::warn!("frust-background-task: long task not started: {reason}");
-                self.inner().system = System::Idle;
+                let mut inner = self.inner();
+                // Not if the late launch of an earlier request came meanwhile.
+                if matches!(inner.system, System::Waiting { id: own, .. } if own == id) {
+                    inner.system = System::Idle;
+                }
                 false
             }
         }
@@ -197,30 +266,36 @@ impl<P: Platform> LongTasks<P> {
 
     /// Protect the live task `id` with a background assertion. Main thread.
     fn fall_back(&self, id: u64) {
-        let Some((state, name)) = self
+        let Some(name) = self
             .inner()
             .live
             .as_ref()
             .filter(|live| live.id == id)
-            .map(|live| (live.state.clone(), live.name.clone()))
+            .map(|live| live.name.clone())
         else {
             return;
         };
-        let Some(assertion) = self.platform.begin_assertion(id) else {
-            state.set_grant(LongTaskGrant::None);
-            log::warn!("frust-background-task: long task {name:?} runs unprotected");
-            return;
-        };
-        state.set_grant(LongTaskGrant::ShortGrace);
-        let kept = match self.inner().live.as_mut().filter(|live| live.id == id) {
-            Some(live) => {
-                live.assertion = Some(assertion);
-                true
+        let assertion = self.platform.begin_assertion(id);
+        if assertion.is_none() {
+            log::warn!("frust-background-task: no background assertion for long task {name:?}");
+        }
+        let unused = {
+            let mut inner = self.inner();
+            let Inner { system, live, .. } = &mut *inner;
+            match live.as_mut().filter(|live| live.id == id) {
+                Some(live) if !system.runs(id) => {
+                    live.state.set_grant(match assertion {
+                        Some(_) => LongTaskGrant::ShortGrace,
+                        None => LongTaskGrant::None,
+                    });
+                    live.assertion = assertion;
+                    None
+                }
+                // Finished, or launched late, on another thread meanwhile.
+                _ => assertion,
             }
-            None => false,
         };
-        // Finished on another thread meanwhile.
-        if !kept {
+        if let Some(assertion) = unused {
             self.platform.end_assertion(assertion);
         }
     }
@@ -228,38 +303,63 @@ impl<P: Platform> LongTasks<P> {
     /// The assertion of task `id` ran out. UIKit calls this on the main thread and kills
     /// an app that still holds the assertion when it returns.
     fn assertion_expired(&self, id: u64) {
-        let expired = self
-            .inner()
-            .live
-            .take_if(|live| live.id == id && live.assertion.is_some());
-        if let Some(live) = expired {
-            live.state.request_stop(LongTaskStop::Expired);
-            live.state.mark_ended();
-            if let Some(assertion) = live.assertion {
-                self.platform.end_assertion(assertion);
+        let assertion = {
+            let mut inner = self.inner();
+            let Some(live) = inner.live.as_mut().filter(|live| live.id == id) else {
+                return;
+            };
+            let Some(assertion) = live.assertion.take() else {
+                return;
+            };
+            // A task that has launched late no longer needs the assertion.
+            if !inner.system.runs(id) {
+                if let Some(live) = inner.live.take() {
+                    live.state.request_stop(LongTaskStop::Expired);
+                    live.state.mark_ended();
+                }
+                inner.end(id, false);
             }
-        }
+            assertion
+        };
+        self.platform.end_assertion(assertion);
     }
 
-    /// The launch handler delivered `task`. Runs on the system's background queue.
+    /// The launch handler delivered `task`. Runs on the system's background queue. The
+    /// module docs say who gets a late one.
     fn deliver(&self, task: P::Task) {
-        let claimed = {
+        let (id, state) = {
             let mut inner = self.inner();
-            let waiting = match inner.system {
-                System::Waiting { id, finished } => Some((id, finished)),
-                _ => None,
+            let claimed = match &inner.system {
+                System::Waiting { id, finished } => Some((*id, *finished)),
+                System::Idle => {
+                    let live = inner.live.as_ref().filter(|live| live.overdue);
+                    live.map(|live| (live.id, None))
+                }
+                _ => {
+                    drop(inner);
+                    log::debug!("frust-background-task: surplus long-task launch ended");
+                    self.platform.complete(&task, true);
+                    return;
+                }
             };
-            waiting.map(|(id, finished)| {
-                inner.system = System::Launching { id, finished };
-                let state = inner.live.as_ref().filter(|live| live.id == id);
-                (id, state.map(|live| live.state.clone()))
-            })
-        };
-        let Some((id, state)) = claimed else {
-            // Its launch timeout has passed, so no one waits for it.
-            log::debug!("frust-background-task: late long-task launch ended");
-            self.platform.complete(&task, false);
-            return;
+            let Some((id, finished)) = claimed else {
+                log::debug!("frust-background-task: late long-task launch ended");
+                // Through the slot, so that no submit goes in before the completion.
+                inner.system = System::Ending {
+                    task,
+                    success: inner.last_result,
+                };
+                drop(inner);
+                self.platform.on_main(Job::Complete);
+                return;
+            };
+            inner.system = System::Launching { id, finished };
+            let live = inner.live.as_mut().filter(|live| live.id == id);
+            let state = live.map(|live| {
+                live.state.set_grant(LongTaskGrant::Long);
+                live.state.clone()
+            });
+            (id, state)
         };
         if let Some(state) = state {
             self.platform.watch_expiry(&task, state);
@@ -295,7 +395,7 @@ impl<P: Platform> LongTasks<P> {
     }
 
     fn apply(&self) {
-        let (task, shown, text, progress) = {
+        let (task, shown, text, progress, assertion) = {
             let mut inner = self.inner();
             let Inner { system, live, .. } = &mut *inner;
             let (System::Running { task, .. }, Some(live)) = (system, live) else {
@@ -303,7 +403,9 @@ impl<P: Platform> LongTasks<P> {
             };
             let text = std::mem::take(&mut live.text_changed);
             let progress = std::mem::take(&mut live.progress_changed);
-            (task.clone(), live.shown.clone(), text, progress)
+            // Left from the fallback, if the launch came late.
+            let assertion = live.assertion.take();
+            (task.clone(), live.shown.clone(), text, progress, assertion)
         };
         if text {
             self.platform
@@ -312,13 +414,19 @@ impl<P: Platform> LongTasks<P> {
         if progress && let Some((done, total)) = shown.progress {
             self.platform.apply_progress(&task, done, total);
         }
+        if let Some(assertion) = assertion {
+            self.platform.end_assertion(assertion);
+        }
     }
 
     fn complete(&self) {
         let ending = {
             let mut inner = self.inner();
             match std::mem::replace(&mut inner.system, System::Idle) {
-                System::Ending { task, success } => Some((task, success)),
+                System::Ending { task, success } => {
+                    inner.completed_at = Some(Instant::now());
+                    Some((task, success))
+                }
                 other => {
                     inner.system = other;
                     None
@@ -330,18 +438,31 @@ impl<P: Platform> LongTasks<P> {
         }
     }
 
+    /// The request of task `id` has waited long enough for its launch.
     fn launch_timeout(&self, id: u64) {
-        {
+        let resubmit = {
             let mut inner = self.inner();
-            match inner.system {
-                System::Waiting { id: waiting, .. } if waiting == id => {
-                    inner.system = System::Idle;
-                }
-                _ => return,
+            if !matches!(inner.system, System::Waiting { id: own, .. } if own == id) {
+                return;
             }
-        }
-        log::warn!("frust-background-task: the system accepted a long task but never ran it");
+            inner.system = System::Idle;
+            let Some(live) = inner.live.as_mut().filter(|live| live.id == id) else {
+                return;
+            };
+            if std::mem::replace(&mut live.overdue, true) {
+                // The second request got no launch either; the task has fallen back.
+                return;
+            }
+            std::mem::take(&mut live.may_resubmit)
+        };
+        log::warn!("frust-background-task: the system has not started a long task it accepted");
+        // Before another submit: nothing protects the task while that waits.
         self.fall_back(id);
+        // Safe even if the first request is live after all: the system then drops this
+        // one, or launches both, and `deliver` handles a second launch.
+        if resubmit && self.platform.in_foreground() {
+            self.submit(id);
+        }
     }
 
     /// Change what the live task `id` shows, and queue one [`Job::Apply`] for any number
@@ -375,11 +496,6 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
     fn begin(&self, request: &LongTaskRequest, state: &Arc<LongTaskState>) -> u64 {
         // A task finished on another thread may still have its completion queued.
         self.complete();
-        let shown = Shown {
-            title: request.title().to_owned(),
-            subtitle: request.subtitle_text().map(str::to_owned),
-            progress: None,
-        };
         let id = {
             let mut inner = self.inner();
             if inner.live.is_some() {
@@ -387,18 +503,28 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
                 return 0;
             }
             inner.last_id += 1;
+            let restart = inner
+                .completed_at
+                .is_some_and(|at| at.elapsed() < RESTART_WINDOW);
+            state.set_grant(LongTaskGrant::Long);
             inner.live = Some(Live {
                 id: inner.last_id,
                 name: request.name().to_owned(),
                 state: state.clone(),
-                shown: shown.clone(),
+                shown: Shown {
+                    title: request.title().to_owned(),
+                    subtitle: request.subtitle_text().map(str::to_owned),
+                    progress: None,
+                },
                 text_changed: false,
                 progress_changed: false,
                 assertion: None,
+                may_resubmit: restart,
+                overdue: false,
             });
             inner.last_id
         };
-        if !self.submit(id, &shown, state) {
+        if !self.submit(id) {
             self.fall_back(id);
         }
         id
@@ -425,23 +551,7 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
             let Some(live) = inner.live.take_if(|live| live.id == id) else {
                 return;
             };
-            let mut ending = false;
-            inner.system = match std::mem::replace(&mut inner.system, System::Idle) {
-                System::Waiting { id: own, .. } if own == id => System::Waiting {
-                    id,
-                    finished: Some(success),
-                },
-                System::Launching { id: own, .. } if own == id => System::Launching {
-                    id,
-                    finished: Some(success),
-                },
-                System::Running { id: own, task } if own == id => {
-                    ending = true;
-                    System::Ending { task, success }
-                }
-                other => other,
-            };
-            (live.assertion, ending)
+            (live.assertion, inner.end(id, success))
         };
         if let Some(assertion) = assertion {
             self.platform.end_assertion(assertion);
@@ -473,7 +583,7 @@ mod ios {
         BGContinuedProcessingTaskRequestSubmissionStrategy, BGTask, BGTaskScheduler,
     };
     use objc2_foundation::{NSArray, NSBundle, NSProgressReporting, NSString};
-    use objc2_ui_kit::{UIApplication, UIBackgroundTaskInvalid};
+    use objc2_ui_kit::{UIApplication, UIApplicationState, UIBackgroundTaskInvalid};
 
     use super::{Job, LongTasks, Platform, Shown, request_identifier};
     use crate::apple::end_on_main;
@@ -586,6 +696,13 @@ mod ios {
             }
         }
 
+        fn in_foreground(&self) -> bool {
+            MainThreadMarker::new().is_some_and(|mtm| {
+                UIApplication::sharedApplication(mtm).applicationState()
+                    != UIApplicationState::Background
+            })
+        }
+
         fn submit(&self, shown: &Shown) -> Result<(), String> {
             let identifier = self.identifier().ok_or("not supported")?;
             // SAFETY: the class exists (`permitted_identifier` looked it up) and the
@@ -601,7 +718,7 @@ mod ios {
                 request.setStrategy(BGContinuedProcessingTaskRequestSubmissionStrategy::Fail);
                 BGTaskScheduler::sharedScheduler().submitTaskRequest_error(&request)
             }
-            .map_err(|e| format!("{} (code {})", e.localizedDescription(), e.code()))
+            .map_err(|e| format!("{} code {}", e.domain(), e.code()))
         }
 
         fn watch_expiry(&self, task: &TaskHandle, state: Arc<LongTaskState>) {
@@ -698,13 +815,27 @@ mod tests {
         EndAssertion(usize),
     }
 
+    /// A platform call inside which a test runs something, as another thread could.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum During {
+        Submit,
+        Watch,
+        BeginAssertion,
+    }
+
+    type Hook = Box<dyn FnOnce() + Send>;
+
     #[derive(Default)]
     struct Script {
         unsupported: bool,
         register_fails: bool,
         submit_fails: bool,
         assertion_refused: bool,
+        in_background: bool,
+        hooks: Vec<(During, Hook)>,
         calls: Vec<Call>,
+        /// Every call ever made, for the checks at the end of each test.
+        history: Vec<Call>,
         jobs: Vec<Job>,
         timeouts: Vec<u64>,
         watched: Vec<Arc<LongTaskState>>,
@@ -719,7 +850,25 @@ mod tests {
         }
 
         fn record(&self, call: Call) {
-            self.script().calls.push(call);
+            let mut script = self.script();
+            script.history.push(call.clone());
+            script.calls.push(call);
+        }
+
+        /// Run `hook` inside the next `during` call, once that call is recorded.
+        fn hook(&self, during: During, hook: impl FnOnce() + Send + 'static) {
+            self.script().hooks.push((during, Box::new(hook)));
+        }
+
+        fn reached(&self, during: During) {
+            let hook = {
+                let mut script = self.script();
+                let next = script.hooks.iter().position(|(at, _)| *at == during);
+                next.map(|index| script.hooks.remove(index).1)
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
         }
 
         fn take(&self) -> Vec<Call> {
@@ -737,8 +886,12 @@ mod tests {
             self.record(Call::Register);
             !self.script().register_fails
         }
+        fn in_foreground(&self) -> bool {
+            !self.script().in_background
+        }
         fn submit(&self, shown: &Shown) -> Result<(), String> {
             self.record(Call::Submit(shown.title.clone(), shown.subtitle.clone()));
+            self.reached(During::Submit);
             match self.script().submit_fails {
                 true => Err("busy".into()),
                 false => Ok(()),
@@ -747,6 +900,7 @@ mod tests {
         fn watch_expiry(&self, task: &u32, state: Arc<LongTaskState>) {
             self.record(Call::Watch(*task));
             self.script().watched.push(state);
+            self.reached(During::Watch);
         }
         fn apply_text(&self, task: &u32, title: &str, subtitle: Option<&str>) {
             self.record(Call::Text(*task, title.into(), subtitle.map(str::to_owned)));
@@ -759,6 +913,7 @@ mod tests {
         }
         fn begin_assertion(&self, id: u64) -> Option<usize> {
             self.record(Call::BeginAssertion(id));
+            self.reached(During::BeginAssertion);
             (!self.script().assertion_refused).then_some(100 + id as usize)
         }
         fn end_assertion(&self, assertion: usize) {
@@ -776,6 +931,48 @@ mod tests {
         tasks: Arc<LongTasks<FakePlatform>>,
         fake: FakePlatform,
         _serial: MutexGuard<'static, ()>,
+    }
+
+    /// What must hold in every ordering: one registration, no submit while a watched
+    /// system task is uncompleted, and one end per system task and per assertion.
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                return;
+            }
+            let history = std::mem::take(&mut self.fake.script().history);
+            let mut registered = false;
+            let mut running = None;
+            let mut completed = Vec::new();
+            let mut held = Vec::new();
+            for call in &history {
+                match call {
+                    Call::Register => {
+                        assert!(!registered, "a second register: {history:?}");
+                        registered = true;
+                    }
+                    Call::Submit(..) => {
+                        assert!(registered, "a submit before the register: {history:?}");
+                        assert_eq!(running, None, "a submit while live: {history:?}");
+                    }
+                    Call::Watch(task) => {
+                        assert_eq!(running, None, "two live tasks: {history:?}");
+                        running = Some(*task);
+                    }
+                    Call::Complete(task, _) => {
+                        assert!(!completed.contains(task), "completed twice: {history:?}");
+                        completed.push(*task);
+                        running = running.filter(|live| live != task);
+                    }
+                    Call::BeginAssertion(id) => held.push(100 + *id as usize),
+                    Call::EndAssertion(assertion) => {
+                        let index = held.iter().position(|held| held == assertion);
+                        held.remove(index.expect("an assertion ended twice"));
+                    }
+                    Call::Text(..) | Call::Progress(..) => {}
+                }
+            }
+        }
     }
 
     impl Rig {
@@ -804,6 +1001,13 @@ mod tests {
             }
         }
 
+        /// Make the last completion older than [`RESTART_WINDOW`].
+        fn age_completion(&self) {
+            let mut inner = self.tasks.inner();
+            let at = inner.completed_at.expect("a completed task");
+            inner.completed_at = at.checked_sub(RESTART_WINDOW);
+        }
+
         fn time_out(&self) {
             let ids = std::mem::take(&mut self.fake.script().timeouts);
             for id in ids {
@@ -814,6 +1018,17 @@ mod tests {
 
     fn begin() -> LongTask {
         LongTask::begin(&LongTaskRequest::new("export", "Exporting").subtitle("3 files"))
+    }
+
+    /// A task that a hook begins, finishes or keeps.
+    type Slot = Arc<Mutex<Option<LongTask>>>;
+
+    fn slot(task: Option<LongTask>) -> Slot {
+        Arc::new(Mutex::new(task))
+    }
+
+    fn take(slot: &Slot) -> LongTask {
+        slot.lock().unwrap().take().expect("a task in the slot")
     }
 
     fn submitted() -> Call {
@@ -961,19 +1176,382 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_timeout_falls_back_and_a_late_launch_is_ended() {
+    fn a_launch_after_the_timeout_upgrades_the_task_that_fell_back() {
         let rig = Rig::new(Script::default());
         let task = begin();
         rig.pump();
         rig.time_out();
         assert_eq!(task.grant(), LongTaskGrant::ShortGrace);
         assert_eq!(rig.pump(), [Call::BeginAssertion(1)]);
+        task.set_progress(1, 3);
         rig.tasks.deliver(1);
-        assert_eq!(rig.pump(), [Call::Complete(1, false)]);
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Watch(1),
+                original_text(1),
+                Call::Progress(1, 1, 3),
+                Call::EndAssertion(101)
+            ]
+        );
         assert_eq!(task.stop_requested(), None);
+        task.set_progress(2, 3);
+        assert_eq!(rig.pump(), [Call::Progress(1, 2, 3)]);
         task.finish(true);
-        assert_eq!(rig.pump(), [Call::EndAssertion(101)]);
+        assert_eq!(rig.pump(), [Call::Complete(1, true)]);
         assert_eq!(begin().grant(), LongTaskGrant::Long);
+    }
+
+    #[test]
+    fn a_finish_during_a_late_launch_ends_the_assertion_and_the_task() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.time_out();
+        rig.pump();
+        rig.fake.hook(During::Watch, move || task.finish(true));
+        rig.tasks.deliver(1);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Watch(1),
+                Call::EndAssertion(101),
+                Call::Complete(1, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_assertion_that_expires_during_a_late_launch_does_not_stop_the_task() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.time_out();
+        rig.pump();
+        let tasks = rig.tasks.clone();
+        rig.fake
+            .hook(During::Watch, move || tasks.assertion_expired(1));
+        rig.tasks.deliver(1);
+        assert_eq!(
+            rig.pump(),
+            [Call::Watch(1), Call::EndAssertion(101), original_text(1)]
+        );
+        assert_eq!(task.stop_requested(), None);
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        task.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(1, true)]);
+    }
+
+    #[test]
+    fn a_launch_during_the_fallback_keeps_the_long_grant() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.pump();
+        let tasks = rig.tasks.clone();
+        rig.fake
+            .hook(During::BeginAssertion, move || tasks.deliver(1));
+        rig.time_out();
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::BeginAssertion(1),
+                Call::Watch(1),
+                Call::EndAssertion(101),
+                original_text(1)
+            ]
+        );
+        task.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(1, true)]);
+    }
+
+    #[test]
+    fn a_finish_while_the_assertion_is_taken_ends_it_once() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.pump();
+        rig.fake
+            .hook(During::BeginAssertion, move || task.finish(true));
+        rig.time_out();
+        assert_eq!(
+            rig.pump(),
+            [Call::BeginAssertion(1), Call::EndAssertion(101)]
+        );
+    }
+
+    #[test]
+    fn an_assertion_that_expires_after_the_timeout_fails_a_late_launch() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.time_out();
+        rig.pump();
+        rig.tasks.assertion_expired(1);
+        assert_eq!(task.stop_requested(), Some(LongTaskStop::Expired));
+        rig.tasks.deliver(1);
+        assert_eq!(
+            rig.pump(),
+            [Call::EndAssertion(101), Call::Complete(1, false)]
+        );
+        task.finish(false);
+        assert_eq!(rig.pump(), []);
+    }
+
+    #[test]
+    fn a_launch_after_an_early_finish_and_the_timeout_gets_the_result() {
+        for success in [true, false] {
+            let rig = Rig::new(Script::default());
+            begin().finish(success);
+            rig.time_out();
+            rig.pump();
+            rig.tasks.deliver(1);
+            assert_eq!(rig.pump(), [Call::Complete(1, success)]);
+        }
+    }
+
+    #[test]
+    fn a_late_launch_is_completed_before_the_next_submit() {
+        let rig = Rig::new(Script::default());
+        begin().finish(true);
+        rig.time_out();
+        rig.pump();
+        rig.tasks.deliver(1);
+        let _next = begin();
+        assert_eq!(rig.pump(), [Call::Complete(1, true), submitted()]);
+    }
+
+    #[test]
+    fn a_newer_waiting_task_takes_a_late_launch_and_its_own_ends_as_a_success() {
+        // Its own launch comes while it runs, or after it finished.
+        for finished_first in [false, true] {
+            let rig = Rig::new(Script::default());
+            begin().finish(false);
+            rig.time_out();
+            let second = begin();
+            rig.pump();
+            rig.tasks.deliver(1);
+            assert_eq!(rig.pump(), [Call::Watch(1), original_text(1)]);
+            if finished_first {
+                second.finish(true);
+                assert_eq!(rig.pump(), [Call::Complete(1, true)]);
+                rig.tasks.deliver(2);
+                assert_eq!(rig.pump(), [Call::Complete(2, true)]);
+            } else {
+                rig.tasks.deliver(2);
+                assert_eq!(rig.pump(), [Call::Complete(2, true)]);
+                assert_eq!(second.grant(), LongTaskGrant::Long);
+                second.finish(false);
+                assert_eq!(rig.pump(), [Call::Complete(1, false)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_finish_during_the_launch_completes_the_task() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.pump();
+        rig.fake.hook(During::Watch, move || task.finish(true));
+        rig.tasks.deliver(1);
+        assert_eq!(rig.pump(), [Call::Watch(1), Call::Complete(1, true)]);
+    }
+
+    #[test]
+    fn a_begin_during_the_launch_of_a_finished_task_falls_back() {
+        let rig = Rig::new(Script::default());
+        let first = begin();
+        rig.pump();
+        let second = slot(None);
+        let begun = second.clone();
+        rig.fake.hook(During::Watch, move || {
+            first.finish(true);
+            *begun.lock().unwrap() = Some(begin());
+        });
+        rig.tasks.deliver(1);
+        let second = take(&second);
+        assert_eq!(second.grant(), LongTaskGrant::ShortGrace);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Watch(1),
+                Call::BeginAssertion(2),
+                Call::Complete(1, true)
+            ]
+        );
+        second.finish(true);
+        assert_eq!(rig.pump(), [Call::EndAssertion(102)]);
+    }
+
+    #[test]
+    fn the_timeout_during_the_launch_changes_nothing() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.pump();
+        let tasks = rig.tasks.clone();
+        rig.fake
+            .hook(During::Watch, move || tasks.run(Job::LaunchTimeout(1)));
+        rig.tasks.deliver(1);
+        assert_eq!(rig.pump(), [Call::Watch(1), original_text(1)]);
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        task.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(1, true)]);
+    }
+
+    #[test]
+    fn a_launch_before_submit_returns_is_taken() {
+        let rig = Rig::new(Script::default());
+        let tasks = rig.tasks.clone();
+        rig.fake.hook(During::Submit, move || tasks.deliver(1));
+        let task = begin();
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        rig.time_out();
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Register,
+                submitted(),
+                Call::Watch(1),
+                original_text(1)
+            ]
+        );
+        task.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(1, true)]);
+    }
+
+    /// The first task ran and was finished, the second begun right after it, and the
+    /// system dropped the second's request.
+    fn restarted(rig: &Rig) -> LongTask {
+        let first = begin();
+        rig.tasks.deliver(1);
+        rig.pump();
+        first.finish(true);
+        let second = begin();
+        assert_eq!(rig.pump(), [Call::Complete(1, true), submitted()]);
+        second
+    }
+
+    #[test]
+    fn a_dropped_restart_is_submitted_once_more_under_an_assertion() {
+        let rig = Rig::new(Script::default());
+        let second = restarted(&rig);
+        second.set_text("Still exporting", None);
+        rig.time_out();
+        assert_eq!(second.grant(), LongTaskGrant::ShortGrace);
+        let resubmitted = Call::Submit("Still exporting".into(), None);
+        assert_eq!(rig.pump(), [Call::BeginAssertion(2), resubmitted]);
+        rig.tasks.deliver(2);
+        assert_eq!(second.grant(), LongTaskGrant::Long);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Watch(2),
+                Call::Text(2, "Still exporting".into(), None),
+                Call::EndAssertion(102)
+            ]
+        );
+        rig.time_out();
+        // The first request was live after all, and launches too.
+        rig.tasks.deliver(3);
+        assert_eq!(rig.pump(), [Call::Complete(3, true)]);
+        second.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(2, true)]);
+    }
+
+    #[test]
+    fn a_restart_dropped_twice_stays_on_its_assertion() {
+        let rig = Rig::new(Script::default());
+        let second = restarted(&rig);
+        rig.time_out();
+        assert_eq!(rig.pump(), [Call::BeginAssertion(2), submitted()]);
+        rig.time_out();
+        rig.time_out();
+        assert_eq!(rig.pump(), []);
+        assert_eq!(second.grant(), LongTaskGrant::ShortGrace);
+        // Even now a late launch is used.
+        rig.tasks.deliver(2);
+        assert_eq!(second.grant(), LongTaskGrant::Long);
+        second.finish(true);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::Watch(2),
+                Call::EndAssertion(102),
+                Call::Complete(2, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_resubmit_needs_a_recent_completion_the_foreground_and_no_launch() {
+        // Long after the completion.
+        let rig = Rig::new(Script::default());
+        let first = begin();
+        rig.tasks.deliver(1);
+        first.finish(true);
+        rig.pump();
+        rig.age_completion();
+        let second = begin();
+        rig.time_out();
+        assert_eq!(rig.pump(), [submitted(), Call::BeginAssertion(2)]);
+        drop(second);
+        drop(rig);
+
+        let rig = Rig::new(Script::default());
+        let second = restarted(&rig);
+        rig.fake.script().in_background = true;
+        rig.time_out();
+        assert_eq!(rig.pump(), [Call::BeginAssertion(2)]);
+        drop(second);
+        drop(rig);
+
+        // The launch comes while the fallback is being set up.
+        let rig = Rig::new(Script::default());
+        let second = restarted(&rig);
+        let tasks = rig.tasks.clone();
+        rig.fake
+            .hook(During::BeginAssertion, move || tasks.deliver(2));
+        rig.time_out();
+        assert_eq!(second.grant(), LongTaskGrant::Long);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::BeginAssertion(2),
+                Call::Watch(2),
+                Call::EndAssertion(102),
+                original_text(2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refused_resubmit_does_not_disturb_a_launch_that_came_meanwhile() {
+        let rig = Rig::new(Script::default());
+        let second = restarted(&rig);
+        let tasks = rig.tasks.clone();
+        rig.fake.script().submit_fails = true;
+        rig.fake.hook(During::Submit, move || tasks.deliver(2));
+        rig.time_out();
+        assert_eq!(second.grant(), LongTaskGrant::Long);
+        rig.pump();
+        second.finish(true);
+        assert_eq!(rig.pump(), [Call::Complete(2, true)]);
+    }
+
+    #[test]
+    fn a_task_that_ends_after_its_resubmit_completes_the_launch() {
+        for expires in [false, true] {
+            let rig = Rig::new(Script::default());
+            let second = restarted(&rig);
+            rig.time_out();
+            rig.pump();
+            if expires {
+                rig.tasks.assertion_expired(2);
+                assert_eq!(second.stop_requested(), Some(LongTaskStop::Expired));
+            }
+            second.finish(true);
+            assert_eq!(rig.pump(), [Call::EndAssertion(102)]);
+            rig.tasks.deliver(2);
+            assert_eq!(rig.pump(), [Call::Complete(2, !expires)]);
+            assert_eq!(begin().grant(), LongTaskGrant::Long);
+        }
     }
 
     #[test]
@@ -994,7 +1572,7 @@ mod tests {
         rig.tasks.deliver(1);
         rig.pump();
         rig.tasks.deliver(2);
-        assert_eq!(rig.pump(), [Call::Complete(2, false)]);
+        assert_eq!(rig.pump(), [Call::Complete(2, true)]);
         task.finish(true);
         assert_eq!(rig.pump(), [Call::Complete(1, true)]);
     }
