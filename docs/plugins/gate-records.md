@@ -63,3 +63,13 @@ The device gate (fixture scaffolded into a scratch app, steps 1 to 9, built from
 and iOS on an iPhone 13 mini (2026-11-19), checks 1 to 7 passing on both. Accepted gate findings
 (`sync` counting one item fewer than `list`, the unchecked entitlement capability) are in
 [LIMITATIONS.md](../LIMITATIONS.md).
+
+## Long background task (Android + iOS)
+
+- **iOS probe — passed** (2026-12-24): iPhone 13 mini, iOS 27.3. A continued-processing task
+  registered at first use (not at launch) started and ran to completion in the background with no
+  `UIBackgroundModes` key; the `$(PRODUCT_BUNDLE_IDENTIFIER).frust-long-task` entry in
+  `BGTaskSchedulerPermittedIdentifiers` was expanded by Xcode; the same identifier could be
+  submitted again after completion. Submitting before registering, and registering twice, abort
+  the process. A user stop and a stall expiry (about 47 s without progress) are indistinguishable
+  to the app. Not checked: system load, an iOS 26.x device, a frust-built app.
