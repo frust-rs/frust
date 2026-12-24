@@ -81,17 +81,18 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-paths`: `temp_dir()` and `available_bytes(path)`, also as `frust::paths`. On Apple
   platforms disk-space calls are a required-reason API: an app that calls `available_bytes` to check
   space before writing declares reason `E174.1` in its privacy manifest, and Frust generates none.
-  Both ran on Android; on Apple platforms they are not yet checked on a device.
+  Both ran on Android, macOS and the iOS Simulator; neither ran on a physical iPhone.
 - `frust-share`: `Share::files_with_result` and `Share::text_with_result` return a future of
   `ShareResult`. Android reports the chosen target, and `Unknown`, never `Cancelled`, when the
-  chooser ends silently. Keep the source files until the future resolves. The awaited calls are not
-  yet checked on an iOS or macOS device.
+  chooser ends silently. Keep the source files until the future resolves. The awaited calls ran on
+  Android, an iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
 - `frust-file-dialogs`: writable folders, with `FileDialog::pick_folder_for_writing`,
   `FolderGrant::is_writable` and `write_file`, `WriteOptions`, `WrittenFile` and
-  `FileDialogError::NotWritable`. A write never overwrites a file. Writing ran on Android; on iOS
-  and macOS it is not yet checked on a device.
+  `FileDialogError::NotWritable`. A write never overwrites a file. Writing ran on Android, an
+  iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
 - `frust-photo-library`: `SaveRequest::cancel` cancels a save until the platform takes over the
-  write. It ran on Android; on iOS it is not yet checked on a device.
+  write. It ran on Android; on iOS a cancel that takes effect could not be shown (a 200 MB save
+  finishes in about 0.7 s). The iOS byte check passed with full photo access.
 - `frust-glyph`: `glyph_list_row` takes `fill`, `corner_radius` and `selected_style` (with the
   `GlyphRowFill` and `GlyphRowSelected` enums); `segmented_control` takes `container_radius`,
   `segment_radius`, `height` and `stretch`; `glyph_stepper` takes `button_radius` and `value_size`;

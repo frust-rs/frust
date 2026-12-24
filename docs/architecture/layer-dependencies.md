@@ -18,10 +18,11 @@ crate sits on.
 - **`frust-core`'s one documented exception** — `frust-core` depends on `reactive_graph` directly
   (alongside `frust-scene`, `tree_arena`, `kurbo`, `peniko`, `accesskit`) rather than through the
   `frust-reactive` wrapper; this is the single sanctioned bypass of the reactive seam.
-- **`frust-paths` leaf charter** — depends only on `log`; every shell and plugin that needs a
-  data/cache directory calls into it rather than resolving paths itself (`frust-text`'s oracle cache
-  is a consumer: a leaf-only edge, no cycle). The `frust` facade re-exports `data_dir`, `cache_dir`
-  and `atomic_write` as `frust::paths`, the route apps take.
+- **`frust-paths` leaf charter** — no `frust-*` dependencies; it takes `log`, plus `libc` (unix) or
+  `windows-sys` (Windows) for the free-space query. Every shell and plugin that needs a data/cache
+  directory calls into it rather than resolving paths itself (`frust-text`'s oracle cache is a
+  consumer: a leaf-only edge, no cycle). The `frust` facade re-exports `data_dir`, `cache_dir`,
+  `atomic_write`, `temp_dir` and `available_bytes` as `frust::paths`, the route apps take.
 - **`frust-assets` leaf** — its only `frust-*` dependency is `frust-paths`; it also takes `log`, and
   `ndk`/`ndk-sys` on Android and the `wasm-bindgen` family on wasm32. Consumed by the `frust` facade
   (as `frust::assets`) and by `frust-shell-android`, which installs the asset manager.

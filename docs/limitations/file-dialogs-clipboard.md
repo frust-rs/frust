@@ -271,6 +271,20 @@ other apps, and a focus move during the wait.
 
 **Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`).
 
+### `file-dialogs-write-leftover-after-kill` — a process kill during `write_file` leaves a partial file in the user's folder
+
+**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
+
+**Applies to**: every platform with `FolderGrant::write_file`.
+
+**Workaround**: after an abnormal exit, remove the leftover (desktop and iOS apps can, under the grant's `local_path()` while the grant lives); on Android ask the user to delete it.
+
+**Why accepted**: no cleanup runs in a killed process, and the plugin keeps no record of a write across runs.
+
+**Trigger for removal**: a sweep of unfinished writes on the next restore or write.
+
+**Evidence**: (2026-12-24, traced by reading) `plugins/file-dialogs/src/folder.rs` (`write_into`), `export.rs` (`create_partial`), `FrustFileDialogsHost.kt` (`runWrite`).
+
 ### `file-dialogs-entry-reopen-follows-links` — a listed entry is reopened by path
 
 **Observed**: `list` neither follows nor lists links, but `copy_to` and `read_to_vec` reopen the entry by its path. A file replaced by a link between the listing and the read is opened through the link.

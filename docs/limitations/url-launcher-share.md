@@ -179,3 +179,31 @@ desktop-stanza comment; IAP plugin implementation.
 **Trigger for removal**: a staging lifetime tied to receiver completion. The outcome callback half is met by `Share::files_with_result`; the sync `Share::files` still returns at enqueue.
 
 **Evidence**: (2026-11-08) `plugins/share/platform/android/src/main/kotlin/dev/frust/share/FrustShareHost.kt` (`shareFiles`, `stageAndLaunch`, `prune`); device gates on Pixel 5 (Android 14) and Xiaomi 12 passed for the enqueue-and-chooser path. (2026-12-24) `FrustShareHost.kt` (`shareFilesForResult`, `SilentEnd`); playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) for the awaited results above.
+
+### `share-android-silent-end-needs-resume` — on Android a dismissed chooser is noticed only at the app's next resume
+
+**Observed**: Android reports nothing when the chooser is dismissed, so an awaited share ends `Unknown` only after an Activity of the app has resumed and stayed resumed for 500 ms. In split screen, freeform or desktop windowing the chooser may open outside the app's area and the app may never pause, so no resume follows and a dismissed chooser can leave the future pending until a later pause and resume. Traced by reading; not run on a device.
+
+**Applies to**: Android; `Share::files_with_result` and `Share::text_with_result` in multi-window modes.
+
+**Workaround**: do not block the UI on the future; let the user share again or carry on while it is pending.
+
+**Why accepted**: the platform sends no callback for a dismissed chooser, so the app's return to the front is the signal the plugin has.
+
+**Trigger for removal**: Android reports a dismissed chooser, or the host gains a signal that does not need a resume.
+
+**Evidence**: (2026-12-24, traced by reading) `plugins/share/platform/android/src/main/kotlin/dev/frust/share/FrustShareHost.kt` (`SilentEnd`).
+
+### `share-macos-result-before-transfer` — on macOS a share resolves at the choice, and a closed window may leave it pending
+
+**Observed**: `Share::files_with_result` resolves `Completed` when a service is chosen, before the service has read the files; whether it then finishes is not reported. The future otherwise waits for the picker's delegate callback, so a picker whose window closes under it may never report. A picker AppKit silently declines to show from a visible window is not detected either, and that future can stay pending. Escape was checked and resolves `Cancelled`; a click outside the picker and a window close were not run.
+
+**Applies to**: macOS; `Share::files_with_result`.
+
+**Workaround**: keep the source files until the service has finished, not only until the future resolves; do not block the UI on the future.
+
+**Why accepted**: `NSSharingServicePicker` reports the choice alone, and does not say whether showing it worked.
+
+**Trigger for removal**: the backend follows the chosen service to its end and detects a picker that closed or never showed.
+
+**Evidence**: (2026-12-24) `plugins/share/src/macos.rs` (`present_on_main`, `PickerDelegate`); on macOS 27.2.1 a chosen service resolved at the moment of choice and Escape resolved `Cancelled` ([gate record](../plugins/gate-records.md)). The window-close and declined-picker cases are traced by reading.

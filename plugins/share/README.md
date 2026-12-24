@@ -94,17 +94,27 @@ Per platform:
 
 - **iOS:** `Completed` with the activity type, or `Cancelled`. An error the
   activity sheet reports also gives `Cancelled`, and is logged by domain and
-  code.
+  code. With no view controller to present from the result is
+  `Err(ShareError::NoPresenter)`; when UIKit releases the sheet's handler without
+  calling it, as when it declines to present from a controller in a transition,
+  it is `Unknown`.
 - **Android:** `Completed` naming the chosen target (its flattened component
   name), or `copy` / `edit` for the sheet's own actions on Android 15 and later.
   A closed sheet is not reported as such: when the app has been back in front
   for half a second with no choice reported, the result is `Unknown`, so this
   backend never returns `Cancelled`. A failure to copy a file or to open the
   chooser is an `Err` here, unlike with `Share::files`. Both calls, the text one
-  included, need the plugin's Gradle module in the app.
+  included, need the plugin's Gradle module in the app. A dismissed chooser is
+  noticed only when the app resumes, which may not happen in split screen or
+  desktop windowing: see `share-android-silent-end-needs-resume` in
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md).
 - **macOS, files:** `Completed` with the chosen service's title, or `Cancelled`.
   It resolves at the moment of choice; whether the service then finishes sharing
-  is not reported.
+  is not reported. With no visible window to show the picker the result is
+  `Err(ShareError::NoPresenter)`. A picker that closes with its window, or that
+  AppKit silently declines to show from a visible one, may never resolve: see
+  `share-macos-result-before-transfer` in
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md).
 - **macOS, Linux and Windows, text:** copied to the clipboard,
   `CopiedToClipboard`.
 - **Linux and Windows, files:** `Err(ShareError::Unsupported)`.
@@ -113,7 +123,8 @@ Per platform:
 
 On every platform, keep the source files until the future resolves. A resolved
 future does not promise that the receiver has finished reading them: on macOS
-it resolves before the chosen service has shared anything.
+it resolves before the chosen service has read them, so keep them until the
+service has finished.
 
 ### Tested
 

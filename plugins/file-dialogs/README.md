@@ -147,17 +147,26 @@ where `FolderEntry::location` is `EntryLocation::ContentUri`.
 | `WriteOptions::new().cancel(token).on_progress(f)` | the write's cancel token and progress callback, both optional |
 
 `name` is one file name, not a path: an empty name, `.`, `..` or a name with a
-path separator or NUL is refused with `Io`.
+path separator or NUL is refused with `Io`. On Windows so is a name holding any
+of `<>:"|?*` or a control character, ending in a dot or a space, or naming a
+device (`CON`, `LPT1.txt`).
 
 **Nothing is overwritten.** When `name` is taken, the file gets a free one, so
 use `WrittenFile::name` afterwards, not the name you asked for. Desktop and iOS
-number it (`photo-1.png`); on Android the document provider chooses the name it
-reports back.
+copy to a hidden `.partial` file and give it the name, numbered if taken
+(`photo-1.png`), once the copy is complete; on a volume without hard links (FAT,
+exFAT) a file created at that instant could be replaced. On Android the document
+provider chooses the name it reports back.
 
 **Progress and cancel.** A write is one item: `FileProgress::fraction` goes from
 `0.0` to `1.0` for that file, and the callback may run on any thread. A token
 that fires during the copy makes the call return `Cancelled` and leaves no
 partial file; one that is already cancelled fails before anything is created.
+On Android a cancelled write returns only once the host has removed the
+unfinished document, or has failed to (logged), so a slow provider can delay it.
+A process killed during a write does leave a partial file: see
+`file-dialogs-write-leftover-after-kill` in
+[LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md).
 
 **`write_file` blocks.** Run it in `frust::spawn_blocking`, off the main thread;
 on Android and iOS a call on the UI thread is refused with `UiThread`.
@@ -174,10 +183,10 @@ with `pick_folder_for_writing()`. Two cases differ:
 
 A write fails with `AccessLost` when the grant is no longer honoured (on desktop
 and iOS, also when the folder is gone). A folder that refuses new files is
-`NotWritable` on iOS. On Android it is `NotWritable` when the app holds no
-persisted write grant for the folder or the system raises a security error; a
-provider that creates nothing, does not support creating, or fails the copy is
-`Io`. On desktop it is `Io`.
+`NotWritable` on desktop and iOS. On Android it is `NotWritable` when the app
+holds no persisted write grant for the folder or the system raises a security
+error; a provider that creates nothing, answers a document outside the picked
+folder, does not support creating, or fails the copy is `Io`.
 
 On Android 11 and later the system folder picker refuses the storage root,
 `Download`, `Android/data` and `Android/obb`, so the user cannot grant those.
@@ -282,8 +291,10 @@ impl Component for SaveCopy {
 (clone it, hand one clone to the call and fire the other from any thread). A
 cancelled call returns `FileDialogError::Cancelled`, which is distinct from the
 user dismissing a dialog (`Ok(None)`, an empty `Vec`, `ExportOutcome::Cancelled`).
-A token is single-use; a token that is already cancelled fails every call before
-any dialog appears.
+A token is for one call: give each call its own, above all calls that can
+overlap (the folder example above hands one token to a pick and then to the
+write, which never run at once). A token that is already cancelled fails every
+call before any dialog appears.
 
 `FileDialog::on_progress(|p| ...)` reports `FileProgress { items, done, fraction }`
 (at most about 20 calls per second; the first and final calls always arrive;
