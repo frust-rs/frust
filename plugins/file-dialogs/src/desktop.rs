@@ -366,7 +366,7 @@ mod tests {
         let source = from.write("source.bin", b"payload");
         let dir = TestDir::new();
         let written = grant_on(&dir)
-            .write_file("out.bin", &source, &WriteOptions::new())
+            .write_file(&source, "out.bin", &WriteOptions::new())
             .unwrap();
         assert_eq!(written.name, "out.bin");
         assert_eq!(
@@ -384,8 +384,8 @@ mod tests {
         let dir = TestDir::new();
         let grant = grant_on(&dir);
         let options = WriteOptions::new();
-        let a = grant.write_file("photo.png", &first, &options).unwrap();
-        let b = grant.write_file("photo.png", &second, &options).unwrap();
+        let a = grant.write_file(&first, "photo.png", &options).unwrap();
+        let b = grant.write_file(&second, "photo.png", &options).unwrap();
         assert_eq!(
             (a.name.as_str(), b.name.as_str()),
             ("photo.png", "photo-1.png")
@@ -405,7 +405,7 @@ mod tests {
             "", " ", ".", "..", "sub/a", "../a", "/a", "a/", "a\\b", "a\0b",
         ] {
             assert_eq!(
-                grant.write_file(name, &source, &WriteOptions::new()),
+                grant.write_file(&source, name, &WriteOptions::new()),
                 Err(FileDialogError::Io),
                 "{name:?}"
             );
@@ -423,7 +423,7 @@ mod tests {
         let grant = grant_on(&dir);
         for name in ["a:b", "a?", "a\tb", "a.", "a ", "NUL", "com1.txt"] {
             assert_eq!(
-                grant.write_file(name, &source, &WriteOptions::new()),
+                grant.write_file(&source, name, &WriteOptions::new()),
                 Err(FileDialogError::Io),
                 "{name:?}"
             );
@@ -443,7 +443,7 @@ mod tests {
         // The token wins over a bad name too: it is checked first.
         for name in ["a", "sub/a"] {
             assert_eq!(
-                grant.write_file(name, &source, &options),
+                grant.write_file(&source, name, &options),
                 Err(FileDialogError::Cancelled)
             );
         }
@@ -462,7 +462,7 @@ mod tests {
             .cancel(token)
             .on_progress(move |_| fire.cancel());
         assert_eq!(
-            grant_on(&dir).write_file("a", &source, &options),
+            grant_on(&dir).write_file(&source, "a", &options),
             Err(FileDialogError::Cancelled)
         );
         assert!(folder_names(dir.path()).is_empty());
@@ -475,7 +475,7 @@ mod tests {
         let grant = grant_on(&dir);
         for source in [from.path().join("missing"), from.path().to_path_buf()] {
             assert_eq!(
-                grant.write_file("a", &source, &WriteOptions::new()),
+                grant.write_file(&source, "a", &WriteOptions::new()),
                 Err(FileDialogError::Io)
             );
         }
@@ -492,7 +492,7 @@ mod tests {
         let grant = FolderGrant::restore(kept.to_str().unwrap()).unwrap();
         std::fs::remove_dir_all(&kept).unwrap();
         assert_eq!(
-            grant.write_file("a", &source, &WriteOptions::new()),
+            grant.write_file(&source, "a", &WriteOptions::new()),
             Err(FileDialogError::AccessLost)
         );
         assert!(!kept.exists());
@@ -508,7 +508,7 @@ mod tests {
             let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let log = seen.clone();
             let options = WriteOptions::new().on_progress(move |p| log.lock().unwrap().push(p));
-            grant.write_file(name, &source, &options).unwrap();
+            grant.write_file(&source, name, &options).unwrap();
             let seen = seen.lock().unwrap();
             let last = seen.last().expect("progress reported");
             assert_eq!(

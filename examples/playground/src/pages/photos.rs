@@ -4072,7 +4072,7 @@ fn write_one(
                     fraction: progress.fraction,
                 });
             });
-        grant.write_file(job.name, &source, &options)
+        grant.write_file(&source, job.name, &options)
     });
     let _ = std::fs::remove_file(&source);
     written.map(|written| written.name)

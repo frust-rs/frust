@@ -161,8 +161,8 @@ impl FolderGrant {
     /// [`FileDialogError::AccessLost`].
     pub fn write_file(
         &self,
-        name: &str,
         source: &Path,
+        name: &str,
         options: &WriteOptions,
     ) -> Result<WrittenFile, FileDialogError> {
         options.call.check()?;

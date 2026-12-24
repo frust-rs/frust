@@ -143,7 +143,7 @@ where `FolderEntry::location` is `EntryLocation::ContentUri`.
 |------|--------------|
 | `FileDialog::pick_folder_for_writing()` | picks a folder, like `pick_folder()`, and returns a grant that can be written to |
 | `grant.is_writable()` | whether the grant allows writing; does not block |
-| `grant.write_file(name, &source, &options)` | copies the file at `source` into the folder's top level and returns a `WrittenFile` |
+| `grant.write_file(&source, name, &options)` | copies the file at `source` into the folder's top level and returns a `WrittenFile` |
 | `WriteOptions::new().cancel(token).on_progress(f)` | the write's cancel token and progress callback, both optional |
 
 `name` is one file name, not a path: an empty name, `.`, `..` or a name with a
@@ -228,7 +228,7 @@ impl SaveCopy {
             return Ok("Nothing picked".to_string());
         };
         let options = WriteOptions::new().cancel(cancel);
-        let written = grant.write_file("copy.txt", source, &options)?;
+        let written = grant.write_file(source, "copy.txt", &options)?;
         Ok(format!("Saved as {}", written.name))
     }
 }
