@@ -328,18 +328,23 @@ background.
 
 ### iOS, as observed
 
-On an iPhone 13 mini with iOS 27.3 (2026-12-24, a probe app rather than a Frust
-build):
+On an iPhone 13 mini with iOS 27.3 (2026-12-24), in the playground built with
+the framework:
 
-- the system expired a stalled task about 47 s after progress last advanced while
-  the app was in the background, so report progress at least every 30 s or so;
-- a user stop and a stall expiry reached the app the same way;
-- after an expiry the system kept a "Task failed" row showing the request's
-  original title;
-- no `UIBackgroundModes` entry was needed.
+- a job got `Long`, advanced in the background at its foreground pace and ran to
+  completion there;
+- the system showed a status-bar pill and a Notification Center row with the
+  title, subtitle, a progress ring and a stop button; that button reported
+  `CancelledOrExpired`;
+- a finished job, or one stopped from the app, removed its row;
+- no `UIBackgroundModes` entry was needed;
+- without the identifier a job got `ShortGrace` and `Expired` 26.5 s after the app
+  left the foreground.
 
-These are facts about the probe. The framework's own iOS backend is not yet
-checked on a device.
+From a probe app on the same phone, not repeated in the framework build: the
+system expired a stalled task about 47 s after progress last advanced in the
+background (so report progress at least every 30 s or so), and after an expiry it
+kept a "Task failed" row showing the request's original title.
 
 ## License
 
