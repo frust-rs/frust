@@ -182,8 +182,7 @@ provider that creates nothing, does not support creating, or fails the copy is
 On Android 11 and later the system folder picker refuses the storage root,
 `Download`, `Android/data` and `Android/obb`, so the user cannot grant those.
 
-On iOS and macOS, writing into a picked folder is not yet checked on a device; the Android results
-are under [Tested platforms](#tested-platforms).
+Device results for Android, iOS and macOS are under [Tested platforms](#tested-platforms).
 
 A button that asks for a folder and writes a file into it:
 
@@ -348,8 +347,13 @@ documents provider's naming); a 200 MB write cancelled part-way reports `Cancell
 file; the picker refuses the storage root and `Download` with "Can't use this folder"; after a
 force-stop and relaunch the restored grant still writes; a later read-only pick of the same folder
 does not remove its write access. Not checked: a write through a grant from the read-only pick of
-a different folder (the system shows that grant as read-only). On iOS and macOS, writable folders
-are not yet checked on a device.
+a different folder (the system shows that grant as read-only).
+
+Writable folders on an iPhone 13 mini (iOS 27.3) and on macOS 27.2.1, playground debug build,
+2026-12-24: three writes under one name come back as `name.txt`, `name-1.txt` and `name-2.txt`; a
+200 MB write cancelled part-way reports `Cancelled` and leaves no file; after a relaunch the
+restored grant still writes; on the iPhone a folder in iCloud Drive picked for writing takes
+files too. Not checked: a write through a grant from the read-only pick.
 
 ## Security
 

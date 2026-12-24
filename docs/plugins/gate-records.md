@@ -56,7 +56,7 @@ Findings, all open:
 - The pushed page's title draws under the status bar; corner labels can overlap data at extremes.
 - The playground page cannot produce an isolated sample between two gaps on demand.
 
-## Export helpers: share result, writable folder, paths, save cancel (Android)
+## Export helpers: share result, writable folder, paths, save cancel
 
 Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33).
 
@@ -84,7 +84,36 @@ Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Androi
 - **Not run:** the chooser's Edit action and Copy for a file (neither phone offers them); a write
   through a grant from the read-only pick of a different folder (the playground has no control for
   it; the system shows that grant as read-only).
-- **Owed:** macOS and iOS.
+- **iOS — passed** (2026-12-24, iPhone 13 mini, iOS 27.3), share result: for a file and for text,
+  Copy resolves `Completed` with `com.apple.UIKit.activity.CopyToPasteboard` and Save to Files with
+  `com.apple.DocumentManagerUICore.SaveToFiles`; a tap outside the sheet and a swipe down resolve
+  `Cancelled`. Choosing Mail and cancelling its composer returns to the sheet with the result still
+  pending; it resolves `Cancelled` only when the sheet itself closes. Two shares in a row each get
+  their own result, and the file saved through Save to Files arrived whole. On an iPad Pro 13-inch
+  simulator (iOS 27.0) the sheets open as a popover at the anchor rect and resolve the same way.
+- **iOS — passed** (2026-12-24), writable folder: a folder picked for writing under On My iPhone
+  reads writable, and three writes under one name come back as `name.txt`, `name-1.txt`,
+  `name-2.txt`. A 200 MB write takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled`
+  and leaves no file. After a terminate and relaunch the restored grant still writes. A folder in
+  iCloud Drive picked for writing takes three files. The write-marker and bookmark unit tests pass
+  on the Simulator (`frust-file-dialogs`, 82 library tests).
+- **iOS — passed** (2026-12-24), photo library: with full access, a saved JPEG with trailing bytes
+  (245 bytes) and an uncompressed TIFF (186 bytes) export byte for byte.
+- **macOS — passed** (2026-12-24, macOS 27.2.1), share result: a chosen service resolves
+  `Completed` with the service's title (`Copy`, `Notes`) at the moment of choice; Escape resolves
+  `Cancelled` within 1 s; text resolves `CopiedToClipboard` and is on the clipboard.
+- **macOS — passed** (2026-12-24), writable folder: three writes under one name come back as
+  `name.txt`, `name-1.txt`, `name-2.txt`, each byte for byte the source. A 200 MB write cancelled
+  at once reports `Cancelled` and leaves no file. After a relaunch the restored folder still
+  writes.
+- **macOS and iOS Simulator — passed** (2026-12-24), paths: `temp_dir()` is `$TMPDIR` on macOS and
+  the device's `data/tmp` in the Simulator; `available_bytes` matched `df` exactly on both.
+- **Not run on Apple platforms:** a save cancel that takes effect on iOS (a 200 MB save finishes in
+  about 0.7 s, and a cancel sent at about that moment returned the save's own result); the save
+  and compare with add-only photo access; a write through a grant from the read-only pick (the
+  playground has no control for it); `temp_dir()` and `available_bytes` on a physical iPhone;
+  dismissing the macOS picker by a click outside it; Mail and AirDrop as macOS services; a
+  physical iPad.
 
 ## Writing a plugin outside this repository
 

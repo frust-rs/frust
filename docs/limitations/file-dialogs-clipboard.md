@@ -353,7 +353,7 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-mobile-read-only-pick-restores-read-only` — a token from `pick_folder()` restores read-only on Android and iOS
 
-**Observed**: on Android and iOS a token from `pick_folder()` restores a read-only grant, on which `write_file` answers `NotWritable`. Android persists write access as a permission per folder, not per grant: while the app holds it for a folder already picked for writing, a later `pick_folder()` of that folder, and a token from it, are writable too, and releasing any grant on the folder ends write access for all of them. On iOS the writable mark is part of the token, so a token from `pick_folder()` stays read-only. Desktop grants are plain paths, writable whichever call made them. The iOS behaviour is not yet checked on a device.
+**Observed**: on Android and iOS a token from `pick_folder()` restores a read-only grant, on which `write_file` answers `NotWritable`. Android persists write access as a permission per folder, not per grant: while the app holds it for a folder already picked for writing, a later `pick_folder()` of that folder, and a token from it, are writable too, and releasing any grant on the folder ends write access for all of them. On iOS the writable mark is part of the token, so a token from `pick_folder()` stays read-only. Desktop grants are plain paths, writable whichever call made them. On iOS this is shown by the token unit tests run on the Simulator, not by a device run.
 
 **Applies to**: Android and iOS; apps that stored a `pick_folder()` token and later want to write.
 
@@ -363,4 +363,4 @@ other apps, and a focus move during the wait.
 
 **Trigger for removal**: none planned; the contract is deliberate.
 
-**Evidence**: (2026-12-24) `plugins/file-dialogs/src/folder.rs` (`FolderGrant::is_writable`), `android.rs`, `ios_bookmark.rs`. On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) a later read-only pick of a folder picked for writing did not remove its write access. A write through a grant from the read-only pick of a different folder was not run (the system shows that grant as read-only). iOS is not yet checked on a device.
+**Evidence**: (2026-12-24) `plugins/file-dialogs/src/folder.rs` (`FolderGrant::is_writable`), `android.rs`, `ios_bookmark.rs`. On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33) a later read-only pick of a folder picked for writing did not remove its write access. A write through a grant from the read-only pick of a different folder was not run (the system shows that grant as read-only). On an iPhone 13 mini (iOS 27.3) a write grant survived a relaunch and a later read-only pick of the same folder; a write through a read-only grant was not run.

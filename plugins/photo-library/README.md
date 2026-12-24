@@ -230,13 +230,14 @@ or media kind is `PhotoError::InvalidRequest` before any platform call. The regi
 `SaveRequest::cancel(token)` takes the same `CancelToken` as an export; a cancelled save returns
 `PhotoError::Cancelled` and adds nothing to the library. On Android it stops at the next chunk and removes the
 pending row; a cancel that comes after the item is published returns the save's own result, and the item
-stays. On iOS it applies only before Photos starts the write, and a later cancel is ignored (not yet checked
-on a device). There is still no deadline (`photo-library-android-save-no-deadline`).
+stays. On iOS it applies only before Photos starts the write, and a later cancel is ignored. On an
+iPhone 13 mini a cancel that takes effect could not be shown: a 200 MB save finishes in about 0.7 s. There is still no deadline (`photo-library-android-save-no-deadline`).
 
 On Android, a JPEG with 245 bytes after its end-of-image marker and an uncompressed TIFF (186 bytes) were
 stored unmodified: after a save, each exported byte for byte on a OnePlus 9 (Android 15, API 35) and a Pixel 4
 (Android 13, API 33), 2026-12-24. This is a measurement of those two files on those devices, not a guarantee
-for every format or device. On iOS this is not yet checked on a device.
+for every format or device. On an iPhone 13 mini (iOS 27.3) with full photo access the same two
+files also exported byte for byte, 2026-12-24; add-only access was not checked.
 
 - **iOS:** export needs read-write access (Limited counts) and streams to a hidden `.<name>.part` file that
   takes its final name only once complete, never replacing an existing file (a taken name gets `-2`,

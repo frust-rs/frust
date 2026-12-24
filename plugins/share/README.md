@@ -129,8 +129,20 @@ On a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33), playgrou
 - A source file deleted after the future resolved left the receiver's copy intact on the Pixel 4;
   on the OnePlus 9 only the plugin's staged copy could be confirmed.
 
-Neither phone offered the chooser's Edit action or Copy for a file, so those are not checked. The
-awaited calls on iOS and macOS are not yet checked on a device.
+Neither phone offered the chooser's Edit action or Copy for a file, so those are not checked.
+
+On an iPhone 13 mini (iOS 27.3) and on macOS 27.2.1, playground debug build, 2026-12-24:
+
+- iOS: Copy resolves `Completed` with `com.apple.UIKit.activity.CopyToPasteboard`, Save to Files
+  with `com.apple.DocumentManagerUICore.SaveToFiles`; a tap outside the sheet and a swipe down
+  resolve `Cancelled`.
+- iOS: choosing Mail and cancelling its composer returns to the sheet with the result still
+  pending; it resolves only when the sheet itself closes.
+- macOS: a chosen service resolves `Completed` with its title (`Copy`, `Notes`) at the moment of
+  choice; Escape resolves `Cancelled`; text resolves `CopiedToClipboard`.
+
+Not checked: dismissing the macOS picker by a click outside it, Mail and AirDrop on macOS, and a
+physical iPad (an iPad simulator presented the anchored sheets as a popover).
 
 ### Example
 
