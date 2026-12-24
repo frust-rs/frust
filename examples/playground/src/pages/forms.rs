@@ -436,10 +436,14 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
     let (offset_x, offset_y) = grid_offset.get();
     let grid_global = forms.grid_global;
     let (global_x, global_y) = grid_global.get();
+    // Two short lines instead of one long one: a single line can wrap once the numbers grow, and
+    // a second line of text appearing mid-drag would push the grid down under the pointer.
     let grid_status = format!(
-        "selected: {selected_count}   dragging: {}   last offset: ({offset_x:.0}, {offset_y:.0})   \
-         window: ({global_x:.0}, {global_y:.0})",
+        "selected: {selected_count}   dragging: {}",
         yes_no(grid_active.get()),
+    );
+    let grid_positions = format!(
+        "last offset: ({offset_x:.0}, {offset_y:.0})   window: ({global_x:.0}, {global_y:.0})"
     );
     let (value_open, value_text) = (forms.value_open, forms.value_text);
     let (value_stored, value_optout) = (forms.value_stored, forms.value_optout);
@@ -681,6 +685,7 @@ pub fn page(state: &PlaygroundState) -> impl View<PlaygroundState> {
         .child(SizedBox(None, Some(8.0)))
         .child(label("Long-press drag"))
         .child(inset(text(grid_status).size(12.0)))
+        .child(inset(text(grid_positions).size(12.0)))
         .child(inset(
             SizedBox::<PlaygroundState>(None, Some(GRID_VIEW_H)).child(scroll_view(grid)),
         ))
