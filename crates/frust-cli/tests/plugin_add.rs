@@ -76,7 +76,8 @@ fn adds_a_plugin_and_a_rerun_is_idempotent() {
 
 /// A feature end to end on a scaffolded app: plain `add` writes none of what
 /// `long-task` contributes, and `--feature long-task` writes all of it. The app
-/// depends on this checkout by path, so cargo resolves it offline.
+/// depends on this checkout by path, so the plugin directory follows from that path
+/// when offline cargo cannot resolve the graph: no registry cache is needed.
 #[test]
 fn adds_a_plugin_feature_to_a_scaffolded_app() {
     const SETTINGS: &str = "android/settings.gradle.kts";
