@@ -200,7 +200,8 @@ impl SaveRequest {
 
     /// Lets the caller cancel the save through `token`. A cancelled save returns
     /// [`PhotoError::Cancelled`] and adds nothing to the library. A token that is already
-    /// cancelled does so before the platform is touched.
+    /// cancelled does so before the platform is touched. A token is for one call: give each
+    /// save its own.
     ///
     /// - **Android:** a running save stops at the next chunk and removes its unfinished entry;
     ///   one still queued behind another save ends at once. A cancel that comes too late to stop
