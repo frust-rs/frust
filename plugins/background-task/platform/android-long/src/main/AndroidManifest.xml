@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The foreground service behind `frust::LongTask`. Merged only into apps that opt
+  in to long tasks.
+
+  This module declares no permission. The app declares
+  `FOREGROUND_SERVICE_MEDIA_PROCESSING` (used on Android 15 and later) and
+  `FOREGROUND_SERVICE_DATA_SYNC` (used on Android 14), both restricted by Google
+  Play; without the one its version needs, a long task runs unprotected.
+  `FOREGROUND_SERVICE` comes from the plugin's base module.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <service
+            android:name="dev.frust.backgroundtask.FrustLongTaskService"
+            android:foregroundServiceType="mediaProcessing|dataSync"
+            android:exported="false" />
+    </application>
+
+</manifest>

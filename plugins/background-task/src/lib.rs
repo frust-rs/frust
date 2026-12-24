@@ -1,4 +1,5 @@
-//! Backs `frust::BackgroundTask` with a platform service, for apps that opt in.
+//! Backs `frust::BackgroundTask` with a platform service, for apps that opt in. On Android
+//! it also backs `frust::LongTask` when the app includes the optional long-task module.
 //!
 //! Call [`install`] once, from `frust::app!(setup = { .. })` or the root
 //! `Component::init`. Both run on the UI thread after the reactive runtime exists, and a
@@ -35,6 +36,8 @@ mod registry;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod android_long;
+#[cfg(target_os = "android")]
 use android as platform;
 
 #[cfg(target_os = "ios")]
@@ -51,6 +54,9 @@ use unsupported as platform;
 /// installed: `false` on a repeat call, on a platform with no backend, and on Android when
 /// the plugin's Gradle module is missing from the app. UI-thread-only once the reactive
 /// runtime exists.
+///
+/// On Android this also installs the `frust::LongTask` backend if the app includes the
+/// optional long-task module, which does not affect the result.
 pub fn install() -> bool {
     platform::install()
 }
