@@ -9,7 +9,7 @@
 //! # What the pixels are
 //!
 //! - Glyphs are never hinted, on any platform, so the output does not follow a
-//!   platform's hinting policy. It matches the engine's unhinted (mobile) path.
+//!   platform's hinting policy.
 //! - The best vector instructions the CPU has are used, and a colour channel
 //!   may differ by one level between CPUs. Compare images from different
 //!   machines with a tolerance.
@@ -17,6 +17,19 @@
 //!   drawn.
 //! - Text decorations (underline, line-through) are not drawn: the layout
 //!   reports them as rectangles, never as glyph runs.
+//!
+//! # No parity with on-screen text
+//!
+//! The layout is the one a window uses, but the pixels are **not** promised to
+//! match the same text drawn on screen by `frust-engine`, on any device:
+//!
+//! - the engine hints glyphs on desktop-class GPUs; here they never are;
+//! - the engine may draw a glyph from a cache that rounds its horizontal
+//!   position to a quarter pixel; here every glyph is drawn where it lies;
+//! - a synthetic slant is always drawn here, while the engine draws such a face
+//!   upright unless its synthetic-oblique switch is on (it is off by default);
+//! - antialiasing is computed by different code, and the blending and gamma of
+//!   the window's surface are not reproduced.
 //!
 //! # Fonts that cannot be drawn
 //!
@@ -59,14 +72,15 @@ pub struct RasterizedText {
     pub rgba: Vec<u8>,
     /// The first line's baseline, in pixels from the top of the image.
     pub baseline: f32,
-    /// How many glyphs were left out of the image because their face cannot be
-    /// drawn.
+    /// How many glyphs were left out of the image because they cannot be drawn.
     ///
-    /// The rule is per face, and counts every glyph of a run on it:
+    /// The rule is per run, and counts every glyph of a run that has:
     ///
     /// - a face with bitmap colour glyphs (a `CBDT` or `sbix` table) and no
     ///   `COLR` table, as many emoji fonts are: bitmaps are not decoded;
-    /// - a face that cannot be parsed.
+    /// - a face that cannot be parsed;
+    /// - a brush that is not one solid colour. A [`TextStyle`] only has a solid
+    ///   colour, so no text reaches this case today.
     ///
     /// A `COLR` face is drawn in colour and not counted. A character no font
     /// covers is not counted either: it is drawn as the face's missing-glyph
@@ -79,14 +93,18 @@ pub struct RasterizedText {
 #[non_exhaustive]
 pub struct RasterizeOptions {
     /// The width lines wrap at, in the style's own units (before `scale`).
-    /// `None`, the default, breaks only at hard line breaks.
+    /// `None`, the default, breaks only at hard line breaks; so does a value
+    /// that is not finite.
+    ///
+    /// It is also the image's width, before `scale` and `padding`, however
+    /// short the text: see [`rasterize`].
     pub max_width: Option<f32>,
     /// Pixels per layout unit: 2.0 draws the same layout at twice the
     /// resolution. Must be finite and above zero. Default 1.0.
     pub scale: f32,
     /// Transparent pixels added on every side, after `scale`. Default 0.
     ///
-    /// The image is otherwise exactly the layout's box, and ink can leave it: a
+    /// The image is otherwise exactly the text's box, and ink can leave it: a
     /// tall fallback face, a synthetic slant or an overhanging glyph may cross
     /// an edge and is cut off there. A few pixels of padding keep it.
     pub padding: u32,
@@ -153,9 +171,32 @@ pub enum RasterizeError {
 
 /// Lays `text` out in `style` and draws it into a transparent image.
 ///
-/// The image is the layout's size times [`RasterizeOptions::scale`], rounded
-/// up, plus [`RasterizeOptions::padding`] on every side. The text is drawn in
-/// the style's colour; see the [crate docs](crate) for what is not drawn.
+/// The text is drawn in the style's colour; see the [crate docs](crate) for
+/// what is not drawn.
+///
+/// # The image's size
+///
+/// The text's box times [`RasterizeOptions::scale`], rounded up, plus
+/// [`RasterizeOptions::padding`] on every side. The box is as tall as the lines
+/// together, and its width is:
+///
+/// - with a [`max_width`](RasterizeOptions::max_width), that width, even when
+///   every line is shorter. A line that cannot be broken to fit (one long word)
+///   widens the box to hold it;
+/// - without one, the longest line's width.
+///
+/// Lines are aligned across that box by the style's
+/// [`align`](TextStyle::align), so centred, end-aligned, justified and
+/// right-to-left text all lie inside the image. Without a `max_width`,
+/// alignment only moves the shorter lines of a text with hard line breaks.
+///
+/// # Memory
+///
+/// An image inside the size limits can still be far larger than the machine
+/// can hold: 65,408 x 65,532 px is about 17 GB. Ask for a size you can hold. A
+/// failed allocation of the pixels is reported as
+/// [`RasterizeError::TooLarge`], but a system that overcommits memory may end
+/// the process instead.
 ///
 /// # Errors
 ///
@@ -170,14 +211,21 @@ pub fn rasterize(
     if !(scale.is_finite() && scale > 0.0) {
         return Err(RasterizeError::InvalidScale);
     }
-    let layout = cx.layout(text, style, options.max_width);
+    let max_width = options.max_width.filter(|width| width.is_finite());
+    let layout = cx.layout(text, style, max_width);
     let size = layout.size();
     // Negated so a NaN dimension counts as no area.
     if text.is_empty() || !(size.width > 0.0 && size.height > 0.0) {
         return Err(RasterizeError::Empty);
     }
 
-    let (width, height) = image_size(size.width, size.height, scale, options.padding)?;
+    // The lines are aligned across `max_width`, which one that cannot be broken
+    // may exceed: a right-to-left one then starts left of zero. Aligning across
+    // the image's own width keeps every line inside it.
+    let longest = size.width as f32;
+    let box_width = max_width.map_or(longest, |width| width.max(longest));
+    let (width, height) = image_size(f64::from(box_width), size.height, scale, options.padding)?;
+    let layout = layout.aligned_to(box_width);
     let mut rgba = transparent_pixels(width, height)?;
     let to_image = Affine::translate((f64::from(options.padding), f64::from(options.padding)))
         * Affine::scale(scale);
@@ -275,7 +323,8 @@ fn draw_run(
     let Some(units_per_em) = drawable_units_per_em(font) else {
         return false;
     };
-    // A layout paints every run in its style's one colour.
+    // A layout paints every run in its style's one colour, so none is skipped
+    // here; a run with another brush would be counted, not drawn wrongly.
     let Brush::Solid(color) = &run.brush else {
         return false;
     };
@@ -355,10 +404,11 @@ fn unpremultiply(rgba: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frust_text::{FontFamily, FontStyle, FontWeight, TextLayout};
+    use frust_text::{FontFamily, FontStyle, FontWeight, TextAlign, TextLayout};
     use peniko::{Blob, Color};
 
     const LATIN: &[u8] = include_bytes!("../../../testing/fonts/NotoSans-Subset.ttf");
+    const ARABIC: &[u8] = include_bytes!("../../../testing/fonts/NotoSansArabic-Subset.ttf");
     const CJK: &[u8] = include_bytes!("../../../testing/fonts/NotoSansJP-Subset.otf");
     const COLR: &[u8] = include_bytes!("../../../testing/fonts/NotoEmoji-COLRv1-Subset.ttf");
     const CBDT: &[u8] = include_bytes!("../../../testing/fonts/NotoColorEmoji-CBDT-Subset.ttf");
@@ -486,6 +536,154 @@ mod tests {
         assert!(wrapped.height > one.height);
         assert!(wrapped.width < one.width);
         assert_eq!(wrapped.baseline, one.baseline);
+    }
+
+    /// The first and last columns that hold ink in `rows`.
+    fn ink_columns(image: &RasterizedText, rows: std::ops::Range<usize>) -> (usize, usize) {
+        let width = image.width as usize;
+        let columns = || {
+            pixels(image)[rows.start * width..rows.end * width]
+                .iter()
+                .enumerate()
+                .filter(|(_, pixel)| pixel[3] != 0)
+                .map(|(i, _)| i % width)
+        };
+        let first = columns().min().expect("the rows hold ink");
+        (first, columns().max().expect("the rows hold ink"))
+    }
+
+    /// The gaps left and right of all the ink in `image`.
+    fn side_gaps(image: &RasterizedText) -> (usize, usize) {
+        let (first, last) = ink_columns(image, 0..image.height as usize);
+        (first, image.width as usize - 1 - last)
+    }
+
+    /// Asserts `image` holds all the ink a wide margin of padding would show,
+    /// give or take antialiased overhang.
+    fn assert_no_ink_cut(
+        cx: &mut TextContext,
+        text: &str,
+        style: &TextStyle,
+        options: RasterizeOptions,
+    ) {
+        let image = rasterize(cx, text, style, &options).expect("draws");
+        let roomy = rasterize(cx, text, style, &options.with_padding(300)).expect("draws");
+        let (bare, all) = (ink(&image), ink(&roomy));
+        assert!(
+            bare * 100 >= all * 99,
+            "{text:?} {options:?}: {bare} of {all} ink inside"
+        );
+    }
+
+    #[test]
+    fn alignment_places_the_ink_across_the_max_width() {
+        for scale in [1.0, 2.0] {
+            let (mut cx, style) = latin(32.0);
+            let options = RasterizeOptions::new()
+                .with_max_width(300.5)
+                .with_scale(scale);
+            let expected_width = (300.5 * scale).ceil() as u32;
+            let mut gaps = |align| {
+                let style = style.clone().with_align(align);
+                assert_no_ink_cut(&mut cx, "Hello", &style, options);
+                let image = draw(&mut cx, &style, options);
+                assert_eq!(image.width, expected_width, "{align:?}");
+                side_gaps(&image)
+            };
+            let near = (8.0 * scale) as usize;
+            for align in [TextAlign::Start, TextAlign::Left, TextAlign::Justify] {
+                let (left, right) = gaps(align);
+                assert!(left < near && right > 10 * near, "{align:?} {left} {right}");
+            }
+            for align in [TextAlign::End, TextAlign::Right] {
+                let (left, right) = gaps(align);
+                assert!(right < near && left > 10 * near, "{align:?} {left} {right}");
+            }
+            let (left, right) = gaps(TextAlign::Center);
+            assert!(left.abs_diff(right) < near, "Center {left} {right}");
+        }
+    }
+
+    #[test]
+    fn right_to_left_text_starts_at_the_right_edge() {
+        let (mut cx, style) = setup(ARABIC.to_vec(), 32.0);
+        let text = "مرحبا";
+        let options = RasterizeOptions::new().with_max_width(300.0);
+        assert_no_ink_cut(&mut cx, text, &style, options);
+        let image = rasterize(&mut cx, text, &style, &options).expect("draws");
+        assert_eq!(image.width, 300);
+        let (left, right) = side_gaps(&image);
+        assert!(right < 8 && left > 100, "{left} {right}");
+    }
+
+    #[test]
+    fn justified_lines_fill_the_image_and_stay_inside() {
+        let (mut cx, style) = latin(32.0);
+        let style = style.with_align(TextAlign::Justify);
+        // Two words fit on the first line, with room to spare.
+        let options = RasterizeOptions::new().with_max_width(200.0);
+        let text = "Hello Hello Hello";
+        assert_no_ink_cut(&mut cx, text, &style, options);
+        let image = rasterize(&mut cx, text, &style, &options).expect("draws");
+        assert_eq!(image.width, 200);
+        let half = image.height as usize / 2;
+        let (first, last) = ink_columns(&image, 0..half);
+        assert!(first < 8 && last > 192, "the first line: {first}..{last}");
+        let (_, last) = ink_columns(&image, half..2 * half);
+        assert!(last < 100, "the last line is not stretched: {last}");
+    }
+
+    #[test]
+    fn a_word_wider_than_the_max_width_is_drawn_whole() {
+        for (font, text) in [(LATIN, "HelloHello\nHello"), (ARABIC, "مرحبامرحبا\nمرحبا")]
+        {
+            let (mut cx, style) = setup(font.to_vec(), 32.0);
+            for align in [
+                TextAlign::Start,
+                TextAlign::End,
+                TextAlign::Left,
+                TextAlign::Center,
+                TextAlign::Right,
+                TextAlign::Justify,
+            ] {
+                let style = style.clone().with_align(align);
+                let options = RasterizeOptions::new().with_max_width(20.0);
+                assert_no_ink_cut(&mut cx, text, &style, options);
+                let longest = cx.layout(text, &style, None).size().width;
+                let image = rasterize(&mut cx, text, &style, &options).expect("draws");
+                assert_eq!(image.width, longest.ceil() as u32, "{align:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_max_width_that_is_not_finite_does_not_wrap() {
+        let (mut cx, style) = latin(32.0);
+        let style = style.with_align(TextAlign::End);
+        let unwrapped = draw(&mut cx, &style, RasterizeOptions::new());
+        for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let options = RasterizeOptions::new().with_max_width(width);
+            // Not `assert_eq!`: it would print every pixel.
+            assert!(draw(&mut cx, &style, options) == unwrapped, "{width}");
+        }
+    }
+
+    #[test]
+    fn the_size_limit_applies_to_the_max_width() {
+        let (mut cx, style) = latin(16.0);
+        let mut width = |max_width, scale| {
+            let options = RasterizeOptions::new()
+                .with_max_width(max_width)
+                .with_scale(scale);
+            rasterize(&mut cx, "Hello", &style, &options).map(|image| image.width)
+        };
+        assert_eq!(width(65_408.0, 1.0), Ok(65_408));
+        for (max_width, scale) in [(65_409.0, 1.0), (32_704.5, 2.0)] {
+            assert!(matches!(
+                width(max_width, scale),
+                Err(RasterizeError::TooLarge { width: 65_409, .. })
+            ));
+        }
     }
 
     #[test]
