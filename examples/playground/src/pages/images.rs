@@ -12,6 +12,8 @@
 //!   load count, refreshed every frame.
 //! - **Clear caches**: `ImageLoader::clear_all` empties the memory cache and the on-disk
 //!   entries; relaunching afterwards proves a cold start.
+//! - **Rasterise**: draws a fixed multi-script string into an image with
+//!   `frust::text::rasterize` on a worker thread, and shows the image and its figures.
 //!
 //! `NetworkImages::install()` runs once from `frust::app!`'s `setup` block in `lib.rs`.
 //!
@@ -20,15 +22,18 @@
 
 use std::time::Duration;
 
+use frust::authoring::text::{TextContext, TextStyle};
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, LayoutCtx, PaintCtx, PaintScene, Size, View, Widget,
 };
+use frust::text::{RasterizeError, RasterizeOptions, rasterize};
 use frust::{
-    ButtonStyle, Color, Component, EdgeInsets, ImageFit, Padding, RwSignal, Set, SizedBox, Theme,
-    button, checkbox, colored_box, column, component, container, icon, icons, row, text,
-    use_context, views,
+    ButtonStyle, Color, Component, EdgeInsets, Image, ImageFit, ImageSource, Padding, RwSignal,
+    Set, SizedBox, Theme, button, checkbox, colored_box, column, component, container, icon, icons,
+    row, spawn_blocking, spawn_local_scoped, text, use_context, views,
 };
 use frust_network_image::{ImageLoader, NetworkImages, network_image};
+use web_time::Instant;
 
 use super::images_server::{self, FIXTURE_COUNT};
 use crate::PlaygroundState;
@@ -37,16 +42,43 @@ const COLUMNS: usize = 2;
 const CELL_HEIGHT: f64 = 150.0;
 const GAP: f64 = 8.0;
 
+/// What the Rasterise group draws: Latin, Vietnamese, Cyrillic, Han, Thai and Arabic.
+const RASTER_TEXT: &str = "Hello · Xin chào Việt Nam · Привет · 你好 · สวัสดี · مرحبا";
+/// Pixels per layout unit of the drawn image; it is shown at `1 / RASTER_SCALE` of its size.
+const RASTER_SCALE: f32 = 2.0;
+/// The width the drawn text wraps at, in layout units.
+const RASTER_WIDTH: f32 = 300.0;
+const RASTER_PADDING: u32 = 4;
+
 /// See the page-fn contract in [`crate::pages`]. Reads no [`PlaygroundState`] signal.
 pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> {
     component(ImagesPage)
 }
 
-/// The page's retained state: whether the grid points at the loopback fixtures, and the
-/// fixture server's base URL once it has been started.
+/// The page's retained state: whether the grid points at the loopback fixtures, the fixture
+/// server's base URL once it has been started, and the Rasterise group's last result.
 struct ImagesState {
     use_local: RwSignal<bool>,
     local_base: RwSignal<Option<String>>,
+    raster: RwSignal<Raster>,
+}
+
+/// Where the Rasterise group stands.
+#[derive(Clone)]
+enum Raster {
+    Idle,
+    Drawing,
+    Ready(DrawnText),
+    Failed(String),
+}
+
+/// One finished rasterisation: the image and the figures the status line prints.
+#[derive(Clone)]
+struct DrawnText {
+    image: ImageSource,
+    baseline: f32,
+    skipped_glyphs: u32,
+    took: Duration,
 }
 
 struct ImagesPage;
@@ -58,6 +90,7 @@ impl Component for ImagesPage {
         ImagesState {
             use_local: RwSignal::new(false),
             local_base: RwSignal::new(None),
+            raster: RwSignal::new(Raster::Idle),
         }
     }
 
@@ -69,6 +102,37 @@ impl Component for ImagesPage {
             None
         };
         let using_local = local_base.is_some();
+        let raster = state.raster.get();
+        let ink = Self::theme().scheme().on_surface;
+
+        let mut rasterise = column()
+            .child(text("Rasterise").size(13.0).color(Self::accent()))
+            .child(
+                text(
+                    "frust::text::rasterize: one styled string drawn into an image on a \
+                     worker thread, with no GPU and no window.",
+                )
+                .size(11.0)
+                .color(Self::muted()),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(
+                button("Rasterise text", move |state: &mut ImagesState| {
+                    Self::start_raster(state.raster, ink);
+                })
+                .style(ButtonStyle::Secondary)
+                .small()
+                .disabled(matches!(raster, Raster::Drawing)),
+            )
+            .child(SizedBox(None, Some(8.0)))
+            .child(text(Self::raster_line(&raster)).size(12.0));
+        if let Raster::Ready(drawn) = raster {
+            let size = drawn.image.natural_size() / f64::from(RASTER_SCALE);
+            rasterise = rasterise.child(SizedBox(None, Some(8.0))).child(
+                SizedBox(Some(size.width), Some(size.height))
+                    .child(Image(drawn.image).label("Rasterised text")),
+            );
+        }
 
         let body = column()
             .child(text("Images").size(13.0).color(Self::accent()))
@@ -113,7 +177,9 @@ impl Component for ImagesPage {
                 })
                 .style(ButtonStyle::Secondary)
                 .small(),
-            );
+            )
+            .child(SizedBox(None, Some(16.0)))
+            .child(rasterise);
 
         Padding(EdgeInsets::all(16.0), body)
     }
@@ -130,6 +196,58 @@ impl ImagesPage {
 
     fn theme() -> Theme {
         use_context::<Theme>().unwrap_or_else(frust_material::baseline)
+    }
+
+    /// Draws [`RASTER_TEXT`] in `ink` on a worker thread and leaves the outcome in `raster`.
+    /// Leaving the page drops the result.
+    fn start_raster(raster: RwSignal<Raster>, ink: Color) {
+        raster.set(Raster::Drawing);
+        spawn_local_scoped(async move {
+            raster.set(match spawn_blocking(move || Self::draw_text(ink)).await {
+                Ok(Ok(drawn)) => Raster::Ready(drawn),
+                Ok(Err(err)) => Raster::Failed(err.to_string()),
+                Err(err) => Raster::Failed(err.to_string()),
+            });
+        });
+    }
+
+    /// Lays out and draws [`RASTER_TEXT`] (call inside `spawn_blocking`: it owns its
+    /// [`TextContext`], one per thread). The time covers `rasterize` alone.
+    fn draw_text(ink: Color) -> Result<DrawnText, RasterizeError> {
+        let mut cx = TextContext::new();
+        let style = TextStyle::new(24.0, ink);
+        let options = RasterizeOptions::new()
+            .with_max_width(RASTER_WIDTH)
+            .with_scale(RASTER_SCALE)
+            .with_padding(RASTER_PADDING);
+        let started = Instant::now();
+        let drawn = rasterize(&mut cx, RASTER_TEXT, &style, &options)?;
+        let took = started.elapsed();
+        Ok(DrawnText {
+            baseline: drawn.baseline,
+            skipped_glyphs: drawn.skipped_glyphs,
+            image: ImageSource::from_rgba8(drawn.rgba, drawn.width, drawn.height),
+            took,
+        })
+    }
+
+    fn raster_line(raster: &Raster) -> String {
+        match raster {
+            Raster::Idle => "Nothing drawn yet.".to_string(),
+            Raster::Drawing => "Drawing\u{2026}".to_string(),
+            Raster::Failed(err) => format!("Rasterise failed: {err}"),
+            Raster::Ready(drawn) => {
+                let size = drawn.image.natural_size();
+                format!(
+                    "{} x {} px, baseline {:.1}, skipped glyphs: {}, {:.1} ms",
+                    size.width,
+                    size.height,
+                    drawn.baseline,
+                    drawn.skipped_glyphs,
+                    drawn.took.as_secs_f64() * 1000.0
+                )
+            }
+        }
     }
 
     /// The URL of cell `index`: a fixture when `local_base` is set, else picsum.
@@ -283,6 +401,58 @@ mod tests {
             ImagesPage::url(3, Some("http://127.0.0.1:9")),
             "http://127.0.0.1:9/img/3.png"
         );
+    }
+
+    #[test]
+    fn the_worker_draws_an_image_of_the_wrap_width() {
+        let drawn = std::thread::spawn(|| ImagesPage::draw_text(Color::BLACK))
+            .join()
+            .expect("the worker finishes")
+            .expect("the text draws");
+        let size = drawn.image.natural_size();
+        let padding = 2.0 * f64::from(RASTER_PADDING);
+        assert_eq!(size.width, f64::from(RASTER_WIDTH * RASTER_SCALE) + padding);
+        assert!(drawn.baseline > 0.0 && f64::from(drawn.baseline) < size.height);
+        let pixels = drawn.image.image_data().data.data();
+        assert!(
+            pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
+            "no ink"
+        );
+    }
+
+    /// The page as built from a finished result: the image at half its pixel size, and the
+    /// status line with every figure.
+    #[test]
+    fn a_finished_raster_shows_its_image_and_figures() {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let owner = Owner::new();
+        owner.set();
+        let mut state = ImagesPage.init();
+        state.raster.set(Raster::Ready(DrawnText {
+            image: ImageSource::from_rgba8(vec![255; 200 * 80 * 4], 200, 80),
+            baseline: 41.25,
+            skipped_glyphs: 3,
+            took: Duration::from_micros(2_500),
+        }));
+        let mut tcx = TextContext::new();
+        let mut root: RenderRoot<ImagesState, AnyView<ImagesState>> = RenderRoot::new();
+        // erasure: keep the headless test root is typed `AnyView`; the page is erased once at this boundary
+        let mut logic = |s: &mut ImagesState| any(ImagesPage.build(s));
+        root.rebuild(&mut logic, &mut state);
+        let tcx_any: &mut dyn Any = &mut tcx;
+        root.layout_with_text(Size::new(390.0, 1400.0), tcx_any);
+        let update = root.semantics();
+        let node = |wanted: &str| {
+            let found = update.nodes.iter().find(|(_, n)| {
+                n.label().is_some_and(|l| l == wanted) || n.value().is_some_and(|v| v == wanted)
+            });
+            &found
+                .unwrap_or_else(|| panic!("no node reads {wanted:?}"))
+                .1
+        };
+        let image = node("Rasterised text").bounds().expect("bounds");
+        assert_eq!((image.width(), image.height()), (100.0, 40.0));
+        node("200 x 80 px, baseline 41.2, skipped glyphs: 3, 2.5 ms");
     }
 
     /// Every grid cell gets a real width: an unbounded-main-axis layout would give the
