@@ -109,10 +109,17 @@ that covers the scripts (`TextContext::register_fonts`) and name its family in t
 **The work budget.** Composites, `CFF` subroutines and `COLR` paints can nest, each level using the
 next one twice, so a few hundred bytes of font data can keep the glyph renderer busy for hours. The
 work of each distinct glyph is counted first, without drawing it: components, points, deltas,
-charstring bytes and paints. One over `WORK_BUDGET` (about a million units; the largest glyph of the
-fonts in this repository takes 2,967) is never given to `vello_cpu`. Only that glyph is left out and
-counted in `skipped_glyphs`; the rest of its run is drawn. The count uses no clock, so every machine
-skips the same glyphs.
+charstring bytes, paints and `VARC` conditions. One over `WORK_BUDGET` (about a million units; the
+largest glyph of the fonts in this repository takes 3,836) is never given to `vello_cpu`. Only that
+glyph is left out and counted in `skipped_glyphs`; the rest of its run is drawn. The count uses no
+clock, so every machine skips the same glyphs.
+
+Broken data does not end the count early. The font reader under `glifo` draws a shape without its
+deltas when they are bad, and tries some paints again after an error, so the count goes on past
+whatever it cannot read and may come out higher than the real work. A glyph whose work cannot be
+told is left out too: `VARC` conditions nested more than 32 deep, and a `VARC` component that sets
+its own coordinates over variable `CFF2` outlines. When bumping `glifo` or `read-fonts`, compare
+`Reader` and `CffReader` with the new reader's walks.
 
 The glyphs inside a face that parses are not checked for damage, and a corrupt one can still panic:
 register only font files you trust.

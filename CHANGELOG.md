@@ -121,9 +121,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   draws one styled string into straight-alpha RGBA pixels on the CPU, with no window and no GPU, and
   reports the first line's baseline. The image grows to hold ink outside the text's box and is
   limited to 64 million pixels unless the options raise it. Its size and baseline are the same on
-  every CPU. It lives in the new crate `frust-text-raster`. The pixels are not promised to match
-  on-screen text; underline, line-through, bitmap emoji and some Apple system Han fonts are not
-  drawn ([guide](docs/render/text-rasterize.md)).
+  every CPU; `approximate_bounds` in the result says when the font's own box stood in for a glyph
+  that cannot be measured. It lives in the new crate `frust-text-raster`. The pixels are not
+  promised to match on-screen text; underline, line-through, bitmap emoji and some Apple system Han
+  fonts are not drawn. Glyphs that are left out are counted in `skipped_glyphs`, and so is one that
+  only a corrupt or hostile font has, whose drawing would take far too long
+  ([guide](docs/render/text-rasterize.md)).
 - `frust-background-task`: `LongTask` backends for Android (a `mediaProcessing` or `dataSync`
   foreground service with a progress notification and Cancel) and iOS (a continued processing task
   on iOS 26+, else a short background assertion). Add them with

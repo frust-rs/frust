@@ -74,7 +74,7 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 ### `text-rasterize-corrupt-glyph-panics` — a corrupt glyph inside a font that parses can panic
 
-**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. So is a glyph that would take far more work to draw than any real one (`WORK_BUDGET`), which could otherwise keep the renderer busy for hours. The glyphs inside a face that does parse are not checked for damage: `glifo`, the glyph renderer, can still panic on a corrupt outline, on one with more than 65,535 points in all its components, and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
+**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. So is a glyph that would take far more work to draw than any real one (`WORK_BUDGET`), which could otherwise keep the renderer busy for hours; this holds when its tables are corrupt too, because the count goes on past what it cannot read. A `VARC` glyph with a component that sets its own coordinates over variable `CFF2` outlines is skipped as well, since its work cannot be told. The glyphs inside a face that does parse are not checked for damage: `glifo`, the glyph renderer, can still panic on a corrupt outline, on one with more than 65,535 points in all its components, and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
 
 **Applies to**: every platform; only fonts the app registers from outside its own bundle are a realistic source.
 
@@ -84,7 +84,7 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 **Trigger for removal**: `glifo` returns an error for an outline or a `COLR` glyph it cannot read.
 
-**Evidence**: `drawable_face`, `drop_costly_glyphs` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped`, `a_registered_font_with_a_broken_head_does_not_panic` and `a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn`.
+**Evidence**: `drawable_face`, `drop_costly_glyphs` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped`, `a_registered_font_with_a_broken_head_does_not_panic`, `a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn` and `bad_deltas_before_a_costly_part_do_not_hide_it`.
 
 ### `text-rasterize-cpu-pixel-variance` — pixels may differ by one level between CPUs
 
