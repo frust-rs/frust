@@ -57,6 +57,7 @@ import java.util.concurrent.Executors
  * | Rust to Kotlin | `copyDocumentPrefix(requestId: Long, uri: String, destPath: String, maxBytes: Long): Int` | as `copyDocument`, but a longer document is cut short at `maxBytes` |
  * | Rust to Kotlin | `writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int` | [PENDING] after queuing the write, or [NOT_INITIALIZED]; answered through [nativeOnTree] carrying the name the provider gave the document, or [nativeOnCode] |
  * | Rust to Kotlin | `cancel(requestId: Long)` | nothing; an unknown or already-answered id is ignored |
+ * | Rust to Kotlin | `exportFinished(requestId: Long): Boolean` | whether that export finished copying, so [cancel] no longer stops it |
  * | Rust to Kotlin | `isTreeGranted(uri: String): Boolean` | whether a persisted read grant covers `uri` |
  * | Rust to Kotlin | `isTreeWritable(uri: String): Boolean` | whether a persisted write grant covers `uri` |
  * | Rust to Kotlin | `releaseTree(uri: String)` | nothing; drops the persisted grant, read and write |
@@ -94,9 +95,11 @@ import java.util.concurrent.Executors
  * until the dialog's result arrives, and that result is ignored (an export's
  * just-created empty document is removed; a tree gets no persisted grant).
  * Copies, exports, writes and listings run on [workExecutor], check the flag between
- * chunks or entries, remove their partial output and answer [CANCELLED]. A finished
- * [writeDocument] and a [cancel] exclude each other ([Job]): either the name is
- * answered and the document stays, or the document is removed. A write that is
+ * chunks or entries, remove their partial output and answer [CANCELLED]. An
+ * [exportFile] or [writeDocument] decides between finished and cancelled once, when
+ * its copy ends and while its stream is still open: a cancelled document is removed
+ * before the stream closes, and a later [cancel] leaves a finished one in place and
+ * answered as finished. A write that is
  * still queued is answered from [cancel] and creates nothing. A user
  * backing out of a dialog is not a cancel: it answers an empty [nativeOnPaths],
  * a null [nativeOnTree] or [DISMISSED]. Progress is reported from the copy
@@ -246,17 +249,15 @@ object FrustFileDialogsHost {
         }
 
         /**
-         * Runs [deliver] unless the job was cancelled, and returns whether it ran.
-         * A concurrent [cancel] waits for it, so a delivered success is never
-         * reported as cancelled.
+         * The one decision, taken when the copy ended, whether the job finished; false
+         * once it was cancelled. A [cancel] after it changes nothing.
          */
         @Synchronized
-        fun deliverUnlessCancelled(deliver: () -> Unit): Boolean {
-            if (cancelled) return false
-            deliver()
-            return true
-        }
+        fun finish(): Boolean = !cancelled
     }
+
+    /** The latest export whose copy finished (ids start at 1). Guarded by this object's monitor. */
+    private var finishedExport: Long = 0L
 
     /** The folder access the latest tree answer newly took, for [releaseNewTree]. */
     private var newTreeGrant: TreeGrant? = null
@@ -548,6 +549,14 @@ object FrustFileDialogsHost {
         }
     }
 
+    /**
+     * Whether the export [requestId] finished copying before any [cancel], which then
+     * no longer stops it: its answer is on the way or already given. Any thread.
+     */
+    @JvmStatic
+    @Synchronized
+    fun exportFinished(requestId: Long): Boolean = finishedExport == requestId
+
     /** The app cache directory, or null before initialisation. */
     @JvmStatic
     fun cacheRoot(): String? = appContext?.cacheDir?.absolutePath
@@ -794,9 +803,13 @@ object FrustFileDialogsHost {
         workExecutor.execute { runExport(ctx, requestId, uri, source, flight) }
     }
 
-    /** One export: copies [source] into the created document and answers once. Work thread. */
+    /**
+     * One export: copies [source] into the created document and answers once. A copy that
+     * stops early removes the document before its stream is closed, as in [runWrite]. Work thread.
+     */
     private fun runExport(ctx: Context, requestId: Long, uri: Uri, source: File, flight: InFlight) {
         var opened = false
+        var removed = false
         val code = try {
             if (flight.cancelled) {
                 CANCELLED
@@ -806,22 +819,33 @@ object FrustFileDialogsHost {
                 progress.send()
                 val sink = openForWrite(ctx, uri)
                 opened = true
-                val copied = sink.use { out ->
-                    FileInputStream(source).use { input ->
-                        streamChunks(input, out, { flight.cancelled }, -1L, progress::copied)
+                val outcome = sink.use { out ->
+                    val copied = try {
+                        FileInputStream(source).use { input ->
+                            streamChunks(input, out, { flight.cancelled }, -1L, progress::copied)
+                        }
+                    } catch (e: Throwable) {
+                        removed = removeCreated(ctx, uri, true)
+                        throw e
                     }
+                    val decided = if (copied == SAVED && !finishExport(flight)) CANCELLED else copied
+                    if (decided != SAVED) {
+                        removed = removeCreated(ctx, uri, true)
+                    }
+                    decided
                 }
-                if (copied == SAVED) progress.itemDone()
-                copied
+                if (outcome == SAVED) progress.itemDone()
+                outcome
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // An `Error` too: a caller whose late cancel was refused waits for this answer.
             Log.w(TAG, "frust-file-dialogs: exporting a file failed: ${e.javaClass.name}")
             ERROR
         }
-        if (code != SAVED) removeCreated(ctx, uri, opened)
-        answer(flight, cleanup = { if (code == SAVED) removeCreated(ctx, uri, true) }) {
-            notifyCode(requestId, code)
-        }
+        // After the close only when nothing was removed before it: the document never
+        // opened, the early removal failed, or closing a finished copy threw.
+        if (code != SAVED && !removed) removeCreated(ctx, uri, opened)
+        answer(flight) { notifyCode(requestId, code) }
     }
 
     /**
@@ -843,17 +867,19 @@ object FrustFileDialogsHost {
     /**
      * Removes a document this host created. One never opened for writing may be
      * an existing file the user chose to replace, so it goes only when empty.
+     * False when the removal failed, so the caller may try once more: a provider
+     * can refuse to remove a document that is still open.
      */
-    private fun removeCreated(ctx: Context, uri: Uri, opened: Boolean) {
+    private fun removeCreated(ctx: Context, uri: Uri, opened: Boolean): Boolean {
         try {
-            if (opened || describe(ctx, uri).size == 0L) {
-                if (!DocumentsContract.deleteDocument(ctx.contentResolver, uri)) {
-                    Log.w(TAG, "frust-file-dialogs: the provider did not remove a partial document")
-                }
-            }
-        } catch (e: Exception) {
+            if (!opened && describe(ctx, uri).size != 0L) return true
+            if (DocumentsContract.deleteDocument(ctx.contentResolver, uri)) return true
+            Log.w(TAG, "frust-file-dialogs: the provider did not remove a partial document")
+        } catch (e: Throwable) {
+            // An `Error` too: the caller still has to answer Rust.
             Log.w(TAG, "frust-file-dialogs: removing a partial document failed: ${e.javaClass.name}")
         }
+        return false
     }
 
     /** The folder dialog answered with [uri] (null when dismissed); persists [access]. Main thread. */
@@ -945,9 +971,11 @@ object FrustFileDialogsHost {
      * One [writeDocument], on [workExecutor]: answers Rust exactly once. The source is
      * opened first, so an unreadable one creates nothing. Any failure or cancel removes
      * the created document before answering, and a copy that stops early removes it
-     * before its stream is closed. A [SecurityException] is [NOT_WRITABLE]; a
+     * before its stream is closed, and once more after it if that failed. A cancel that
+     * arrives after the copy finished keeps the document. A [SecurityException] is [NOT_WRITABLE]; a
      * provider that creates nothing, answers a document outside the tree, does not support
-     * creating or fails to copy is [ERROR].
+     * creating or fails to copy is [ERROR], and so is any other [Throwable], which is
+     * logged and not thrown on.
      */
     private fun runWrite(
         ctx: Context,
@@ -963,7 +991,7 @@ object FrustFileDialogsHost {
         // Only ever a document of the granted tree, since the cleanup deletes it.
         var created: Uri? = null
         var name: String? = null
-        var code = try {
+        val code = try {
             if (!isTreeGranted(treeUri)) {
                 ACCESS_LOST
             } else if (!isTreeWritable(treeUri)) {
@@ -992,28 +1020,31 @@ object FrustFileDialogsHost {
                             // delete that races that scan can fail and leave the name unusable.
                             val copied = try {
                                 streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
-                            } catch (e: Exception) {
-                                removeCreated(ctx, document, true)
-                                created = null
+                            } catch (e: Throwable) {
+                                if (removeCreated(ctx, document, true)) created = null
                                 throw e
                             }
-                            if (copied != SAVED) {
-                                removeCreated(ctx, document, true)
-                                created = null
+                            val decided = if (copied == SAVED && !job.finish()) CANCELLED else copied
+                            if (decided != SAVED) {
+                                if (removeCreated(ctx, document, true)) created = null
                             }
-                            copied
+                            decided
                         }
                     }
                 }
             }
         } catch (e: SecurityException) {
             NOT_WRITABLE
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // An `Error` too: a cancelled caller waits for this answer.
             Log.w(TAG, "frust-file-dialogs: writing a document failed: ${e.javaClass.name}")
             ERROR
         }
-        if (code == SAVED && !job.deliverUnlessCancelled { notifyTree(requestId, name) }) code = CANCELLED
-        if (code != SAVED) {
+        if (code == SAVED) {
+            notifyTree(requestId, name)
+        } else {
+            // Still set when the early removal failed, or when closing a finished copy threw:
+            // that write may be incomplete, and it can only be removed after the close.
             created?.let { removeCreated(ctx, it, true) }
             notifyCode(requestId, code)
         }
@@ -1454,15 +1485,27 @@ object FrustFileDialogsHost {
     /**
      * Mark [requestId] cancelled. While its dialog is up this returns true
      * once (the caller answers) and the slot stays held until the result
-     * arrives; once its copy runs, the work thread answers.
+     * arrives; once its copy runs, the work thread answers. An export that
+     * finished copying is left alone.
      */
     @Synchronized
     private fun cancelInFlight(requestId: Long): Boolean {
         val current = inFlight ?: return false
-        if (current.requestId != requestId) return false
+        if (current.requestId != requestId || finishedExport == requestId) return false
         current.cancelled = true
         if (current.activity == null || current.answered) return false
         current.answered = true
+        return true
+    }
+
+    /**
+     * The one decision, taken when an export's copy ended, whether it finished;
+     * false once it was cancelled. A [cancel] after it changes nothing.
+     */
+    @Synchronized
+    private fun finishExport(flight: InFlight): Boolean {
+        if (flight.cancelled) return false
+        finishedExport = flight.requestId
         return true
     }
 

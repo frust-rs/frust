@@ -58,82 +58,82 @@ Findings, all open:
 
 ## Export helpers: share result, writable folder, paths, save cancel
 
-Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Android 13, API 33).
+Playground debug build; OnePlus 9 (Android 15, API 35), Pixel 4 (Android 13, API 33). Dated
+2026-12-24 unless a bullet says otherwise.
 
-- **Android — passed** (2026-12-24), share result: for a file and for text, a chosen target
-  resolves `Completed` with the target's component name; Back and a tap outside the chooser resolve
-  `Unknown` between 0.3 s and 1.0 s after the app is back in front (about 0.55 s on the OnePlus 9),
-  with no callback from the system. The chooser's Copy action reports `copy` on API 35 and
-  `Unknown` on API 33. Rotating the phone under an open chooser and then choosing still resolves
-  `Completed`; two shares in a row each get their own result. Nothing is logged under `FrustShare`.
-- **Android — passed** (2026-12-24), file lifetime: on the Pixel 4 the source file was deleted
-  after the future resolved and the receiving app's copy was intact. On the OnePlus 9 no target
-  that shows a file's content was available, so only the plugin's staged copy was confirmed.
-- **Android — passed** (2026-12-24), writable folder: a folder picked for writing under
-  `Documents` reads writable, and three writes under one name come back as `name.txt`,
-  `name (1).txt`, `name (2).txt`. A 200 MB write cancelled part-way reports `Cancelled` and leaves
-  no file. The picker refuses the storage root and `Download`. After a force-stop and relaunch the
-  restored grant still writes. A later read-only pick of the same folder does not remove its write
-  access.
-- **Android — passed** (2026-12-24), paths: `temp_dir()` is `<cache dir>/tmp`; `available_bytes`
-  matched `df` exactly on the OnePlus 9 and within 78 KB on the Pixel 4, and agreed with Settings.
-- **Android — passed** (2026-12-24), photo library: a saved JPEG with trailing bytes (245 bytes)
-  and an uncompressed TIFF (186 bytes) export byte for byte on both phones. A 200 MB save
-  cancelled during the copy reports `Cancelled` and leaves no item; a cancel after the system has
-  published the item returns the save's own result and the item stays.
+- **Android — passed**, share result: for a file and for text, a chosen target resolves `Completed`
+  with its component name; Back and a tap outside the chooser resolve `Unknown` 0.3 s to 1.0 s
+  after the app is back in front (about 0.55 s on the OnePlus 9), with no system callback.
+  The chooser's Copy action reports `copy` on API 35 and `Unknown` on API 33. Choosing after
+  a rotation under an open chooser still resolves `Completed`; two shares in a row each get their
+  own result. Nothing is logged under `FrustShare`.
+- **Android — passed**, file lifetime: on the Pixel 4 the source file was deleted after the future
+  resolved; the receiving app's copy was intact. On the OnePlus 9 no target shows file content,
+  so only the plugin's staged copy was confirmed.
+- **Android — passed**, writable folder: a folder picked for writing under `Documents` reads
+  writable; three writes under one name come back as `name.txt`, `name (1).txt`, `name (2).txt`. A
+  200 MB write cancelled part-way reports `Cancelled` and leaves no file. The picker refuses the
+  storage root and `Download`. After a force-stop and relaunch the restored grant still writes. A
+  later read-only pick of that folder keeps its write access.
+- **Android — passed**, paths: `temp_dir()` is `<cache dir>/tmp`; `available_bytes` matched `df`
+  exactly on the OnePlus 9, within 78 KB on the Pixel 4, and agreed with Settings.
+- **Android — passed**, photo library: a saved JPEG with trailing bytes (245 bytes) and an
+  uncompressed TIFF (186 bytes) export byte for byte on both phones. A 200 MB save cancelled during
+  the copy reports `Cancelled` and leaves no item; a cancel after the system published the item
+  returns the save's own result and keeps the item.
 - **Android — passed** (2026-12-25), re-check on the OnePlus 9 after the review fixes: four shares
-  with a chosen target each resolve `Completed`, none `Unknown`; Back and a tap outside resolve
-  `Unknown` about 0.5 s after the app is back in front. Three writes under one name and a write
-  with a restored grant pass. The cancelled 200 MB write above was judged by the folder listing
-  alone: with the document removed after its stream closed, the removal lost a race with the
-  system's media scan in 4 of 6 cancels across two builds, the name stayed unusable and later
-  large writes to that folder failed. With the document removed before the stream closes, 11 of
-  11 cancels left no file and no name (`stat` says so), and the next large write took the plain
-  name. Not covered: a copy that fails without a cancel, and a cancel landing after the copy is
-  complete, which still removes the document after the close.
+  with a chosen target each resolve `Completed`; Back and a tap outside resolve `Unknown` about 0.5
+  s after the app is back in front. Three writes under one name and a write with a restored grant
+  pass. The cancelled 200 MB write above was judged by the folder listing alone: removing the
+  document after its stream closed lost a race with the media scan in 4 of 6 cancels across two
+  builds, leaving the name unusable and later large writes failing. Removed before the close, 11 of
+  11 cancels left no file and no name (by `stat`); the next large write took the plain name.
+- **Android — passed** (2026-12-25, OnePlus 9, follow-up fixes): without `FOREGROUND_SERVICE` the
+  short task crashed the app 2 of 2 times before the fix, 0 of 3 after (refused). Eight 200 MB
+  writes cancelled within 40 ms of the copy's end: two `Cancelled` with no file, six kept whole.
 - **Not run:** the chooser's Edit action and Copy for a file (neither phone offers them); a write
-  through a grant from the read-only pick of a different folder (the playground has no control for
-  it; the system shows that grant as read-only).
-- **iOS — passed** (2026-12-24, iPhone 13 mini, iOS 27.3), share result: for a file and for text,
-  Copy resolves `Completed` with `com.apple.UIKit.activity.CopyToPasteboard` and Save to Files with
+  through a grant from the read-only pick of a different folder (no playground control; the system
+  shows it as read-only); a failing copy, `copy_to` and a cancelled export (no playground
+  control).
+- **iOS — passed** (iPhone 13 mini, iOS 27.3), share result: for a file and for text, Copy resolves
+  `Completed` with `com.apple.UIKit.activity.CopyToPasteboard` and Save to Files with
   `com.apple.DocumentManagerUICore.SaveToFiles`; a tap outside the sheet and a swipe down resolve
-  `Cancelled`. Choosing Mail and cancelling its composer returns to the sheet with the result still
-  pending; it resolves `Cancelled` only when the sheet itself closes. Two shares in a row each get
-  their own result, and the file saved through Save to Files arrived whole. On an iPad Pro 13-inch
-  simulator (iOS 27.0) the sheets open as a popover at the anchor rect and resolve the same way.
-- **iOS — passed** (2026-12-24), writable folder: a folder picked for writing under On My iPhone
-  reads writable, and three writes under one name come back as `name.txt`, `name-1.txt`,
-  `name-2.txt`. A 200 MB write takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled`
-  and leaves no file. After a terminate and relaunch the restored grant still writes. A folder in
-  iCloud Drive picked for writing takes three files. The write-marker and bookmark unit tests pass
-  on the Simulator (`frust-file-dialogs`, 82 library tests).
-- **iOS — passed** (2026-12-24), photo library: with full access, a saved JPEG with trailing bytes
-  (245 bytes) and an uncompressed TIFF (186 bytes) export byte for byte.
-- **macOS — passed** (2026-12-24, macOS 27.2.1), share result: a chosen service resolves
-  `Completed` with the service's title (`Copy`, `Notes`) at the moment of choice; Escape resolves
-  `Cancelled` within 1 s; text resolves `CopiedToClipboard` and is on the clipboard.
-- **macOS — passed** (2026-12-24), writable folder: three writes under one name come back as
-  `name.txt`, `name-1.txt`, `name-2.txt`, each byte for byte the source. A 200 MB write cancelled
-  at once reports `Cancelled` and leaves no file. After a relaunch the restored folder still
-  writes.
-- **macOS and iOS Simulator — passed** (2026-12-24), paths: `temp_dir()` is `$TMPDIR` on macOS and
-  the device's `data/tmp` in the Simulator; `available_bytes` matched `df` exactly on both.
-- **Apple, run again after the review fixes** (2026-12-24 and 25): on the iPhone, three writes
-  under one name took the plain name and the next two numbered names, a cancelled 200 MB write
-  left no visible entry, a write after a relaunch worked, and the awaited share reported Copy
-  and `Cancelled` on a swipe down. On macOS, with `write_file(source, name, options)`, the awaited
-  file share reported `Completed` with `Copy` three times and `Cancelled` on Escape twice, and
-  the plain file share showed its picker; no share reported a missing presenter while its picker
-  was on screen. Folder writes took the numbered names with matching bytes and left existing
-  files alone, a cancelled 200 MB write left no partial, and a read-only folder reported
-  `NotWritable` with nothing created. Not run: a write to a volume without hard links, and the
-  iPhone after the argument order changed.
+  `Cancelled`. Choosing Mail and cancelling its composer returns to the sheet with the result
+  pending; it resolves `Cancelled` only when the sheet closes. Two shares in a row each get their
+  own result; a Save to Files copy arrived whole. On an iPad Pro 13-inch simulator (iOS 27.0)
+  the sheets open as a popover at the anchor rect and resolve alike.
+- **iOS — passed**, writable folder: a folder picked for writing under On My iPhone reads writable;
+  three writes under one name come back as `name.txt`, `name-1.txt`, `name-2.txt`. A 200 MB write
+  to that folder takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled` and leaves no
+  file. After a terminate and relaunch the restored grant still writes. An iCloud Drive folder
+  picked for writing takes three files. The write-marker and bookmark unit tests pass on the
+  Simulator (82 `frust-file-dialogs` library tests).
+- **iOS — passed**, photo library: with full access, a saved JPEG with trailing bytes (245 bytes)
+  and an uncompressed TIFF (186 bytes) export byte for byte.
+- **macOS — passed** (macOS 27.2.1), share result: a chosen service resolves `Completed` with its
+  title (`Copy`, `Notes`) at the moment of choice; Escape resolves `Cancelled` within 1 s; text
+  resolves `CopiedToClipboard` and is on the clipboard.
+- **macOS — passed**, writable folder: three writes under one name come back as `name.txt`,
+  `name-1.txt`, `name-2.txt`, each byte for byte the source. A 200 MB write cancelled at once
+  reports `Cancelled` and leaves no file. The restored folder writes after a relaunch.
+- **macOS and iOS Simulator — passed**, paths: `temp_dir()` is `$TMPDIR` on macOS and the device's
+  `data/tmp` in the Simulator; `available_bytes` matched `df` exactly on both.
+- **Apple, run again after the review fixes** (2026-12-24 and 25): on the iPhone, three writes under
+  one name took the plain name, then two numbered names, a cancelled 200 MB write left no visible
+  entry, a write after a relaunch worked, and the awaited share reported Copy and, on a swipe down,
+  `Cancelled`. On macOS, with `write_file(source, name, options)`, the awaited file share reported
+  `Completed` with `Copy` three times and `Cancelled` on Escape twice, and the plain file share
+  showed its picker; no share reported a missing presenter while its picker was on screen. Folder
+  writes took the numbered names with matching bytes and left existing files alone, a cancelled 200
+  MB write left no partial, and a read-only folder reported `NotWritable` with nothing created. On
+  2026-12-25 at main the iPhone wrote three files into a restored folder and a new empty one under
+  the expected names, cancelled a large write first try with no visible entry, and passed the
+  awaited share and photo byte check. Not run: a write to a volume without hard links.
 - **Not run on Apple platforms:** a save cancel that takes effect on iOS (a 200 MB save finishes in
-  about 0.7 s, and a cancel sent at about that moment returned the save's own result); the save
-  and compare with add-only photo access; a write through a grant from the read-only pick (the
-  playground has no control for it); `temp_dir()` and `available_bytes` on a physical iPhone;
-  dismissing the macOS picker by a click outside it; Mail and AirDrop as macOS services; a
-  physical iPad.
+  about 0.7 s; a cancel sent then returned the save's own result); the save and compare with
+  add-only photo access; a write through a grant from the read-only pick (no playground control);
+  `temp_dir()`, `available_bytes` and `copy_to` on a physical iPhone; dismissing the macOS picker
+  by a click outside; Mail and AirDrop as macOS services; a physical iPad.
 
 ## Writing a plugin outside this repository
 

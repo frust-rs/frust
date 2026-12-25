@@ -25,7 +25,9 @@
 //!   name, under the listing's name rules, and never builds a document id;
 //! - a folder write creates a document, returns the provider's name for it and
 //!   removes it on a cancel or failure, waits for that removal, and neither
-//!   writes nor removes a document outside the granted tree.
+//!   writes nor removes a document outside the granted tree;
+//! - a write or export that stops early removes its document before the stream
+//!   closes, and one that finished its copy is kept through a later cancel.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -111,6 +113,27 @@ fn function<'a>(contents: &'a str, marker: &str) -> &'a str {
         .map(|i| start + i + close.len())
         .unwrap_or(contents.len());
     &contents[start..end]
+}
+
+/// The body of the block `marker` opens (its last character is the `{`), up to
+/// the matching closing brace. For comment-free [`code`] with balanced strings.
+fn block<'a>(contents: &'a str, marker: &str) -> &'a str {
+    let start = contents
+        .find(marker)
+        .unwrap_or_else(|| panic!("source has no `{marker}`"))
+        + marker.len();
+    let mut depth = 1;
+    for (i, c) in contents[start..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &contents[start..start + i];
+        }
+    }
+    panic!("`{marker}` is never closed")
 }
 
 /// The source with `//` comments removed, so a scan sees code only.
@@ -281,6 +304,11 @@ fn rust_calls_match_the_kotlin_declarations() {
             "fun writeDocument(requestId: Long, treeUri: String, displayName: String, mimeType: String, sourcePath: String): Int",
         ),
         ("cancel", "(J)V", "fun cancel(requestId: Long)"),
+        (
+            "exportFinished",
+            "(J)Z",
+            "@Synchronized\n    fun exportFinished(requestId: Long): Boolean",
+        ),
         (
             "isTreeGranted",
             "(Ljava/lang/String;)Z",
@@ -577,7 +605,7 @@ fn cancel_ends_the_wait_and_stops_the_work() {
         "a document created behind a cancelled dialog is removed"
     );
     let export = function(&kotlin, "private fun runExport(");
-    assert!(export.contains("if (code != SAVED) removeCreated(ctx, uri, opened)"));
+    assert!(export.contains("if (code != SAVED && !removed) removeCreated(ctx, uri, opened)"));
     let copy = function(&kotlin, "private fun runCopy(");
     assert!(copy.contains("if (code != SAVED) partial.delete()"));
     let opened = function(&kotlin, "private fun onOpened(");
@@ -739,6 +767,112 @@ fn a_finished_export_stays_saved_through_a_cancel_race() {
         "a cancel racing the host's SAVED answer must not turn it into Cancelled"
     );
     assert!(function(&rust, "pub(crate) fn export_file(").contains("Answer::Code(SAVED) => {"));
+
+    let kotlin = code(&read(KOTLIN_HOST));
+    let finish = function(&kotlin, "private fun finishExport(");
+    assert!(
+        finish.find("if (flight.cancelled) return false").unwrap()
+            < finish.find("finishedExport = flight.requestId").unwrap()
+    );
+    let cancel = function(&kotlin, "private fun cancelInFlight(");
+    assert!(
+        cancel
+            .find("finishedExport == requestId) return false")
+            .unwrap()
+            < cancel.find("current.cancelled = true").unwrap(),
+        "a cancel leaves a finished export alone"
+    );
+    for guarded in [
+        "private fun finishExport(",
+        "private fun cancelInFlight(",
+        "fun exportFinished(",
+    ] {
+        assert!(
+            kotlin.contains(&format!("@Synchronized\n    {guarded}")),
+            "`{guarded}` decides under the host's monitor"
+        );
+    }
+    let hook = function(&rust, "fn cancel_request(");
+    let order = [
+        "jni_str!(\"cancel\")",
+        "jni_str!(\"exportFinished\")",
+        "if host_ends || export_finished {",
+        "deliver(request_id, Answer::Cancelled)",
+    ]
+    .map(|step| hook.find(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(
+        order.is_sorted(),
+        "a finished export's own answer ends the wait: {order:?}"
+    );
+}
+
+#[test]
+fn a_copy_that_stops_early_removes_its_document_before_the_stream_closes() {
+    let kotlin = read(KOTLIN_HOST);
+    for (run, open, remove, finish) in [
+        (
+            "private fun runWrite(",
+            "openForWrite(ctx, document).use {",
+            "if (removeCreated(ctx, document, true)) created = null",
+            "job.finish()",
+        ),
+        (
+            "private fun runExport(",
+            "sink.use {",
+            "removed = removeCreated(ctx, uri, true)",
+            "finishExport(flight)",
+        ),
+    ] {
+        let body = code(function(&kotlin, run));
+        let open_stream = block(&body, open);
+        assert!(
+            !open_stream.contains(".close()"),
+            "`{run}`: `use` alone closes the stream, after any removal"
+        );
+        assert_eq!(
+            open_stream.matches("removeCreated(").count(),
+            2,
+            "`{run}`: one removal for a failed copy, one for a stopped one"
+        );
+
+        let failed = block(open_stream, "catch (e: Throwable) {");
+        let order = [remove, "throw e"]
+            .map(|step| failed.find(step).unwrap_or_else(|| panic!("no `{step}`")));
+        assert!(
+            order.is_sorted(),
+            "`{run}`: a failed copy removes, then rethrows: {order:?}"
+        );
+
+        let decision =
+            format!("val decided = if (copied == SAVED && !{finish}) CANCELLED else copied");
+        let decided = open_stream
+            .find(&decision)
+            .unwrap_or_else(|| panic!("`{run}`: finished or cancelled is decided while open"));
+        assert!(decided > open_stream.find("streamChunks(").unwrap());
+        let stopped = &open_stream[decided..];
+        assert_eq!(
+            block(stopped, "if (decided != SAVED) {").trim(),
+            remove,
+            "`{run}`: a stopped copy removes its document"
+        );
+        assert!(
+            stopped.trim_end().ends_with("decided"),
+            "`{run}`: the removal comes before the block's value"
+        );
+        assert_eq!(
+            body.matches(finish).count(),
+            1,
+            "`{run}`: decided once, never again after the close"
+        );
+    }
+
+    let remove = code(function(&kotlin, "private fun removeCreated("));
+    assert!(
+        remove.contains(
+            "if (DocumentsContract.deleteDocument(ctx.contentResolver, uri)) return true"
+        ) && remove.trim_end().ends_with("return false\n    }"),
+        "a failed removal is reported, so it is tried again after the close"
+    );
 }
 
 #[test]
@@ -933,18 +1067,21 @@ fn a_folder_write_creates_a_document_and_removes_it_unless_saved() {
         "a cancelled or failed write leaves no document"
     );
     assert!(
-        body.contains("job.deliverUnlessCancelled { notifyTree(requestId, name) }"),
-        "a cancel cannot fall between the last chunk and the answer"
+        body.contains(
+            "if (code == SAVED) {\n            notifyTree(requestId, name)\n        } else {"
+        ),
+        "a finished write is answered with its name whatever a later cancel does"
     );
     assert!(
-        body.find("deliverUnlessCancelled").unwrap() < body.find("jobs.remove(requestId)").unwrap(),
+        body.find("notifyTree(requestId, name)").unwrap()
+            < body.find("jobs.remove(requestId)").unwrap(),
         "a cancel must find the job until its answer is delivered"
     );
     let job = function(&kotlin, "private class Job {");
     assert!(
         job.contains("@Synchronized\n        fun cancel()")
-            && job.contains("@Synchronized\n        fun deliverUnlessCancelled("),
-        "cancelling and delivering a success exclude each other"
+            && job.contains("@Synchronized\n        fun finish(): Boolean = !cancelled"),
+        "cancelling and finishing exclude each other"
     );
 
     let write = function(&rust, "pub(crate) fn write_file(");
@@ -984,18 +1121,6 @@ fn a_folder_write_touches_only_a_document_of_the_granted_tree() {
         1,
         "the cleanup sees no other document"
     );
-    let early = [
-        "openForWrite(ctx, document).use { sink ->",
-        "if (copied != SAVED) {",
-        "removeCreated(ctx, document, true)",
-        "created = null",
-        "copied\n",
-    ]
-    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
-    assert!(
-        early.is_sorted(),
-        "a copy that stops early removes its document before the stream closes: {early:?}"
-    );
 
     let check = function(&kotlin, "private fun isInTree(");
     let check = &check[..check.find("/**").unwrap_or(check.len())];
@@ -1012,6 +1137,62 @@ fn a_folder_write_touches_only_a_document_of_the_granted_tree() {
     assert!(name.contains("if (isSafeEntryName(reported)) return reported"));
     assert!(name.contains("return requested"));
     assert!(!name.contains('$'), "the log line names nothing");
+}
+
+#[test]
+fn a_folder_write_answers_on_any_throwable() {
+    let kotlin = read(KOTLIN_HOST);
+    let body = code(function(&kotlin, "private fun runWrite("));
+    assert!(
+        !body.contains("catch (e: Exception)"),
+        "an `Error` must not pass a catch"
+    );
+    let order = [
+        "catch (e: SecurityException) {\n            NOT_WRITABLE",
+        "\n        } catch (e: Throwable) {",
+        "ERROR\n        }\n",
+        "created?.let { removeCreated(",
+        "notifyCode(requestId, code)",
+        "jobs.remove(requestId)",
+    ]
+    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(body.matches("notifyCode(").count(), 1);
+    assert_eq!(body.matches("notifyTree(").count(), 1);
+    assert!(
+        !body[order[1]..].contains("throw "),
+        "nothing is thrown between the outer catch and the answer, or after it"
+    );
+    assert!(
+        function(&kotlin, "private fun removeCreated(").contains("catch (e: Throwable)"),
+        "the cleanup before the answer cannot skip it"
+    );
+    for notify in ["private fun notifyCode(", "private fun notifyTree("] {
+        assert!(function(&kotlin, notify).contains("catch (e: Throwable)"));
+    }
+}
+
+#[test]
+fn an_export_answers_on_any_throwable() {
+    let kotlin = read(KOTLIN_HOST);
+    let body = code(function(&kotlin, "private fun runExport("));
+    assert!(
+        !body.contains("catch (e: Exception)"),
+        "an `Error` must not pass a catch"
+    );
+    let order = [
+        "\n        } catch (e: Throwable) {",
+        "ERROR\n        }\n",
+        "if (code != SAVED && !removed) removeCreated(",
+        "answer(flight) { notifyCode(requestId, code) }",
+    ]
+    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(body.matches("notifyCode(").count(), 1);
+    assert!(
+        !body[order[0]..].contains("throw "),
+        "nothing is thrown between the outer catch and the answer, or after it"
+    );
 }
 
 #[test]

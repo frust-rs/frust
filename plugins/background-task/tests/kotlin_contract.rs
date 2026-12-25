@@ -285,7 +285,40 @@ fn begin_logs_a_refusal_only_when_it_returns_false() {
         covered_return < log,
         "the log must follow the covered return"
     );
-    assert!(log < index_of(begin, "return false"));
+    assert!(begin[log..].contains("return false"));
+}
+
+#[test]
+fn begin_refuses_without_the_foreground_permission_before_anything_else() {
+    let host = code(&read(HOST));
+    let begin = body(&host, "fun begin(");
+    let check = "if (context.checkSelfPermission(Manifest.permission.FOREGROUND_SERVICE) !=";
+    assert!(
+        begin.trim_start().starts_with(check),
+        "the permission check must be the first statement of `begin`"
+    );
+    let refusal = body(begin, check);
+    assert!(refusal.contains("logRefusal("));
+    assert!(refusal.contains("return false"));
+    assert!(!refusal.contains("tasks"), "a refused id is never tracked");
+    assert_eq!(
+        host.matches("startForegroundService(").count(),
+        1,
+        "`begin` holds the only start call"
+    );
+    assert!(index_of(begin, check) < index_of(begin, "context.startForegroundService("));
+}
+
+#[test]
+fn a_refused_begin_keeps_no_id_and_its_end_makes_no_jni_call() {
+    let rust = code(&read(RUST_ANDROID));
+    let begin = body(&rust, "fn begin(&self");
+    let refused = index_of(begin, "state.set_refused()");
+    assert!(refused < index_of(begin, "self.registry().take(id)"));
+    let end = body(&rust, "fn end(&self");
+    let guard = body(end, "if taken.is_some()");
+    assert!(guard.contains("host_end(id)"));
+    assert_eq!(end.matches("host_end(").count(), 1);
 }
 
 #[test]

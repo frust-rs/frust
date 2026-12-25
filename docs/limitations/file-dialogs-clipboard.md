@@ -189,7 +189,7 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-dialog-not-closable-by-token` — a cancel cannot close a dialog that is already showing
 
-**Observed**: `FileDialog::cancel` and `ListOptions::cancel` take effect before a dialog shows, while the plugin waits and while it copies or lists. A native dialog already on screen cannot be closed: on desktop the token is checked again when the dialog closes, and on Android the call returns `Cancelled` at once while the system dialog stays up until the user dismisses it. A cancel in the narrow window just after the Android host commits can report `Cancelled` for an export that was saved. The token is the plugin's own `CancelToken`, separate from `frust-photo-library`'s, because neither crate can depend on the other on every target.
+**Observed**: `FileDialog::cancel` and `ListOptions::cancel` take effect before a dialog shows, while the plugin waits and while it copies or lists. A native dialog already on screen cannot be closed: on desktop the token is checked again when the dialog closes, and on Android the call returns `Cancelled` at once while the system dialog stays up until the user dismisses it. If the Android host fails to close the stream after a finished copy and a cancel had arrived, the document is removed and the call reports `Cancelled`. The token is the plugin's own `CancelToken`, separate from `frust-photo-library`'s, because neither crate can depend on the other on every target.
 
 **Applies to**: desktop and Android; apps with a Cancel button beside a dialog. iOS cancels the wait.
 
@@ -259,9 +259,9 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-export-stale-temp-after-kill` — a process kill can leave a hidden temporary export file
 
-**Observed**: an export copies in 64 KiB chunks to a hidden temporary sibling of the destination (mode 0600) and renames it once complete. A failure or cancel removes the sibling; killing the process mid-copy leaves it. On Unix the source's access bits are applied best effort (setuid and setgid are dropped) and a volume with fixed modes keeps the private mode.
+**Observed**: an export copies in 64 KiB chunks to a hidden temporary sibling of the destination (mode 0600) and renames it once complete. A failure or cancel removes the sibling; killing the process mid-copy leaves it. On Unix the source's access bits are applied best effort (setuid and setgid are dropped) and a volume with fixed modes keeps the private mode. `FolderEntry::copy_to` stages the same way, on Android too, and gives the file its final name with a no-replace link, or a claim and rename where links are missing or denied. A sibling the system refuses to remove also stays, with one logged warning.
 
-**Applies to**: `export_file` on desktop, and `FolderEntry::copy_to` on desktop and iOS (on iOS the pick and export staging copies inside `Caches` go through the same staged copy).
+**Applies to**: `export_file` on desktop, and `FolderEntry::copy_to` on desktop, iOS and Android (on iOS the pick and export staging copies inside `Caches` go through the same staged copy).
 
 **Workaround**: sweep hidden leftovers beside export destinations after an abnormal exit.
 
@@ -269,11 +269,11 @@ other apps, and a focus move during the wait.
 
 **Trigger for removal**: a startup sweep or an exclusive-create staging directory.
 
-**Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`).
+**Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`, `Staged`), `folder.rs` (`copy_to`).
 
 ### `file-dialogs-write-leftover-after-kill` — a process kill during `write_file` leaves a partial file in the user's folder
 
-**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
+**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not, and a removal the system refuses is logged and leaves it. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
 
 **Applies to**: every platform with `FolderGrant::write_file`.
 

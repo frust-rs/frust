@@ -17,7 +17,8 @@
 //! under the assertion. Launches of one identifier cannot be told apart, so a launch that
 //! still arrives late is used by what is live then:
 //!
-//! - the task that fell back takes it: its grant becomes `Long` and its assertion ends;
+//! - a live task whose own launch timed out takes it: its grant becomes `Long` and its
+//!   assertion ends (a task that fell back for any other reason does not take one);
 //! - a newer task still waiting for its own launch takes it;
 //! - while another system task runs, it is completed at once, as a success: the work it
 //!   was requested for is running or has reported its own result;
@@ -458,8 +459,11 @@ impl<P: Platform> LongTasks<P> {
         log::warn!("frust-background-task: the system has not started a long task it accepted");
         // Before another submit: nothing protects the task while that waits.
         self.fall_back(id);
-        // Safe even if the first request is live after all: the system then drops this
-        // one, or launches both, and `deliver` handles a second launch.
+        // Measured with a probe on an iPhone 13 mini (iOS 27.3): two submits of one
+        // identifier in a row both return without error, and exactly one launch follows.
+        // A request still pending after 3 seconds could not be produced there: a submit
+        // after a completion launches within tens of milliseconds. Should a second launch
+        // come all the same, `deliver` handles it.
         if resubmit && self.platform.in_foreground() {
             self.submit(id);
         }
@@ -836,6 +840,8 @@ mod tests {
         calls: Vec<Call>,
         /// Every call ever made, for the checks at the end of each test.
         history: Vec<Call>,
+        /// The ids refused a background assertion: there is nothing to end for them.
+        refused: Vec<u64>,
         jobs: Vec<Job>,
         timeouts: Vec<u64>,
         watched: Vec<Arc<LongTaskState>>,
@@ -914,7 +920,12 @@ mod tests {
         fn begin_assertion(&self, id: u64) -> Option<usize> {
             self.record(Call::BeginAssertion(id));
             self.reached(During::BeginAssertion);
-            (!self.script().assertion_refused).then_some(100 + id as usize)
+            let mut script = self.script();
+            if script.assertion_refused {
+                script.refused.push(id);
+                return None;
+            }
+            Some(100 + id as usize)
         }
         fn end_assertion(&self, assertion: usize) {
             self.record(Call::EndAssertion(assertion));
@@ -934,13 +945,20 @@ mod tests {
     }
 
     /// What must hold in every ordering: one registration, no submit while a watched
-    /// system task is uncompleted, and one end per system task and per assertion.
+    /// system task is uncompleted, at most one end per system task and exactly one per
+    /// assertion taken.
     impl Drop for Rig {
         fn drop(&mut self) {
             if std::thread::panicking() {
                 return;
             }
-            let history = std::mem::take(&mut self.fake.script().history);
+            let (history, refused) = {
+                let mut script = self.fake.script();
+                (
+                    std::mem::take(&mut script.history),
+                    std::mem::take(&mut script.refused),
+                )
+            };
             let mut registered = false;
             let mut running = None;
             let mut completed = Vec::new();
@@ -964,7 +982,10 @@ mod tests {
                         completed.push(*task);
                         running = running.filter(|live| live != task);
                     }
-                    Call::BeginAssertion(id) => held.push(100 + *id as usize),
+                    Call::BeginAssertion(id) if !refused.contains(id) => {
+                        held.push(100 + *id as usize);
+                    }
+                    Call::BeginAssertion(_) => {}
                     Call::EndAssertion(assertion) => {
                         let index = held.iter().position(|held| held == assertion);
                         held.remove(index.expect("an assertion ended twice"));
@@ -972,6 +993,10 @@ mod tests {
                     Call::Text(..) | Call::Progress(..) => {}
                 }
             }
+            assert!(
+                held.is_empty(),
+                "assertions never ended: {held:?} {history:?}"
+            );
         }
     }
 
@@ -1342,6 +1367,24 @@ mod tests {
                 assert_eq!(rig.pump(), [Call::Complete(1, false)]);
             }
         }
+    }
+
+    /// The known edge of launches that cannot be told apart: a surplus one reports the
+    /// last result, so the newer task's own launch, coming after that task failed, is
+    /// completed as a failure too.
+    #[test]
+    fn a_surplus_launch_after_the_newer_task_failed_completes_as_a_failure() {
+        let rig = Rig::new(Script::default());
+        begin().finish(true);
+        rig.time_out();
+        let second = begin();
+        rig.pump();
+        rig.tasks.deliver(1);
+        rig.pump();
+        second.finish(false);
+        assert_eq!(rig.pump(), [Call::Complete(1, false)]);
+        rig.tasks.deliver(2);
+        assert_eq!(rig.pump(), [Call::Complete(2, false)]);
     }
 
     #[test]
