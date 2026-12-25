@@ -90,7 +90,9 @@ gates, both in CI: `cargo test -p frust-ui --features text-raster --locked` and
 `cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings`. The
 advisory macOS text job (`text-oracle-macos`) also runs
 `cargo test -p frust-text-raster --locked every_machine`: the image sizes that arm64 computes must
-be the ones checked in.
+be the ones checked in. Like the rest of that job, it runs only when a change touches one of the
+paths in the job's scope step (`crates/frust-text-raster` is one of them), and it is skipped
+otherwise.
 `frust-database`'s `engine-turso` needs its own gate
 (`cargo test -p frust-database --features engine-turso`, libclang required), and `devtools` (the
 in-app debug service, [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)) the same shape:

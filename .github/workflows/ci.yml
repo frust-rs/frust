@@ -417,7 +417,7 @@ jobs:
           # The oracle's own code plus what it builds against: the lockfile, the
           # manifests, the toolchain pin, the crates it links, the test fonts, and
           # this workflow.
-          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
+          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-text-raster crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
           # An unusable base (a new branch's all-zero `before`) runs the leg.
           if changed="$(git diff --name-only "$BASE" HEAD -- "${paths[@]}" 2>/dev/null)" && [ -z "$changed" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
