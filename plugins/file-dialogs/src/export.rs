@@ -428,8 +428,22 @@ mod tests {
     /// Keeps the lines this thread logs, for [`logged`].
     struct ThreadLog;
 
-    thread_local! {
-        static LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Keyed by thread, so tests running in parallel do not see each other's lines.
+    static LINES: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Removes and returns the lines this thread logged.
+    fn take_lines() -> Vec<String> {
+        let me = std::thread::current().id();
+        let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine = Vec::new();
+        lines.retain(|(thread, line)| {
+            if *thread == me {
+                mine.push(line.clone());
+            }
+            *thread != me
+        });
+        mine
     }
 
     impl log::Log for ThreadLog {
@@ -438,7 +452,10 @@ mod tests {
         }
 
         fn log(&self, record: &log::Record<'_>) {
-            LINES.with_borrow_mut(|lines| lines.push(record.args().to_string()));
+            LINES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((std::thread::current().id(), record.args().to_string()));
         }
 
         fn flush(&self) {}
@@ -451,9 +468,9 @@ mod tests {
             log::set_logger(&ThreadLog).unwrap();
             log::set_max_level(log::LevelFilter::Warn);
         });
-        LINES.take();
+        take_lines();
         f();
-        LINES.take()
+        take_lines()
     }
 
     #[test]
