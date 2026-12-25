@@ -79,9 +79,8 @@ The rule is per run, by the tables of the face the layout chose:
 **Chinese and Japanese on Apple platforms.** Some Apple system fonts keep their outlines in
 `hvgl`, which the CPU renderer cannot read. Text that falls back to one is not drawn: its place
 stays empty and its glyphs are in `skipped_glyphs`. Which system font answers differs by platform
-and version: Chinese came out empty on macOS 27.2.1 and was drawn on an iPhone 13 mini with
-iOS 27.3. To be sure, register a font that covers the scripts (`TextContext::register_fonts`) and
-name its family in the style.
+and version (observed results: [gate-records.md](gate-records.md)). To be sure, register a font
+that covers the scripts (`TextContext::register_fonts`) and name its family in the style.
 
 The glyphs inside a face that parses are not checked, and a corrupt one can panic: register only
 font files you trust.
@@ -108,17 +107,7 @@ with `TextContext::sync_app_fonts`.
   `vello_cpu` 0.2.0: one pixel wider and it paints wrong pixels, one pixel taller and it panics.
   Measure them again on every bump of that pin.
 
-What it cost in an experiment, one 160 px line at three widths:
-
-| Image width | Raster time | Heap peak |
-|-------------|------------:|----------:|
-| 2,000 px | 0.5 ms | 3.3 MiB |
-| 9,000 px | 2.9 ms | 15 MiB |
-| 20,000 px | 7.2 ms | 33 MiB |
-
-OnePlus 9 (Snapdragon 888, Android 15), release build, median of 15, measured 2026-12-25. The times
-are the raster step alone, from an experiment that came before the crate: they are not a benchmark
-of `rasterize`, which also lays out and un-premultiplies.
+Dated device results and measured costs are in [gate-records.md](gate-records.md).
 
 What is not drawn, and the other accepted gaps, are in
 [limitations/text-rasterize.md](../limitations/text-rasterize.md).
@@ -210,21 +199,3 @@ compared with a tolerance, because pixels may differ by one level between CPUs. 
 mid-tone colours, one translucent, so an error in the un-premultiply step shows. To regenerate them
 after an intended change, run
 `UPDATE_GOLDENS=1 cargo test -p frust-text-raster --test goldens` and look at every PNG.
-
-## Device results
-
-Android, 2026-12-25, OnePlus 9 (Android 15, API 35), playground debug build, Images page,
-*Rasterise* group. The line drawn is Latin, Vietnamese, Cyrillic, Han, Thai and Arabic at 24 px,
-scale 2, wrapped at 300 units.
-
-- **Passed:** every script drew through the system's fallback fonts with no missing-glyph box, the
-  Vietnamese and Thai marks in place and the Arabic joined. The status line read 608 x 134 px,
-  baseline 48.0, 0 skipped glyphs.
-- **Passed:** five presses took 85.0 ms (the first), then 36.7, 25.6, 27.2 and 21.9 ms. Each press
-  builds a new `TextContext`; the time covers `rasterize` alone.
-- **Passed:** no crash, ANR or StrictMode line in the log, and the process kept its id.
-- **Not run:** a 160 px export-size line (the demo has no size control; a separate experiment drew
-  160 px lines on this phone, see Limits). Drawing while the app is in the background: the app was
-  sent Home in the same instant as a press and showed a fresh result on return, but a draw this
-  short cannot be shown to have run after the app left the foreground. Japanese kana are not in the
-  demo line.

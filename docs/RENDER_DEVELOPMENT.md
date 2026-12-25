@@ -1,8 +1,8 @@
 # Frust - RENDER Development
 
-Version pins owned by the RENDER unit (`frust-render`, `frust-text`). Shared prerequisites, the
-GPU smoke gate, the non-default-feature test commands, and the version-pin *policy* live in
-[DEVELOPMENT.md](DEVELOPMENT.md); the unit's design lives in
+Version pins owned by the RENDER unit (`frust-render`, `frust-text`, `frust-text-raster`). Shared
+prerequisites, the GPU smoke gate, the non-default-feature test commands, and the version-pin
+*policy* live in [DEVELOPMENT.md](DEVELOPMENT.md); the unit's design lives in
 [RENDER_ARCHITECTURE.md](RENDER_ARCHITECTURE.md).
 
 Detail lives in topic files under `docs/render/`; each opens with its purpose, owning crates and a
@@ -10,7 +10,7 @@ Detail lives in topic files under `docs/render/`; each opens with its purpose, o
 
 ## Version Pins
 
-- [version-pins.md](render/version-pins.md) — the `wgpu`, `image`, `vello_common`/`glifo`, `skrifa`, mobile-large and `parley_engine` rows, and the backend-routing note. Read when touching a pin.
+- [version-pins.md](render/version-pins.md) — the `wgpu`, `image`, `vello_common`/`glifo`, `skrifa`, mobile-large, `vello_cpu` (`frust-text-raster`) and `parley_engine` rows, and the backend-routing note. Read when touching a pin.
 
 ## Engine
 
@@ -30,6 +30,7 @@ Detail lives in topic files under `docs/render/`; each opens with its purpose, o
 ## Golden / Oracle Tests
 
 - [golden-tests.md](render/golden-tests.md) — CPU-arm gate, filter goldens, iOS Simulator engine gate. Read when isolating a golden gate.
+- [gate-records.md](render/gate-records.md) — dated device results for the text rasteriser.
 
 ## See Also
 

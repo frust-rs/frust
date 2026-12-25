@@ -2,8 +2,9 @@
 
 ## Overview
 
-RENDER covers four crates that turn a display list and styled text into pixels: `frust-render` and
-`frust-text` below, plus `frust-gpu` and `frust-engine` (see GPU Substrate). `frust-render` is the
+RENDER covers five crates that turn a display list and styled text into pixels: `frust-render` and
+`frust-text` below, plus `frust-gpu` and `frust-engine` (see GPU Substrate) and `frust-text-raster`,
+a CPU text rasteriser with no GPU dependency. `frust-render` is the
 wgpu GPU backend that presents the renderer-agnostic `frust-scene` display list to a window surface,
 driving the frust-owned `frust-engine` strip renderer (the only renderer this crate contains — see
 GPU Substrate below) and owning the render-path decision, the engine's adapter capability gate, and

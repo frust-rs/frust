@@ -17,7 +17,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 # Path dep on this checkout (`frust-ui`, imported as `frust`: https://github.com/lloydmeta/frunk/issues/258).
 # The only authoring line: custom widgets use `frust::authoring`, never `frust-core`/`kurbo`/`peniko` directly.
-# `gpu`: the `frust::gpu` seam of the GPU pass page. `text-raster`: `frust::text::rasterize`, on the Images page.
+# `gpu`: the `frust::gpu` seam of the GPU pass page. `text-raster`: `frust::text_raster::rasterize`, on the Images page.
 frust = { package = "frust-ui", path = "../../crates/frust", features = ["gpu", "text-raster"] }
 
 # Material only (the home-page `app_bar`/`navigation_bar`); this app uses no Cupertino/Glyph widget.

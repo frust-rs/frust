@@ -31,7 +31,7 @@ crate sits on.
   `kurbo`, `peniko` and `thiserror`. It never depends on `wgpu`, `frust-gpu`, `frust-engine` or
   `frust-render`, so it runs with no GPU and no window. It is the only crate outside `frust-testing`
   that names `vello_cpu`. Its one consumer is the facade, through an optional edge behind the
-  non-default `text-raster` feature (as `frust::text`).
+  non-default `text-raster` feature (as `frust::text_raster`).
 - **Tooling isolation** — `frust-cli`, `frust-drive`, `frust-tui`, `frust-mcp`, and `frust-dap`
   depend on NO framework crate EXCEPT the `frust-devtools-protocol` leaf (`serde`/`serde_json`
   only); otherwise they only shell out to `cargo`/platform toolchains. `frust-mcp` is a fourth

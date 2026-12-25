@@ -74,7 +74,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 |-----------|------:|-----------|------:|
 | `ai` | 5 | `plugins` | 42 |
 | `architecture` | 2 | `releasing` | 1 |
-| `cli` | 17 | `render` | 20 |
+| `cli` | 17 | `render` | 21 |
 | `core` | 18 | `shells` | 24 |
 | `development` | 10 | `standards` | 14 |
 | `devtools` | 4 | `testing` | 11 |
@@ -89,7 +89,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | Unit | Packages | Spokes | Directory |
 |------|----------|--------|-----------|
 | `CORE` | crates/frust-core, frust-scene, frust-reactive, frust, frust-paths, frust-assets, frust-hotpatch (native-only hot-patch runtime: a jump-table detour ported from subsecond 0.7.10, wire-compatible with dx) | A D | `docs/core/` |
-| `RENDER` | crates/frust-render, frust-text | A D | `docs/render/` |
+| `RENDER` | crates/frust-render, frust-text, frust-text-raster | A D | `docs/render/` |
 | `WIDGETS` | crates/frust-widgets, frust-theme | A C | `docs/widgets/` |
 | `SHELLS` | crates/frust-shell-{common,desktop,macos,windows,linux,android,ios,web} | A D | `docs/shells/` |
 | `PLUGINS` | crates/frust-plugin, plugins/{shared-preferences,secure-storage,camera,clipboard,haptics,url-launcher,auth-session,oauth-native,share,file-dialogs,qr,charts,iap,video-player,clean-signals-frust,database,i18n,network-image,glyph,material,cupertino,shadcn,beui,connectivity,material-i18n,device-info,permissions,photo-library,background-task,notifications} | A D C | `docs/plugins/` |
