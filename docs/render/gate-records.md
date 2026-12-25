@@ -66,7 +66,21 @@ is the playground's line, wrapped at 300 units.
 
 ## Apple
 
-The macOS and iOS results are added by the Mac gate.
+Run on 2026-12-25 and 26, on an arm64 Mac with macOS 27.2.1 and an iPhone 13 mini with iOS 27.3.
 
-Reported, 2026-12-25: Chinese came out empty on macOS 27.2.1 and was drawn on an iPhone 13 mini with
-iOS 27.3.
+- **Build and tests:** the workspace tests, the facade with `text-raster`, and this crate's tests
+  passed on arm64 macOS and in the iOS Simulator. The goldens matched the baselines made on x86_64,
+  and the per-case size and position table matched on both.
+- **iPhone, the playground demo at 48, 96 and 160 px:** images of 608 x 133, 1208 x 258 and
+  2008 x 424 px with baselines 48.0, 92.0 and 150.7, each with 0 skipped glyphs and not clipped.
+  Latin, Vietnamese, Cyrillic, Han, Thai and Arabic were all visible, and no mark, descender or
+  line end looked cut, judged on images the page scales to one on-screen size. A draw took 25 to
+  68 ms after a first press of 99.5 ms; five at 160 px took 32.8, 33.7, 57.8, 37.6 and 33.0 ms.
+  The app linked `vello_cpu` and `glifo` without linker warnings and logged no panic.
+- **macOS, system fonts at 48 px:** Latin, kana and Korean were drawn. Chinese, and the kanji of a
+  Japanese string, came out empty and were counted as skipped (2 for a two-character string); an
+  emoji was skipped and counted.
+- **Not run on Apple platforms:** Japanese, Korean, Traditional Chinese and emoji on the iPhone; a
+  draw proven to run while the app was in the background; an iOS 26.x device; which face drew the
+  Han characters on the iPhone was not identified. The iPhone run used the commit before the last
+  two changes, which left sizes and positions unchanged.
