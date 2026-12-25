@@ -176,6 +176,7 @@ On Android the document provider chooses the name it reports back.
 `0.0` to `1.0` for that file, and the callback may run on any thread. A token
 that fires during the copy makes the call return `Cancelled` and leaves no
 partial file; one that is already cancelled fails before anything is created.
+A cancel that arrives after the copy has finished returns the written file.
 On Android a cancelled write returns only once the host has removed the
 unfinished document, or has failed to (logged), so a slow provider can delay it.
 A process killed during a write does leave a partial file: see

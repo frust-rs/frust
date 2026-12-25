@@ -132,6 +132,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-background-task` (Android): an app that removes the `FOREGROUND_SERVICE` permission but
   keeps the service now has `BackgroundTask` refused, with the work running unprotected, instead of
   crashing.
+- `frust-file-dialogs` (Android): cancelling `export_file` during the copy removes the unfinished
+  document before closing it, so its name stays usable; a cancel after the copy has finished keeps
+  the file and returns `Saved`.
 - `frust-reactive`: `push_deep_link` no longer panics when it is called before the reactive runtime
   is initialized, on any thread; the link is dropped with a logged warning.
 

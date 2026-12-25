@@ -326,8 +326,9 @@ impl WriteOptions {
     }
 
     /// Lets the caller cancel the write through `token`: the copy checks it as it goes,
-    /// returns [`FileDialogError::Cancelled`] and leaves no partial file. A token is for one
-    /// call: give each write its own.
+    /// returns [`FileDialogError::Cancelled`] and leaves no partial file. A cancel that arrives
+    /// after the copy has finished returns the written file. A token is for one call: give each
+    /// write its own.
     ///
     /// On Android the call returns once the unfinished document is removed, or its removal has
     /// failed (logged), so a slow document provider can delay it.
