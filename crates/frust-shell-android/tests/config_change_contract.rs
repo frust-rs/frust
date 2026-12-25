@@ -9,9 +9,15 @@ const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
 );
 
-/// `KOTLIN` without comment-only lines, whitespace runs collapsed to one space.
+const SURFACE_RS: &str = include_str!("../src/app/surface.rs");
+
 fn view() -> String {
-    KOTLIN
+    code(KOTLIN)
+}
+
+/// `source` without comment-only lines, whitespace runs collapsed to one space.
+fn code(source: &str) -> String {
+    source
         .lines()
         .filter(|line| {
             let line = line.trim_start();
@@ -62,6 +68,10 @@ fn configuration_change_sends_a_changed_density() {
     assert_eq!(changed.matches(SEND).count(), 1, "only the guarded send");
     assert!(guard.contains("noteDensitySent(density)"));
     assert!(changed.contains("resendHostedSurfaces()"));
+    assert!(
+        !guard.contains("resendHostedSurfaces()"),
+        "hosted surfaces keep their own density record, so the main one must not gate them"
+    );
 }
 
 #[test]
@@ -106,4 +116,23 @@ fn hosted_surfaces_are_sent_again_at_a_changed_density() {
             .contains("sentHostedSurfaces.remove(surfaceId)"),
         "a withdrawn surface must not be sent again"
     );
+}
+
+#[test]
+fn a_changed_density_replays_platform_view_geometry() {
+    let src = code(SURFACE_RS);
+    let resize = block(&src, "pub(crate) fn resize_surface(");
+    let at = |needle: &str| {
+        assert_eq!(resize.matches(needle).count(), 1, "`{needle}`");
+        resize.find(needle).unwrap()
+    };
+    let compared = at("PlatformViewState::scale_changed(self.scale, density)");
+    let stored = at("self.scale = density;");
+    let replayed = at("if rescaled && self.platform_view_state.replay_geometry() {");
+    assert!(resize.contains("let rescaled = "));
+    assert!(
+        compared < stored && stored < replayed,
+        "compare with the previous scale, then replay at the new one"
+    );
+    assert_eq!(resize.matches("replay_geometry(").count(), 1);
 }

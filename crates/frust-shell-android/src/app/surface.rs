@@ -13,9 +13,9 @@ use frust_core::insets::{DisplayFeatures, WindowInsets};
 use frust_reactive::{ReactiveRuntime, provide_context};
 use frust_render::{RenderContext, SurfaceRenderer};
 use frust_shell_common::{
-    AppTree, SurfaceSize, display_features_from_pack, logical_insets, merge_display_features,
-    merge_inset_edges, physical_display_feature_pack, publish_resolved_surface_mode,
-    sanitize_scale, scale_display_feature_pack,
+    AppTree, PlatformViewState, SurfaceSize, display_features_from_pack, logical_insets,
+    merge_display_features, merge_inset_edges, physical_display_feature_pack,
+    publish_resolved_surface_mode, sanitize_scale, scale_display_feature_pack,
 };
 use ndk::native_window::NativeWindow;
 
@@ -251,8 +251,12 @@ impl AndroidAppHandle {
     /// split sends a `RenderCommand::SurfaceChanged` command.
     ///
     /// `density` re-sanitizes and stores the display's device pixel ratio for
-    /// this configuration (see [`Self::set_window`]).
+    /// this configuration (see [`Self::set_window`]). A changed one replays the
+    /// platform views' geometry, whose logical rects may not have moved.
     pub(crate) fn resize_surface(&mut self, physical: (u32, u32), density: f32) {
+        // Without a window there is no earlier surface to have changed from.
+        let rescaled =
+            self.window.is_some() && PlatformViewState::scale_changed(self.scale, density);
         match &mut self.executor {
             FrameExecutor::Inline(inline) => {
                 inline
@@ -270,7 +274,8 @@ impl AndroidAppHandle {
             }),
         }
         self.physical = physical;
-        let old_scale = std::mem::replace(&mut self.scale, density);
+        let old_scale = self.scale;
+        self.scale = density;
         // In-place resize: force the next frame to run and relayout at the new
         // size, and open the warmup window — same rationale as
         // `set_window`.
@@ -284,6 +289,14 @@ impl AndroidAppHandle {
         // them again right after, and `set_insets` converts them.
         self.rescale_display_features(old_scale);
         self.push_window_metrics();
+        if rescaled && self.platform_view_state.replay_geometry() {
+            self.fold_overlay_commands();
+            // Paired with the frame forced above, the first at the new scale,
+            // so the native views move together with their punched holes.
+            let (generation, _) = self.platform_view_state.commands();
+            self.platform_view_due
+                .record(generation, self.executor.submitted_frame_id() + 1);
+        }
     }
 
     /// `nativeOnInsetsChanged`: convert the platform's physical-px per-edge insets

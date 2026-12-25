@@ -2737,9 +2737,9 @@ fn persist_pipeline_cache_if_changed(
 /// `density` is the display's `resources.displayMetrics.density` for this
 /// configuration, forwarded so a config change that alters the device pixel
 /// ratio (a display move, a font-scale-driven density change) re-sanitizes the
-/// stored scale used for layout/paint/inset math. It arrives alongside the
-/// surface dimensions on the same `surfaceChanged` because a size change and a
-/// density change are delivered together by Android's `SurfaceHolder.Callback`.
+/// stored scale used for layout/paint/inset math. It does not only arrive with
+/// new surface dimensions: `FrustSurfaceView.onConfigurationChanged` calls this
+/// with the window and size unchanged and only a new density.
 /// This is a **breaking** signature change from the pre-parity export: the
 /// Kotlin `external` declaration and `FrustSurfaceView` call site gain the
 /// trailing `density` argument together.
