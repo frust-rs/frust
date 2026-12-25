@@ -143,7 +143,9 @@ impl FolderGrant {
     /// name it was written under. Blocks, and refuses the Android and iOS UI thread with
     /// [`FileDialogError::UiThread`] as [`FolderGrant::list`] does.
     ///
-    /// Nothing is ever overwritten. On desktop and iOS, when `name` is taken once the copy is
+    /// An existing file is not overwritten, with one gap: on a volume without hard links a file
+    /// created under the chosen name in the instant before the final rename can be replaced. On
+    /// desktop and iOS, when `name` is taken once the copy is
     /// complete, the file gets a free numbered name (`photo-1.png`); until then it has a hidden
     /// temporary name in the folder. On Android the document provider
     /// chooses the new document's name and the plugin reads it back. On every platform, use

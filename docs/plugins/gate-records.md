@@ -118,6 +118,16 @@ Playground debug build on a OnePlus 9 (Android 15, API 35) and a Pixel 4 (Androi
   writes.
 - **macOS and iOS Simulator — passed** (2026-12-24), paths: `temp_dir()` is `$TMPDIR` on macOS and
   the device's `data/tmp` in the Simulator; `available_bytes` matched `df` exactly on both.
+- **Apple, run again after the review fixes** (2026-12-24 and 25): on the iPhone, three writes
+  under one name took the plain name and the next two numbered names, a cancelled 200 MB write
+  left no visible entry, a write after a relaunch worked, and the awaited share reported Copy
+  and `Cancelled` on a swipe down. On macOS, with `write_file(source, name, options)`, the awaited
+  file share reported `Completed` with `Copy` three times and `Cancelled` on Escape twice, and
+  the plain file share showed its picker; no share reported a missing presenter while its picker
+  was on screen. Folder writes took the numbered names with matching bytes and left existing
+  files alone, a cancelled 200 MB write left no partial, and a read-only folder reported
+  `NotWritable` with nothing created. Not run: a write to a volume without hard links, and the
+  iPhone after the argument order changed.
 - **Not run on Apple platforms:** a save cancel that takes effect on iOS (a 200 MB save finishes in
   about 0.7 s, and a cancel sent at about that moment returned the save's own result); the save
   and compare with add-only photo access; a write through a grant from the read-only pick (the

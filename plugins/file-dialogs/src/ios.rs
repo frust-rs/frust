@@ -39,9 +39,10 @@
 //!
 //! # Writes
 //!
-//! A write reserves a free name in the folder and copies over it, inside the folder's security
-//! scope, so nothing is overwritten and a cancelled or failed write removes what it created. It
-//! uses plain file calls, without `NSFileCoordinator`.
+//! A write copies into a hidden temporary file in the folder, inside the folder's security
+//! scope, and takes a free name only once the copy is complete, so a cancelled or failed write
+//! removes what it created. It shares that code with desktop and uses plain file calls, without
+//! `NSFileCoordinator`.
 
 mod ios_bookmark;
 
