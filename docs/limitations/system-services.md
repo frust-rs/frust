@@ -277,7 +277,7 @@ shows the guard works, not that it was needed. Notification display was not obse
 
 ### `long-task-ios-short-grace-before-26` — before iOS 26 a `LongTask` gets only a short grace
 
-**Observed**: on iOS before 26 a `frust::LongTask` holds only a UIKit background assertion and reports `LongTaskGrant::ShortGrace`: an unspecified short time after backgrounding, then `Expired`. iOS 26+ falls back the same way when the identifier is not permitted, `BackgroundTasks` is not linked, or the system refuses the task or does not start it within 3 seconds. Seen on an iPhone 13 mini (iOS 27.3) without the identifier: `Expired` 26.5 s after backgrounding.
+**Observed**: on iOS before 26 a `frust::LongTask` holds only a UIKit background assertion and reports `LongTaskGrant::ShortGrace`: an unspecified short time after backgrounding, then `Expired`. iOS 26+ falls back the same way when the identifier is not permitted, `BackgroundTasks` is not linked, or the system refuses the task or does not start it within 3 seconds (a late start while the task is still live makes it `Long`). Seen on an iPhone 13 mini (iOS 27.3) without the identifier: `Expired` 26.5 s after backgrounding.
 
 **Applies to**: iOS.
 
