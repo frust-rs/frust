@@ -145,7 +145,9 @@
 //!
 //! # Panel anatomy
 //!
-//! The panel spans the full width, anchored to the bottom edge, with its **top**
+//! The panel is at most [`BOTTOM_SHEET_MAX_WIDTH`] wide and centred in a wider
+//! area ([`BottomSheetView::max_width`] changes or removes the cap), while the
+//! scrim covers the whole area. It is anchored to the bottom edge, with its **top**
 //! two corners rounded to the extra-large (28dp) shape and its bottom corners
 //! square (they sit at the screen edge). It sizes to its content plus the 48dp
 //! handle strip at the top; the visual drag-handle indicator is 32×4dp, centered
@@ -263,10 +265,11 @@
 //!
 //! [`bottom_sheet`], [`show_bottom_sheet`], and every [`BottomSheetView`]
 //! builder method except [`dismiss_handle`](BottomSheetView::dismiss_handle)
-//! are unchanged from v1 — the staged exit above is wired through private
+//! and [`max_width`](BottomSheetView::max_width) are unchanged from v1 — the staged exit above is wired through private
 //! view/widget fields only, so this module's public surface is the two
 //! functions plus [`BottomSheetView::on_dismiss`]/
-//! [`BottomSheetView::dismissable`]/[`BottomSheetView::dismiss_handle`].
+//! [`BottomSheetView::dismissable`]/[`BottomSheetView::dismiss_handle`]/
+//! [`BottomSheetView::max_width`].
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -289,9 +292,13 @@ use frust::{
 };
 
 use super::press::presses;
-use crate::overlay::modal::{ModalDismiss, StagedPop};
+use crate::overlay::modal::{ModalDismiss, StagedPop, capped_width, finite_width};
 use crate::overlay::{OverlayContainer, container, on_surface_variant, radius, scrim};
 use crate::tokens::MaterialSpring;
+
+/// The widest a bottom sheet's panel gets by default, in logical px (the M3
+/// bottom-sheet maximum width).
+pub const BOTTOM_SHEET_MAX_WIDTH: f64 = 640.0;
 
 /// Drag-handle visual indicator width, in logical px (M3 token
 /// `m3_comp_sheet_bottom_docked_drag_handle_width`).
@@ -402,6 +409,8 @@ pub struct BottomSheetView<State: 'static> {
     /// it itself (see the [module docs](self)' app-initiated dismiss
     /// section).
     dismiss_handle: Option<ModalDismiss>,
+    /// The panel's width cap; `None` spans the whole area.
+    max_width: Option<f64>,
 }
 
 /// Wrap `content` in a modal bottom sheet. Chain
@@ -415,6 +424,7 @@ pub fn bottom_sheet<State: 'static, V: View<State>>(content: V) -> BottomSheetVi
         on_close: None,
         dismiss_signal: None,
         dismiss_handle: None,
+        max_width: Some(BOTTOM_SHEET_MAX_WIDTH),
     }
 }
 
@@ -434,6 +444,14 @@ impl<State: 'static> BottomSheetView<State> {
     /// dismisses it.
     pub fn dismissable(mut self, dismissable: bool) -> Self {
         self.dismissable = dismissable;
+        self
+    }
+
+    /// Cap the panel's width, in logical px (default
+    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
+    /// non-finite value) spans the whole area.
+    pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
+        self.max_width = finite_width(max_width.into());
         self
     }
 
@@ -552,6 +570,8 @@ pub struct BottomSheetWidget {
     content: ChildPod,
     on_dismiss: Option<frust::authoring::ErasedCallback>,
     dismissable: bool,
+    /// The panel's width cap (see [`BottomSheetView::max_width`]).
+    max_width: Option<f64>,
     /// The state-free pop staged behind the exit spring, fired from `paint` on
     /// settle — `None` on a standalone mount, which keeps the immediate,
     /// state-touching `on_dismiss` instead (see the [module docs](self)' *Who
@@ -688,6 +708,7 @@ impl<State: 'static> View<State> for BottomSheetView<State> {
                 .as_ref()
                 .map(frust::authoring::erase_callback),
             dismissable: self.dismissable,
+            max_width: self.max_width,
             on_close: self.on_close.clone(),
             dismiss_signal: self.dismiss_signal.clone(),
             // Seeded from the cell's *current* generation: a bump that predates
@@ -730,7 +751,7 @@ impl<State: 'static> View<State> for BottomSheetView<State> {
         element: &mut BottomSheetWidget,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        let flags = frust::authoring::rebuild_child(
+        let mut flags = frust::authoring::rebuild_child(
             &prev.content,
             &self.content,
             &mut element.content,
@@ -742,6 +763,10 @@ impl<State: 'static> View<State> for BottomSheetView<State> {
             .as_ref()
             .map(frust::authoring::erase_callback);
         element.dismissable = self.dismissable;
+        if element.max_width != self.max_width {
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         // Both staging seams are reinstalled the same cheap way: the close
         // hook is a closure (never comparable), and the dismiss-signal cell's
         // identity is fixed at push time (see `show_bottom_sheet`), so
@@ -1052,10 +1077,17 @@ impl BottomSheetWidget {
     fn reposition(&mut self, area: Size) {
         let panel_h = (HANDLE_TOUCH_TARGET + self.content_size.height).min(area.height);
         let panel_y = area.height - panel_h * self.progress;
+        let panel_w = capped_width(area.width, self.max_width);
+        let panel_x = (area.width - panel_w) / 2.0;
         self.panel =
-            Rect::from_origin_size(Point::new(0.0, panel_y), Size::new(area.width, panel_h));
-        self.handle_target = Rect::new(0.0, panel_y, area.width, panel_y + HANDLE_TOUCH_TARGET);
-        let content_x = ((area.width - self.content_size.width) / 2.0).max(0.0);
+            Rect::from_origin_size(Point::new(panel_x, panel_y), Size::new(panel_w, panel_h));
+        self.handle_target = Rect::new(
+            self.panel.x0,
+            panel_y,
+            self.panel.x1,
+            panel_y + HANDLE_TOUCH_TARGET,
+        );
+        let content_x = panel_x + ((panel_w - self.content_size.width) / 2.0).max(0.0);
         self.content
             .set_origin(Point::new(content_x, panel_y + HANDLE_TOUCH_TARGET));
     }
@@ -1068,10 +1100,11 @@ impl Widget for BottomSheetWidget {
             finite_or_zero(bc.max().height),
         );
 
-        // Content lays out full-width, below the handle strip, in the room left
-        // under it.
+        // Content lays out across the panel's width, below the handle strip, in
+        // the room left under it.
         let content_max_h = (area.height - HANDLE_TOUCH_TARGET).max(0.0);
-        let content_bc = BoxConstraints::loose(Size::new(area.width, content_max_h));
+        let panel_w = capped_width(area.width, self.max_width);
+        let content_bc = BoxConstraints::loose(Size::new(panel_w, content_max_h));
         self.content_size = self.content.layout_child(ctx, &content_bc);
 
         self.reposition(area);
@@ -1158,7 +1191,7 @@ impl Widget for BottomSheetWidget {
             scale_alpha(scrim_color, self.progress.clamp(0.0, 1.0) as f32),
         );
 
-        // Panel: full-width, bottom-anchored, top corners rounded and bottom
+        // Panel: width-capped, bottom-anchored, top corners rounded and bottom
         // corners square (the bottom sits at the screen edge). No stroked/
         // per-corner rounded-rect primitive exists on `PaintScene`, so build the
         // path with `kurbo` and fill it — the `card` module's precedent.
@@ -1554,6 +1587,42 @@ mod tests {
         assert_eq!(w.handle_target.height(), HANDLE_TOUCH_TARGET);
         // Content sits below the handle strip.
         assert!((w.content.origin().y - (w.panel.y0 + HANDLE_TOUCH_TARGET)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_wide_area_caps_and_centres_the_panel() {
+        let view: BottomSheetView<()> = bottom_sheet(leaf_any(300.0, 200.0));
+        let mut w = build(&view);
+        let area = Size::new(1000.0, 600.0);
+        settle(&mut w, area);
+        assert_eq!((w.panel.x0, w.panel.width()), (180.0, 640.0));
+        assert_eq!((w.handle_target.x0, w.handle_target.x1), (180.0, 820.0));
+        assert_eq!(w.content.origin().x, 350.0);
+    }
+
+    #[test]
+    fn max_width_none_restores_the_full_width() {
+        let view: BottomSheetView<()> = bottom_sheet(leaf_any(300.0, 200.0)).max_width(None);
+        let mut w = build(&view);
+        settle(&mut w, Size::new(1000.0, 600.0));
+        assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0));
+    }
+
+    #[test]
+    fn a_scrim_tap_beside_the_capped_panel_dismisses() {
+        let dismissed = Rc::new(Cell::new(0u32));
+        let hook = dismissed.clone();
+        let view: BottomSheetView<()> =
+            bottom_sheet(leaf_any(300.0, 200.0)).on_dismiss(move |_| hook.set(hook.get() + 1));
+        let mut w = build(&view);
+        let area = Size::new(1000.0, 600.0);
+        settle(&mut w, area);
+        let y = w.panel.center().y;
+        let mut state = ();
+        let mut ctx = EventCtx::new(&mut state as &mut dyn Any, Point::ZERO, area);
+        w.event(&mut ctx, &ev(PointerPhase::Down, 90.0, y));
+        w.event(&mut ctx, &ev(PointerPhase::Up, 90.0, y));
+        assert_eq!(dismissed.get(), 1);
     }
 
     #[test]
