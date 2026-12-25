@@ -969,6 +969,7 @@ class FrustSurfaceView(
      */
     internal fun hostedSurfaceChanged(surfaceId: Long, surface: Surface, width: Int, height: Int) {
         nativeHostedSurfaceChanged(surfaceId, surface, width, height, scaleFactor)
+        sentHostedSurfaces[surfaceId] = SentHostedSurface(surface, width, height, scaleFactor)
     }
 
     /**
@@ -977,6 +978,7 @@ class FrustSurfaceView(
      * Does not wait for the render thread. Idempotent.
      */
     internal fun hostedSurfaceDestroyed(surfaceId: Long) {
+        sentHostedSurfaces.remove(surfaceId)
         nativeHostedSurfaceDestroyed(surfaceId)
     }
 
@@ -1099,6 +1101,23 @@ class FrustSurfaceView(
      * not come at all if nothing about the insets actually changed).
      */
     private var lastInsets: WindowInsetsCompat? = null
+
+    /** Whether the holder's surface is held: [surfaceCreated] up to [surfaceDestroyed]. */
+    private var surfaceHeld = false
+
+    /** The density last sent with the main surface; `0` before [nativeInit]. */
+    private var sentDensity = 0f
+
+    /** One hosted surface as last sent to the native side. */
+    private class SentHostedSurface(
+        val surface: Surface,
+        val width: Int,
+        val height: Int,
+        val density: Float,
+    )
+
+    /** Live hosted surfaces by id, so a density change can send them again. */
+    private val sentHostedSurfaces = HashMap<Long, SentHostedSurface>()
 
     /**
      * The last system-UI slot generation observed by [pollSystemUiState]
@@ -1431,6 +1450,28 @@ class FrustSurfaceView(
     }
 
     /**
+     * Record [density] as sent with the main surface. When it changed, the
+     * native logical insets are still at the old scale: send the cached ones
+     * again before the next frame, and ask the system for fresh ones.
+     */
+    private fun noteDensitySent(density: Float) {
+        if (density == sentDensity) return
+        sentDensity = density
+        lastInsets?.let { dispatchInsets(it) }
+        ViewCompat.requestApplyInsets(this)
+    }
+
+    /** Send again every hosted surface last sent at another density. */
+    private fun resendHostedSurfaces() {
+        val density = scaleFactor
+        for ((surfaceId, sent) in sentHostedSurfaces.toList()) {
+            if (sent.density != density && sent.surface.isValid) {
+                hostedSurfaceChanged(surfaceId, sent.surface, sent.width, sent.height)
+            }
+        }
+    }
+
+    /**
      * Android back, called by `MainActivity`'s `onBackPressedDispatcher`
      * callback. Wraps `nativeOnBackPress`: `true` means the framework consumed the press
      * (it will pop on the next rebuild); `false` means `MainActivity` should
@@ -1525,6 +1566,7 @@ class FrustSurfaceView(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        surfaceHeld = true
         setFrameRateHint(holder)
         if (handle == 0L) {
             if (translucentSurface) {
@@ -1540,6 +1582,7 @@ class FrustSurfaceView(
             nativeInitPlatform(context.applicationContext)
             resetShortcutCache()
             handle = nativeInit(holder.surface, scaleFactor, context.cacheDir.absolutePath)
+            sentDensity = scaleFactor
             if (handle != 0L) {
                 nativeSetAppearance(handle, isDarkMode)
                 // Seed system-bar icon contrast from the APP's just-resolved
@@ -1582,7 +1625,9 @@ class FrustSurfaceView(
                 ensureViewFocus()
             }
         } else {
-            nativeOnSurfaceChanged(handle, holder.surface, width, height, scaleFactor)
+            val density = scaleFactor
+            nativeOnSurfaceChanged(handle, holder.surface, width, height, density)
+            noteDensitySent(density)
         }
     }
 
@@ -1605,7 +1650,9 @@ class FrustSurfaceView(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         setFrameRateHint(holder)
         if (handle != 0L) {
-            nativeOnSurfaceChanged(handle, holder.surface, width, height, scaleFactor)
+            val density = scaleFactor
+            nativeOnSurfaceChanged(handle, holder.surface, width, height, density)
+            noteDensitySent(density)
         }
     }
 
@@ -1614,9 +1661,12 @@ class FrustSurfaceView(
      * system light/dark toggle reaches here instead of recreating the
      * activity — re-seed the theme's brightness from the fresh configuration.
      *
-     * Only appearance: the reduce-motion preference is a `Settings.Global`
-     * row, not a `Configuration` field, so it never reaches this callback —
-     * see [reduceMotionObserver].
+     * `density` is declared there too, and a density change need not come with
+     * a surface callback, so a changed density is sent from here.
+     *
+     * The reduce-motion preference is a `Settings.Global` row, not a
+     * `Configuration` field, so it never reaches this callback — see
+     * [reduceMotionObserver].
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -1634,10 +1684,18 @@ class FrustSurfaceView(
             // The font scale is a `Configuration` field, delivered here because
             // the manifest declares `fontScale` in `android:configChanges`.
             pushTextScale()
+            val density = scaleFactor
+            if (density != sentDensity && surfaceHeld && holder.surface.isValid) {
+                val frame = holder.surfaceFrame
+                nativeOnSurfaceChanged(handle, holder.surface, frame.width(), frame.height(), density)
+                noteDensitySent(density)
+            }
+            resendHostedSurfaces()
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceHeld = false
         // Stop (and forget) any in-flight URI-backed clipboard resolution
         // before anything else here: the render surface going away is one of
         // the points nothing should still land a late paste into.

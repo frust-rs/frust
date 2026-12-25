@@ -274,7 +274,9 @@ impl AndroidAppHandle {
         self.frame_gate.note_resumed();
         // New logical size and/or density: republish the window-shape context
         // (self-guarded, so a `surfaceChanged` re-reporting identical
-        // dimensions publishes nothing).
+        // dimensions publishes nothing). `self.insets` is still logical at the
+        // old scale after a density change: Kotlin's `FrustSurfaceView` sends
+        // the insets again right after, and `set_insets` converts them here.
         self.push_window_metrics();
     }
 
