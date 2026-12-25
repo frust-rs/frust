@@ -133,8 +133,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   keeps the service now has `BackgroundTask` refused, with the work running unprotected, instead of
   crashing.
 - `frust-file-dialogs` (Android): cancelling `export_file` during the copy removes the unfinished
-  document before closing it, so its name stays usable; a cancel after the copy has finished keeps
-  the file and returns `Saved`.
+  document before closing it; a cancel after the copy has finished keeps the file and returns
+  `Saved`, unless closing the file then fails.
+- `frust-file-dialogs`: `FolderEntry::copy_to` now copies to a hidden temporary file and takes its
+  name at the end, so a file that appears under the name meanwhile is kept.
 - `frust-reactive`: `push_deep_link` no longer panics when it is called before the reactive runtime
   is initialized, on any thread; the link is dropped with a logged warning.
 

@@ -63,13 +63,13 @@ Playground debug build; OnePlus 9 (Android 15, API 35), Pixel 4 (Android 13, API
 
 - **Android — passed**, share result: for a file and for text, a chosen target resolves `Completed`
   with its component name; Back and a tap outside the chooser resolve `Unknown` 0.3 s to 1.0 s
-  after the app is back in front (about 0.55 s on the OnePlus 9), with no callback from the
-  system. The chooser's Copy action reports `copy` on API 35 and `Unknown` on API 33. Choosing after
+  after the app is back in front (about 0.55 s on the OnePlus 9), with no system callback.
+  The chooser's Copy action reports `copy` on API 35 and `Unknown` on API 33. Choosing after
   a rotation under an open chooser still resolves `Completed`; two shares in a row each get their
   own result. Nothing is logged under `FrustShare`.
 - **Android — passed**, file lifetime: on the Pixel 4 the source file was deleted after the future
-  resolved and the receiving app's copy was intact. On the OnePlus 9 no target shows a file's
-  content, so only the plugin's staged copy was confirmed.
+  resolved; the receiving app's copy was intact. On the OnePlus 9 no target shows file content,
+  so only the plugin's staged copy was confirmed.
 - **Android — passed**, writable folder: a folder picked for writing under `Documents` reads
   writable; three writes under one name come back as `name.txt`, `name (1).txt`, `name (2).txt`. A
   200 MB write cancelled part-way reports `Cancelled` and leaves no file. The picker refuses the
@@ -93,21 +93,21 @@ Playground debug build; OnePlus 9 (Android 15, API 35), Pixel 4 (Android 13, API
   writes cancelled within 40 ms of the copy's end: two `Cancelled` with no file, six kept whole.
 - **Not run:** the chooser's Edit action and Copy for a file (neither phone offers them); a write
   through a grant from the read-only pick of a different folder (no playground control; the system
-  shows that grant as read-only); a failing copy, `copy_to` and a cancelled export (no playground
+  shows it as read-only); a failing copy, `copy_to` and a cancelled export (no playground
   control).
 - **iOS — passed** (iPhone 13 mini, iOS 27.3), share result: for a file and for text, Copy resolves
   `Completed` with `com.apple.UIKit.activity.CopyToPasteboard` and Save to Files with
   `com.apple.DocumentManagerUICore.SaveToFiles`; a tap outside the sheet and a swipe down resolve
   `Cancelled`. Choosing Mail and cancelling its composer returns to the sheet with the result
   pending; it resolves `Cancelled` only when the sheet closes. Two shares in a row each get their
-  own result, and the file saved through Save to Files arrived whole. On an iPad Pro 13-inch
-  simulator (iOS 27.0) the sheets open as a popover at the anchor rect and resolve alike.
+  own result; a Save to Files copy arrived whole. On an iPad Pro 13-inch simulator (iOS 27.0)
+  the sheets open as a popover at the anchor rect and resolve alike.
 - **iOS — passed**, writable folder: a folder picked for writing under On My iPhone reads writable;
   three writes under one name come back as `name.txt`, `name-1.txt`, `name-2.txt`. A 200 MB write
-  takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled` and leaves no file. After a
-  terminate and relaunch the restored grant still writes. A folder in iCloud Drive takes three
-  files. The write-marker and bookmark unit tests pass on the Simulator (82 `frust-file-dialogs`
-  library tests).
+  to that folder takes about 0.85 s; cancelled about 0.6 s in, it reports `Cancelled` and leaves no
+  file. After a terminate and relaunch the restored grant still writes. An iCloud Drive folder
+  picked for writing takes three files. The write-marker and bookmark unit tests pass on the
+  Simulator (82 `frust-file-dialogs` library tests).
 - **iOS — passed**, photo library: with full access, a saved JPEG with trailing bytes (245 bytes)
   and an uncompressed TIFF (186 bytes) export byte for byte.
 - **macOS — passed** (macOS 27.2.1), share result: a chosen service resolves `Completed` with its
@@ -132,8 +132,8 @@ Playground debug build; OnePlus 9 (Android 15, API 35), Pixel 4 (Android 13, API
 - **Not run on Apple platforms:** a save cancel that takes effect on iOS (a 200 MB save finishes in
   about 0.7 s; a cancel sent then returned the save's own result); the save and compare with
   add-only photo access; a write through a grant from the read-only pick (no playground control);
-  `temp_dir()` and `available_bytes` on a physical iPhone; dismissing the macOS picker by a click
-  outside; Mail and AirDrop as macOS services; a physical iPad.
+  `temp_dir()`, `available_bytes` and `copy_to` on a physical iPhone; dismissing the macOS picker
+  by a click outside; Mail and AirDrop as macOS services; a physical iPad.
 
 ## Writing a plugin outside this repository
 

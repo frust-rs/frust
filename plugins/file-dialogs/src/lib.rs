@@ -27,7 +27,8 @@
 //! [`FileDialogError::Cancelled`], which is distinct from the user dismissing a dialog. A token
 //! is for one call. [`FileDialog::on_progress`] reports [`FileProgress`] while chosen items load
 //! or a file is exported, and [`WriteOptions::on_progress`] while [`FolderGrant::write_file`]
-//! copies; a cancelled write leaves no partial file.
+//! copies; a cancelled write leaves no partial file. An export whose copy already finished returns
+//! [`ExportOutcome::Saved`], on Android after a brief wait for the host's answer.
 
 mod cancel;
 mod export;
@@ -275,7 +276,9 @@ impl FileDialog {
     /// A token that is already cancelled makes every terminal call return
     /// [`FileDialogError::Cancelled`] before any dialog appears. A native desktop dialog
     /// cannot be closed from another thread, so a token fired while it shows takes effect
-    /// when it closes; likewise on Android a system dialog already showing stays open.
+    /// when it closes; likewise on Android a system dialog already showing stays open. An export
+    /// whose copy already finished returns [`ExportOutcome::Saved`], on Android after a brief wait
+    /// for the host's answer.
     pub fn cancel(mut self, token: CancelToken) -> Self {
         self.options.cancel = Some(token);
         self

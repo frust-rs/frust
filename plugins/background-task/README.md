@@ -122,8 +122,8 @@ unprotected. If you added the `long-task` feature, also delete the two
 
 Removing only the `FOREGROUND_SERVICE` permission is a refusal too, not a crash:
 `begin` starts no service, `is_granted()` is `false` and the refusal is logged once
-per process. The service entries stay in your app, though, so remove them as well to drop the Play
-declaration.
+per process by the host and once by the plugin. The service entries stay in your app, though, so
+remove them as well to drop the Play declaration.
 
 ## Wiring the Gradle module by hand
 
@@ -253,7 +253,7 @@ notification is updated at most twice a second.
 |---|---|
 | `Unrestricted` | desktop, which does not suspend the app |
 | `Long` | Android: the long-task module is in the app, `FOREGROUND_SERVICE` and the service-type permission this version needs are declared (no type permission before Android 14) and the service start is accepted. iOS 26+: the identifier is permitted, `BackgroundTasks` is linked and the system takes the request |
-| `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or when the system refuses the task; and the two cases below. A UIKit background assertion covers the task |
+| `ShortGrace` | iOS before 26; iOS 26+ without the identifier or the framework, or in the three cases below. A UIKit background assertion covers the task |
 | `None` | a second task while one is live, on any platform; Android without the module, without either permission, or when the service is refused (the refusal can arrive after `begin`); iOS when the background assertion is refused too; Android or iOS without `install()`; web |
 
 On iOS 26+, with the identifier and the framework in place, three causes of

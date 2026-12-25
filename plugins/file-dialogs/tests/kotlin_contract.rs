@@ -825,6 +825,10 @@ fn a_copy_that_stops_early_removes_its_document_before_the_stream_closes() {
     ] {
         let body = code(function(&kotlin, run));
         let open_stream = block(&body, open);
+        assert!(
+            !open_stream.contains(".close()"),
+            "`{run}`: `use` alone closes the stream, after any removal"
+        );
         assert_eq!(
             open_stream.matches("removeCreated(").count(),
             2,
@@ -1166,6 +1170,29 @@ fn a_folder_write_answers_on_any_throwable() {
     for notify in ["private fun notifyCode(", "private fun notifyTree("] {
         assert!(function(&kotlin, notify).contains("catch (e: Throwable)"));
     }
+}
+
+#[test]
+fn an_export_answers_on_any_throwable() {
+    let kotlin = read(KOTLIN_HOST);
+    let body = code(function(&kotlin, "private fun runExport("));
+    assert!(
+        !body.contains("catch (e: Exception)"),
+        "an `Error` must not pass a catch"
+    );
+    let order = [
+        "\n        } catch (e: Throwable) {",
+        "ERROR\n        }\n",
+        "if (code != SAVED && !removed) removeCreated(",
+        "answer(flight) { notifyCode(requestId, code) }",
+    ]
+    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(body.matches("notifyCode(").count(), 1);
+    assert!(
+        !body[order[0]..].contains("throw "),
+        "nothing is thrown between the outer catch and the answer, or after it"
+    );
 }
 
 #[test]

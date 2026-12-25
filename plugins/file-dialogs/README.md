@@ -133,7 +133,7 @@ if let Some(grant) = FileDialog::new().title("Choose a folder").pick_folder()? {
 
 `copy_to` copies to a hidden `.partial` file in the destination folder and takes the
 final name, numbered if taken (`photo-1.png`), once the copy is complete, so it
-never holds, replaces or deletes a file that appears under that name meanwhile. As
+never holds or deletes a file that appears under that name meanwhile. As
 for `write_file` below, where hard links are missing or denied (FAT and exFAT
 volumes, Android) a file created at the instant of the final rename could be
 replaced.
@@ -328,7 +328,7 @@ let outcome = FileDialog::new()
 | Platform | Token semantics |
 |----------|-----------------|
 | Desktop | A native dialog cannot be closed from another thread: the token is checked before the dialog shows and again when it closes. `export_file` copies in chunks, checks the token between them and reports progress; a cancelled or failed copy removes its partial file and never touches an existing destination. `ListOptions::cancel` is checked between entries. |
-| Android | The token cancels the wait and any copy, but cannot close a system dialog that is already showing. |
+| Android | The token cancels the wait and any copy, but cannot close a system dialog that is already showing. An export whose copy already finished returns `Saved`; the call waits briefly for the host's answer. |
 | iOS | The token cancels the wait and any copy. |
 
 Desktop `open_file`, `open_files`, `save_file` and `pick_folder` return the user's

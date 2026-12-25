@@ -189,7 +189,7 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-dialog-not-closable-by-token` — a cancel cannot close a dialog that is already showing
 
-**Observed**: `FileDialog::cancel` and `ListOptions::cancel` take effect before a dialog shows, while the plugin waits and while it copies or lists. A native dialog already on screen cannot be closed: on desktop the token is checked again when the dialog closes, and on Android the call returns `Cancelled` at once while the system dialog stays up until the user dismisses it. A cancel in the narrow window just after the Android host commits can report `Cancelled` for an export that was saved. The token is the plugin's own `CancelToken`, separate from `frust-photo-library`'s, because neither crate can depend on the other on every target.
+**Observed**: `FileDialog::cancel` and `ListOptions::cancel` take effect before a dialog shows, while the plugin waits and while it copies or lists. A native dialog already on screen cannot be closed: on desktop the token is checked again when the dialog closes, and on Android the call returns `Cancelled` at once while the system dialog stays up until the user dismisses it. If the Android host fails to close the stream after a finished copy and a cancel had arrived, the document is removed and the call reports `Cancelled`. The token is the plugin's own `CancelToken`, separate from `frust-photo-library`'s, because neither crate can depend on the other on every target.
 
 **Applies to**: desktop and Android; apps with a Cancel button beside a dialog. iOS cancels the wait.
 
