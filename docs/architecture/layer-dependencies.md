@@ -4,7 +4,7 @@ The dependency rules that bind more than one unit: leaf crates, scene-layer puri
 isolation, the facade/plugin boundary and the GPU-substrate boundary.
 
 Owning crates: workspace-wide (`frust-core`, `frust-scene`, `frust-reactive`, `frust-paths`,
-`frust-assets`, `frust-gpu`, `frust-engine`, `frust-hotpatch`, tooling crates)
+`frust-assets`, `frust-text-raster`, `frust-gpu`, `frust-engine`, `frust-hotpatch`, tooling crates)
 
 Read when: adding or changing a crate dependency edge, or checking which side of a layer boundary a
 crate sits on.
@@ -26,6 +26,12 @@ crate sits on.
 - **`frust-assets` leaf** — its only `frust-*` dependency is `frust-paths`; it also takes `log`, and
   `ndk`/`ndk-sys` on Android and the `wasm-bindgen` family on wasm32. Consumed by the `frust` facade
   (as `frust::assets`) and by `frust-shell-android`, which installs the asset manager.
+- **`frust-text-raster` leaf** — draws a styled string into pixels on the CPU. Its only `frust-*`
+  dependencies are `frust-text` and `frust-scene`; it also takes `vello_cpu`, `glifo`, `read-fonts`,
+  `kurbo`, `peniko` and `thiserror`. It never depends on `wgpu`, `frust-gpu`, `frust-engine` or
+  `frust-render`, so it runs with no GPU and no window. It is the only crate outside `frust-testing`
+  that names `vello_cpu`. Its one consumer is the facade, through an optional edge behind the
+  non-default `text-raster` feature (as `frust::text_raster`).
 - **Tooling isolation** — `frust-cli`, `frust-drive`, `frust-tui`, `frust-mcp`, and `frust-dap`
   depend on NO framework crate EXCEPT the `frust-devtools-protocol` leaf (`serde`/`serde_json`
   only); otherwise they only shell out to `cargo`/platform toolchains. `frust-mcp` is a fourth
@@ -85,6 +91,9 @@ frust-scene/frust-text ──► frust-core ──► frust-widgets/frust-theme 
         ▼
   plugins (frust-plugin, native-widgets, clean-signals-frust, glyph/material/cupertino, ...)
                                                     — beside the facade, never inside it
+
+frust-scene/frust-text ──► frust-text-raster ──► vello_cpu (no wgpu)
+                                  └──► frust (facade), optional: feature `text-raster`
 ```
 
 Desktop tier: `frust` target-gates all three of `frust-shell-{macos,windows,linux}` (each depends on

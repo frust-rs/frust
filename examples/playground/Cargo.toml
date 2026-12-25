@@ -17,8 +17,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 # Path dep on this checkout (`frust-ui`, imported as `frust`: https://github.com/lloydmeta/frunk/issues/258).
 # The only authoring line: custom widgets use `frust::authoring`, never `frust-core`/`kurbo`/`peniko` directly.
-# The `gpu` feature enables the `frust::gpu` facade (external passes, texture bus) the GPU pass page draws through.
-frust = { package = "frust-ui", path = "../../crates/frust", features = ["gpu"] }
+# `gpu`: the `frust::gpu` seam of the GPU pass page. `text-raster`: `frust::text_raster::rasterize`, on the Images page.
+frust = { package = "frust-ui", path = "../../crates/frust", features = ["gpu", "text-raster"] }
 
 # Material only (the home-page `app_bar`/`navigation_bar`); this app uses no Cupertino/Glyph widget.
 frust-material = { path = "../../plugins/material" }
@@ -84,6 +84,10 @@ frust-database = { path = "../../plugins/database" }
 # Default features: the reqwest/rustls fetcher behind `NetworkImages::install()`, so the Images page
 # reaches real hosts. Pulls `ring` (the Android check needs `cargo ndk -P 29`).
 frust-network-image = { path = "../../plugins/network-image" }
+
+# The Images page's rasterise timing (`std::time::Instant` panics on wasm32). Same requirement as the root's row.
+web-time = "1.1.0"
+
 frust-file-dialogs = { path = "../../plugins/file-dialogs" }
 
 # The Charts page: live charts over shared data handles written from a background thread.

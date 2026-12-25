@@ -10,7 +10,7 @@ DEVTOOLS have none — everything they need is here; AI's live in
 | Unit | Development spoke | Holds |
 |------|-------------------|-------|
 | CORE | [CORE_DEVELOPMENT.md](CORE_DEVELOPMENT.md) | `reactive_graph`/`any_spawner`/`tokio`, `clean-signals`, `accesskit` pins |
-| RENDER | [RENDER_DEVELOPMENT.md](RENDER_DEVELOPMENT.md) | `wgpu`, `image`, `vello_common`/`glifo`, `parley_engine`/`fontique`/`parlance` pins |
+| RENDER | [RENDER_DEVELOPMENT.md](RENDER_DEVELOPMENT.md) | `wgpu`, `image`, `vello_common`/`glifo`, `vello_cpu`, `parley_engine`/`fontique`/`parlance` pins |
 | SHELLS | [SHELLS_DEVELOPMENT.md](SHELLS_DEVELOPMENT.md) | deep-link and safe-area/keyboard/back manual tests; `muda`, `windows-sys` pins |
 | PLUGINS | [PLUGINS_DEVELOPMENT.md](PLUGINS_DEVELOPMENT.md) | per-plugin manual tests (shared-preferences, secure-storage, camera, IAP, file dialogs, …); `ndk-context`, `objc2*`, CameraX, OpenIAP, `keyring-core`, `arboard` (shared with the desktop shell), `rfd`, `reqwest`/`rustls`/`webpki-roots` pins |
 | CLI | [CLI_DEVELOPMENT.md](CLI_DEVELOPMENT.md) | template development; `notify` pin |

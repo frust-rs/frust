@@ -1860,6 +1860,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-text-raster"
+version = "0.6.10"
+dependencies = [
+ "frust-scene",
+ "frust-text",
+ "glifo",
+ "kurbo",
+ "peniko",
+ "read-fonts",
+ "thiserror 2.0.20",
+ "vello_cpu",
+]
+
+[[package]]
 name = "frust-theme"
 version = "0.6.10"
 dependencies = [
@@ -1892,6 +1906,7 @@ dependencies = [
  "frust-shell-web",
  "frust-shell-windows",
  "frust-text",
+ "frust-text-raster",
  "frust-theme",
  "frust-widgets",
  "kurbo",
@@ -4358,6 +4373,7 @@ dependencies = [
  "reactive_graph",
  "tokio",
  "vt100",
+ "web-time",
 ]
 
 [[package]]
@@ -5701,6 +5717,18 @@ dependencies = [
  "png",
  "smallvec",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "vello_cpu"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
+dependencies = [
+ "bytemuck",
+ "glifo",
+ "hashbrown 0.17.1",
+ "vello_common",
 ]
 
 [[package]]

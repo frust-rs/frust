@@ -135,9 +135,9 @@ glifo = { version = "=0.3.0", default-features = false, features = ["std"] }
 # Dev-only hinting-instance probe (crates/frust-engine/tests/hint_instance_probe.rs): never a runtime
 # dependency. Must move with glifo's skrifa pin; same version and features glifo enables.
 skrifa = { version = "0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
-# Dev-only CPU oracle for frust-testing, on the same core as the engine (moves in lockstep with the two
-# rows above). `u8_pipeline` is mandatory: vello_cpu 0.2.0 fails to compile without a pipeline, and u8 is
-# what the engine rasterizes with. Keep `png`/`multithreading` off.
+# CPU rasterizer on the engine's core (lockstep with the two rows above): a runtime dependency of
+# frust-text-raster and frust-testing's oracle, which names the key. `u8_pipeline` is mandatory (0.2.0 does
+# not compile without a pipeline; u8 is what the engine rasterizes with). Keep `png`/`multithreading` off.
 vello_cpu_oracle = { package = "vello_cpu", version = "=0.2.0", default-features = false, features = [
     "std",
     "text",
@@ -256,6 +256,7 @@ frust-core = { path = "crates/frust-core", version = "0.6.10" }
 frust-scene = { path = "crates/frust-scene", version = "0.6.10" }
 frust-render = { path = "crates/frust-render", version = "0.6.10" }
 frust-text = { path = "crates/frust-text", version = "0.6.10", default-features = false }
+frust-text-raster = { path = "crates/frust-text-raster", version = "0.6.10" }
 frust-gpu = { path = "crates/frust-gpu", version = "0.6.10" }
 frust-engine = { path = "crates/frust-engine", version = "0.6.10" }
 frust-theme = { path = "crates/frust-theme", version = "0.6.10" }

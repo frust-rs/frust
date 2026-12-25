@@ -98,6 +98,8 @@ jobs:
       # own per-package invocation. Same job and cache.
       - name: Clippy the facade with gpu
         run: cargo clippy -p frust-ui --features gpu --all-targets --locked -- -D warnings
+      - name: Clippy the facade with text-raster
+        run: cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings
       - name: Clippy the desktop shell with gpu
         run: cargo clippy -p frust-shell-desktop --features gpu --all-targets --locked -- -D warnings
       - name: Clippy beUI with gpu-effects
@@ -152,6 +154,9 @@ jobs:
         run: cargo test -p frust-shell-common --features gpu --locked
       - name: Facade gpu tests
         run: cargo test -p frust-ui --features gpu --locked
+      # `frust::text_raster` and its seam test only exist with the feature on.
+      - name: Facade text-raster tests
+        run: cargo test -p frust-ui --features text-raster --locked
       # The workspace run leaves the feature `fcm` off here too.
       - name: Notifications fcm tests
         run: cargo test -p frust-notifications --features fcm --locked
@@ -412,7 +417,7 @@ jobs:
           # The oracle's own code plus what it builds against: the lockfile, the
           # manifests, the toolchain pin, the crates it links, the test fonts, and
           # this workflow.
-          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
+          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-text-raster crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
           # An unusable base (a new branch's all-zero `before`) runs the leg.
           if changed="$(git diff --name-only "$BASE" HEAD -- "${paths[@]}" 2>/dev/null)" && [ -z "$changed" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -429,6 +434,9 @@ jobs:
       - name: frust-text (CoreText oracle)
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-text --locked
+      - name: frust-text-raster (same image sizes on arm64)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo test -p frust-text-raster --locked every_machine
       - name: frust-engine hvgl provider
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-engine --test hvgl_provider --locked

@@ -2,8 +2,9 @@
 
 ## Overview
 
-RENDER covers four crates that turn a display list and styled text into pixels: `frust-render` and
-`frust-text` below, plus `frust-gpu` and `frust-engine` (see GPU Substrate). `frust-render` is the
+RENDER covers five crates that turn a display list and styled text into pixels: `frust-render` and
+`frust-text` below, plus `frust-gpu` and `frust-engine` (see GPU Substrate) and `frust-text-raster`,
+a CPU text rasteriser with no GPU dependency. `frust-render` is the
 wgpu GPU backend that presents the renderer-agnostic `frust-scene` display list to a window surface,
 driving the frust-owned `frust-engine` strip renderer (the only renderer this crate contains — see
 GPU Substrate below) and owning the render-path decision, the engine's adapter capability gate, and
@@ -28,6 +29,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [gpu-device-and-surface.md](render/gpu-device-and-surface.md) — `frust-render::native_import`. Read when changing a native importer (the `frust-gpu` modules are under GPU Substrate).
 - [text-shaping.md](render/text-shaping.md) — `frust-text::{context,oracle,shape,locale,style}`. Read when changing font fallback, shaping or the styling vocabulary.
 - [text-layout-and-editor.md](render/text-layout-and-editor.md) — `frust-text::{layout,editor}`. Read when changing layout geometry or `TextEditor`.
+- [text-rasterize.md](render/text-rasterize.md) — `frust-text-raster`: a styled string to RGBA pixels on the CPU. Read when drawing text into an image.
 
 ## GPU Substrate (`frust-gpu`, `frust-engine`)
 

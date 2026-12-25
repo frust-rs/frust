@@ -43,6 +43,8 @@ frust-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 # Named directly so the `authoring::text` re-export resolves in the library, not just in tests.
 frust-text = { workspace = true }
+# Optional, `text-raster` only: re-exported as `frust::text_raster` (see lib.rs).
+frust-text-raster = { workspace = true, optional = true }
 # Named directly so the flat `frust::kurbo` and `authoring` re-exports resolve in the library.
 kurbo = { workspace = true }
 # Unconditional so `android_app!` is always re-exported; the crate is inert off-Android.
@@ -133,6 +135,9 @@ dev-native-library-dir = ["frust-paths/dev-native-library-dir"]
 # Opt-in, never default (the CLI is the sole enabler, for development runs only): `frust::assets` reads
 # `FRUST_ASSET_DIR` only with it, so a `frust build` bundle or installer never does.
 dev-asset-dir = ["frust-assets/dev-asset-dir"]
+# Opt-in, never default: `frust::text_raster::rasterize`, one styled string drawn into RGBA pixels on the CPU.
+# Only this feature puts the CPU renderer (`vello_cpu`) in the facade's graph.
+text-raster = ["dep:frust-text-raster"]
 # Opt-in `frust::gpu` seam. `frust-shell-common/gpu` is the device slot `with_context` reads; every shell
 # (desktop, Android, iOS) publishes its live device into it after each surface install.
 gpu = [

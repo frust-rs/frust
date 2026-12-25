@@ -272,3 +272,30 @@ fn hero_morph_constructor_resolves_through_the_facade() {
     assert_eq!(matched, dest);
     assert_eq!(radius, 8.0);
 }
+
+/// The CPU text rasteriser resolves under `frust::text_raster`, whose one `use` holds everything a
+/// call needs, and leaves the name `text` to the view function and to an app's own `mod text;`.
+#[cfg(feature = "text-raster")]
+#[test]
+fn text_raster_resolves_through_the_facade() {
+    use frust::text_raster::{
+        Color, DEFAULT_MAX_PIXELS, MAX_HEIGHT, MAX_WIDTH, RasterizeError, RasterizeOptions,
+        RasterizedText, TextContext, TextStyle, rasterize,
+    };
+
+    mod text {
+        pub(super) const CAPTION: &str = "hi";
+    }
+
+    type Rasterize = fn(
+        &mut TextContext,
+        &str,
+        &TextStyle,
+        &RasterizeOptions,
+    ) -> Result<RasterizedText, RasterizeError>;
+    let _draw: Rasterize = rasterize;
+    let _style: frust::authoring::text::TextStyle = TextStyle::new(16.0, Color::BLACK);
+    assert_eq!(RasterizeOptions::new().max_pixels, DEFAULT_MAX_PIXELS);
+    assert!(DEFAULT_MAX_PIXELS < u64::from(MAX_WIDTH) * u64::from(MAX_HEIGHT));
+    let _view = frust::text(text::CAPTION);
+}

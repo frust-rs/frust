@@ -1222,6 +1222,35 @@ pub mod authoring {
     }
 }
 
+/// Text drawn into an image on the CPU, behind the non-default `text-raster`
+/// cargo feature: for an app that puts text into a picture it builds or exports.
+///
+/// [`rasterize`](text_raster::rasterize) needs no GPU and no window, so it can
+/// run on a worker thread. The pixels are **not** promised to match on-screen
+/// text; the `frust-text-raster` crate docs say what is not drawn. The other
+/// style types (family, weight, alignment) are in [`authoring::text`].
+#[cfg(feature = "text-raster")]
+pub mod text_raster {
+    /// Draws one string on a worker, which owns its own context:
+    ///
+    /// ```no_run
+    /// use frust::text_raster::{Color, RasterizeOptions, TextContext, TextStyle, rasterize};
+    ///
+    /// let worker = std::thread::spawn(|| {
+    ///     let style = TextStyle::new(32.0, Color::WHITE);
+    ///     let options = RasterizeOptions::new().with_scale(2.0);
+    ///     rasterize(&mut TextContext::new(), "Hello", &style, &options)
+    /// });
+    /// ```
+    pub use frust_text_raster::rasterize;
+    pub use frust_text_raster::{
+        DEFAULT_MAX_PIXELS, MAX_HEIGHT, MAX_WIDTH, RasterizeError, RasterizeOptions, RasterizedText,
+    };
+
+    pub use crate::Color;
+    pub use crate::authoring::text::{TextContext, TextStyle};
+}
+
 /// The GPU substrate seam, behind the non-default `gpu` cargo feature: the
 /// `frust-gpu` device/texture/pipeline vocabulary an app — or a future
 /// 3D-rendering crate sitting beside the facade — needs to register an

@@ -21,7 +21,9 @@
 //!   retired alongside `frust-render`'s `cpu-tier` feature.)
 //! - **G7**: `frust-engine` never depends on `vello`/`vello_cpu`/
 //!   `frust-render`/`parley`; `frust-gpu` never depends on
-//!   `frust-scene`/`frust-core`/`frust-widgets`/`frust-engine`; and no crate
+//!   `frust-scene`/`frust-core`/`frust-widgets`/`frust-engine`;
+//!   `frust-text-raster` never depends on `wgpu`, `frust-gpu`,
+//!   `frust-engine`, `frust-render` or `frust-testing`; and no crate
 //!   above RENDER (`frust-core`, `frust-widgets`, `frust`, every
 //!   `plugins/*`) depends on `frust-engine` or `frust-gpu` — with one
 //!   sanctioned exception: `crates/frust` may carry an **optional**,
@@ -245,6 +247,21 @@ fn g7_frust_gpu_never_depends_on_a_layer_above_it() {
     assert_none_depend_on(
         &root.join("crates/frust-gpu/Cargo.toml"),
         &["frust-scene", "frust-core", "frust-widgets", "frust-engine"],
+    );
+}
+
+#[test]
+fn g7_frust_text_raster_never_depends_on_the_gpu_or_a_renderer() {
+    let root = repo_root();
+    assert_none_depend_on(
+        &root.join("crates/frust-text-raster/Cargo.toml"),
+        &[
+            "wgpu",
+            "frust-gpu",
+            "frust-engine",
+            "frust-render",
+            "frust-testing",
+        ],
     );
 }
 
