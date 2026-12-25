@@ -129,6 +129,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- `frust-background-task` (Android): an app that removes the `FOREGROUND_SERVICE` permission but
+  keeps the service now has `BackgroundTask` refused, with the work running unprotected, instead of
+  crashing.
 - `frust-reactive`: `push_deep_link` no longer panics when it is called before the reactive runtime
   is initialized, on any thread; the link is dropped with a logged warning.
 

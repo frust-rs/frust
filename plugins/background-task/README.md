@@ -120,6 +120,11 @@ Every `begin` is then refused, for short and long tasks, and the work runs
 unprotected. If you added the `long-task` feature, also delete the two
 `FOREGROUND_SERVICE_*` permission lines it wrote to your manifest.
 
+Removing only the `FOREGROUND_SERVICE` permission is a refusal too, not a crash:
+`begin` starts no service, `is_granted()` is `false` and one line is logged. The
+service entries stay in your app, though, so remove them as well to drop the Play
+declaration.
+
 ## Wiring the Gradle module by hand
 
 The Add Plugin dialog does this for you. To wire it by hand instead:

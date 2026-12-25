@@ -1,7 +1,9 @@
 package dev.frust.backgroundtask
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -10,9 +12,9 @@ import android.util.Log
  * The live-task table behind one [FrustBackgroundTaskService], reached from Rust over JNI.
  *
  * Every field is touched on the main thread only; [end] may be called from any thread and
- * posts there. [begin] is deliberately just a map insert and one binder call, because it
- * runs inside `onPause`: the channel and notification are built by the service, a later
- * main-looper turn.
+ * posts there. [begin] is deliberately just a permission check, a map insert and one binder
+ * call, because it runs inside `onPause`: the channel and notification are built by the
+ * service, a later main-looper turn.
  *
  * The service is never stopped before it has called `startForeground`, even when a short
  * task ends first. Stopping a service started with `startForegroundService` earlier than
@@ -35,12 +37,22 @@ object FrustBackgroundTaskHost {
     /**
      * Track task [id] and start the service. Returns whether the service covers it.
      *
+     * An app without `FOREGROUND_SERVICE` is refused before anything is tracked or started:
+     * `startForeground` would throw, and the system then crashes the app whether the
+     * service stops or not.
+     *
      * A start that fails while other tasks are live is ignored: the service already
      * running (or on its way) covers this task too. A null `ComponentName` means the app
      * removed the service from its manifest.
      */
     @JvmStatic
     fun begin(context: Context, id: Long, name: String): Boolean {
+        if (context.checkSelfPermission(Manifest.permission.FOREGROUND_SERVICE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            logRefusal("the foreground service", null, "permission not declared")
+            return false
+        }
         val covered = tasks.isNotEmpty()
         tasks[id] = name
         var failure: Exception? = null
@@ -107,10 +119,13 @@ object FrustBackgroundTaskHost {
         nativeOnTimeout(ids)
     }
 
-    internal fun logRefusal(what: String, cause: Exception?) {
+    internal fun logRefusal(
+        what: String,
+        cause: Exception?,
+        reason: String = cause?.javaClass?.name ?: "no component",
+    ) {
         if (refusalLogged) return
         refusalLogged = true
-        val reason = cause?.javaClass?.name ?: "no component"
         Log.w(TAG, "frust-background-task: $what was refused ($reason); work runs unprotected")
     }
 }

@@ -7,7 +7,9 @@
 //! arrives on the main thread and a guard can drop on any thread.
 //!
 //! A refusal is an ordinary outcome: `set_refused`, id 0, and the work proceeds. Anything
-//! the host raises counts as a refusal, and a pending exception is always cleared.
+//! the host raises counts as a refusal, and a pending exception is always cleared. The host
+//! also refuses an app without `FOREGROUND_SERVICE`, before it starts anything. A refused
+//! id leaves the registry at once, so the later `end` of id 0 makes no JNI call.
 //!
 //! This module holds no `unsafe` block; the one export runs under
 //! [`jni::EnvUnowned::with_env`], which catches an unwind.

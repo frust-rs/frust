@@ -7,10 +7,15 @@
   service type it uses in the Play Console, and `shortService` has no listed
   exemption, so an app shipping this service files that declaration.
 
-  Opt-out: an app that adds the plugin but wants no service removes both
-  entries from its own manifest with `tools:node="remove"` (naming the service
-  as `dev.frust.backgroundtask.FrustBackgroundTaskService`). `begin` is then
-  refused and the work runs unprotected.
+  Opt-out: an app that adds the plugin but wants no service removes these
+  entries from its own manifest with `tools:node="remove"`:
+    - the `android.permission.FOREGROUND_SERVICE` permission;
+    - the service `dev.frust.backgroundtask.FrustBackgroundTaskService`;
+    - with the long-task module, also the service
+      `dev.frust.backgroundtask.FrustLongTaskService`, and the app deletes the
+      `FOREGROUND_SERVICE_*` type permissions from its own manifest.
+  `begin` is then refused and the work runs unprotected. Removing only the
+  permission is refused too: no service is started.
 
   No `package` attribute: AGP takes the module's package from
   `android.namespace` in `build.gradle.kts` (`dev.frust.backgroundtask`).
