@@ -11,9 +11,9 @@
 //! # Fonts that cannot be drawn
 //!
 //! [`RasterizedText::skipped_glyphs`] counts glyphs whose face has nothing to
-//! draw. Apple's system Han font, with outlines only in an `hvgl` table, is
-//! one: for Chinese and Japanese on iOS and macOS, register a font that covers
-//! them ([`TextContext::register_fonts`]).
+//! draw, such as one with outlines only in an `hvgl` table. Some Apple system
+//! fonts for Chinese are of that kind: register a font that covers the scripts
+//! you draw ([`TextContext::register_fonts`]) to be sure they are drawn.
 //!
 //! A face that does not parse is skipped too. The glyphs *inside* one that does
 //! are not checked: `glifo` can panic on a corrupt outline or on corrupt `COLR`

@@ -76,10 +76,12 @@ The rule is per run, by the tables of the face the layout chose:
 | Outlines only in `hvgl` | Counted |
 | Does not parse, or has no usable `head` | Counted |
 
-**Chinese and Japanese on iOS and macOS.** Apple's system Han font keeps its outlines in `hvgl`,
-which the CPU renderer cannot read. Text that falls back to it is not drawn yet: its place stays
-empty and its glyphs are in `skipped_glyphs`. Register a font that covers the scripts
-(`TextContext::register_fonts`) and name its family in the style.
+**Chinese and Japanese on Apple platforms.** Some Apple system fonts keep their outlines in
+`hvgl`, which the CPU renderer cannot read. Text that falls back to one is not drawn: its place
+stays empty and its glyphs are in `skipped_glyphs`. Which system font answers differs by platform
+and version: Chinese came out empty on macOS 27.2.1 and was drawn on an iPhone 13 mini with
+iOS 27.3. To be sure, register a font that covers the scripts (`TextContext::register_fonts`) and
+name its family in the style.
 
 The glyphs inside a face that parses are not checked, and a corrupt one can panic: register only
 font files you trust.
