@@ -16,28 +16,33 @@
 //! fonts for Chinese are of that kind: register a font that covers the scripts
 //! you draw ([`TextContext::register_fonts`]) to be sure they are drawn.
 //!
-//! A face that does not parse is skipped too. The glyphs *inside* one that does
-//! are not checked: `glifo` can panic on a corrupt outline or on corrupt `COLR`
+//! A face that does not parse is skipped too, and so is a glyph built to take
+//! very long to draw. The glyphs of a face that parses are not checked for
+//! damage: `glifo` can still panic on a corrupt outline or on corrupt `COLR`
 //! data, so register only font files you trust.
 //!
 //! The guide is `docs/render/text-rasterize.md` in the repository.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
-use std::ops::Range;
 
-use frust_scene::GlyphRun;
+use frust_scene::{FontHandle, GlyphRun};
 use frust_text::{TextContext, TextStyle};
 use glifo::FontEmbolden;
 use kurbo::{Affine, Diagonal2, Point, Rect, Vec2};
 use peniko::{Brush, FontData};
 use read_fonts::model::pen::OutlinePen;
-use read_fonts::ps::cff::CffFontRef;
-use read_fonts::tables::colr::{ClipBox, Colr};
+use read_fonts::ps::cff::{CffFontRef, blend::BlendState, index::Index};
+use read_fonts::ps::cs::{self, CharstringContext, CharstringKind, CommandSink};
+use read_fonts::ps::error::Error as CharstringError;
+use read_fonts::tables::colr::{ClipBox, Colr, Paint};
 use read_fonts::tables::glyf::{Anchor, CompositeGlyph, CompositeGlyphFlags, Glyf, Glyph as Shape};
-use read_fonts::tables::{gvar::Gvar, hmtx::Hmtx, loca::Loca};
-use read_fonts::types::{F2Dot14, GlyphId, Tag};
-use read_fonts::{FontRef, TableProvider};
+use read_fonts::tables::{
+    gvar::GlyphDelta, gvar::Gvar, hmtx::Hmtx, layout::CoverageTable, loca::Loca, varc::Varc,
+};
+use read_fonts::types::{F2Dot14, Fixed, GlyphId, Tag, Uint24};
+use read_fonts::{FontRead, FontRef, TableProvider};
 use vello_cpu_oracle as vello_cpu;
 
 use vello_cpu::{Glyph, Level, PixmapMut, RenderContext, RenderSettings, Resources};
@@ -80,11 +85,18 @@ pub struct RasterizedText {
     /// Some ink may be missing: it reaches more than one em outside the text's
     /// box, or a size limit left less room.
     pub clipped: bool,
-    /// How many glyphs were left out because their face cannot be drawn: it
-    /// does not parse, has no outlines (`glyf`, `CFF `, `CFF2`) and no `COLR`
-    /// table, or draws from bitmaps first, as many emoji fonts do.
+    /// The face's own box stood in for a glyph this crate cannot measure, so
+    /// `clipped` cannot be relied on: ink that leaves that box may be cut off
+    /// without it. The image may also be up to one em larger on each side than
+    /// its ink. No ordinary outline font causes this; the guide lists what does.
+    pub approximate_bounds: bool,
+    /// How many glyphs were left out. All of a run's are when its face cannot
+    /// be drawn: it does not parse, has no outlines (`glyf`, `CFF `, `CFF2`)
+    /// and no `COLR` table, or draws from bitmaps first, as many emoji fonts
+    /// do. One glyph alone is when it would take far more work to draw than any
+    /// real glyph does, which only a corrupt or hostile font asks for.
     ///
-    /// The rule is per run, so two kinds of glyph **draw nothing** and are not
+    /// Two kinds of glyph in a face that is drawn **draw nothing** and are not
     /// counted: one that is only a bitmap in a face that has outlines, and one
     /// missing from `COLR` in a face without outlines. A character no font
     /// covers is not counted either: it is drawn as a missing-glyph box
@@ -103,6 +115,7 @@ impl fmt::Debug for RasterizedText {
             .field("origin_x", &self.origin_x)
             .field("origin_y", &self.origin_y)
             .field("clipped", &self.clipped)
+            .field("approximate_bounds", &self.approximate_bounds)
             .field("skipped_glyphs", &self.skipped_glyphs)
             .finish()
     }
@@ -204,8 +217,10 @@ pub enum RasterizeError {
 /// The image is the text's box times [`RasterizeOptions::scale`], rounded up,
 /// grown on each side by the ink that leaves the box, plus the padding. That
 /// ink is computed from the glyphs' outlines, so the size is the same on every
-/// CPU; the image may be a few pixels larger than what is drawn. The box
-/// is [`max_width`](RasterizeOptions::max_width) wide, or as wide as the
+/// CPU. The image may be larger than what is drawn: a little as a rule, on a
+/// side up to 2 px plus a twelfth of an em for a variable font, and up to one
+/// em with [`approximate_bounds`](RasterizedText::approximate_bounds).
+/// The box is [`max_width`](RasterizeOptions::max_width) wide, or as wide as the
 /// longest line when that is wider or there is no `max_width`; lines are
 /// aligned across it by [`TextStyle::align`].
 ///
@@ -250,10 +265,11 @@ fn rasterize_at(
     let box_width = max_width.map_or(longest, |width| width.max(longest));
     let bare = image_size(f64::from(box_width), size.height, scale, options)?;
     let layout = layout.aligned_to(box_width);
-    let runs = layout.to_scene_runs(Point::ZERO);
+    let mut runs = layout.to_scene_runs(Point::ZERO);
+    let costly_glyphs = drop_costly_glyphs(&mut runs);
 
     let em = runs.iter().fold(0.0, |em: f32, run| em.max(run.font_size));
-    let ink = ink_bounds(&runs, Affine::scale(scale));
+    let (ink, approximate_bounds) = ink_bounds(&runs, Affine::scale(scale));
     let canvas = Canvas::new(bare, ink, (f64::from(em) * scale).ceil() as u32, options);
     let mut rgba = transparent_pixels(canvas.width, canvas.height)?;
     let origin = (f64::from(canvas.origin_x), f64::from(canvas.origin_y));
@@ -270,7 +286,8 @@ fn rasterize_at(
         origin_x: canvas.origin_x,
         origin_y: canvas.origin_y,
         clipped: canvas.clipped,
-        skipped_glyphs,
+        approximate_bounds,
+        skipped_glyphs: skipped_glyphs.saturating_add(costly_glyphs),
     })
 }
 
@@ -361,23 +378,297 @@ const INK_MARGIN_UNITS: f64 = 1.0;
 /// Deeper than this, `glifo`'s font reader refuses a composite glyph.
 const MAX_COMPONENT_DEPTH: u32 = 32;
 
-/// A box that holds every pixel `runs` can ink, mapped by `to_pixels`.
+/// The most [`Work`] a glyph may take; one over it is left out of the drawing.
 ///
-/// It comes from the outlines' points in plain `f64`, never from drawn pixels:
-/// whether a faint edge pixel rounds to zero depends on the CPU, and the size
-/// of the image must not. It may be a little larger than the ink.
-fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> Option<Rect> {
-    let mut ink = Ink::default();
+/// Nested components, subroutines and paints can double at each level, so a
+/// small font can ask `glifo` for hours of work. No real glyph comes near: the
+/// largest count over every glyph of the fonts in this repository, the variable
+/// ones at several coordinates, is 2,967, for an emoji of the `COLR` test font.
+const WORK_BUDGET: usize = 1 << 20;
+
+/// The work of visiting one component or one paint, which costs a reader far
+/// more than a point does.
+const VISIT_WORK: usize = 64;
+
+/// Deeper than this, `glifo`'s font reader refuses a `COLR` paint graph.
+const MAX_PAINT_DEPTH: u32 = 64;
+
+/// What it takes to read a glyph, counted instead of timed so that every
+/// machine agrees: about one unit for a point, a delta or a charstring's byte.
+#[derive(Default)]
+struct Work(Cell<usize>);
+
+impl Work {
+    /// Adds `units`; `None` once the glyph is over the budget.
+    fn spend(&self, units: usize) -> Option<()> {
+        self.0.set(self.0.get().saturating_add(units));
+        (self.0.get() <= WORK_BUDGET).then_some(())
+    }
+}
+
+/// Removes the glyphs over [`WORK_BUDGET`] from `runs`, and returns how many.
+fn drop_costly_glyphs(runs: &mut [GlyphRun]) -> u32 {
+    let mut dropped = 0u32;
     for run in runs {
         let Some((face, units_per_em)) = drawable_face(run.font.font()) else {
             continue;
         };
-        let coords: Vec<F2Dot14> = run
-            .font
-            .normalized_coords()
-            .iter()
-            .map(|coord| F2Dot14::from_bits(*coord))
-            .collect();
+        let coords = coords_of(&run.font);
+        let outlines = Outlines::new(&face, units_per_em, &coords);
+        let mut affordable = HashMap::new();
+        run.glyphs.retain(|glyph| {
+            let keep = *affordable
+                .entry(glyph.id)
+                .or_insert_with(|| outlines.work(GlyphId::new(glyph.id)) <= WORK_BUDGET);
+            dropped = dropped.saturating_add(u32::from(!keep));
+            keep
+        });
+    }
+    dropped
+}
+
+/// The variation coordinates `font` is drawn at.
+fn coords_of(font: &FontHandle) -> Vec<F2Dot14> {
+    let coords = font.normalized_coords().iter();
+    coords.map(|coord| F2Dot14::from_bits(*coord)).collect()
+}
+
+/// The subroutines of a `CFF ` or `CFF2` outline; every call is counted, so an
+/// evaluation ends when it is over the budget.
+struct Subroutines<'a> {
+    /// The table, its charstrings, and the global and local subroutines.
+    cff: (&'a [u8], &'a Index<'a>, &'a Index<'a>, &'a Index<'a>),
+    work: &'a Work,
+}
+
+impl Subroutines<'_> {
+    fn count<'s>(&self, code: &'s [u8]) -> Result<&'s [u8], CharstringError> {
+        let spent = self.work.spend(1 + code.len());
+        spent.ok_or(CharstringError::CharstringNestingDepthLimitExceeded)?;
+        Ok(code)
+    }
+}
+
+impl CharstringContext for Subroutines<'_> {
+    fn kind(&self) -> CharstringKind {
+        self.cff.kind()
+    }
+
+    fn seac_components(&self, base: i32, accent: i32) -> Result<[&[u8]; 2], CharstringError> {
+        let [base, accent] = self.cff.seac_components(base, accent)?;
+        Ok([self.count(base)?, self.count(accent)?])
+    }
+
+    fn global_subr(&self, index: i32) -> Result<&[u8], CharstringError> {
+        self.count(self.cff.global_subr(index)?)
+    }
+
+    fn subr(&self, index: i32) -> Result<&[u8], CharstringError> {
+        self.count(self.cff.subr(index)?)
+    }
+}
+
+/// Draws nothing, for an evaluation that only counts.
+struct NoSink;
+
+impl CommandSink for NoSink {
+    fn move_to(&mut self, _: Fixed, _: Fixed) {}
+    fn line_to(&mut self, _: Fixed, _: Fixed) {}
+    fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
+    fn close(&mut self) {}
+}
+
+/// Counts the work `glifo` and its font reader would do, by the same walk. In
+/// each method `None` means that the reader gives up there, or that the budget
+/// is spent; [`Work`] tells them apart.
+impl Outlines<'_> {
+    /// The work of drawing `glyph`, counted to a little past the budget at most.
+    fn work(&self, glyph: GlyphId) -> usize {
+        let work = Work::default();
+        let _ = self.glyph_work(glyph, &work);
+        work.0.get()
+    }
+
+    fn glyph_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
+        let Some(colr) = &self.colr else {
+            return self.outline_work(glyph, work);
+        };
+        if let Ok(Some((paint, _))) = colr.v1_base_glyph(glyph) {
+            return self.paint_work(colr, &paint, 0, work);
+        }
+        let Ok(Some(layers)) = colr.v0_base_glyph(glyph) else {
+            return self.outline_work(glyph, work);
+        };
+        for layer in layers {
+            work.spend(VISIT_WORK)?;
+            self.outline_work(colr.v0_layer(layer).ok()?.0.into(), work)?;
+        }
+        Some(())
+    }
+
+    fn paint_work(
+        &self,
+        colr: &Colr<'_>,
+        paint: &Paint<'_>,
+        depth: u32,
+        work: &Work,
+    ) -> Option<()> {
+        work.spend(VISIT_WORK)?;
+        if depth >= MAX_PAINT_DEPTH {
+            return None;
+        }
+        // Where the 24-bit offset in byte `at` of the paint leads. Byte 1 of
+        // every format below holds its colour line, its child or its source.
+        let data = paint.offset_data();
+        let follow = |at| data.split_off(data.read_at::<Uint24>(at).ok()?.to_u32() as usize);
+        let visit = |paint: &Paint<'_>| self.paint_work(colr, paint, depth + 1, work);
+        let child = |at| visit(&Paint::read(follow(at)?).ok()?);
+        match paint {
+            Paint::Solid(_) | Paint::VarSolid(_) => Some(()),
+            Paint::LinearGradient(_)
+            | Paint::VarLinearGradient(_)
+            | Paint::RadialGradient(_)
+            | Paint::VarRadialGradient(_)
+            | Paint::SweepGradient(_)
+            | Paint::VarSweepGradient(_) => {
+                let stops = follow(1)?.read_at::<u16>(1).ok()?;
+                work.spend(usize::from(stops))
+            }
+            Paint::ColrLayers(layers) => {
+                let first = layers.first_layer_index() as usize;
+                (first..first + usize::from(layers.num_layers()))
+                    .try_for_each(|layer| visit(&colr.v1_layer(layer).ok()?.0))
+            }
+            Paint::ColrGlyph(glyph) => visit(&colr.v1_base_glyph(glyph.glyph_id().into()).ok()??.0),
+            Paint::Glyph(glyph) => {
+                self.outline_work(glyph.glyph_id().into(), work)?;
+                // The reader may try a simpler way first, and start over.
+                child(1)?;
+                child(1)
+            }
+            Paint::Composite(_) => {
+                child(5)?;
+                child(1)
+            }
+            _ => child(1),
+        }
+    }
+
+    /// `None` only when the budget is spent: a glyph the reader gives up on
+    /// leaves the rest of a `COLR` glyph to draw.
+    fn outline_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
+        let parts = self.varc_parts.as_ref();
+        let _ = match parts.and_then(|(_, covered)| covered.get(glyph)) {
+            Some(index) => self.varc_work(glyph, index, &mut Vec::new(), work),
+            None => self.base_work(glyph, work),
+        };
+        work.spend(0)
+    }
+
+    fn varc_work(
+        &self,
+        glyph: GlyphId,
+        index: u16,
+        parents: &mut Vec<GlyphId>,
+        work: &Work,
+    ) -> Option<()> {
+        let (varc, covered) = self.varc_parts.as_ref()?;
+        if parents.len() >= MAX_COMPONENT_DEPTH as usize {
+            return Some(());
+        }
+        parents.push(glyph);
+        for part in varc.glyph(index.into()).ok()?.components() {
+            work.spend(VISIT_WORK)?;
+            let part = part.ok()?.gid();
+            match covered.get(part).filter(|_| !parents.contains(&part)) {
+                Some(index) => self.varc_work(part, index, parents, work)?,
+                None => self.base_work(part, work)?,
+            }
+        }
+        parents.pop();
+        Some(())
+    }
+
+    /// The outline in `glyf` or `CFF `; `None` only when the budget is spent.
+    fn base_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
+        let _ = match &self.cff {
+            _ if self.glyf.is_some() => self.shape_work(glyph, 0, work),
+            Some(cff) => self.charstring_work(cff, glyph, work),
+            None => None,
+        };
+        work.spend(0)
+    }
+
+    fn charstring_work(&self, cff: &CffFontRef<'_>, glyph: GlyphId, work: &Work) -> Option<()> {
+        let subfont = cff.subfont(cff.subfont_index(glyph)?, self.coords).ok()?;
+        let subrs = match subfont.subrs_offset() as usize {
+            0 => Index::Empty,
+            offset => Index::new(cff.data().get(offset..)?, cff.version() == 2).ok()?,
+        };
+        let blend = cff
+            .var_store()
+            .and_then(|store| BlendState::new(store.clone(), self.coords, subfont.vs_index()).ok());
+        let calls = Subroutines {
+            cff: (cff.data(), cff.charstrings(), cff.global_subrs(), &subrs),
+            work,
+        };
+        let code = cff.charstrings().get(glyph.to_u32() as usize).ok()?;
+        work.spend(code.len())?;
+        cs::evaluate(&calls, blend, code, &mut NoSink).ok()?;
+        Some(())
+    }
+
+    fn shape_work(&self, glyph: GlyphId, depth: u32, work: &Work) -> Option<()> {
+        work.spend(VISIT_WORK)?;
+        if depth > MAX_COMPONENT_DEPTH {
+            return None;
+        }
+        let (loca, glyf, _) = self.glyf.as_ref()?;
+        let points = match loca.get_glyf(glyph, glyf).ok()? {
+            None => 0,
+            Some(Shape::Simple(simple)) => simple.num_points(),
+            Some(Shape::Composite(parts)) => {
+                let mut count = 0;
+                for (part, _) in parts.component_glyphs_and_flags() {
+                    self.shape_work(part.into(), depth + 1, work)?;
+                    count += 1;
+                }
+                count
+            }
+        };
+        work.spend(points)?;
+        let Some(gvar) = &self.gvar else {
+            return Some(());
+        };
+        let Some(data) = gvar.glyph_variation_data(glyph).ok()? else {
+            return Some(());
+        };
+        // For the tuples that are not active here, which are read all the same.
+        work.spend(gvar.data_for_gid(glyph).ok()??.len())?;
+        for (tuple, _) in data.active_tuples_at(self.coords) {
+            // A reader steps over the positions without a delta one by one.
+            let (count, end) = tuple.deltas().fold((0, 0), |(count, _), delta| {
+                (count + 1, usize::from(delta.position) + 1)
+            });
+            work.spend(points.max(count).max(end))?;
+        }
+        Some(())
+    }
+}
+
+/// A box that holds every pixel `runs` can ink, mapped by `to_pixels`, and
+/// whether a face's own box stood in for part of it.
+///
+/// It comes from the outlines' points in plain `f64`, never from drawn pixels:
+/// whether a faint edge pixel rounds to zero depends on the CPU, and the size
+/// of the image must not. It may be a little larger than the ink.
+fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> (Option<Rect>, bool) {
+    let (mut ink, mut approximate) = (Ink::default(), false);
+    for run in runs {
+        let Some((face, units_per_em)) = drawable_face(run.font.font()) else {
+            continue;
+        };
+        let coords = coords_of(&run.font);
         let outlines = Outlines::new(&face, units_per_em, &coords);
         let to_run = to_pixels * run.transform;
         let size = f64::from(run.font_size) / f64::from(units_per_em);
@@ -395,8 +686,10 @@ fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> Option<Rect> {
             let at = to_run * Point::new(f64::from(glyph.x), f64::from(glyph.y));
             ink.add_rect(bounds.map(|bounds| bounds + at.to_vec2()));
         }
+        approximate |= outlines.stood_in.get();
     }
-    ink.0.map(|ink| ink.inflate(INK_MARGIN, INK_MARGIN))
+    let ink = ink.0.map(|ink| ink.inflate(INK_MARGIN, INK_MARGIN));
+    (ink, approximate)
 }
 
 /// The box around the points added so far.
@@ -418,14 +711,7 @@ impl Ink {
     /// Moves every point by any of the vectors in `by`, mapped by `to`.
     fn spread(&mut self, to: Affine, by: Rect) {
         let by = to.with_translation(Vec2::ZERO).transform_rect_bbox(by);
-        self.0 = self.0.map(|ink| {
-            Rect::new(
-                ink.x0 + by.x0,
-                ink.y0 + by.y0,
-                ink.x1 + by.x1,
-                ink.y1 + by.y1,
-            )
-        });
+        self.0 = self.0.map(|ink| stretch(ink, by));
     }
 }
 
@@ -471,8 +757,12 @@ struct Outlines<'a> {
     coords: &'a [F2Dot14],
     /// The face's own box around all its glyphs.
     face_box: Rect,
-    /// `VARC` shapes come before the others, and are not read here.
+    /// Whether `face_box` was used for a glyph.
+    stood_in: Cell<bool>,
+    /// `VARC` shapes come before the others, and are not measured here.
     varc: bool,
+    /// The `VARC` shapes and the glyphs that have one, to count their work.
+    varc_parts: Option<(Varc<'a>, CoverageTable<'a>)>,
     glyf: Option<(Loca<'a>, Glyf<'a>, Hmtx<'a>)>,
     gvar: Option<Gvar<'a>>,
     cff: Option<CffFontRef<'a>>,
@@ -491,7 +781,12 @@ impl<'a> Outlines<'a> {
             face_box: face.head().map_or(Rect::ZERO, |head| {
                 font_box(head.x_min(), head.y_min(), head.x_max(), head.y_max())
             }),
+            stood_in: Cell::new(false),
             varc: table(b"VARC").is_some(),
+            varc_parts: face.varc().ok().and_then(|varc| {
+                let covered = varc.coverage().ok()?;
+                Some((varc, covered))
+            }),
             glyf: face.loca(None).ok().and_then(|loca| {
                 let (glyf, hmtx) = (face.glyf().ok()?, face.hmtx().ok()?);
                 Some((loca, glyf, hmtx))
@@ -516,6 +811,7 @@ impl<'a> Outlines<'a> {
     }
 
     fn face_box(&self, to: Affine) -> Ink {
+        self.stood_in.set(true);
         Ink(Some(to.transform_rect_bbox(self.face_box)))
     }
 
@@ -606,7 +902,7 @@ impl<'a> Outlines<'a> {
                 if points > 0 && ink.0.is_none() {
                     return None;
                 }
-                ink.spread(to, self.variation(glyph, 0..points)?);
+                ink.spread(to, self.variation(glyph, points)?);
             }
         }
         Some((ink, glyph))
@@ -623,7 +919,8 @@ impl<'a> Outlines<'a> {
             return None;
         }
         let (mut ink, mut metrics) = (Ink::default(), glyph);
-        for (index, part) in parts.components().enumerate() {
+        let moves = self.component_moves(glyph, parts.components().count())?;
+        for (part, moved) in parts.components().zip(moves) {
             let Anchor::Offset { x, y } = part.anchor else {
                 return None;
             };
@@ -640,7 +937,7 @@ impl<'a> Outlines<'a> {
             }
             let to_part = to * Affine::new([xx, yx, xy, yy, x, y]);
             let (mut shape, source) = self.shape(part.glyph.into(), to_part, depth + 1)?;
-            shape.spread(to, self.variation(glyph, index..index + 1)?);
+            shape.spread(to, moved);
             ink.add_rect(shape.0);
             if part.flags.contains(CompositeGlyphFlags::USE_MY_METRICS) {
                 metrics = source;
@@ -649,9 +946,9 @@ impl<'a> Outlines<'a> {
         Some((ink, metrics))
     }
 
-    /// A box around the ways the coordinates move `points` of `glyph`. A point
-    /// with no delta of its own moves as far as its neighbours do, or less.
-    fn variation(&self, glyph: GlyphId, points: Range<usize>) -> Option<Rect> {
+    /// A box around the ways the coordinates move the `points` of `glyph`. A
+    /// point with no delta of its own moves as far as its neighbours do, or less.
+    fn variation(&self, glyph: GlyphId, points: usize) -> Option<Rect> {
         let Some(gvar) = &self.gvar else {
             return Some(Rect::ZERO);
         };
@@ -662,20 +959,51 @@ impl<'a> Outlines<'a> {
         for (tuple, scalar) in data.active_tuples_at(self.coords) {
             let mut by = Rect::ZERO;
             for delta in tuple.deltas() {
-                if points.contains(&usize::from(delta.position)) {
-                    let delta = Vec2::new(f64::from(delta.x_delta), f64::from(delta.y_delta));
-                    by = by.union_pt((delta * scalar.to_f64()).to_point());
+                if usize::from(delta.position) < points {
+                    by = by.union_pt(scaled_delta(delta, scalar).to_point());
                 }
             }
-            moved = Rect::new(
-                moved.x0 + by.x0,
-                moved.y0 + by.y0,
-                moved.x1 + by.x1,
-                moved.y1 + by.y1,
-            );
+            moved = stretch(moved, by);
         }
         Some(moved)
     }
+
+    /// The same box for each of a composite's `count` components, which move as
+    /// a whole. The deltas are read once for all of them: a glyph can have
+    /// thousands of components and of deltas, so not once for each.
+    fn component_moves(&self, glyph: GlyphId, count: usize) -> Option<Vec<Rect>> {
+        let Some(gvar) = &self.gvar else {
+            return Some(vec![Rect::ZERO; count]);
+        };
+        let margin = Rect::ZERO.inflate(INK_MARGIN_UNITS, INK_MARGIN_UNITS);
+        let mut moves = vec![margin; count];
+        let Some(data) = gvar.glyph_variation_data(glyph).ok()? else {
+            return Some(moves);
+        };
+        for (tuple, scalar) in data.active_tuples_at(self.coords) {
+            for delta in tuple.deltas() {
+                if let Some(moved) = moves.get_mut(usize::from(delta.position)) {
+                    let by = Rect::ZERO.union_pt(scaled_delta(delta, scalar).to_point());
+                    *moved = stretch(*moved, by);
+                }
+            }
+        }
+        Some(moves)
+    }
+}
+
+fn scaled_delta(delta: GlyphDelta, scalar: Fixed) -> Vec2 {
+    Vec2::new(f64::from(delta.x_delta), f64::from(delta.y_delta)) * scalar.to_f64()
+}
+
+/// `rect` with each edge moved by the same edge of `by`.
+fn stretch(rect: Rect, by: Rect) -> Rect {
+    Rect::new(
+        rect.x0 + by.x0,
+        rect.y0 + by.y0,
+        rect.x1 + by.x1,
+        rect.y1 + by.y1,
+    )
 }
 
 fn font_box(x_min: i16, y_min: i16, x_max: i16, y_max: i16) -> Rect {
@@ -1368,28 +1696,162 @@ mod tests {
         });
     }
 
-    /// The sizes and positions of every case, as one number that has to come out
-    /// the same on every machine: a test process has only its own CPU's levels.
-    /// An intended change of a size changes it too.
+    /// The figures of each of [`for_each_inked_case`]'s cases: a line for each
+    /// size, and in it, for each scale, the width, the height, `origin_x`,
+    /// `origin_y` and the baseline. No image is clipped.
+    #[rustfmt::skip]
+    const FIGURES: [(&str, [&str; 4]); 21] = [
+        ("latin", [
+            "35 9 0 0 6.5, 70 18 0 0 13, 119 31 0 0 22.1, 231 59 0 0 42.899998",
+            "87 22 0 0 17, 173 44 0 0 34, 293 75 0 0 57.800003, 569 144 0 0 112.2",
+            "130 33 0 0 25.5, 259 66 0 0 51, 440 112 0 0 86.700005, 853 216 0 0 168.3",
+            "431 109 0 0 85, 861 218 0 0 170, 1464 371 0 0 289, 2841 720 0 0 561",
+        ]),
+        ("latin tight", [
+            "16 10 0 1 5, 32 19 0 2 10, 54 32 0 4 17.6, 105 61 0 7 33.4",
+            "39 23 0 2 13, 78 45 0 3 25, 132 76 0 5 42.4, 257 145 0 8 80.6",
+            "59 34 0 3 19, 117 67 0 5 37, 198 113 0 8 62.4, 385 219 0 15 120.6",
+            "195 110 0 6 61, 389 220 0 12 122, 660 375 0 21 208, 1281 725 0 39 402",
+        ]),
+        ("latin bold", [
+            "16 9 0 0 6.5, 32 18 0 0 13, 55 31 0 0 22.1, 106 59 0 0 42.899998",
+            "40 22 0 0 17, 79 44 0 0 34, 133 75 0 0 57.800003, 258 144 0 0 112.2",
+            "59 33 0 0 25.5, 117 66 0 0 51, 199 112 0 0 86.700005, 386 216 0 0 168.3",
+            "195 109 0 0 85, 390 218 0 0 170, 663 371 0 0 289, 1286 720 0 0 561",
+        ]),
+        ("latin italic", [
+            "17 9 0 0 6.5, 33 18 0 0 13, 55 31 0 0 22.1, 106 59 0 0 42.899998",
+            "40 22 0 0 17, 79 44 0 0 34, 134 75 0 0 57.800003, 261 144 0 0 112.2",
+            "60 33 0 0 25.5, 119 66 0 0 51, 201 112 0 0 86.700005, 391 216 0 0 168.3",
+            "198 109 0 0 85, 395 218 0 0 170, 670 371 0 0 289, 1301 720 0 0 561",
+        ]),
+        ("latin moved left", [
+            "18 9 2 0 6.5, 35 18 3 0 13, 59 31 5 0 22.1, 114 59 9 0 42.899998",
+            "43 22 4 0 17, 85 44 7 0 34, 143 75 11 0 57.800003, 279 144 22 0 112.2",
+            "64 33 5 0 25.5, 127 66 10 0 51, 215 112 17 0 86.700005, 417 216 32 0 168.3",
+            "212 109 17 0 85, 422 218 33 0 170, 715 371 55 0 289, 1388 720 107 0 561",
+        ]),
+        ("arabic", [
+            "31 14 0 0 8.5, 62 28 0 0 17, 105 47 0 0 28.900002, 204 91 0 0 56.1",
+            "76 34 0 0 21.5, 152 68 0 0 43, 258 115 0 0 73.1, 501 224 0 0 141.9",
+            "114 51 0 0 33, 228 102 0 0 66, 387 173 0 0 112.200005, 751 335 0 0 217.8",
+            "379 169 0 0 109.5, 758 338 0 0 219, 1289 575 0 0 372.30002, 2501 1116 0 0 722.7",
+        ]),
+        ("arabic italic", [
+            "14 14 0 0 8.5, 28 28 0 0 17, 47 47 0 0 28.900002, 91 91 0 0 56.1",
+            "34 34 0 0 21.5, 68 68 0 0 43, 115 115 0 0 73.1, 223 224 0 0 141.9",
+            "51 51 0 0 33, 101 102 0 0 66, 172 173 0 0 112.200005, 334 335 0 0 217.8",
+            "169 169 0 0 109.5, 337 338 0 0 219, 573 575 0 0 372.30002, 1111 1116 0 0 722.7",
+        ]),
+        ("han", [
+            "36 10 0 0 7, 72 19 0 0 14, 122 33 0 0 23.800001, 237 63 0 0 46.2",
+            "89 24 0 0 18.5, 177 47 0 0 37, 300 79 0 0 62.9, 582 153 0 0 122.1",
+            "133 35 0 0 27.5, 265 70 0 0 55, 449 119 0 0 93.5, 872 230 0 0 181.5",
+            "441 116 0 0 92.5, 881 232 0 0 185, 1497 394 0 0 314.5, 2906 765 0 0 610.5",
+        ]),
+        ("han bold italic", [
+            "22 10 0 0 7, 43 19 0 0 14, 72 33 0 0 23.800001, 139 63 0 0 46.2",
+            "52 24 0 0 18.5, 103 47 0 0 37, 175 79 0 0 62.9, 340 153 0 0 122.1",
+            "78 35 0 0 27.5, 155 70 0 0 55, 263 119 0 0 93.5, 509 230 0 0 181.5",
+            "257 116 0 0 92.5, 514 232 0 0 185, 874 394 0 0 314.5, 1696 765 0 0 610.5",
+        ]),
+        ("thai", [
+            "39 11 0 1 7.5, 77 21 0 1 14, 131 35 0 1 23.1, 253 66 0 1 43.899998",
+            "95 25 0 0 17, 189 49 0 0 34, 321 83 0 0 57.800003, 623 160 0 0 112.2",
+            "142 37 0 0 25, 283 73 0 0 50, 481 124 0 0 85, 934 240 0 0 165",
+            "472 121 0 0 84.5, 944 242 0 0 169, 1604 411 0 0 287.30002, 3113 798 0 0 557.7",
+        ]),
+        ("thai tight", [
+            "39 10 0 4 7.5, 77 18 0 7 14, 131 29 0 11 22.9, 253 56 0 21 44.1",
+            "95 21 0 7 16.5, 189 42 0 14 33, 321 70 0 23 55.3, 623 135 0 44 106.7",
+            "142 32 0 11 25, 283 62 0 21 49, 481 105 0 35 82.6, 934 203 0 68 160.4",
+            "472 103 0 33 81.5, 944 205 0 65 162, 1604 348 0 110 274.9, 3113 675 0 214 534.1",
+        ]),
+        ("variable", [
+            "107 10 0 2 8, 213 19 0 3 15, 362 31 0 4 24.400002, 702 60 0 8 47.6",
+            "262 23 0 3 18, 524 44 0 5 35, 890 75 0 9 60, 1727 144 0 16 115",
+            "393 34 0 4 27, 785 66 0 7 53, 1335 110 0 11 89.200005, 2590 213 0 21 172.8",
+            "1308 108 0 11 88, 2616 215 0 21 175, 4447 365 0 35 296.80002, 8633 706 0 67 575.2",
+        ]),
+        ("variable semibold", [
+            "109 10 0 2 8, 217 19 0 3 15, 368 31 0 4 24.400002, 713 60 0 8 47.6",
+            "266 23 0 3 18, 532 45 0 6 36, 905 75 0 9 60, 1755 145 0 17 116",
+            "399 34 0 4 27, 798 66 0 7 53, 1357 111 0 12 90.200005, 2633 214 0 22 173.8",
+            "1330 108 0 11 88, 2660 216 0 22 176, 4521 367 0 37 298.80002, 8775 710 0 71 579.2",
+        ]),
+        ("variable bold", [
+            "109 10 0 2 8, 218 19 0 3 15, 371 31 0 4 24.400002, 719 60 0 8 47.6",
+            "269 23 0 3 18, 537 45 0 6 36, 912 75 0 9 60, 1770 146 0 18 117",
+            "403 34 0 4 27, 805 66 0 7 53, 1367 112 0 12 90.200005, 2654 216 0 23 174.8",
+            "1341 109 0 11 88, 2681 217 0 22 176, 4557 370 0 38 299.80002, 8846 716 0 72 580.2",
+        ]),
+        ("variable thin", [
+            "104 10 1 2 8, 207 19 1 3 15, 350 32 1 5 25.400002, 679 61 1 9 48.6",
+            "254 23 1 3 18, 507 46 1 6 36, 860 78 1 11 62, 1669 149 1 20 119",
+            "380 34 1 4 27, 759 68 1 8 54, 1290 116 1 14 92.200005, 2503 223 1 26 177.8",
+            "1265 113 1 13 90, 2528 226 1 26 180, 4297 383 2 44 305.80002, 8341 741 3 84 592.2",
+        ]),
+        ("variable black", [
+            "112 10 0 2 8, 223 19 0 3 15, 378 32 0 5 25.400002, 734 61 0 8 47.6",
+            "274 23 0 3 18, 548 46 0 6 36, 931 77 0 10 61, 1806 148 0 18 117",
+            "411 34 0 4 27, 821 68 0 8 54, 1396 115 0 13 91.200005, 2709 222 0 24 175.8",
+            "1368 113 0 12 89, 2736 225 0 24 178, 4651 381 0 40 301.80002, 9028 738 0 77 585.2",
+        ]),
+        ("variable tight", [
+            "107 10 0 4 8, 213 18 0 7 15, 362 30 0 11 24.6, 702 57 0 21 47.4",
+            "262 21 0 7 17.5, 524 42 0 14 35, 890 72 0 24 59.7, 1727 139 0 46 115.299995",
+            "393 32 0 11 26.5, 785 64 0 22 53, 1335 108 0 37 89.700005, 2590 208 0 71 173.3",
+            "1308 106 0 35 88, 2616 210 0 69 175, 4447 356 0 116 296.2, 8633 690 0 225 574.8",
+        ]),
+        ("variable italic", [
+            "107 10 0 2 8, 214 19 0 3 15, 364 31 0 4 24.400002, 706 60 0 8 47.6",
+            "264 23 0 3 18, 527 44 0 5 35, 895 75 0 9 60, 1737 144 0 16 115",
+            "395 34 0 4 27, 790 66 0 7 53, 1342 110 0 11 89.200005, 2605 213 0 21 172.8",
+            "1316 108 0 11 88, 2631 215 0 21 175, 4473 365 0 35 296.80002, 8682 706 0 67 575.2",
+        ]),
+        ("color", [
+            "9 8 0 0 6, 17 16 0 0 12, 28 26 0 0 20.400002, 54 51 0 0 39.6",
+            "20 19 0 0 14.5, 40 38 0 0 29, 68 64 0 0 49.300003, 132 124 0 0 95.7",
+            "30 29 0 0 22, 60 57 0 0 44, 102 96 0 0 74.8, 198 186 0 0 145.2",
+            "100 94 0 0 74, 200 188 0 0 148, 339 319 0 0 251.6, 658 619 0 0 488.4",
+        ]),
+        ("color tight", [
+            "9 8 0 2 6, 17 15 0 4 12, 28 24 0 6 19.6, 54 47 0 12 38.4",
+            "20 19 0 5 15, 40 36 0 9 29, 68 59 0 14 48, 132 113 0 27 93",
+            "30 27 0 7 22, 60 53 0 13 43, 102 88 0 21 72, 198 169 0 40 139",
+            "100 87 0 20 71, 200 172 0 39 141, 339 290 0 65 238.40001, 658 563 0 126 462.6",
+        ]),
+        ("arabic boxed", [
+            "120 14 0 0 8.5, 240 28 0 0 17, 409 47 0 0 28.900002, 792 91 0 0 56.1",
+            "120 34 0 0 21.5, 240 68 0 0 43, 409 115 0 0 73.1, 792 224 0 0 141.9",
+            "120 51 0 0 33, 240 102 0 0 66, 409 173 0 0 112.200005, 792 335 0 0 217.8",
+            "211 338 0 0 109.5, 422 676 0 0 219, 716 1149 0 0 372.30002, 1390 2231 0 0 722.7",
+        ]),
+    ];
+
+    /// They have to come out the same on every machine: a test process has only
+    /// its own CPU's levels. An intended change of a size changes them too.
     #[test]
     fn every_machine_computes_the_same_sizes_and_positions() {
-        let (mut lines, mut hash) = (String::new(), 0xcbf2_9ce4_8422_2325_u64);
+        let mut expected = FIGURES.iter().flat_map(|(name, lines)| {
+            let figures = lines.iter().flat_map(|line| line.split(", "));
+            figures.map(move |figures| (*name, figures))
+        });
+        let mut wrong = String::new();
         for_each_inked_case(|name, cx, text, style, options| {
             let image = rasterize(cx, text, style, &options).expect("draws");
-            lines += &format!(
-                "{name}: {} x {}, origin {} {}, baseline {}, clipped {}\n",
-                image.width,
-                image.height,
-                image.origin_x,
-                image.origin_y,
-                image.baseline,
-                image.clipped
-            );
+            let (width, height) = (image.width, image.height);
+            let (x, y, baseline) = (image.origin_x, image.origin_y, image.baseline);
+            let found = format!("{width} {height} {x} {y} {baseline}");
+            let (case, figures) = expected.next().expect("a line for every case");
+            assert!(name.starts_with(case), "{name} is compared with {case}");
+            if found != figures {
+                wrong += &format!("{name}: {found}, expected {figures}\n");
+            }
+            assert!(!image.clipped && !image.approximate_bounds, "{name}");
         });
-        for byte in lines.bytes() {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-        assert_eq!(hash, 0x3602_7f85_ec95_022a, "{lines}");
+        assert_eq!(expected.next(), None);
+        assert!(wrong.is_empty(), "{wrong}");
     }
 
     /// How far `image` reaches past the text's box at the left, the top, the
@@ -1478,7 +1940,7 @@ mod tests {
                         }
                     }
                     let Some(drawn) = drawn.0 else { continue };
-                    let ink = ink_bounds(&runs, Affine::IDENTITY).expect("ink");
+                    let ink = ink_bounds(&runs, Affine::IDENTITY).0.expect("ink");
                     let ink = Rect::new(ink.x0.floor(), ink.y0.floor(), ink.x1, ink.y1);
                     assert!(
                         ink.contains_rect(drawn),
@@ -1503,8 +1965,10 @@ mod tests {
         let boxed = cx.layout("😀", &style, None).to_scene_runs(Point::ZERO);
         let mut whole = boxed.clone();
         whole[0].font = frust_scene::FontHandle::new(FontData::new(Blob::from(font), 0));
-        let ink = |runs: &[GlyphRun]| ink_bounds(runs, Affine::IDENTITY).expect("ink");
-        let (whole, boxed) = (ink(&whole), ink(&boxed));
+        let ink = |runs: &[GlyphRun]| ink_bounds(runs, Affine::IDENTITY);
+        let ((whole, guessed), (boxed, known)) = (ink(&whole), ink(&boxed));
+        assert!(guessed && !known);
+        let (whole, boxed) = (whole.expect("ink"), boxed.expect("ink"));
         assert!(whole.contains_rect(boxed) && whole != boxed);
         assert!(whole.width() < 4.0 * 48.0, "{whole}");
     }
@@ -1950,5 +2414,293 @@ mod tests {
         let offset = table_offset(&font, b"head");
         font[offset + 18..offset + 20].fill(0);
         font
+    }
+
+    /// Runs `work` on a thread of its own, so that a hang fails the test. The
+    /// limit is far above what a slow machine needs.
+    fn in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(work()));
+        let limit = std::time::Duration::from_secs(20);
+        result.recv_timeout(limit).expect("the work ends in time")
+    }
+
+    /// The glyphs `text` is drawn with.
+    fn glyph_ids(cx: &mut TextContext, style: &TextStyle, text: &str) -> Vec<u16> {
+        let runs = cx.layout(text, style, None).to_scene_runs(Point::ZERO);
+        let glyphs = runs.iter().flat_map(|run| &run.glyphs);
+        glyphs.map(|glyph| glyph.id as u16).collect()
+    }
+
+    fn glyph_count(font: &[u8]) -> u16 {
+        let face = FontRef::new(font).expect("the font parses");
+        face.maxp().expect("the font has the table").num_glyphs()
+    }
+
+    /// A `glyf` composite of `parts`, each at its own origin.
+    fn composite_glyph(parts: &[u16]) -> Vec<u8> {
+        // No contours, and an empty box.
+        let mut glyph = vec![0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (i, part) in parts.iter().enumerate() {
+            // The offsets are bytes, and are offsets; whether more follow.
+            glyph.extend([0, if i + 1 < parts.len() { 0x22 } else { 0x02 }]);
+            glyph.extend(part.to_be_bytes());
+            glyph.extend([0, 0]);
+        }
+        glyph
+    }
+
+    /// `font` with the `glyf` data of some glyphs replaced, and without `drop`.
+    fn with_glyphs(font: &[u8], glyphs: &[(u16, Vec<u8>)], drop: &[&[u8; 4]]) -> Vec<u8> {
+        let face = FontRef::new(font).expect("the font parses");
+        let table = |tag| face.table_data(Tag::new(tag)).expect("the table is there");
+        let (old, loca) = (table(b"glyf"), face.loca(None).expect("loca"));
+        let (mut glyf, mut offsets) = (Vec::new(), vec![0; 4]);
+        for glyph in 0..glyph_count(font) {
+            let at = |index: u16| loca.get_raw(index.into()).expect("in range") as usize;
+            match glyphs.iter().find(|(id, _)| *id == glyph) {
+                Some((_, data)) => glyf.extend(data),
+                None => glyf.extend(&old.as_bytes()[at(glyph)..at(glyph + 1)]),
+            }
+            glyf.resize(glyf.len().next_multiple_of(4), 0);
+            offsets.extend((glyf.len() as u32).to_be_bytes());
+        }
+        // `indexToLocFormat`: the offsets are 32 bits wide.
+        let mut head = table(b"head").as_bytes().to_vec();
+        head[51] = 1;
+        let new = [(*b"glyf", glyf), (*b"loca", offsets), (*b"head", head)];
+        sfnt(font, &[drop, &[b"glyf", b"loca", b"head"]].concat(), &new)
+    }
+
+    /// Pairs of a glyph and the one it is to hold twice, from `root`: 31 levels.
+    fn doubling(font: &[u8], root: u16, spare: u16) -> Vec<(u16, u16)> {
+        let free = (1..glyph_count(font)).filter(|id| *id != root && *id != spare);
+        let chain: Vec<u16> = std::iter::once(root).chain(free).take(32).collect();
+        assert_eq!(chain.len(), 32);
+        chain.windows(2).map(|pair| (pair[0], pair[1])).collect()
+    }
+
+    /// A `CFF ` INDEX with 32-bit offsets.
+    fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut index = (items.len() as u16).to_be_bytes().to_vec();
+        index.push(4);
+        let mut offset = 1u32;
+        index.extend(offset.to_be_bytes());
+        for item in items {
+            offset += item.len() as u32;
+            index.extend(offset.to_be_bytes());
+        }
+        index.extend(items.concat());
+        index
+    }
+
+    /// A `CFF ` table whose `root` calls nested subroutines, each one the next
+    /// a hundred times, and whose other glyphs are a square.
+    fn nested_subroutines(count: u16, root: u16) -> Vec<u8> {
+        // In a charstring a byte `139 + n` is the number `n`, which is 107 less
+        // than the subroutine's index; 29 calls it and 11 returns.
+        let calls = |next: u8| [32 + next, 29].repeat(100);
+        let mut subrs: Vec<Vec<u8>> = (1..10)
+            .map(|next| [calls(next), vec![11]].concat())
+            .collect();
+        subrs.push(vec![11]);
+        let square = vec![139, 139, 21, 239, 6, 239, 7, 39, 6, 14];
+        let glyphs: Vec<Vec<u8>> = (0..count)
+            .map(|id| {
+                if id == root {
+                    [calls(0), vec![14]].concat()
+                } else {
+                    square.clone()
+                }
+            })
+            .collect();
+        let start = [vec![1, 0, 4, 4], cff_index(&[b"A".to_vec()])].concat();
+        let subrs = cff_index(&subrs);
+        // The top dictionary, 6 bytes long: where the charstrings are.
+        let top = |at: usize| {
+            cff_index(&[[vec![29], (at as u32).to_be_bytes().to_vec(), vec![17]].concat()])
+        };
+        let at = start.len() + top(0).len() + 2 + subrs.len();
+        [start, top(at), vec![0, 0], subrs, cff_index(&glyphs)].concat()
+    }
+
+    /// A `COLR` table whose `root` nests composites that each paint the next
+    /// one twice.
+    fn doubling_paints(root: u16) -> Vec<u8> {
+        // Version 1, no version 0 records; the base glyph list follows.
+        let mut colr = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34];
+        colr.resize(34, 0);
+        colr.extend([0, 0, 0, 1]);
+        colr.extend(root.to_be_bytes());
+        colr.extend([0, 0, 0, 10]);
+        for _ in 0..40 {
+            colr.extend([32, 0, 0, 8, 3, 0, 0, 8]);
+        }
+        colr.extend([2, 0, 0, 0x40, 0]);
+        colr
+    }
+
+    /// A `VARC` table with a composite of the second glyph, twice, for the first
+    /// of each pair.
+    fn doubling_varc(pairs: &[(u16, u16)]) -> Vec<u8> {
+        let mut pairs = pairs.to_vec();
+        pairs.sort();
+        let mut varc = vec![0, 1, 0, 0, 0, 0, 0, 24];
+        // Then the variation store, after the coverage, and no other list.
+        let store = 24 + 4 + 2 * pairs.len() as u32;
+        varc.extend(store.to_be_bytes());
+        varc.resize(20, 0);
+        varc.extend((store + 10).to_be_bytes());
+        varc.extend([0, 1, 0, pairs.len() as u8]);
+        varc.extend(pairs.iter().flat_map(|(glyph, _)| glyph.to_be_bytes()));
+        // A store with no data and a list of no regions.
+        varc.extend([0, 1, 0, 0, 0, 8, 0, 0, 0, 0]);
+        // An INDEX as in `CFF2`: its count is 32 bits wide.
+        let parts = |part: u16| {
+            let [high, low] = part.to_be_bytes();
+            vec![0, high, low, 0, high, low]
+        };
+        let glyphs: Vec<Vec<u8>> = pairs.iter().map(|(_, part)| parts(*part)).collect();
+        varc.extend([0, 0]);
+        varc.extend(cff_index(&glyphs));
+        varc
+    }
+
+    /// Small acyclic fonts, one for each table a glyph can nest in, that would
+    /// keep the font reader busy for hours: only the glyph itself is left out.
+    #[test]
+    fn a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn() {
+        let (mut cx, style) = setup(INTER.to_vec(), 32.0);
+        let ids = glyph_ids(&mut cx, &style, "Ho");
+        let (root, other) = (ids[0], ids[1]);
+        let pairs = doubling(INTER, root, other);
+        let tree = pairs.iter();
+        let mut tree: Vec<_> = tree
+            .map(|(glyph, part)| (*glyph, composite_glyph(&[*part, *part])))
+            .collect();
+        // Nothing at the end: the reader refuses more than 65,535 points.
+        tree.push((pairs[pairs.len() - 1].1, Vec::new()));
+        let no_glyf: &[&[u8; 4]] = &[b"glyf", b"loca"];
+        let cff = |root| (*b"CFF ", nested_subroutines(glyph_count(INTER), root));
+        for (name, font, plain) in [
+            ("Anter", with_glyphs(INTER, &tree, &[]), INTER.to_vec()),
+            // The root of the plain one is a glyph that the text does not use.
+            (
+                "Bnter",
+                sfnt(INTER, no_glyf, &[cff(root)]),
+                sfnt(INTER, no_glyf, &[cff(0)]),
+            ),
+            (
+                "Cnter",
+                sfnt(INTER, &[], &[(*b"COLR", doubling_paints(root))]),
+                INTER.to_vec(),
+            ),
+            (
+                "Dnter",
+                sfnt(INTER, &[], &[(*b"VARC", doubling_varc(&pairs))]),
+                INTER.to_vec(),
+            ),
+        ] {
+            let (mut cx, style) = setup(renamed(&font, "Inter", name), 32.0);
+            let image = in_time(move || {
+                rasterize(&mut cx, "Ho", &style, &RasterizeOptions::new()).expect("draws")
+            });
+            assert_eq!(image.skipped_glyphs, 1, "{name}");
+
+            let mut run = run_of(plain);
+            run.glyphs.truncate(1);
+            run.glyphs[0].id = other.into();
+            run.font_size = 32.0;
+            let (_, alone) = draw_glyphs(&[run]);
+            let alone: u64 = alone
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u64::from(p[3]))
+                .sum();
+            assert!(
+                alone > 0 && ink(&image).abs_diff(alone) * 50 < alone,
+                "{name}: {} {alone}",
+                ink(&image)
+            );
+        }
+    }
+
+    /// Reading all the deltas again for each component would take minutes.
+    #[test]
+    fn many_components_and_many_deltas_draw_in_time() {
+        const PARTS: usize = 10_000;
+        const TUPLES: usize = 20;
+        let (mut cx, style) = setup(INTER.to_vec(), 32.0);
+        let style = style.with_weight(FontWeight::BOLD);
+        let ids = glyph_ids(&mut cx, &style, "Ho");
+        let part = (1..).find(|id| !ids.contains(id)).expect("a free glyph");
+        // One contour of three points, all with 16-bit steps.
+        let mut triangle = vec![0, 1, 0, 0, 0, 0, 5, 0, 5, 0, 0, 2, 0, 0, 1, 1, 1];
+        triangle.extend([0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5, 0]);
+        let glyphs = [
+            (ids[0], composite_glyph(&vec![part; PARTS])),
+            (part, triangle),
+        ];
+        let font = with_glyphs(INTER, &glyphs, &[b"gvar"]);
+
+        // Each tuple is at the bold end of the second axis, weight, and holds a
+        // delta for every component and for the four points after them.
+        let values = 2 * (PARTS + 4);
+        let mut deltas = vec![0x80 | 63; values / 64];
+        deltas.push(0x80 | (values % 64 - 1) as u8);
+        let mut data = vec![0, TUPLES as u8, 0, 4 + 8 * TUPLES as u8];
+        for _ in 0..TUPLES {
+            data.extend((deltas.len() as u16).to_be_bytes());
+            data.extend([0x80, 0, 0, 0, 0x40, 0]);
+        }
+        data.extend(deltas.repeat(TUPLES));
+        let count = glyph_count(INTER);
+        let start = 20 + 4 * (u32::from(count) + 1);
+        // Two axes, no shared tuples, 32-bit offsets.
+        let mut gvar = vec![0, 1, 0, 0, 0, 2, 0, 0];
+        gvar.extend(start.to_be_bytes());
+        gvar.extend(count.to_be_bytes());
+        gvar.extend([0, 1]);
+        gvar.extend(start.to_be_bytes());
+        for id in 0..=count {
+            let end = if id > ids[0] { data.len() as u32 } else { 0 };
+            gvar.extend(end.to_be_bytes());
+        }
+        gvar.extend(data);
+
+        let font = sfnt(&font, &[], &[(*b"gvar", gvar)]);
+        let (mut cx, named) = setup(renamed(&font, "Inter", "Jnter"), 32.0);
+        let style = style.with_family(named.family);
+        let work = work_of(&mut cx, &style, "H");
+        assert!(work > PARTS * VISIT_WORK + TUPLES * PARTS, "{work}");
+        let image = in_time(move || {
+            rasterize(&mut cx, "Ho", &style, &RasterizeOptions::new()).expect("draws")
+        });
+        assert_eq!(image.skipped_glyphs, 0);
+        assert!(ink(&image) > 0 && !image.clipped);
+    }
+
+    /// The largest [`Work`] of a glyph in `text`.
+    fn work_of(cx: &mut TextContext, style: &TextStyle, text: &str) -> usize {
+        let runs = cx.layout(text, style, None).to_scene_runs(Point::ZERO);
+        let work = runs.iter().flat_map(|run| {
+            let (face, units_per_em) = drawable_face(run.font.font()).expect("drawable");
+            let coords = coords_of(&run.font);
+            let outlines = Outlines::new(&face, units_per_em, &coords);
+            let glyphs = run.glyphs.iter();
+            let work = glyphs.map(|glyph| outlines.work(GlyphId::new(glyph.id)));
+            work.collect::<Vec<_>>()
+        });
+        work.max().expect("the text has a glyph")
+    }
+
+    #[test]
+    fn real_glyphs_are_far_below_the_work_budget() {
+        for (name, font, text, style) in inked_cases() {
+            let (mut cx, named) = setup(font, 32.0);
+            let work = work_of(&mut cx, &style.with_family(named.family), text);
+            assert!((1..WORK_BUDGET / 100).contains(&work), "{name}: {work}");
+        }
     }
 }

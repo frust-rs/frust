@@ -20,7 +20,8 @@ peniko.workspace = true
 vello_cpu_oracle.workspace = true
 # Only for `FontEmbolden`, the type `vello_cpu`'s glyph builder takes and does not re-export.
 glifo.workspace = true
-# The parser `glifo` reads fonts with: a face is checked here first, because `glifo` unwraps the parse.
+# The parser `glifo` reads fonts with. A face is checked with it first, because `glifo` unwraps the
+# parse; it also measures the outlines, which gives the image its size, and counts their work.
 read-fonts.workspace = true
 thiserror.workspace = true
 

@@ -74,21 +74,21 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 ### `text-rasterize-corrupt-glyph-panics` — a corrupt glyph inside a font that parses can panic
 
-**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. The glyphs inside a face that does parse are not checked: `glifo`, the glyph renderer, can panic on a corrupt outline and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
+**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. So is a glyph that would take far more work to draw than any real one (`WORK_BUDGET`), which could otherwise keep the renderer busy for hours. The glyphs inside a face that does parse are not checked for damage: `glifo`, the glyph renderer, can still panic on a corrupt outline, on one with more than 65,535 points in all its components, and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
 
 **Applies to**: every platform; only fonts the app registers from outside its own bundle are a realistic source.
 
 **Workaround**: register only font files you trust.
 
-**Why accepted**: checking each glyph first would need `skrifa` as a direct runtime dependency, which the pin policy forbids ([version-pins.md](../render/version-pins.md)).
+**Why accepted**: the crate walks each glyph with `read-fonts` to measure it and to count its work, but `glifo` draws through `skrifa`, whose checks are its own. To know that a glyph will not panic, the crate would have to repeat them all and follow every change to them, or take `skrifa` as a direct runtime dependency, which the pin policy forbids ([version-pins.md](../render/version-pins.md)).
 
 **Trigger for removal**: `glifo` returns an error for an outline or a `COLR` glyph it cannot read.
 
-**Evidence**: `drawable_units_per_em` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped` and `a_registered_font_with_a_broken_head_does_not_panic`.
+**Evidence**: `drawable_face`, `drop_costly_glyphs` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped`, `a_registered_font_with_a_broken_head_does_not_panic` and `a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn`.
 
 ### `text-rasterize-cpu-pixel-variance` — pixels may differ by one level between CPUs
 
-**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. In one experiment a phone (OnePlus 9, Snapdragon 888, Neon) and an x86 Linux desktop at its detected level gave byte-identical output for twelve test images; the same desktop held at its baseline level differed from the phone in three of them, by one colour level in at most 8 bytes of about 2 MB. Scalar and AVX2 output on one desktop matched for the five golden images. Only the pixels differ: the size, the origin, the baseline and `clipped` are computed from the outlines and are the same on every CPU.
+**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. In one experiment a phone (OnePlus 9, Snapdragon 888, Neon) and an x86 Linux desktop at its detected level gave byte-identical output for twelve test images; the same desktop held at its baseline level differed from the phone in three of them, by one colour level in at most 8 bytes of about 2 MB. Scalar and AVX2 output on one desktop matched for the five golden images. Only the pixels differ: the size, the origin, the baseline, `clipped` and `approximate_bounds` are computed from the outlines and are the same on every CPU.
 
 **Applies to**: every platform; only code that compares or hashes images from different machines.
 
