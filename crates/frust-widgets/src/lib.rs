@@ -3,7 +3,8 @@
 //!
 //! Ships the [`text`] leaf plus the primitive layout containers —
 //! [`Row`]/[`Column`] ([`FlexView`]), [`Stack`], [`IndexedStack`], [`Padding`],
-//! [`Align`], and [`SizedBox`] — built as `View`/`Widget` pairs over `frust-core`'s
+//! [`Align`], [`SizedBox`] and the fold-aware [`two_pane`] — built as
+//! `View`/`Widget` pairs over `frust-core`'s
 //! [`AnyView`](frust_core::AnyView)/[`ChildPod`](frust_core::ChildPod)
 //! substrate. Containers own their children directly as `ChildPod`s (the arena
 //! stays single-root); see [`frust_core::widget::ChildPod`] for the rationale.
@@ -87,6 +88,7 @@ mod text_selection;
 mod textinput;
 mod texture_view;
 mod thread_state;
+mod two_pane;
 mod viewport;
 mod window_drag_region;
 mod wrap;
@@ -223,6 +225,7 @@ pub use textinput::{
     CaretInfo, KeyEventResult, TextInput, TextInputView, TextInputWidget, text_input,
 };
 pub use texture_view::{TextureFit, TextureView, TextureWidget, texture_fit_rect, texture_view};
+pub use two_pane::{PaneChoice, TwoPane, TwoPaneWidget, two_pane};
 pub use viewport::{CustomScrollView, DEFAULT_CACHE_EXTENT, ViewportWidget, custom_scroll_view};
 pub use window_drag_region::{WindowDragRegionView, WindowDragRegionWidget, window_drag_region};
 pub use wrap::{WrapAlignment, WrapCrossAlignment, WrapView, WrapWidget, wrap};
