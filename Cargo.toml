@@ -256,6 +256,7 @@ frust-core = { path = "crates/frust-core", version = "0.6.10" }
 frust-scene = { path = "crates/frust-scene", version = "0.6.10" }
 frust-render = { path = "crates/frust-render", version = "0.6.10" }
 frust-text = { path = "crates/frust-text", version = "0.6.10", default-features = false }
+frust-text-raster = { path = "crates/frust-text-raster", version = "0.6.10" }
 frust-gpu = { path = "crates/frust-gpu", version = "0.6.10" }
 frust-engine = { path = "crates/frust-engine", version = "0.6.10" }
 frust-theme = { path = "crates/frust-theme", version = "0.6.10" }

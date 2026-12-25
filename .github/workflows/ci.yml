@@ -98,6 +98,8 @@ jobs:
       # own per-package invocation. Same job and cache.
       - name: Clippy the facade with gpu
         run: cargo clippy -p frust-ui --features gpu --all-targets --locked -- -D warnings
+      - name: Clippy the facade with text-raster
+        run: cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings
       - name: Clippy the desktop shell with gpu
         run: cargo clippy -p frust-shell-desktop --features gpu --all-targets --locked -- -D warnings
       - name: Clippy beUI with gpu-effects
@@ -152,6 +154,9 @@ jobs:
         run: cargo test -p frust-shell-common --features gpu --locked
       - name: Facade gpu tests
         run: cargo test -p frust-ui --features gpu --locked
+      # `frust::text_raster` and its seam test only exist with the feature on.
+      - name: Facade text-raster tests
+        run: cargo test -p frust-ui --features text-raster --locked
       # The workspace run leaves the feature `fcm` off here too.
       - name: Notifications fcm tests
         run: cargo test -p frust-notifications --features fcm --locked

@@ -13,7 +13,7 @@
 //! - **Clear caches**: `ImageLoader::clear_all` empties the memory cache and the on-disk
 //!   entries; relaunching afterwards proves a cold start.
 //! - **Rasterise**: draws a fixed multi-script string into an image with
-//!   `frust::text::rasterize` on a worker thread, and shows the image and its figures.
+//!   `frust::text_raster::rasterize` on a worker thread, and shows the image and its figures.
 //!
 //! `NetworkImages::install()` runs once from `frust::app!`'s `setup` block in `lib.rs`.
 //!
@@ -26,7 +26,7 @@ use frust::authoring::text::{TextContext, TextStyle};
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, LayoutCtx, PaintCtx, PaintScene, Size, View, Widget,
 };
-use frust::text::{RasterizeError, RasterizeOptions, rasterize};
+use frust::text_raster::{RasterizeError, RasterizeOptions, rasterize};
 use frust::{
     ButtonStyle, Color, Component, EdgeInsets, Image, ImageFit, ImageSource, Padding, RwSignal,
     Set, SizedBox, Theme, button, checkbox, colored_box, column, component, container, icon, icons,
@@ -109,7 +109,7 @@ impl Component for ImagesPage {
             .child(text("Rasterise").size(13.0).color(Self::accent()))
             .child(
                 text(
-                    "frust::text::rasterize: one styled string drawn into an image on a \
+                    "frust::text_raster::rasterize: one styled string drawn into an image on a \
                      worker thread, with no GPU and no window.",
                 )
                 .size(11.0)

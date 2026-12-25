@@ -147,7 +147,7 @@ The sections, in order:
     server, a stats row (memory bytes, disk bytes, in-flight loads) and a
     *Clear caches* button (`clear_all`). `NetworkImages::install()` runs in the
     app's `setup` block. A *Rasterise* group draws a multi-script string into an
-    image with `frust::text::rasterize` on a worker thread. Manual checks:
+    image with `frust::text_raster::rasterize` on a worker thread. Manual checks:
     [PLUGINS_DEVELOPMENT.md](../../docs/PLUGINS_DEVELOPMENT.md).
 16. **Slivers** — one `custom_scroll_view` composing a pinned Material
    `sliver_app_bar`, a floating `sliver_persistent_header`, a variable-extent

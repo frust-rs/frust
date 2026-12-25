@@ -1,6 +1,6 @@
 # Limitations: Text rasteriser
 
-Text drawn into an image on the CPU: `frust::text::rasterize`, the facade feature `text-raster`.
+Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade feature `text-raster`.
 
 ### `text-rasterize-no-onscreen-parity` — a rasterised image is not pixel-identical to the same text on screen
 
@@ -14,11 +14,11 @@ Text drawn into an image on the CPU: `frust::text::rasterize`, the facade featur
 
 **Trigger for removal**: none planned; it would need the engine and the rasteriser to share one hinting, positioning and blending path.
 
-**Evidence**: `crates/frust-text-raster/src/lib.rs` (*No parity with on-screen text*; `draw_run` calls `hint(false)`); `engine-text-hinting-policy`.
+**Evidence**: `crates/frust-text-raster/src/lib.rs` (`draw_run` calls `hint(false)`); `engine-text-hinting-policy`.
 
 ### `text-rasterize-no-bitmap-emoji` — bitmap colour glyphs are left out of the image and counted
 
-**Observed**: a run whose face has a `CBDT` or `sbix` table and no `COLR` table is not drawn. Every glyph of that run is added to `RasterizedText::skipped_glyphs`, and its place in the image stays empty. A `COLR` face is drawn in colour. `vello_cpu`'s `png` feature, which decodes bitmap glyphs, is off.
+**Observed**: a run is not drawn when its face draws from bitmaps first and has no `COLR` table: `CBDT` or `EBDT` strikes and no outlines, or an `sbix` table that does not ask for its outlines to be drawn, as in Apple Color Emoji. Every glyph of that run is added to `RasterizedText::skipped_glyphs`, and its place in the image stays empty. A `COLR` face is drawn in colour. A face with outlines that also has some bitmaps draws its outlines; a glyph in it that is only a bitmap is left out and not counted. `vello_cpu`'s `png` feature, which decodes bitmap glyphs, is off.
 
 **Applies to**: every platform where the resolved emoji face has only bitmaps.
 
@@ -28,7 +28,21 @@ Text drawn into an image on the CPU: `frust::text::rasterize`, the facade featur
 
 **Trigger for removal**: the rasteriser decodes bitmap strikes, by enabling `png` or through a route of its own.
 
-**Evidence**: `drawable_units_per_em` in `crates/frust-text-raster/src/lib.rs`; its tests `bitmap_color_glyphs_are_counted_as_skipped` and `colr_glyphs_draw_in_color`; the `vello_cpu_oracle` row in the root `Cargo.toml`.
+**Evidence**: `has_drawable_glyphs` in `crates/frust-text-raster/src/lib.rs`; its tests `bitmap_color_glyphs_are_counted_as_skipped`, `a_face_is_drawn_by_the_tables_it_has` and `colr_glyphs_draw_in_color`; the `vello_cpu_oracle` row in the root `Cargo.toml`.
+
+### `text-rasterize-no-hvgl-faces` — Apple's system Han font is not drawn, so Chinese and Japanese need a registered font
+
+**Observed**: a run whose face has its outlines only in an `hvgl` table is not drawn. Every glyph of that run is added to `RasterizedText::skipped_glyphs`, and its place in the image stays empty. Apple's system Han font (PingFang) is such a face, so Chinese and Japanese text that falls back to it cannot be drawn yet. The same text in a window is drawn, because the engine asks CoreText for the outlines.
+
+**Applies to**: iOS and macOS.
+
+**Workaround**: register a font that covers the scripts with `TextContext::register_fonts` and name its family in the style. Read `skipped_glyphs` when the text may hold Chinese or Japanese.
+
+**Why accepted**: `glifo`, the glyph renderer, cannot read `hvgl` and draws nothing without saying so; the count makes the gap visible. Reading the outlines through CoreText is separate work.
+
+**Trigger for removal**: the rasteriser draws `hvgl` faces through CoreText.
+
+**Evidence**: `has_drawable_glyphs` in `crates/frust-text-raster/src/lib.rs`; its tests `a_face_is_drawn_by_the_tables_it_has` and `text_of_only_skipped_glyphs_is_a_transparent_image`; the module docs of `crates/frust-engine/src/text/hvgl/mod.rs`.
 
 ### `text-rasterize-no-decorations` — underline and line-through are not drawn
 
@@ -36,31 +50,31 @@ Text drawn into an image on the CPU: `frust::text::rasterize`, the facade featur
 
 **Applies to**: every platform.
 
-**Workaround**: lay the text out with the same style and width through `TextContext::layout`, take `TextLayout::decoration_rects`, scale and pad the rectangles as the image was, and fill them in the pixels.
+**Workaround**: lay the text out with the same style and width through `TextContext::layout`, take `TextLayout::decoration_rects`, scale the rectangles as the image was, move them by `origin_x` and `origin_y`, and fill them in the pixels.
 
 **Why accepted**: the layout reports decorations as rectangles, never as glyph runs, and the rasteriser draws glyph runs only.
 
 **Trigger for removal**: `rasterize` fills the layout's decoration rectangles.
 
-**Evidence**: the crate docs of `crates/frust-text-raster/src/lib.rs` (*What the pixels are*); `rasterize` reads `to_scene_runs` only.
+**Evidence**: the crate docs of `crates/frust-text-raster/src/lib.rs`; `rasterize` reads `to_scene_runs` only.
 
-### `text-rasterize-max-size` — an image is at most 65,408 px wide and 65,532 px tall
+### `text-rasterize-max-size` — an image has at most 64 million pixels by default, and its sides are limited
 
-**Observed**: a larger image returns `RasterizeError::TooLarge` with the size it would have had. The limits were measured for `vello_cpu` 0.2.0: from 65,409 px wide a release build paints wrong pixels and reports nothing, and from 65,533 px it panics. An image inside the limits can still take many gigabytes (65,408 x 65,532 px is about 17 GB). A failed allocation returns `TooLarge` too, but a system that overcommits memory may end the process instead.
+**Observed**: a larger image returns `RasterizeError::TooLarge` with the size it would have had. `RasterizeOptions::max_pixels` limits the area and defaults to `DEFAULT_MAX_PIXELS` (256 MB of RGBA). `MAX_WIDTH` and `MAX_HEIGHT` limit the sides and cannot be raised: they were measured for `vello_cpu` 0.2.0, which paints wrong pixels one pixel past the first and panics one pixel past the second. Near a limit there is less room for ink outside the text's box, and `RasterizedText::clipped` says when some may be missing.
 
 **Applies to**: every platform.
 
-**Workaround**: lower `scale`, set a `max_width`, or split the text and draw the pieces one by one.
+**Workaround**: lower `scale`, set a `max_width`, or split the text and draw the pieces one by one. Raise `max_pixels` only for a size the device can hold: a system that overcommits memory may end the process instead of failing the allocation.
 
-**Why accepted**: `vello_cpu` takes 16-bit image sides, and a refusal is better than wrong pixels.
+**Why accepted**: `vello_cpu` takes 16-bit image sides, and a refusal is better than wrong pixels or an app the system ends for its memory use.
 
-**Trigger for removal**: a `vello_cpu` bump that lifts the bounds. Measure both limits again on every bump of that pin.
+**Trigger for removal**: a `vello_cpu` bump that lifts the side limits. Measure both again on every bump of that pin. The area limit stays, as an option.
 
-**Evidence**: `MAX_WIDTH` and `MAX_HEIGHT` in `crates/frust-text-raster/src/lib.rs`; its tests `the_size_limits_are_exact`, `an_oversized_image_is_refused` and `the_widest_image_still_holds_its_last_glyph`.
+**Evidence**: `image_size` and `Canvas::new` in `crates/frust-text-raster/src/lib.rs`; its tests `the_size_limits_are_exact`, `the_pixel_budget_refuses_sides_that_are_each_legal`, `raising_the_pixel_budget_admits_the_image` and `the_widest_image_still_holds_its_last_glyph`.
 
 ### `text-rasterize-corrupt-glyph-panics` — a corrupt glyph inside a font that parses can panic
 
-**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. The outlines inside a face that does parse are not checked: `glifo`, the glyph renderer, can panic on a corrupt one. In a build with `panic = "abort"` that ends the app.
+**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. The glyphs inside a face that does parse are not checked: `glifo`, the glyph renderer, can panic on a corrupt outline and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
 
 **Applies to**: every platform; only fonts the app registers from outside its own bundle are a realistic source.
 
@@ -68,7 +82,7 @@ Text drawn into an image on the CPU: `frust::text::rasterize`, the facade featur
 
 **Why accepted**: checking each glyph first would need `skrifa` as a direct runtime dependency, which the pin policy forbids ([version-pins.md](../render/version-pins.md)).
 
-**Trigger for removal**: `glifo` returns an error for an outline it cannot read.
+**Trigger for removal**: `glifo` returns an error for an outline or a `COLR` glyph it cannot read.
 
 **Evidence**: `drawable_units_per_em` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped` and `a_registered_font_with_a_broken_head_does_not_panic`.
 

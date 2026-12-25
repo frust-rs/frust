@@ -85,7 +85,10 @@ and demo tests), and Linux/Windows/web are what actually exercise that
 dispatch/diff/lifecycle contract; see [TESTING.md](../TESTING.md). CI also builds the `gpu` arms:
 `cargo test -p frust-shell-common --features gpu` and `-p frust-ui --features gpu`, plus clippy
 (`--all-targets -- -D warnings`) for `frust-ui` and `frust-shell-desktop` with `--features gpu` and
-`frust-beui` with `--features gpu-effects`. `frust-database`'s `engine-turso` needs its own gate
+`frust-beui` with `--features gpu-effects`. The facade's `text-raster` feature has the same two
+gates, both in CI: `cargo test -p frust-ui --features text-raster --locked` and
+`cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings`.
+`frust-database`'s `engine-turso` needs its own gate
 (`cargo test -p frust-database --features engine-turso`, libclang required), and `devtools` (the
 in-app debug service, [DEVTOOLS_ARCHITECTURE.md](../DEVTOOLS_ARCHITECTURE.md)) the same shape:
 `cargo test -p frust-shell-common --features devtools` at minimum; `BuildMode::cargo_features()`
