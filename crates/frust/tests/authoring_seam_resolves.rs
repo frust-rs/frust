@@ -272,3 +272,21 @@ fn hero_morph_constructor_resolves_through_the_facade() {
     assert_eq!(matched, dest);
     assert_eq!(radius, 8.0);
 }
+
+/// The CPU text rasteriser resolves under `frust::text`, beside the `text` view function of the
+/// same name, taking the context and style `authoring::text` exports.
+#[cfg(feature = "text-raster")]
+#[test]
+fn text_raster_resolves_through_the_facade() {
+    use frust::authoring::text::{TextContext, TextStyle};
+    use frust::text::{RasterizeError, RasterizeOptions, RasterizedText, rasterize};
+
+    type Rasterize = fn(
+        &mut TextContext,
+        &str,
+        &TextStyle,
+        &RasterizeOptions,
+    ) -> Result<RasterizedText, RasterizeError>;
+    let _draw: Rasterize = rasterize;
+    let _view = frust::text("hi");
+}

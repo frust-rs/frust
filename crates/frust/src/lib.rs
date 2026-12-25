@@ -993,7 +993,7 @@ pub mod authoring {
     /// root or the nearest enclosing `Component` runs it once, over that boundary's state, after
     /// the diff that queued it.
     pub use frust_core::{FinalCallbacks, FinalOutcome};
-    /// The retained widget a [`text`](crate::text) view builds, lifted so a widget-tree query
+    /// The retained widget a [`text`](crate::text()) view builds, lifted so a widget-tree query
     /// (`frust::testing::find::by_type::<TextWidget>()`) or an inspector can name it.
     pub use frust_widgets::TextWidget;
     pub use frust_widgets::{
@@ -1220,6 +1220,46 @@ pub mod authoring {
             Scene, SceneBuilder, ShaderProgram, StrokeCap, StrokeJoin, StrokeStyle, arc_path,
         };
     }
+}
+
+/// Text drawn into an image on the CPU, behind the non-default `text-raster`
+/// cargo feature: for an app that composites the text itself, into a picture it
+/// builds or exports.
+///
+/// [`rasterize`](text::rasterize) lays one styled string out with the
+/// framework's own [`TextContext`](authoring::text::TextContext) and returns
+/// straight-alpha RGBA pixels with the first line's baseline. It uses no GPU
+/// and needs no window, so it can run on a worker thread and while the app is in
+/// the background. A [`TextStyle`](authoring::text::TextStyle) and the context
+/// come from [`authoring::text`].
+///
+/// The result is **not** guaranteed to match on-screen text pixel for pixel:
+/// the layout is the one a window uses, but the glyphs are drawn by different
+/// code. See the `frust-text-raster` crate docs for the differences, the size
+/// limits and what is not drawn (underlines, line-through, bitmap emoji).
+///
+/// ```no_run
+/// use frust::Color;
+/// use frust::authoring::text::{TextContext, TextStyle};
+/// use frust::text::{RasterizeError, RasterizeOptions, RasterizedText, rasterize};
+///
+/// /// Runs on a worker thread, which owns its own `TextContext`.
+/// fn caption(words: &str) -> Result<RasterizedText, RasterizeError> {
+///     let mut cx = TextContext::new();
+///     let style = TextStyle::new(32.0, Color::WHITE);
+///     let options = RasterizeOptions::new().with_scale(2.0).with_padding(4);
+///     rasterize(&mut cx, words, &style, &options)
+/// }
+///
+/// let worker = std::thread::spawn(|| caption("Hello"));
+/// match worker.join().expect("the worker does not panic") {
+///     Ok(image) => println!("{} x {}", image.width, image.height),
+///     Err(err) => eprintln!("no image: {err}"),
+/// }
+/// ```
+#[cfg(feature = "text-raster")]
+pub mod text {
+    pub use frust_text_raster::{RasterizeError, RasterizeOptions, RasterizedText, rasterize};
 }
 
 /// The GPU substrate seam, behind the non-default `gpu` cargo feature: the

@@ -3182,6 +3182,7 @@ dependencies = [
  "frust-shell-web",
  "frust-shell-windows",
  "frust-text",
+ "frust-text-raster",
  "frust-theme",
  "frust-widgets",
  "image",
