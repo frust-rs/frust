@@ -88,8 +88,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Android, an iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
 - `frust-file-dialogs`: writable folders, with `FileDialog::pick_folder_for_writing`,
   `FolderGrant::is_writable` and `write_file`, `WriteOptions`, `WrittenFile` and
-  `FileDialogError::NotWritable`. A write never overwrites a file. Writing ran on Android, an
-  iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
+  `FileDialogError::NotWritable`. A write takes a free name rather than overwrite a file; on a
+  volume without hard links that guarantee has a short gap (see the plugin README). Writing ran
+  on Android, an iPhone 13 mini (iOS 27.3) and macOS 27.2.1.
 - `frust-photo-library`: `SaveRequest::cancel` cancels a save until the platform takes over the
   write. It ran on Android; on iOS a cancel that takes effect could not be shown (a 200 MB save
   finishes in about 0.7 s). The iOS byte check passed with full photo access.
