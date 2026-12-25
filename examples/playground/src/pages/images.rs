@@ -30,7 +30,7 @@ use frust::text::{RasterizeError, RasterizeOptions, rasterize};
 use frust::{
     ButtonStyle, Color, Component, EdgeInsets, Image, ImageFit, ImageSource, Padding, RwSignal,
     Set, SizedBox, Theme, button, checkbox, colored_box, column, component, container, icon, icons,
-    row, spawn_blocking, spawn_local_scoped, text, use_context, views,
+    row, spawn_local_scoped, text, use_context, views,
 };
 use frust_network_image::{ImageLoader, NetworkImages, network_image};
 use web_time::Instant;
@@ -203,10 +203,17 @@ impl ImagesPage {
     fn start_raster(raster: RwSignal<Raster>, ink: Color) {
         raster.set(Raster::Drawing);
         spawn_local_scoped(async move {
-            raster.set(match spawn_blocking(move || Self::draw_text(ink)).await {
-                Ok(Ok(drawn)) => Raster::Ready(drawn),
-                Ok(Err(err)) => Raster::Failed(err.to_string()),
-                Err(err) => Raster::Failed(err.to_string()),
+            // Web has no worker threads (`spawn_blocking` panics there), so it draws inline.
+            #[cfg(target_arch = "wasm32")]
+            let drawn = Self::draw_text(ink).map_err(|err| err.to_string());
+            #[cfg(not(target_arch = "wasm32"))]
+            let drawn = match frust::spawn_blocking(move || Self::draw_text(ink)).await {
+                Ok(drawn) => drawn.map_err(|err| err.to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            raster.set(match drawn {
+                Ok(drawn) => Raster::Ready(drawn),
+                Err(err) => Raster::Failed(err),
             });
         });
     }

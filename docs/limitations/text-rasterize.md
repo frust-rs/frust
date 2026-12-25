@@ -74,7 +74,7 @@ Text drawn into an image on the CPU: `frust::text::rasterize`, the facade featur
 
 ### `text-rasterize-cpu-pixel-variance` — pixels may differ by one level between CPUs
 
-**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. A phone (OnePlus 9, Snapdragon 888) and a Linux desktop gave byte-identical output at the same level; different levels differed by one colour level in at most 8 bytes of about 2 MB.
+**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. In one experiment a phone (OnePlus 9, Snapdragon 888, Neon) and an x86 Linux desktop at its detected level gave byte-identical output for twelve test images; the same desktop held at its baseline level differed from the phone in three of them, by one colour level in at most 8 bytes of about 2 MB. Scalar and AVX2 output on one desktop matched for the five golden images.
 
 **Applies to**: every platform; only code that compares or hashes images from different machines.
 
