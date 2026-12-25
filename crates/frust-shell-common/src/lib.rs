@@ -107,8 +107,9 @@ pub use app_tree::{AppTree, new_boxed_app, new_boxed_app_with};
 pub use ffi_support::{
     DISPLAY_FEATURE_STRIDE, WindowMetricsPublisher, display_features_from_pack, guard,
     logical_corner_insets, logical_insets, logical_size, merge_corner_insets,
-    merge_display_features, merge_inset_edges, merge_vertical_bar_edge, run_guarded_thread,
-    sanitize_scale, vertical_bar_edge_from_raw, window_metrics,
+    merge_display_features, merge_inset_edges, merge_vertical_bar_edge,
+    physical_display_feature_pack, run_guarded_thread, sanitize_scale, scale_display_feature_pack,
+    vertical_bar_edge_from_raw, window_metrics,
 };
 pub use frame_gate::{
     FrameDecision, FrameGate, FrameInputs, FramePacing, anim_pacing_kill_switch_engaged,

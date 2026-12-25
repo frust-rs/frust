@@ -19,9 +19,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter
+import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowLayoutInfo
 
 /**
  * The Frust Android host activity — everything a
@@ -301,6 +306,32 @@ open class FrustActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         surfaceView.onStart()
+        startWindowLayoutInfo()
+    }
+
+    /** Set while [windowLayoutInfoListener] is registered: [onStart] up to [onStop]. */
+    private var windowLayoutInfo: WindowInfoTrackerCallbackAdapter? = null
+
+    private val windowLayoutInfoListener =
+        Consumer<WindowLayoutInfo> { info ->
+            surfaceView.onFoldsChanged(FrustDisplayFeatures.folds(info))
+        }
+
+    /** Listen for folds and hinges; the current ones are delivered first. */
+    private fun startWindowLayoutInfo() {
+        if (windowLayoutInfo != null) return
+        val tracker = WindowInfoTrackerCallbackAdapter(WindowInfoTracker.getOrCreate(this))
+        tracker.addWindowLayoutInfoListener(
+            this,
+            ContextCompat.getMainExecutor(this),
+            windowLayoutInfoListener,
+        )
+        windowLayoutInfo = tracker
+    }
+
+    private fun stopWindowLayoutInfo() {
+        windowLayoutInfo?.removeWindowLayoutInfoListener(windowLayoutInfoListener)
+        windowLayoutInfo = null
     }
 
     override fun onTrimMemory(level: Int) {
@@ -316,6 +347,7 @@ open class FrustActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        stopWindowLayoutInfo()
         surfaceView.onStop()
         super.onStop()
     }
@@ -336,6 +368,7 @@ open class FrustActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopWindowLayoutInfo()
         surfaceView.onDestroy()
         super.onDestroy()
     }

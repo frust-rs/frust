@@ -17,7 +17,7 @@
 {%- if deeplink_scheme or deeplink_https_host %}
             android:launchMode="singleTop"
 {%- endif %}
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/FrustAppTheme">
             <intent-filter>

@@ -77,6 +77,12 @@
 //! a window rect. Any device on iOS 27.1 or later may report cutouts (an ordinary
 //! iPhone reports its status-area cutout); only a folding iPhone reports a fold;
 //! other platforms report no features and a bar edge of `none`.
+//!
+//! Below those lines the readout adds the window's size class (`size class:`),
+//! the fold posture (`posture:`, `none` without an active fold), the first fold
+//! whether active or not (`fold:`, or `fold: none`), and one `cutout:` row per
+//! cutout. Each cutout rect is also outlined with a thin stroke in the same
+//! overlay layer as the fold band, clipped to the page's own box.
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
@@ -86,8 +92,8 @@ use frust::authoring::{
 use frust::kurbo::{Point, Rect, Size};
 use frust::{
     Axis, Color, CrossAxisAlignment, DisplayFeature, DisplayFeatureKind, EdgeInsets, FlexView,
-    Orientation, Padding, SizedBox, Theme, VerticalBarEdge, View, WindowInsets, WindowMetrics,
-    column, inflexible, row, text, use_context, wrap,
+    FoldPosture, Orientation, Padding, SizedBox, Theme, VerticalBarEdge, View, WindowInsets,
+    WindowMetrics, column, inflexible, row, text, use_context, wrap,
 };
 
 use crate::PlaygroundState;
@@ -200,15 +206,69 @@ fn display_feature_line(feature: &DisplayFeature) -> String {
         DisplayFeatureKind::Fold => "fold",
         DisplayFeatureKind::Cutout => "cutout",
     };
-    let bounds = feature.bounds;
     let state = if feature.active { "active" } else { "inactive" };
+    format!("{kind} {} {state}", bounds_text(feature.bounds))
+}
+
+/// A window-space rect as `x,y WxH`, one decimal place.
+fn bounds_text(bounds: Rect) -> String {
     format!(
-        "{kind} {:.1},{:.1} {:.1}x{:.1} {state}",
+        "{:.1},{:.1} {:.1}x{:.1}",
         bounds.x0,
         bounds.y0,
         bounds.width(),
         bounds.height(),
     )
+}
+
+/// The window's size class as `size class: <width> x <height>`, using the
+/// variant names (`Compact`, `Medium`, `Expanded`, `Large`, `ExtraLarge`).
+fn size_class_line(metrics: &WindowMetrics) -> String {
+    let class = metrics.size_class();
+    format!("size class: {:?} x {:?}", class.width, class.height)
+}
+
+/// The fold posture as `posture: tabletop`, `posture: book` or `posture: none`
+/// (no active fold).
+fn posture_line(insets: &WindowInsets) -> String {
+    let posture = match insets.display_features.posture() {
+        Some(FoldPosture::Tabletop) => "tabletop",
+        Some(FoldPosture::Book) => "book",
+        None => "none",
+    };
+    format!("posture: {posture}")
+}
+
+/// The first fold, active or not, as `fold: x,y WxH active=<bool>
+/// horizontal=<bool>`, or `fold: none` when the platform reports no fold.
+fn fold_line(insets: &WindowInsets) -> String {
+    match insets.display_features.fold() {
+        Some(fold) => format!(
+            "fold: {} active={} horizontal={}",
+            bounds_text(fold.bounds),
+            fold.active,
+            fold.is_horizontal(),
+        ),
+        None => "fold: none".to_string(),
+    }
+}
+
+/// The window-shape readout: the size class, the posture, the fold, then one
+/// `cutout: x,y WxH` row per cutout.
+fn window_shape_lines(metrics: &WindowMetrics) -> Vec<String> {
+    let insets = &metrics.insets;
+    let mut lines = vec![
+        size_class_line(metrics),
+        posture_line(insets),
+        fold_line(insets),
+    ];
+    lines.extend(
+        insets
+            .display_features
+            .cutouts()
+            .map(|cutout| format!("cutout: {}", bounds_text(cutout.bounds))),
+    );
+    lines
 }
 
 /// The display-feature readout: the bar edge, the feature count, then one line
@@ -230,8 +290,16 @@ fn display_feature_lines(insets: &WindowInsets) -> Vec<String> {
 /// not a theme role.
 const BAND_COLOR: Color = Color::new([1.0, 0.6, 0.0, 0.25]);
 
-/// The part of the fold's window-space `bounds` that lies inside `area` (the
-/// wrapper's own window-space box), or `None` when they do not overlap.
+/// The cutout outline's colour: an opaque cyan, distinct from the band so the
+/// two never read as one mark.
+const CUTOUT_COLOR: Color = Color::new([0.0, 0.8, 1.0, 1.0]);
+
+/// The cutout outline's stroke width, in logical px.
+const CUTOUT_STROKE_WIDTH: f64 = 1.0;
+
+/// The part of a window-space `bounds` (the fold's or a cutout's) that lies
+/// inside `area` (the wrapper's own window-space box), or `None` when they do
+/// not overlap.
 fn fold_band_rect(bounds: Rect, area: Rect) -> Option<Rect> {
     let rect = bounds.intersect(area);
     (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
@@ -247,19 +315,40 @@ fn rect_bits(rect: Rect) -> [u64; 4] {
     ]
 }
 
-/// The page, plus a translucent band painted over the active fold. See the
-/// module docs: the wrapper's size is the child's size, so the band never takes
-/// part in layout.
+/// Whether two rect lists hold the same rects, compared by bit pattern.
+fn same_rects(a: &[Rect], b: &[Rect]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| rect_bits(*a) == rect_bits(*b))
+}
+
+/// Outlines `rect` with four thin strokes, in the overlay layer.
+fn outline_rect(scene: &mut dyn PaintScene, rect: Rect) {
+    let corners = [
+        Point::new(rect.x0, rect.y0),
+        Point::new(rect.x1, rect.y0),
+        Point::new(rect.x1, rect.y1),
+        Point::new(rect.x0, rect.y1),
+    ];
+    for (from, to) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        scene.stroke_line(*from, *to, CUTOUT_STROKE_WIDTH, CUTOUT_COLOR);
+    }
+}
+
+/// The page, plus a translucent band painted over the active fold and an
+/// outline around each cutout. See the module docs: the wrapper's size is the
+/// child's size, so the band and outlines never take part in layout.
 struct FoldBandView<V> {
     child: V,
     /// The active fold's window-space bounds, or `None` for no band.
     bounds: Option<Rect>,
+    /// Every cutout's window-space bounds, outlined when they meet the page.
+    cutouts: Vec<Rect>,
 }
 
 /// The retained half of [`FoldBandView`].
 struct FoldBandWidget {
     child: ChildPod,
     bounds: Option<Rect>,
+    cutouts: Vec<Rect>,
 }
 
 impl<State: 'static, V: View<State>> View<State> for FoldBandView<V> {
@@ -269,6 +358,7 @@ impl<State: 'static, V: View<State>> View<State> for FoldBandView<V> {
         FoldBandWidget {
             child: build_child(&self.child, ctx),
             bounds: self.bounds,
+            cutouts: self.cutouts.clone(),
         }
     }
 
@@ -279,10 +369,13 @@ impl<State: 'static, V: View<State>> View<State> for FoldBandView<V> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
-        // Compared by bit pattern so a moved fold always repaints, even when
-        // the window (and so the page) keeps its size.
-        if self.bounds.map(rect_bits) != prev.bounds.map(rect_bits) {
+        // Compared by bit pattern so a moved fold or cutout always repaints,
+        // even when the window (and so the page) keeps its size.
+        if self.bounds.map(rect_bits) != prev.bounds.map(rect_bits)
+            || !same_rects(&self.cutouts, &prev.cutouts)
+        {
             element.bounds = self.bounds;
+            element.cutouts.clone_from(&self.cutouts);
             flags |= ChangeFlags::PAINT;
         }
         flags | rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
@@ -310,6 +403,13 @@ impl Widget for FoldBandWidget {
                 Size::new(rect.width(), rect.height()),
                 BAND_COLOR,
             );
+        }
+        for rect in self
+            .cutouts
+            .iter()
+            .filter_map(|cutout| fold_band_rect(*cutout, area))
+        {
+            outline_rect(scene, rect);
         }
     }
 
@@ -449,13 +549,25 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     // rebuild that reports it.
     let mut feature_readout = column::<PlaygroundState>().cross_axis(CrossAxisAlignment::Start);
     if let Some(m) = metrics {
-        for line in display_feature_lines(&m.insets) {
+        for line in display_feature_lines(&m.insets)
+            .into_iter()
+            .chain(window_shape_lines(&m))
+        {
             feature_readout = feature_readout.child(text(line).size(10.5).color(muted));
         }
     }
     let fold_bounds = metrics
         .and_then(|m| m.insets.display_features.active_fold())
         .map(|fold| fold.bounds);
+    let cutout_bounds: Vec<Rect> = metrics
+        .map(|m| {
+            m.insets
+                .display_features
+                .cutouts()
+                .map(|cutout| cutout.bounds)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let page = column()
         .child(Padding(
@@ -510,6 +622,7 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     FoldBandView {
         child: page,
         bounds: fold_bounds,
+        cutouts: cutout_bounds,
     }
 }
 
@@ -551,11 +664,15 @@ mod tests {
     #[derive(Default)]
     struct RecordingScene {
         fills: Vec<(Point, Size, Color)>,
+        strokes: Vec<(Point, Point, Color)>,
     }
 
     impl PaintScene for RecordingScene {
         fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
             self.fills.push((origin, size, color));
+        }
+        fn stroke_line(&mut self, p0: Point, p1: Point, _width: f64, color: Color) {
+            self.strokes.push((p0, p1, color));
         }
         fn fill_rounded_rect(&mut self, _origin: Point, _size: Size, _radius: f64, _color: Color) {}
         fn draw_text(&mut self, _origin: Point, _text: &str) {}
@@ -571,6 +688,8 @@ mod tests {
         text: Vec<String>,
         /// Every `fill_rect` in the band's colour.
         band_fills: Vec<(Point, Size)>,
+        /// Every `stroke_line` in the cutout outline's colour.
+        cutout_strokes: Vec<(Point, Point)>,
         /// The page's layout: widget type and window-space bounds, in tree order,
         /// without the band wrapper.
         layout: Vec<(&'static str, Rect)>,
@@ -618,6 +737,12 @@ mod tests {
                         .iter()
                         .filter(|(_, _, color)| *color == BAND_COLOR)
                         .map(|(origin, size, _)| (*origin, *size))
+                        .collect(),
+                    cutout_strokes: scene
+                        .strokes
+                        .iter()
+                        .filter(|(_, _, color)| *color == CUTOUT_COLOR)
+                        .map(|(from, to, _)| (*from, *to))
                         .collect(),
                     layout: nodes
                         .iter()
@@ -837,5 +962,95 @@ mod tests {
         let published = frame(WindowInsets::default()).text;
         assert!(published.iter().any(|v| v == "vertical bar edge: none"));
         assert!(published.iter().any(|v| v == "display features: 0"));
+    }
+
+    fn metrics(width: f64, height: f64, insets: WindowInsets) -> WindowMetrics {
+        WindowMetrics::new(Size::new(width, height), 1.0, insets)
+    }
+
+    #[test]
+    fn size_class_line_follows_the_logical_size() {
+        let insets = WindowInsets::default();
+        assert_eq!(
+            size_class_line(&metrics(500.0, 400.0, insets)),
+            "size class: Compact x Compact"
+        );
+        assert_eq!(
+            size_class_line(&metrics(600.0, 480.0, insets)),
+            "size class: Medium x Medium"
+        );
+        assert_eq!(
+            size_class_line(&metrics(900.0, 700.0, insets)),
+            "size class: Expanded x Medium"
+        );
+    }
+
+    #[test]
+    fn posture_and_fold_lines_describe_the_fold() {
+        let none = WindowInsets::default();
+        assert_eq!(posture_line(&none), "posture: none");
+        assert_eq!(fold_line(&none), "fold: none");
+
+        let book = with_fold(Rect::new(455.5, 0.0, 495.5, 669.0), true);
+        assert_eq!(posture_line(&book), "posture: book");
+        assert_eq!(
+            fold_line(&book),
+            "fold: 455.5,0.0 40.0x669.0 active=true horizontal=false"
+        );
+
+        let tabletop = with_fold(Rect::new(0.0, 300.0, 900.0, 340.0), true);
+        assert_eq!(posture_line(&tabletop), "posture: tabletop");
+        assert_eq!(
+            fold_line(&tabletop),
+            "fold: 0.0,300.0 900.0x40.0 active=true horizontal=true"
+        );
+
+        // An inactive fold is still named, but it sets no posture.
+        let inactive = with_fold(Rect::new(455.5, 0.0, 495.5, 669.0), false);
+        assert_eq!(posture_line(&inactive), "posture: none");
+        assert_eq!(
+            fold_line(&inactive),
+            "fold: 455.5,0.0 40.0x669.0 active=false horizontal=false"
+        );
+    }
+
+    #[test]
+    fn window_shape_lines_add_one_row_per_cutout() {
+        let insets = WindowInsets::default()
+            .with_display_features(DisplayFeatures::from_slice(&[cutout(), fold(true)]));
+        assert_eq!(
+            window_shape_lines(&metrics(900.0, 700.0, insets)),
+            [
+                "size class: Expanded x Medium",
+                "posture: book",
+                "fold: 455.5,0.0 40.0x669.0 active=true horizontal=false",
+                "cutout: 382.0,0.0 84.0x174.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn cutout_is_outlined_clipped_to_the_page_box() {
+        let rect = Rect::new(382.0, 0.0, 466.0, 174.0);
+        let insets =
+            WindowInsets::default().with_display_features(DisplayFeatures::from_slice(&[cutout()]));
+        let frame = frame(insets);
+        let page_box = frame.layout[0].1;
+        let clipped = fold_band_rect(rect, page_box).expect("the cutout meets the page");
+        assert_eq!(frame.cutout_strokes.len(), 4, "one stroke per edge");
+        let on_clipped = |p: &Point| {
+            p.x >= clipped.x0 && p.x <= clipped.x1 && p.y >= clipped.y0 && p.y <= clipped.y1
+        };
+        for (from, to) in &frame.cutout_strokes {
+            assert!(on_clipped(from) && on_clipped(to), "stroke leaves the page");
+        }
+        // The cutout is an outline only: it paints no band.
+        assert!(frame.band_fills.is_empty());
+    }
+
+    #[test]
+    fn no_cutout_outline_without_cutouts() {
+        let frame = frame(with_fold(Rect::new(455.5, 0.0, 495.5, 100.0), true));
+        assert!(frame.cutout_strokes.is_empty());
     }
 }

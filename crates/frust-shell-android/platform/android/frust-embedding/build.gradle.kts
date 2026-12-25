@@ -66,4 +66,8 @@ android {
 dependencies {
     api("androidx.core:core:1.13.1")
     api("androidx.activity:activity:1.8.1")
+    // Folds and hinges (`FrustDisplayFeatures`). `implementation`: no
+    // `androidx.window` type is on this module's public surface.
+    implementation("androidx.window:window:1.5.1")
+    implementation("androidx.window:window-java:1.5.1")
 }
