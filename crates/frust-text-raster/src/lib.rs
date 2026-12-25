@@ -84,10 +84,11 @@ pub struct RasterizedText {
     /// does not parse, has no outlines (`glyf`, `CFF `, `CFF2`) and no `COLR`
     /// table, or draws from bitmaps first, as many emoji fonts do.
     ///
-    /// The rule is per run, so two gaps are **not** counted: a glyph that is
-    /// only a bitmap in a face that has outlines, and one missing from `COLR`
-    /// in a face without outlines. Nor is a character no font covers: it is
-    /// drawn as a missing-glyph box ([`TextContext::notdef_glyph_count`]).
+    /// The rule is per run, so two kinds of glyph **draw nothing** and are not
+    /// counted: one that is only a bitmap in a face that has outlines, and one
+    /// missing from `COLR` in a face without outlines. A character no font
+    /// covers is not counted either: it is drawn as a missing-glyph box
+    /// ([`TextContext::notdef_glyph_count`]).
     pub skipped_glyphs: u32,
 }
 
@@ -1300,6 +1301,10 @@ mod tests {
             ("thai", THAI.to_vec(), thai, style()),
             ("thai tight", THAI.to_vec(), thai, tight()),
             ("variable", INTER.to_vec(), vietnamese, style()),
+            // The `vietnamese` golden's weight.
+            ("variable semibold", INTER.to_vec(), vietnamese, {
+                style().with_weight(FontWeight::SEMI_BOLD)
+            }),
             ("variable bold", INTER.to_vec(), vietnamese, bold()),
             ("variable thin", INTER.to_vec(), vietnamese, {
                 style().with_weight(FontWeight::THIN)
@@ -1314,17 +1319,30 @@ mod tests {
         ]
     }
 
-    /// Calls `check` with each of [`inked_cases`] at several sizes and scales.
+    /// The `arabic` golden's input: a right-to-left text aligned in a box of
+    /// [`ARABIC_MAX_WIDTH`].
+    fn arabic_boxed_case() -> (&'static str, Vec<u8>, &'static str, TextStyle) {
+        let style = TextStyle::new(1.0, Color::from_rgba8(30, 120, 150, 153));
+        ("arabic boxed", ARABIC.to_vec(), "مرحبا, مرحبا", style)
+    }
+
+    const ARABIC_MAX_WIDTH: f32 = 240.0;
+
+    /// Calls `check` with each of [`inked_cases`], and [`arabic_boxed_case`]
+    /// with its width, at several sizes and scales.
     fn for_each_inked_case(
         mut check: impl FnMut(&str, &mut TextContext, &str, &TextStyle, RasterizeOptions),
     ) {
-        for (name, font, text, style) in inked_cases() {
+        let unwrapped = inked_cases().into_iter().map(|case| (case, None));
+        let boxed = (arabic_boxed_case(), Some(ARABIC_MAX_WIDTH));
+        for ((name, font, text, style), max_width) in unwrapped.chain([boxed]) {
             let (mut cx, named) = setup(font, 1.0);
             for size in [13.0, 32.0, 48.0, 160.0] {
                 let mut style = style.clone().with_family(named.family.clone());
                 style.size = size;
                 for scale in [0.5, 1.0, 1.7, 3.3] {
-                    let options = RasterizeOptions::new().with_scale(scale);
+                    let mut options = RasterizeOptions::new().with_scale(scale);
+                    options.max_width = max_width;
                     let name = format!("{name} {size} x {scale}");
                     check(&name, &mut cx, text, &style, options);
                 }
@@ -1371,7 +1389,7 @@ mod tests {
         for byte in lines.bytes() {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
-        assert_eq!(hash, 0x371d_9645_1ca2_16cb, "{lines}");
+        assert_eq!(hash, 0x3602_7f85_ec95_022a, "{lines}");
     }
 
     /// How far `image` reaches past the text's box at the left, the top, the
@@ -1389,9 +1407,11 @@ mod tests {
         for_each_inked_case(|name, cx, text, style, options| {
             let scale = f64::from(options.scale);
             let em = f64::from(style.size) * scale;
-            let layout = cx.layout(text, style, None).size();
+            let layout = cx.layout(text, style, options.max_width).size();
+            let longest = layout.width as f32;
+            let width = options.max_width.map_or(longest, |w| w.max(longest));
             let (box_width, box_height) = (
-                (layout.width * scale).ceil(),
+                (f64::from(width) * scale).ceil(),
                 (layout.height * scale).ceil(),
             );
 

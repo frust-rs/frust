@@ -94,7 +94,7 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 **Workaround**: compare with a tolerance of one level, and do not use a hash of the pixels as an identity across machines.
 
-**Why accepted**: one level cannot be seen, and no level gives every CPU the same output. The scalar one could, but `fearless_simd` 0.4.1 has no scalar level on arm64 unless its feature `force_support_fallback` is on, which would need a dependency row of its own.
+**Why accepted**: one level cannot be seen. Drawing at the scalar level would give every CPU the same pixels, but that level cannot be selected on arm64 with the features this workspace enables: `fearless_simd` 0.4.1 offers it there only with its feature `force_support_fallback`, which would need a dependency row of its own. Sizes and positions do not depend on the level.
 
 **Trigger for removal**: `vello_cpu` guarantees the same output at every SIMD level, or offers its scalar level on every CPU.
 
