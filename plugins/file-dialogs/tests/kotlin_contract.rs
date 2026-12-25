@@ -1015,6 +1015,39 @@ fn a_folder_write_touches_only_a_document_of_the_granted_tree() {
 }
 
 #[test]
+fn a_folder_write_answers_on_any_throwable() {
+    let kotlin = read(KOTLIN_HOST);
+    let body = code(function(&kotlin, "private fun runWrite("));
+    assert!(
+        !body.contains("catch (e: Exception)"),
+        "an `Error` must not pass a catch"
+    );
+    let order = [
+        "catch (e: SecurityException) {\n            NOT_WRITABLE",
+        "\n        } catch (e: Throwable) {",
+        "ERROR\n        }\n",
+        "created?.let { removeCreated(",
+        "notifyCode(requestId, code)",
+        "jobs.remove(requestId)",
+    ]
+    .map(|step| body.rfind(step).unwrap_or_else(|| panic!("no `{step}`")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(body.matches("notifyCode(").count(), 1);
+    assert_eq!(body.matches("notifyTree(").count(), 1);
+    assert!(
+        !body[order[1]..].contains("throw "),
+        "nothing is thrown between the outer catch and the answer, or after it"
+    );
+    assert!(
+        function(&kotlin, "private fun removeCreated(").contains("catch (e: Throwable)"),
+        "the cleanup before the answer cannot skip it"
+    );
+    for notify in ["private fun notifyCode(", "private fun notifyTree("] {
+        assert!(function(&kotlin, notify).contains("catch (e: Throwable)"));
+    }
+}
+
+#[test]
 fn a_write_cancelled_while_queued_is_answered_once_and_never_runs() {
     let kotlin = read(KOTLIN_HOST);
     let start = function(&kotlin, "fun writeDocument(");

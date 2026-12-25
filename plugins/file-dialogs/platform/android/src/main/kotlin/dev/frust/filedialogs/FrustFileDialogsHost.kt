@@ -851,7 +851,8 @@ object FrustFileDialogsHost {
                     Log.w(TAG, "frust-file-dialogs: the provider did not remove a partial document")
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // An `Error` too: the caller still has to answer Rust.
             Log.w(TAG, "frust-file-dialogs: removing a partial document failed: ${e.javaClass.name}")
         }
     }
@@ -947,7 +948,8 @@ object FrustFileDialogsHost {
      * the created document before answering, and a copy that stops early removes it
      * before its stream is closed. A [SecurityException] is [NOT_WRITABLE]; a
      * provider that creates nothing, answers a document outside the tree, does not support
-     * creating or fails to copy is [ERROR].
+     * creating or fails to copy is [ERROR], and so is any other [Throwable], which is
+     * logged and not thrown on.
      */
     private fun runWrite(
         ctx: Context,
@@ -992,7 +994,7 @@ object FrustFileDialogsHost {
                             // delete that races that scan can fail and leave the name unusable.
                             val copied = try {
                                 streamChunks(input, sink, { job.cancelled }, -1L, progress::copied)
-                            } catch (e: Exception) {
+                            } catch (e: Throwable) {
                                 removeCreated(ctx, document, true)
                                 created = null
                                 throw e
@@ -1008,7 +1010,8 @@ object FrustFileDialogsHost {
             }
         } catch (e: SecurityException) {
             NOT_WRITABLE
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // An `Error` too: a cancelled caller waits for this answer.
             Log.w(TAG, "frust-file-dialogs: writing a document failed: ${e.javaClass.name}")
             ERROR
         }

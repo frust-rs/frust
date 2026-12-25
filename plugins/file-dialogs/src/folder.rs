@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::{self, GrantState};
-use crate::export::{CopyProgress, copy_file, io_error, stage_copy};
+use crate::export::{CopyProgress, Staged, io_error, stage_copy, stage_with};
 use crate::{CallOptions, CancelToken, FileDialogError, FileFilter, FileProgress};
 
 const DEFAULT_MAX_DEPTH: u32 = 8;
@@ -154,9 +154,17 @@ impl FolderGrant {
     ///
     /// `name` is one file name: not empty, `.` or `..`, and without a path separator or NUL.
     /// On Windows it also holds none of `<>:"|?*` and no control character, does not end in a
-    /// dot or a space, and is not a device name such as `CON` or `LPT1.txt`.
+    /// dot or a space, and is not a device name such as `CON`, `LPT1.txt` or `CONIN$`.
     /// Anything else is refused with [`FileDialogError::Io`] before any platform call, as
-    /// [`FolderGrant::entry`] refuses a bad path. A token in `options` that is already
+    /// [`FolderGrant::entry`] refuses a bad path.
+    ///
+    /// A name the folder's filesystem cannot take, such as an over-long one, is
+    /// [`FileDialogError::Io`] too. On desktop and iOS it is refused before the copy when the
+    /// system reports it for a lookup of the name. Some filesystems reject a name only when a
+    /// file is created, and a numbered name can outgrow the limit: those writes fail after the
+    /// whole copy, with nothing left behind.
+    ///
+    /// A token in `options` that is already
     /// cancelled returns [`FileDialogError::Cancelled`] first. A grant that
     /// [is not writable](Self::is_writable) fails with [`FileDialogError::NotWritable`], as does
     /// a folder that refuses new files on desktop and iOS, and a grant no longer honoured with
@@ -376,14 +384,28 @@ pub enum EntryLocation {
 
 impl FolderEntry {
     /// Copies the file into `dir`, creating `dir` if needed, and returns the new
-    /// path. Blocks. An existing file is never replaced: the copy takes a
-    /// numbered name instead (`photo-1.png`).
+    /// path. Blocks. An existing file is not replaced: the copy takes a
+    /// numbered name instead (`photo-1.png`). The bytes go to a hidden temporary
+    /// file in `dir` and the name is taken once they are complete, so a failed copy
+    /// leaves nothing. One gap: where hard links are missing or denied (FAT and exFAT
+    /// volumes, Android), a file created under the chosen name in the instant before
+    /// the final rename can be replaced.
     ///
     /// On Android and iOS this refuses the UI thread with
     /// [`FileDialogError::UiThread`]. On iOS the [`FolderGrant`] that listed the
     /// entry must still be alive; after that the copy fails, with
     /// [`FileDialogError::AccessLost`] when the system denies access.
     pub fn copy_to(&self, dir: &Path) -> Result<PathBuf, FileDialogError> {
+        self.copy_into(dir, &mut |_, _| {})
+    }
+
+    /// [`copy_to`](Self::copy_to), calling `progress(copied, total)` after each chunk of a path
+    /// entry.
+    fn copy_into(
+        &self,
+        dir: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<PathBuf, FileDialogError> {
         refuse_ui_thread()?;
         if !is_single_component(&self.name) {
             log::warn!("frust-file-dialogs: refusing an entry name that is not a file name");
@@ -393,18 +415,15 @@ impl FolderEntry {
         if let EntryLocation::Path(path) = &self.location {
             probe_access(path)?;
         }
-        let destination = reserve_unique_name(dir, &self.name)?;
-        let copied = match &self.location {
-            EntryLocation::Path(path) => copy_file(path, &destination),
-            EntryLocation::ContentUri(uri) => backend::copy_content_uri(uri, &destination),
-        };
-        match copied {
-            Ok(()) => Ok(destination),
-            Err(err) => {
-                let _ = fs::remove_file(&destination);
-                Err(err)
+        let wanted = dir.join(&self.name);
+        refuse_invalid_name(&wanted)?;
+        let staged = match &self.location {
+            EntryLocation::Path(path) => stage_copy(path, &wanted, None, progress),
+            EntryLocation::ContentUri(uri) => {
+                stage_with(&wanted, |partial| backend::copy_content_uri(uri, partial))
             }
-        }
+        }?;
+        take_free_name(staged, dir, &self.name).map(|name| dir.join(name))
     }
 
     /// Reads the whole file. Blocks. A file larger than `max_bytes` is refused
@@ -509,7 +528,8 @@ fn is_single_component(name: &str) -> bool {
 
 /// Whether Windows stores a file under exactly `name`: no reserved or control character (a `:`
 /// would name an alternate stream), no trailing dot or space, and no device name, which stays
-/// one with an extension. Plain text rules, so every platform can test them.
+/// one with an extension. Windows reads a superscript 1, 2 or 3 as the digit in `COM1` and
+/// `LPT1`. Plain text rules, so every platform can test them.
 fn is_windows_file_name(name: &str) -> bool {
     let reserved = |c: char| c.is_ascii_control() || r#"<>:"/\|?*"#.contains(c);
     if name.is_empty() || name.ends_with(['.', ' ']) || name.contains(reserved) {
@@ -519,9 +539,16 @@ fn is_windows_file_name(name: &str) -> bool {
     let stem = stem.to_ascii_uppercase();
     let numbered = |device: &str| {
         stem.strip_prefix(device)
-            .is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'9']))
+            .and_then(|rest| {
+                let mut chars = rest.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            })
+            .is_some_and(|digit| matches!(digit, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
     };
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL");
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    );
     !(device || numbered("COM") || numbered("LPT"))
 }
 
@@ -538,9 +565,28 @@ fn numbered_names(name: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-fn no_free_name() -> FileDialogError {
+/// Refuses `path` when the system answers a lookup of it with "not a valid name", which it does
+/// for an over-long one, so that a copy is not made for nothing. Creates nothing. Creating a
+/// file resolves the same path, so a name refused here could not have been taken; a filesystem
+/// that objects only on creation passes, and fails when the name is taken.
+fn refuse_invalid_name(path: &Path) -> Result<(), FileDialogError> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == ErrorKind::InvalidFilename => Err(io_error(err)),
+        _ => Ok(()),
+    }
+}
+
+/// Gives `staged` the first free name for `name` in `dir`, and returns that name.
+fn take_free_name(mut staged: Staged, dir: &Path, name: &str) -> Result<String, FileDialogError> {
+    for candidate in numbered_names(name) {
+        match staged.move_to_new(&dir.join(&candidate)) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(io_error(err)),
+        }
+    }
     log::warn!("frust-file-dialogs: no free file name left in the destination folder");
-    FileDialogError::Io
+    Err(FileDialogError::Io)
 }
 
 /// The desktop and iOS [`FolderGrant::write_file`]: copies `source` into the folder `root` as
@@ -560,23 +606,16 @@ pub(crate) fn write_into(
         log::warn!("frust-file-dialogs: the source to write is not a readable file");
         return Err(FileDialogError::Io);
     }
+    let wanted = root.join(name);
+    refuse_invalid_name(&wanted)?;
     let progress = CopyProgress::start(options);
     let written = stage_copy(
         source,
-        &root.join(name),
+        &wanted,
         options.cancel.as_ref(),
         &mut |copied, total| progress.copied(copied, total),
     )
-    .and_then(|mut staged| {
-        for candidate in numbered_names(name) {
-            match staged.move_to_new(&root.join(&candidate)) {
-                Ok(()) => return Ok(candidate),
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(io_error(err)),
-            }
-        }
-        Err(no_free_name())
-    });
+    .and_then(|staged| take_free_name(staged, root, name));
     match written {
         Ok(name) => {
             progress.finish();
@@ -604,20 +643,6 @@ fn refuses_writes(dir: &Path) -> bool {
             ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
         ),
     }
-}
-
-/// Claims a free name in `dir` by creating it empty, so that two concurrent
-/// copies can never pick the same one.
-fn reserve_unique_name(dir: &Path, name: &str) -> Result<PathBuf, FileDialogError> {
-    for candidate in numbered_names(name) {
-        let path = dir.join(candidate);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => return Ok(path),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(io_error(err)),
-        }
-    }
-    Err(no_free_name())
 }
 
 /// Refuses the UI thread where the platform has one to refuse. Android's content-URI arms
@@ -781,6 +806,97 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_appears_under_the_name_during_a_copy_to_is_kept() {
+        let from = TestDir::new();
+        let e = entry("a.bin", from.write("source", &[5u8; 256 * 1024]));
+        let dir = TestDir::new();
+        let theirs = dir.path().join("a.bin");
+        let mut first = true;
+        let copied = e.copy_into(dir.path(), &mut |_, _| {
+            if std::mem::take(&mut first) {
+                assert!(!theirs.exists(), "the name is not held during the copy");
+                fs::write(&theirs, b"theirs").unwrap();
+            }
+        });
+        assert_eq!(copied.unwrap(), dir.path().join("a-1.bin"));
+        assert_eq!(names_in(dir.path()), ["a-1.bin", "a.bin"]);
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn a_failed_copy_to_keeps_a_file_that_appeared_under_the_name() {
+        let from = TestDir::new();
+        let e = entry("a.bin", from.write("source", &[5u8; 256 * 1024]));
+        let dir = TestDir::new();
+        let theirs = dir.path().join("a.bin");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            e.copy_into(dir.path(), &mut |_, _| {
+                fs::write(&theirs, b"theirs").unwrap();
+                panic!("callback");
+            })
+        }));
+        assert!(caught.is_err());
+        assert_eq!(names_in(dir.path()), ["a.bin"]);
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn a_copy_to_whose_progress_callback_panics_leaves_no_partial() {
+        let from = TestDir::new();
+        let e = entry("a.bin", from.write("source", &[5u8; 256 * 1024]));
+        let dir = TestDir::new();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            e.copy_into(dir.path(), &mut |_, _| {
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+                panic!("callback");
+            })
+        }));
+        assert!(caught.is_err());
+        assert!(names_in(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_name_the_system_calls_invalid_is_refused_before_the_copy() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        // Longer than any supported filesystem takes.
+        let name = "n".repeat(2000);
+        let reports = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = reports.clone();
+        let options = CallOptions {
+            progress: Some(Arc::new(move |_| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })),
+            cancel: None,
+        };
+        let written = write_into(dir.path(), &name, &source, &options);
+        assert_eq!(written, Err(FileDialogError::Io));
+        assert_eq!(reports.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let copied = entry(&name, source).copy_into(dir.path(), &mut |_, _| panic!("copied"));
+        assert_eq!(copied, Err(FileDialogError::Io));
+        assert!(names_in(dir.path()).is_empty());
+    }
+
+    /// The name fits, but not with a number added.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_numbered_name_that_is_too_long_fails_after_the_copy_and_leaves_nothing() {
+        let from = TestDir::new();
+        let source = from.write("source", b"x");
+        let dir = TestDir::new();
+        let name = "n".repeat(255);
+        for expected in [
+            Ok(WrittenFile { name: name.clone() }),
+            Err(FileDialogError::Io),
+        ] {
+            let written = write_into(dir.path(), &name, &source, &CallOptions::default());
+            assert_eq!(written, expected);
+            assert_eq!(names_in(dir.path()), [name.as_str()]);
+        }
+    }
+
+    #[test]
     fn entry_paths_a_listing_cannot_produce_are_refused() {
         for path in [
             "",
@@ -861,6 +977,15 @@ mod tests {
             "nul-1.txt",
             "a.con",
             "ünï.png",
+            "COM\u{2074}",
+            "COM\u{b9}\u{b2}",
+            "COM\u{b9}1.txt",
+            "\u{b9}COM",
+            "CONIN",
+            "conout.txt",
+            "CONIN$1",
+            "a.CONIN$",
+            "$",
         ] {
             assert!(is_windows_file_name(name), "{name:?}");
         }
@@ -892,6 +1017,16 @@ mod tests {
             "com9.log",
             "LPT1",
             "lpt9.txt",
+            "COM\u{b9}",
+            "com\u{b2}.txt",
+            "Com\u{b3} .log",
+            "LPT\u{b9}.tar.gz",
+            "lpt\u{b2}",
+            "LPT\u{b3}.txt",
+            "CONIN$",
+            "conin$.txt",
+            "CONOUT$",
+            "ConOut$.log",
         ] {
             assert!(!is_windows_file_name(name), "{name:?}");
         }

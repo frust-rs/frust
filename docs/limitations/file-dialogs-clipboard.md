@@ -259,9 +259,9 @@ other apps, and a focus move during the wait.
 
 ### `file-dialogs-export-stale-temp-after-kill` — a process kill can leave a hidden temporary export file
 
-**Observed**: an export copies in 64 KiB chunks to a hidden temporary sibling of the destination (mode 0600) and renames it once complete. A failure or cancel removes the sibling; killing the process mid-copy leaves it. On Unix the source's access bits are applied best effort (setuid and setgid are dropped) and a volume with fixed modes keeps the private mode.
+**Observed**: an export copies in 64 KiB chunks to a hidden temporary sibling of the destination (mode 0600) and renames it once complete. A failure or cancel removes the sibling; killing the process mid-copy leaves it. On Unix the source's access bits are applied best effort (setuid and setgid are dropped) and a volume with fixed modes keeps the private mode. `FolderEntry::copy_to` stages the same way, on Android too, and gives the file its final name with a no-replace link, or a claim and rename where links are missing or denied. A sibling the system refuses to remove also stays, with one logged warning.
 
-**Applies to**: `export_file` on desktop, and `FolderEntry::copy_to` on desktop and iOS (on iOS the pick and export staging copies inside `Caches` go through the same staged copy).
+**Applies to**: `export_file` on desktop, and `FolderEntry::copy_to` on desktop, iOS and Android (on iOS the pick and export staging copies inside `Caches` go through the same staged copy).
 
 **Workaround**: sweep hidden leftovers beside export destinations after an abnormal exit.
 
@@ -269,11 +269,11 @@ other apps, and a focus move during the wait.
 
 **Trigger for removal**: a startup sweep or an exclusive-create staging directory.
 
-**Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`).
+**Evidence**: `plugins/file-dialogs/src/export.rs` (`copy_file_with`, `Staged`), `folder.rs` (`copy_to`).
 
 ### `file-dialogs-write-leftover-after-kill` — a process kill during `write_file` leaves a partial file in the user's folder
 
-**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
+**Observed**: on desktop and iOS `write_file` copies to a hidden `.frust-<pid>-<n>.partial` file in the chosen folder and gives it the final name once complete. A cancel, error or panic removes it; killing the process does not, and a removal the system refuses is logged and leaves it. On Android the host writes into the new document itself, so a kill leaves a partial document under its own, visible name. Nothing sweeps either one. Traced by reading; not run on a device.
 
 **Applies to**: every platform with `FolderGrant::write_file`.
 
