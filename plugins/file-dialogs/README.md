@@ -170,7 +170,10 @@ copy to a hidden `.partial` file and give it the name, numbered if taken
 (`photo-1.png`), once the copy is complete; on a volume without hard links (FAT,
 exFAT) a file created at that instant could be replaced. If the system refuses to
 remove the hidden name afterwards, a warning is logged and the hidden file stays.
-On Android the document provider chooses the name it reports back.
+On Android the document provider chooses the name it reports back. On an exFAT
+volume under macOS 27.2.1 (2026-12-25, the crate's tests run with their folders on
+it) writes took the plain and numbered names and left no `.partial` file; macOS
+itself adds a `._name` companion file beside each file written there.
 
 **Progress and cancel.** A write is one item: `FileProgress::fraction` goes from
 `0.0` to `1.0` for that file, and the callback may run on any thread. A token
