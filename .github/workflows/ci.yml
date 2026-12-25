@@ -434,6 +434,9 @@ jobs:
       - name: frust-text (CoreText oracle)
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-text --locked
+      - name: frust-text-raster (same image sizes on arm64)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo test -p frust-text-raster --locked every_machine
       - name: frust-engine hvgl provider
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-engine --test hvgl_provider --locked
