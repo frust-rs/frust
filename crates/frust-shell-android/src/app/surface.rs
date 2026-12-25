@@ -9,11 +9,13 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use frust_core::insets::WindowInsets;
+use frust_core::insets::{DisplayFeatures, WindowInsets};
 use frust_reactive::{ReactiveRuntime, provide_context};
 use frust_render::{RenderContext, SurfaceRenderer};
 use frust_shell_common::{
-    AppTree, SurfaceSize, logical_insets, publish_resolved_surface_mode, sanitize_scale,
+    AppTree, SurfaceSize, display_features_from_pack, logical_insets, merge_display_features,
+    merge_inset_edges, physical_display_feature_pack, publish_resolved_surface_mode,
+    sanitize_scale, scale_display_feature_pack,
 };
 use ndk::native_window::NativeWindow;
 
@@ -155,7 +157,7 @@ impl AndroidAppHandle {
         // (`ANativeWindow_release` via its `Drop`) is now safe.
         self.window = None;
         self.physical = physical;
-        self.scale = density;
+        let old_scale = std::mem::replace(&mut self.scale, density);
         self.window = Some(new_window);
         if let FrameExecutor::Split(split) = &mut self.executor {
             split.send_surface_created(
@@ -173,6 +175,7 @@ impl AndroidAppHandle {
         self.frame_gate.note_resumed();
         // The new surface may come up at new dimensions/density — republish the
         // window-shape context (self-guarded, so a same-size recreate is silent).
+        self.rescale_display_features(old_scale);
         self.push_window_metrics();
         // The old surface (and everything Kotlin's `FrustSurfaceView` composited
         // behind it) is gone — replay Create+Update for every currently-live
@@ -207,7 +210,7 @@ impl AndroidAppHandle {
     /// `sanitize_scale` runs once per frame at the point of use.
     pub(crate) fn set_window(&mut self, window: NativeWindow, physical: (u32, u32), density: f32) {
         self.physical = physical;
-        self.scale = density;
+        let old_scale = std::mem::replace(&mut self.scale, density);
         self.window = Some(window);
         // Inline only (the split does both render-side): the recreated
         // engine starts with an empty retained store — publish its empty
@@ -228,6 +231,7 @@ impl AndroidAppHandle {
         //
         // A recreate can also land at new dimensions/density — republish the
         // window-shape context (self-guarded, so a same-size recreate is silent).
+        self.rescale_display_features(old_scale);
         self.push_window_metrics();
         self.platform_view_state.reset_for_surface_recreate();
         self.fold_overlay_commands();
@@ -266,7 +270,7 @@ impl AndroidAppHandle {
             }),
         }
         self.physical = physical;
-        self.scale = density;
+        let old_scale = std::mem::replace(&mut self.scale, density);
         // In-place resize: force the next frame to run and relayout at the new
         // size, and open the warmup window — same rationale as
         // `set_window`.
@@ -274,9 +278,11 @@ impl AndroidAppHandle {
         self.frame_gate.note_resumed();
         // New logical size and/or density: republish the window-shape context
         // (self-guarded, so a `surfaceChanged` re-reporting identical
-        // dimensions publishes nothing). `self.insets` is still logical at the
-        // old scale after a density change: Kotlin's `FrustSurfaceView` sends
-        // the insets again right after, and `set_insets` converts them here.
+        // dimensions publishes nothing). After a density change the display
+        // features are recomputed here, but the edge insets in `self.insets`
+        // are still logical at the old scale: Kotlin's `FrustSurfaceView` sends
+        // them again right after, and `set_insets` converts them.
+        self.rescale_display_features(old_scale);
         self.push_window_metrics();
     }
 
@@ -296,16 +302,18 @@ impl AndroidAppHandle {
     /// dirty (`change_flags_pending`) — no new gate input needed. The continuous
     /// Choreographer loop repaints the next tick with no extra wake.
     ///
+    /// Replaces only the edge half: display features, corners and the bar edge
+    /// are kept.
+    ///
     /// On a real change (after the no-op guard), emits an `info`-level log line
     /// for inspection by smoke tests and human observers: the exact format string
     /// `frust-insets view_padding l={:.1} t={:.1} r={:.1} b={:.1} view_insets l={:.1} t={:.1} r={:.1} b={:.1} scale={:.2}`.
     pub(crate) fn set_insets(&mut self, physical: [f64; 8]) {
         let scale = sanitize_scale(self.scale);
-        let insets = logical_insets(physical, scale);
-        if insets == self.insets {
+        let edges = logical_insets(physical, scale);
+        let Some(insets) = merge_inset_edges(self.insets, edges) else {
             return; // no-op push — skip both the relayout and the re-provide
-        }
-        self.insets = insets;
+        };
         // Emit insets log ONLY in debug builds (debug_assertions) rather than log::debug.
         // The Android logger is initialised with max_level=Info in every build (see
         // jni_glue.rs:579-582), so debug! would never reach logcat. This line is required
@@ -327,9 +335,47 @@ impl AndroidAppHandle {
                 scale
             );
         }
+        self.commit_insets(insets);
+    }
+
+    /// `nativeOnDisplayFeatures`: folds and cutouts as a
+    /// [`DISPLAY_FEATURE_STRIDE`](frust_shell_common::DISPLAY_FEATURE_STRIDE)
+    /// pack in physical window px. Replaces only the display features of the
+    /// stored insets; an unchanged push neither relayouts nor re-provides.
+    pub(crate) fn set_display_features(&mut self, pack: &[f32]) {
+        let scale = sanitize_scale(self.scale);
+        let (features, dropped) =
+            display_features_from_pack(&scale_display_feature_pack(pack, scale));
+        let Some(insets) = merge_display_features(self.insets, features) else {
+            return;
+        };
+        if dropped > 0 {
+            log::warn!(
+                "nativeOnDisplayFeatures: kept {} display features, dropped {dropped} over the limit of {}",
+                features.len(),
+                DisplayFeatures::MAX
+            );
+        }
+        self.commit_insets(insets);
+    }
+
+    /// Recompute the logical display features after the density moved from
+    /// `old_scale`. The physical pack is recovered from the stored features, so
+    /// the handle keeps no second copy.
+    fn rescale_display_features(&mut self, old_scale: f32) {
+        let old_scale = sanitize_scale(old_scale);
+        if old_scale == sanitize_scale(self.scale) {
+            return;
+        }
+        let pack = physical_display_feature_pack(self.insets.display_features, old_scale);
+        self.set_display_features(&pack);
+    }
+
+    /// Store changed insets and deliver them. The composite window-shape context
+    /// carries a copy, so this is also a metrics change (self-guarded).
+    fn commit_insets(&mut self, insets: WindowInsets) {
+        self.insets = insets;
         self.push_insets(insets);
-        // The composite window-shape context carries a copy of these insets, so
-        // an insets change is also a metrics change (self-guarded).
         self.push_window_metrics();
     }
 
@@ -365,8 +411,9 @@ impl AndroidAppHandle {
     /// - **Called from the entry points where the inputs move**, not from
     ///   [`Self::frame`]: `nativeOnSurfaceChanged` → [`Self::resize_surface`] /
     ///   [`Self::set_window`] / [`Self::split_recreate_surface`] (size + density)
-    ///   and `nativeOnInsetsChanged` → [`Self::set_insets`] (insets). `frame`
-    ///   only reads what those already stored.
+    ///   and `nativeOnInsetsChanged` → [`Self::set_insets`] /
+    ///   `nativeOnDisplayFeatures` → [`Self::set_display_features`] (insets).
+    ///   `frame` only reads what those already stored.
     ///
     /// Units: the size is converted from the surface's physical px with the same
     /// `sanitize_scale`d density every other consumer uses, and `self.insets` is

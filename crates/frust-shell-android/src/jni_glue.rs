@@ -58,13 +58,14 @@ use accesskit_android::jni as ak_jni;
 use anyhow::{Context, Result};
 use jni::EnvUnowned;
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JClass, JObject, JObjectArray, JString};
+use jni::objects::{JClass, JFloatArray, JObject, JObjectArray, JString};
 use jni::refs::Global;
 use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jobjectArray, jstring};
 use jni::{Env, jni_sig, jni_str};
 use ndk::native_window::NativeWindow;
 
 use frust_core::event::{EditCommand, EditingState, ImeState, KeyboardType};
+use frust_core::insets::DisplayFeatures;
 use frust_reactive::thread_policy::{
     self, ThreadClass, ThreadClassOutcome, set_current_thread_class,
 };
@@ -78,10 +79,10 @@ use frust_shell_common::overlay::{
 };
 use frust_shell_common::perf::{self, FrameStats, StartupSpans};
 use frust_shell_common::{
-    AppTree, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender, SurfaceMode,
-    SurfaceModeWatcher, SurfaceSize, ViewCommand, declare_host_translucent_surface, guard,
-    next_render_phase, render_channel, render_thread_enabled, run_guarded_thread, sanitize_scale,
-    scene_return_channel,
+    AppTree, DISPLAY_FEATURE_STRIDE, RenderCommand, RenderPhase, RenderReceiver, SceneReturnSender,
+    SurfaceMode, SurfaceModeWatcher, SurfaceSize, ViewCommand, declare_host_translucent_surface,
+    guard, next_render_phase, render_channel, render_thread_enabled, run_guarded_thread,
+    sanitize_scale, scene_return_channel,
 };
 use frust_text::TextContext;
 
@@ -4154,6 +4155,32 @@ pub fn native_on_insets_changed(
                 vi_r as f64,
                 vi_b as f64,
             ]);
+        }
+    });
+}
+
+/// `nativeOnDisplayFeatures`: deliver the display's folds and cutouts (physical
+/// px, [`DISPLAY_FEATURE_STRIDE`] floats each) into
+/// [`AndroidAppHandle::set_display_features`]. A `null` or unreadable array is
+/// ignored; an empty one clears the features. A missing handle is a no-op.
+pub fn native_on_display_features(mut env: EnvUnowned, handle: jlong, pack: JFloatArray) {
+    guard("nativeOnDisplayFeatures", (), || {
+        let values = env
+            .with_env(|env| -> jni::errors::Result<Option<Vec<f32>>> {
+                // One chunk past the limit, so an overflow is still reported.
+                let cap = (DisplayFeatures::MAX + 1) * DISPLAY_FEATURE_STRIDE;
+                let mut values = vec![0.0; pack.len(env)?.min(cap)];
+                pack.get_region(env, 0, &mut values)?;
+                Ok(Some(values))
+            })
+            .resolve::<LogErrorAndDefault>();
+        let Some(values) = values else {
+            return;
+        };
+
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.set_display_features(&values);
         }
     });
 }
