@@ -3,7 +3,7 @@
 Which crates RENDER depends on, where `wgpu` and the text engine are confined, and the deliberate
 public seams.
 
-Owning crates: `frust-render`, `frust-gpu`, `frust-engine`, `frust-text`
+Owning crates: `frust-render`, `frust-gpu`, `frust-engine`, `frust-text`, `frust-text-raster`
 
 Read when: adding a dependency to a RENDER crate or exposing a `wgpu` or `parley_engine` type from a
 public API.
