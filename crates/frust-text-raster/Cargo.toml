@@ -1,0 +1,25 @@
+[package]
+name = "frust-text-raster"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Rasterizes a styled string to RGBA pixels on the CPU for Frust: the framework's own text layout, no window and no GPU."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+frust-scene.workspace = true
+frust-text.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
+# The rasterizer: `vello_cpu`, under the workspace row's key.
+vello_cpu_oracle.workspace = true
+# Only for `FontEmbolden`, the type `vello_cpu`'s glyph builder takes and does not re-export.
+glifo.workspace = true
+# The parser `glifo` reads fonts with: a face is checked here first, because `glifo` unwraps the parse.
+read-fonts.workspace = true
+thiserror.workspace = true

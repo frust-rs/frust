@@ -3114,6 +3114,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-text-raster"
+version = "0.6.10"
+dependencies = [
+ "frust-scene",
+ "frust-text",
+ "glifo",
+ "kurbo",
+ "peniko",
+ "read-fonts",
+ "thiserror 2.0.20",
+ "vello_cpu",
+]
+
+[[package]]
 name = "frust-theme"
 version = "0.6.10"
 dependencies = [
