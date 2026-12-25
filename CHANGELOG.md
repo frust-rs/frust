@@ -117,6 +117,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `LongTaskRequest`, `LongTaskGrant` and `LongTaskStop`. It reports progress, relays a request to
   stop and says how much protection it got. `frust-reactive` has the `LongTaskBackend` seam. One
   task is live per process.
+- `frust`: `frust::text::rasterize`, behind the new non-default cargo feature `text-raster`, draws one
+  styled string into straight-alpha RGBA pixels on the CPU, with no window and no GPU, and reports
+  the first line's baseline. It lives in the new crate `frust-text-raster`. The pixels are not
+  promised to match on-screen text; underline, line-through and bitmap emoji are not drawn
+  ([guide](docs/render/text-rasterize.md)).
 - `frust-background-task`: `LongTask` backends for Android (a `mediaProcessing` or `dataSync`
   foreground service with a progress notification and Cancel) and iOS (a continued processing task
   on iOS 26+, else a short background assertion). Add them with

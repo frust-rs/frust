@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 431
+Entries: 437
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -47,6 +47,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 17 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts and text scale. |
+| [limitations/text-rasterize.md](limitations/text-rasterize.md) | 6 | Text drawn into an image on the CPU: screen parity, emoji, decorations, size, corrupt fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 15 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
 | [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 17 | Child sequences, focus wrappers, gesture arbitration, navigator back routing and test drivers. |

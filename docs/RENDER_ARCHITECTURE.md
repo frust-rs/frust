@@ -28,6 +28,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [gpu-device-and-surface.md](render/gpu-device-and-surface.md) — `frust-render::native_import`. Read when changing a native importer (the `frust-gpu` modules are under GPU Substrate).
 - [text-shaping.md](render/text-shaping.md) — `frust-text::{context,oracle,shape,locale,style}`. Read when changing font fallback, shaping or the styling vocabulary.
 - [text-layout-and-editor.md](render/text-layout-and-editor.md) — `frust-text::{layout,editor}`. Read when changing layout geometry or `TextEditor`.
+- [text-rasterize.md](render/text-rasterize.md) — `frust-text-raster`: a styled string to RGBA pixels on the CPU. Read when drawing text into an image.
 
 ## GPU Substrate (`frust-gpu`, `frust-engine`)
 
