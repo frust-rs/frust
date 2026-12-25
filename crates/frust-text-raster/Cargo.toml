@@ -23,3 +23,7 @@ glifo.workspace = true
 # The parser `glifo` reads fonts with: a face is checked here first, because `glifo` unwraps the parse.
 read-fonts.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# Reads and writes the golden PNGs under `tests/goldens/`.
+image.workspace = true
