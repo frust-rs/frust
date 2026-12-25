@@ -1,5 +1,5 @@
 //! Golden images of [`rasterize`]: one string per script, drawn with a bundled
-//! test face at 32 px and scale 1, compared with `tests/goldens/<name>.png`.
+//! face at 32 px and scale 1, compared with `tests/goldens/<name>.png`.
 //!
 //! A missing baseline fails. After an intended change, regenerate with
 //!
@@ -14,13 +14,13 @@
 //! The faces are the only ones registered, and each case checks that every
 //! glyph run resolved to its face, so no system font shows in a picture.
 //!
-//! No bundled face covers the Vietnamese alphabet. The `vietnamese` case
-//! stacks the marks the Latin subset does have (a circumflex over `é`), so a
-//! golden of real Vietnamese text is still owed.
+//! No bundled test face covers the Vietnamese alphabet, so the `vietnamese`
+//! case reads the web shell's variable Inter in place. It asks for weight 600,
+//! which also holds the drawing of a run's variation coordinates.
 
 use std::path::{Path, PathBuf};
 
-use frust_text::{FontFamily, TextContext, TextStyle};
+use frust_text::{FontFamily, FontWeight, TextContext, TextStyle};
 use frust_text_raster::{RasterizeOptions, rasterize};
 use image::RgbaImage;
 use kurbo::Point;
@@ -30,10 +30,13 @@ const LATIN: &[u8] = include_bytes!("../../../testing/fonts/NotoSans-Subset.ttf"
 const ARABIC: &[u8] = include_bytes!("../../../testing/fonts/NotoSansArabic-Subset.ttf");
 const HAN: &[u8] = include_bytes!("../../../testing/fonts/NotoSansJP-Subset.otf");
 const THAI: &[u8] = include_bytes!("../../../testing/fonts/NotoSansThai-Subset.ttf");
+const INTER: &[u8] = include_bytes!("../../frust-shell-web/fonts/InterVariable.ttf");
 
-// `rasterize` uses the best SIMD level the CPU has. Between two levels (Neon
-// on a phone, the baseline level on x86) at most 8 bytes of about 2 MB
-// differed, each by 1, so the limits below leave room above that.
+// `rasterize` uses the best SIMD level the CPU has. In an experiment made
+// before this crate existed, a phone at Neon and x86 at the baseline level
+// differed in at most 8 bytes of about 2 MB, each by 1. For these goldens the
+// scalar and AVX2 levels of an i5-12600 differ in 0 bytes. The limits below
+// leave room above both.
 /// The most a byte may differ from the baseline's.
 const MAX_BYTE_DELTA: u8 = 2;
 /// The most bytes that may differ at all, per thousand (0.5 %).
@@ -44,6 +47,9 @@ struct Golden {
     name: &'static str,
     font: &'static [u8],
     text: &'static str,
+    /// A weight to ask of a variable face, which must then draw it by its
+    /// variation coordinates; `None` for the regular weight.
+    variable_weight: Option<FontWeight>,
     max_width: Option<f32>,
     size: (u32, u32),
     baseline: f32,
@@ -55,6 +61,7 @@ fn latin() {
         name: "latin",
         font: LATIN,
         text: "Hello, Hello",
+        variable_weight: None,
         max_width: None,
         size: (173, 44),
         baseline: 34.0,
@@ -65,11 +72,12 @@ fn latin() {
 fn vietnamese() {
     check(&Golden {
         name: "vietnamese",
-        font: LATIN,
-        text: "é\u{302} He\u{302}é\u{302}llo\u{302}",
+        font: INTER,
+        text: "Tiếng Việt: phở, bánh mì, đường",
+        variable_weight: Some(FontWeight::SEMI_BOLD),
         max_width: None,
-        size: (123, 44),
-        baseline: 34.0,
+        size: (492, 39),
+        baseline: 30.0,
     });
 }
 
@@ -79,6 +87,7 @@ fn han() {
         name: "han",
         font: HAN,
         text: "日本語, 日本",
+        variable_weight: None,
         max_width: None,
         size: (177, 47),
         baseline: 37.0,
@@ -91,6 +100,7 @@ fn thai() {
         name: "thai",
         font: THAI,
         text: "ที่นี่ผู้ดูแลกุ้งปิ้ง",
+        variable_weight: None,
         max_width: None,
         size: (189, 49),
         baseline: 34.0,
@@ -104,6 +114,7 @@ fn arabic() {
         name: "arabic",
         font: ARABIC,
         text: "مرحبا, مرحبا",
+        variable_weight: None,
         max_width: Some(240.0),
         size: (240, 68),
         baseline: 43.0,
@@ -133,7 +144,10 @@ fn check(golden: &Golden) {
         .register_fonts(golden.font.to_vec())
         .expect("the bundled face registers");
     let names = families.into_iter().map(|family| family.name);
-    let style = TextStyle::new(32.0, Color::BLACK).with_family(FontFamily::stack(names));
+    let mut style = TextStyle::new(32.0, Color::BLACK).with_family(FontFamily::stack(names));
+    if let Some(weight) = golden.variable_weight {
+        style = style.with_weight(weight);
+    }
 
     let runs = cx
         .layout(golden.text, &style, golden.max_width)
@@ -144,6 +158,13 @@ fn check(golden: &Golden) {
             run.font.font().data.as_ref() == golden.font,
             "a run resolved to a face other than the bundled one"
         );
+        if golden.variable_weight.is_some() {
+            assert!(
+                !run.font.normalized_coords().is_empty(),
+                "the weight set no variation coordinates"
+            );
+            assert_eq!(run.font.embolden(), 0.0, "the weight was faked");
+        }
     }
 
     let mut options = RasterizeOptions::new();
