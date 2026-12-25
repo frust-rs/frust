@@ -13,7 +13,8 @@
 //! - **Clear caches**: `ImageLoader::clear_all` empties the memory cache and the on-disk
 //!   entries; relaunching afterwards proves a cold start.
 //! - **Rasterise**: draws a fixed multi-script string into an image with
-//!   `frust::text_raster::rasterize` on a worker thread, and shows the image and its figures.
+//!   `frust::text_raster::rasterize` on a worker thread, at one of three text sizes, and shows
+//!   the image and its figures.
 //!
 //! `NetworkImages::install()` runs once from `frust::app!`'s `setup` block in `lib.rs`.
 //!
@@ -22,15 +23,16 @@
 
 use std::time::Duration;
 
-use frust::authoring::text::{TextContext, TextStyle};
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, LayoutCtx, PaintCtx, PaintScene, Size, View, Widget,
 };
-use frust::text_raster::{RasterizeError, RasterizeOptions, rasterize};
+use frust::text_raster::{
+    Color, RasterizeError, RasterizeOptions, TextContext, TextStyle, rasterize,
+};
 use frust::{
-    ButtonStyle, Color, Component, EdgeInsets, Image, ImageFit, ImageSource, Padding, RwSignal,
-    Set, SizedBox, Theme, button, checkbox, colored_box, column, component, container, icon, icons,
-    row, spawn_local_scoped, text, use_context, views,
+    ButtonStyle, Component, EdgeInsets, Image, ImageFit, ImageSource, Padding, RwSignal, Set,
+    SizedBox, Theme, button, checkbox, colored_box, column, component, container, icon, icons, row,
+    spawn_local_scoped, text, use_context, views,
 };
 use frust_network_image::{ImageLoader, NetworkImages, network_image};
 use web_time::Instant;
@@ -44,8 +46,11 @@ const GAP: f64 = 8.0;
 
 /// What the Rasterise group draws: Latin, Vietnamese, Cyrillic, Han, Thai and Arabic.
 const RASTER_TEXT: &str = "Hello · Xin chào Việt Nam · Привет · 你好 · สวัสดี · مرحبا";
-/// Pixels per layout unit of the drawn image; it is shown at `1 / RASTER_SCALE` of its size.
-const RASTER_SCALE: f32 = 2.0;
+/// The text's size, in layout units.
+const RASTER_FONT_SIZE: f32 = 24.0;
+/// The text sizes on offer, in pixels of the drawn image. The layout is the same at each, and so
+/// is the size it is shown at: only the resolution changes. 160 px is an export size.
+const RASTER_PIXELS: [f32; 3] = [48.0, 96.0, 160.0];
 /// The width the drawn text wraps at, in layout units.
 const RASTER_WIDTH: f32 = 300.0;
 const RASTER_PADDING: u32 = 4;
@@ -76,6 +81,8 @@ enum Raster {
 #[derive(Clone)]
 struct DrawnText {
     image: ImageSource,
+    /// Pixels per layout unit; the image is shown at its size divided by this.
+    scale: f32,
     baseline: f32,
     skipped_glyphs: u32,
     took: Duration,
@@ -116,18 +123,11 @@ impl Component for ImagesPage {
                 .color(Self::muted()),
             )
             .child(SizedBox(None, Some(8.0)))
-            .child(
-                button("Rasterise text", move |state: &mut ImagesState| {
-                    Self::start_raster(state.raster, ink);
-                })
-                .style(ButtonStyle::Secondary)
-                .small()
-                .disabled(matches!(raster, Raster::Drawing)),
-            )
+            .child(Self::raster_buttons(ink, matches!(raster, Raster::Drawing)))
             .child(SizedBox(None, Some(8.0)))
             .child(text(Self::raster_line(&raster)).size(12.0));
         if let Raster::Ready(drawn) = raster {
-            let size = drawn.image.natural_size() / f64::from(RASTER_SCALE);
+            let size = drawn.image.natural_size() / f64::from(drawn.scale);
             rasterise = rasterise.child(SizedBox(None, Some(8.0))).child(
                 SizedBox(Some(size.width), Some(size.height))
                     .child(Image(drawn.image).label("Rasterised text")),
@@ -198,16 +198,33 @@ impl ImagesPage {
         use_context::<Theme>().unwrap_or_else(frust_material::baseline)
     }
 
-    /// Draws [`RASTER_TEXT`] in `ink` on a worker thread and leaves the outcome in `raster`.
-    /// Leaving the page drops the result.
-    fn start_raster(raster: RwSignal<Raster>, ink: Color) {
+    /// One button per size of [`RASTER_PIXELS`].
+    fn raster_buttons(ink: Color, disabled: bool) -> impl View<ImagesState> {
+        RASTER_PIXELS.into_iter().fold(row(), |buttons, pixels| {
+            let label = format!("{pixels} px");
+            let start =
+                move |state: &mut ImagesState| Self::start_raster(state.raster, ink, pixels);
+            buttons
+                .child(
+                    button(label, start)
+                        .style(ButtonStyle::Secondary)
+                        .small()
+                        .disabled(disabled),
+                )
+                .child(SizedBox(Some(GAP), None))
+        })
+    }
+
+    /// Draws [`RASTER_TEXT`] in `ink`, `pixels` tall, on a worker thread and leaves the outcome in
+    /// `raster`. Leaving the page drops the result.
+    fn start_raster(raster: RwSignal<Raster>, ink: Color, pixels: f32) {
         raster.set(Raster::Drawing);
         spawn_local_scoped(async move {
             // Web has no worker threads (`spawn_blocking` panics there), so it draws inline.
             #[cfg(target_arch = "wasm32")]
-            let drawn = Self::draw_text(ink).map_err(|err| err.to_string());
+            let drawn = Self::draw_text(ink, pixels).map_err(|err| err.to_string());
             #[cfg(not(target_arch = "wasm32"))]
-            let drawn = match frust::spawn_blocking(move || Self::draw_text(ink)).await {
+            let drawn = match frust::spawn_blocking(move || Self::draw_text(ink, pixels)).await {
                 Ok(drawn) => drawn.map_err(|err| err.to_string()),
                 Err(err) => Err(err.to_string()),
             };
@@ -218,19 +235,22 @@ impl ImagesPage {
         });
     }
 
-    /// Lays out and draws [`RASTER_TEXT`] (call inside `spawn_blocking`: it owns its
-    /// [`TextContext`], one per thread). The time covers `rasterize` alone.
-    fn draw_text(ink: Color) -> Result<DrawnText, RasterizeError> {
+    /// Lays out and draws [`RASTER_TEXT`] on the calling thread, which it blocks: a worker, or the
+    /// UI thread on the web. It builds its own [`TextContext`], so any thread will do. The time
+    /// covers `rasterize` alone.
+    fn draw_text(ink: Color, pixels: f32) -> Result<DrawnText, RasterizeError> {
         let mut cx = TextContext::new();
-        let style = TextStyle::new(24.0, ink);
+        let style = TextStyle::new(RASTER_FONT_SIZE, ink);
+        let scale = pixels / RASTER_FONT_SIZE;
         let options = RasterizeOptions::new()
             .with_max_width(RASTER_WIDTH)
-            .with_scale(RASTER_SCALE)
+            .with_scale(scale)
             .with_padding(RASTER_PADDING);
         let started = Instant::now();
         let drawn = rasterize(&mut cx, RASTER_TEXT, &style, &options)?;
         let took = started.elapsed();
         Ok(DrawnText {
+            scale,
             baseline: drawn.baseline,
             skipped_glyphs: drawn.skipped_glyphs,
             image: ImageSource::from_rgba8(drawn.rgba, drawn.width, drawn.height),
@@ -393,7 +413,6 @@ mod tests {
     use frust::{AnyView, any};
     use frust_core::RenderRoot;
     use frust_reactive::ReactiveRuntime;
-    use frust_text::TextContext;
     use kurbo::Size;
     use reactive_graph::owner::Owner;
     use std::any::Any;
@@ -412,19 +431,21 @@ mod tests {
 
     #[test]
     fn the_worker_draws_an_image_of_the_wrap_width() {
-        let drawn = std::thread::spawn(|| ImagesPage::draw_text(Color::BLACK))
-            .join()
-            .expect("the worker finishes")
-            .expect("the text draws");
-        let size = drawn.image.natural_size();
-        let padding = 2.0 * f64::from(RASTER_PADDING);
-        assert_eq!(size.width, f64::from(RASTER_WIDTH * RASTER_SCALE) + padding);
-        assert!(drawn.baseline > 0.0 && f64::from(drawn.baseline) < size.height);
-        let pixels = drawn.image.image_data().data.data();
-        assert!(
-            pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
-            "no ink"
-        );
+        for pixels in RASTER_PIXELS {
+            let drawn = std::thread::spawn(move || ImagesPage::draw_text(Color::BLACK, pixels))
+                .join()
+                .expect("the worker finishes")
+                .expect("the text draws");
+            let size = drawn.image.natural_size();
+            let padding = 2.0 * f64::from(RASTER_PADDING);
+            // The image may be wider by the ink that leaves the wrap width, a little of an em.
+            let wrapped = f64::from(RASTER_WIDTH * drawn.scale).ceil() + padding;
+            let over = size.width - wrapped;
+            assert!((0.0..f64::from(pixels)).contains(&over), "{pixels}: {over}");
+            assert!(drawn.baseline > 0.0 && f64::from(drawn.baseline) < size.height);
+            let rgba = drawn.image.image_data().data.data();
+            assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0), "no ink");
+        }
     }
 
     /// The page as built from a finished result: the image at half its pixel size, and the
@@ -437,6 +458,7 @@ mod tests {
         let mut state = ImagesPage.init();
         state.raster.set(Raster::Ready(DrawnText {
             image: ImageSource::from_rgba8(vec![255; 200 * 80 * 4], 200, 80),
+            scale: 2.0,
             baseline: 41.25,
             skipped_glyphs: 3,
             took: Duration::from_micros(2_500),
