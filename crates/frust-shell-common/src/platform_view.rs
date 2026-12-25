@@ -98,8 +98,8 @@
 //! [`PlatformViewState::commands`] returns `(generation, &[ViewCommand])` — the
 //! **entire** not-yet-acknowledged command backlog, not just the latest
 //! batch. `generation` only advances when [`PlatformViewState::ingest`] (or
-//! [`PlatformViewState::reset_for_surface_recreate`]/[`PlatformViewState::retire`])
-//! actually produces at least one command; a no-change ingest leaves it
+//! [`PlatformViewState::reset_for_surface_recreate`]/[`PlatformViewState::replay_geometry`]/
+//! [`PlatformViewState::retire`]) actually produces at least one command; a no-change ingest leaves it
 //! untouched, so a shell polling every frame can cheaply tell "nothing new"
 //! apart from "here's more to apply" without diffing the slice itself.
 //! [`PlatformViewState::acknowledge`] tells the state that the native side has
@@ -212,6 +212,8 @@ use frust_core::hosted_surface::HostedSurfaceFrame;
 use frust_core::widget::PlatformViewFrame;
 use frust_scene::Command;
 use kurbo::{Rect, Size};
+
+use crate::ffi_support::sanitize_scale;
 
 /// Below this many logical px of difference on every edge, a rect/clip change
 /// is not worth an [`ViewCommand::Update`] — see the module docs' Command
@@ -401,6 +403,20 @@ struct SlotEntry {
     missing_streak: u32,
 }
 
+impl SlotEntry {
+    /// The `Update` restating this slot's last-known placement.
+    fn update(&self, slot_id: u64) -> ViewCommand {
+        ViewCommand::Update {
+            slot_id,
+            rect: self.last_rect,
+            clip: self.last_clip,
+            visible: self.last_visible,
+            shields: self.last_shields.clone(),
+            z_index: self.last_z_index,
+        }
+    }
+}
+
 /// Per-overlay last-emitted state, keyed in [`PlatformViewState`] by the slot
 /// the overlay sits above.
 #[derive(Clone, Debug)]
@@ -410,6 +426,18 @@ struct OverlayEntry {
     last_range: Range<usize>,
     /// Consecutive ingests this overlay has had no drawing content.
     missing_streak: u32,
+}
+
+impl OverlayEntry {
+    /// The `Overlay` restating this overlay's last-known rect and range.
+    fn announce(&self, above_slot_id: u64) -> ViewCommand {
+        ViewCommand::Overlay {
+            overlay_id: self.overlay_id,
+            above_slot_id,
+            rect: self.last_rect,
+            command_range: self.last_range.clone(),
+        }
+    }
 }
 
 /// The differ: per-slot last-seen state plus the accumulated, not-yet-acknowledged
@@ -843,6 +871,28 @@ impl PlatformViewState {
         self.push_batch(batch)
     }
 
+    /// Whether two raw device scales differ once sanitised ([`sanitize_scale`]),
+    /// the condition for [`replay_geometry`](Self::replay_geometry).
+    pub fn scale_changed(previous: f32, current: f32) -> bool {
+        sanitize_scale(previous) != sanitize_scale(current)
+    }
+
+    /// Re-emit the last-known geometry of every live slot (`Update`) and
+    /// overlay (`Overlay`) as one batch, for a host whose native views are
+    /// still alive but whose device scale changed: the logical rects compare
+    /// equal, so [`ingest`](Self::ingest) alone would leave the views at the
+    /// old scale's pixels. Never a `Create` or a `Dispose`. Returns whether
+    /// anything was pushed.
+    ///
+    /// Hosted surfaces are left out: the host sizes them and reports the new
+    /// logical size itself, so the stored size is stale at the new scale.
+    pub fn replay_geometry(&mut self) -> bool {
+        let slots = self.live.iter().map(|(&id, entry)| entry.update(id));
+        let overlays = self.overlays.iter().map(|(&id, entry)| entry.announce(id));
+        let batch = slots.chain(overlays).collect();
+        self.push_batch(batch)
+    }
+
     /// Append a full `Create` + `Update` replay of every live slot (ascending
     /// `slot_id`, each preserving its last-known rect/clip/visibility), then an
     /// `Overlay` for every live overlay (ascending above-slot id), then a
@@ -858,22 +908,10 @@ impl PlatformViewState {
                 params_json: entry.params_json.clone(),
                 interactive: entry.interactive,
             });
-            batch.push(ViewCommand::Update {
-                slot_id,
-                rect: entry.last_rect,
-                clip: entry.last_clip,
-                visible: entry.last_visible,
-                shields: entry.last_shields.clone(),
-                z_index: entry.last_z_index,
-            });
+            batch.push(entry.update(slot_id));
         }
         for (&above_slot_id, entry) in self.overlays.iter() {
-            batch.push(ViewCommand::Overlay {
-                overlay_id: entry.overlay_id,
-                above_slot_id,
-                rect: entry.last_rect,
-                command_range: entry.last_range.clone(),
-            });
+            batch.push(entry.announce(above_slot_id));
         }
         for (&surface_id, entry) in self.hosted.iter() {
             batch.push(ViewCommand::HostedSurface {
@@ -2293,6 +2331,117 @@ mod tests {
 
         state.reset_for_surface_recreate();
         assert_eq!(last_update_shields(&state), vec![over]);
+    }
+
+    // ---- Geometry replay (device scale change) ----------
+
+    #[test]
+    fn replay_geometry_updates_every_live_slot_without_a_create() {
+        let mut state = PlatformViewState::new();
+        let over = r(10.0, 10.0, 40.0, 40.0);
+        let clip = Some(r(0.0, 0.0, 100.0, 50.0));
+        let frames = [
+            PlatformViewFrame {
+                clip,
+                ..interactive_frame(1, r(0.0, 0.0, 100.0, 100.0))
+            },
+            frame(2, r(200.0, 0.0, 300.0, 10.0), false),
+        ];
+        state.ingest(&frames, &[over]);
+        let before = state.commands().0;
+        state.acknowledge(before);
+        let expected = [
+            ViewCommand::Update {
+                slot_id: 1,
+                rect: r(0.0, 0.0, 100.0, 100.0),
+                clip,
+                visible: true,
+                shields: vec![over],
+                z_index: 0,
+            },
+            ViewCommand::Update {
+                slot_id: 2,
+                rect: r(200.0, 0.0, 300.0, 10.0),
+                clip: None,
+                visible: false,
+                shields: Vec::new(),
+                z_index: 1,
+            },
+        ];
+
+        assert!(state.replay_geometry());
+        // The next paint's unchanged logical frames add nothing.
+        assert!(!state.ingest(&frames, &[over]));
+        assert_eq!(state.commands(), (before + 1, &expected[..]));
+
+        // A later call replays again, acknowledged or not.
+        state.acknowledge(before + 1);
+        assert!(state.replay_geometry());
+        assert_eq!(state.commands(), (before + 2, &expected[..]));
+    }
+
+    #[test]
+    fn replay_geometry_restates_live_overlays_after_the_slots() {
+        let mut state = PlatformViewState::new();
+        state.ingest_scene(&[frame_at(1, 1)], &[], &[draw(), draw()], VIEWPORT);
+        state.acknowledge(state.commands().0);
+
+        assert!(state.replay_geometry());
+        let cmds = state.commands().1;
+        assert_eq!(cmds.len(), 2);
+        assert!(matches!(cmds[0], ViewCommand::Update { slot_id: 1, .. }));
+        assert_eq!(
+            cmds[1],
+            ViewCommand::Overlay {
+                overlay_id: 1,
+                above_slot_id: 1,
+                rect: VIEWPORT,
+                command_range: 1..2,
+            }
+        );
+    }
+
+    #[test]
+    fn replay_geometry_with_nothing_live_pushes_nothing() {
+        let mut state = PlatformViewState::new();
+        assert!(!state.replay_geometry());
+        assert_eq!(state.commands(), (0, &[][..]));
+
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+        state.retire(1);
+        let generation = state.commands().0;
+        state.acknowledge(generation);
+        assert!(!state.replay_geometry());
+        assert_eq!(state.commands(), (generation, &[][..]));
+    }
+
+    #[test]
+    fn a_geometry_replay_is_released_with_the_frame_it_is_paired_with() {
+        let mut state = PlatformViewState::new();
+        let mut pairing = FramePairing::new();
+        let frames = [frame(1, r(0.0, 0.0, 10.0, 10.0), true)];
+        state.ingest(&frames, &[]);
+        state.acknowledge(state.commands().0);
+
+        // Frame 5 is the last one submitted at the old scale.
+        assert!(state.replay_geometry());
+        let replay = state.commands().0;
+        pairing.record(replay, 6);
+        state.ingest(&frames, &[]);
+        let held = state.commands_up_to(pairing.releasable_generation(5, 6));
+        assert!(held.1.is_empty());
+        let released = state.commands_up_to(pairing.releasable_generation(6, 6));
+        assert_eq!((released.0, released.1.len()), (replay, 1));
+    }
+
+    #[test]
+    fn only_a_different_sanitised_scale_is_a_change() {
+        assert!(PlatformViewState::scale_changed(2.0, 3.0));
+        assert!(!PlatformViewState::scale_changed(2.0, 2.0));
+        // Bogus densities all read as 1.0.
+        assert!(!PlatformViewState::scale_changed(f32::NAN, f32::NAN));
+        assert!(!PlatformViewState::scale_changed(0.0, 1.0));
+        assert!(PlatformViewState::scale_changed(2.0, f32::INFINITY));
     }
 
     // ---- Widget teardown retire -------------------------
