@@ -262,6 +262,15 @@ impl AndroidAppHandle {
         self.dispatch_mouse(event);
     }
 
+    /// A Ctrl + wheel turn at physical `(x, y)` (`nativeOnMouseZoom`): an
+    /// [`InputEvent::Scale`] about the pointer. `steps` counts wheel notches,
+    /// so only the position is divided by the density.
+    pub(crate) fn mouse_zoom(&mut self, x: f32, y: f32, steps: f32) {
+        let (x, y) = self.mouse_logical(x, y);
+        let event = self.mouse.zoom(x, y, f64::from(steps));
+        self.dispatch_mouse(event);
+    }
+
     /// The mouse left the view (`nativeOnMouseLeft`): end any standing hover
     /// through `AppTree::pointer_left`, forcing a frame only when one ended.
     /// No event pass runs, so no owner wrap is needed.
