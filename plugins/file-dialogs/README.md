@@ -124,12 +124,19 @@ if let Some(grant) = FileDialog::new().title("Choose a folder").pick_folder()? {
     save_token(grant.token());
     let photos = grant.list(&ListOptions::new().recursive(true).extensions(&["jpg", "png"]))?;
     for entry in &photos {
-        let copy = entry.copy_to(&cache_dir)?;        // never replaces a file
+        let copy = entry.copy_to(&cache_dir)?;        // numbered if the name is taken
         let bytes = entry.read_to_vec(16 * 1024 * 1024)?;  // refused above the limit
     }
     grant.release();     // iOS: ends the scope; Android: ends the persisted permission
 }
 ```
+
+`copy_to` copies to a hidden `.partial` file in the destination folder and takes the
+final name, numbered if taken (`photo-1.png`), once the copy is complete, so it
+never holds or deletes a file that appears under that name meanwhile. As
+for `write_file` below, where hard links are missing or denied (FAT and exFAT
+volumes, Android) a file created at the instant of the final rename could be
+replaced.
 
 `list` returns regular files sorted by relative path (`/` separated on every
 platform). Links are never followed or listed. Defaults: flat, hidden entries
@@ -149,19 +156,30 @@ where `FolderEntry::location` is `EntryLocation::ContentUri`.
 `name` is one file name, not a path: an empty name, `.`, `..` or a name with a
 path separator or NUL is refused with `Io`. On Windows so is a name holding any
 of `<>:"|?*` or a control character, ending in a dot or a space, or naming a
-device (`CON`, `LPT1.txt`).
+device (`CON`, `LPT1.txt`, `COM¹`, `CONIN$`).
+
+A name the folder's filesystem cannot take, such as an over-long one, is `Io` as
+well. On desktop and iOS it is refused before the copy when the system reports it
+for a lookup of the name. Otherwise (a filesystem that objects only when a file is
+created, or a numbered name that outgrows the limit) the write fails after the
+whole copy, with nothing left behind.
 
 **Nothing is overwritten.** When `name` is taken, the file gets a free one, so
 use `WrittenFile::name` afterwards, not the name you asked for. Desktop and iOS
 copy to a hidden `.partial` file and give it the name, numbered if taken
 (`photo-1.png`), once the copy is complete; on a volume without hard links (FAT,
-exFAT) a file created at that instant could be replaced. On Android the document
-provider chooses the name it reports back.
+exFAT) a file created at that instant could be replaced. If the system refuses to
+remove the hidden name afterwards, a warning is logged and the hidden file stays.
+On Android the document provider chooses the name it reports back. On an exFAT
+volume under macOS 27.2.1 (2026-12-25, the crate's tests run with their folders on
+it) writes took the plain and numbered names and left no `.partial` file; macOS
+itself adds a `._name` companion file beside each file written there.
 
 **Progress and cancel.** A write is one item: `FileProgress::fraction` goes from
 `0.0` to `1.0` for that file, and the callback may run on any thread. A token
 that fires during the copy makes the call return `Cancelled` and leaves no
 partial file; one that is already cancelled fails before anything is created.
+A cancel that arrives after the copy has finished returns the written file.
 On Android a cancelled write returns only once the host has removed the
 unfinished document, or has failed to (logged), so a slow provider can delay it.
 A process killed during a write does leave a partial file: see
@@ -313,7 +331,7 @@ let outcome = FileDialog::new()
 | Platform | Token semantics |
 |----------|-----------------|
 | Desktop | A native dialog cannot be closed from another thread: the token is checked before the dialog shows and again when it closes. `export_file` copies in chunks, checks the token between them and reports progress; a cancelled or failed copy removes its partial file and never touches an existing destination. `ListOptions::cancel` is checked between entries. |
-| Android | The token cancels the wait and any copy, but cannot close a system dialog that is already showing. |
+| Android | The token cancels the wait and any copy, but cannot close a system dialog that is already showing. An export whose copy already finished returns `Saved`; the call waits briefly for the host's answer. |
 | iOS | The token cancels the wait and any copy. |
 
 Desktop `open_file`, `open_files`, `save_file` and `pick_folder` return the user's

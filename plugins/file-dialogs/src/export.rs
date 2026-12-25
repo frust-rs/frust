@@ -32,12 +32,6 @@ const CHUNK: usize = 64 * 1024;
 /// Staging names tried before giving up.
 const MAX_STAGING_ATTEMPTS: u32 = 1024;
 
-/// Copies `source` over `destination`. The bytes are staged in a short, uniquely named hidden
-/// sibling that is removed again if the copy fails part-way.
-pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<(), FileDialogError> {
-    copy_file_with(source, destination, None, &mut |_, _| {})
-}
-
 /// Copies `source` over `destination` in chunks, calling `progress(copied, total)` after each
 /// and checking `cancel` before each.
 ///
@@ -46,6 +40,7 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> Result<(), FileDia
 /// The sibling's name does not depend on the destination's (a long destination name cannot
 /// overflow the filename limit) and is unique per copy in progress, so two copies to one
 /// destination never share it. See [`stage_copy`] for its mode.
+#[allow(dead_code)] // Used by the desktop and iOS arms.
 pub(crate) fn copy_file_with(
     source: &Path,
     destination: &Path,
@@ -77,13 +72,8 @@ pub(crate) fn stage_copy(
     let cancelled = || cancel.is_some_and(CancelToken::is_cancelled);
     let mut reader = File::open(source).map_err(io_error)?;
     let metadata = reader.metadata().map_err(io_error)?;
-    let (partial, writer) = create_partial(destination)?;
-    let staged = Staged {
-        path: partial,
-        moved: false,
-    };
-    // Bound after the guard, so that on a failure the file is closed before it is removed.
-    let mut writer = writer;
+    // The guard is bound first, so that on a failure the file is closed before it is removed.
+    let (staged, mut writer) = Staged::create(destination)?;
     copy_chunks(
         &mut reader,
         &mut writer,
@@ -96,7 +86,19 @@ pub(crate) fn stage_copy(
     Ok(staged)
 }
 
-/// A complete staging file. Its name is removed when this drops, also on unwind, unless the file
+/// Creates an empty staging sibling of `destination`, has `fill` write or replace it by path, and
+/// returns it. For a copy done elsewhere, such as by the Android host.
+pub(crate) fn stage_with(
+    destination: &Path,
+    fill: impl FnOnce(&Path) -> Result<(), FileDialogError>,
+) -> Result<Staged, FileDialogError> {
+    // The open file is closed here; `fill` goes by path.
+    let staged = Staged::create(destination)?.0;
+    fill(&staged.path)?;
+    Ok(staged)
+}
+
+/// A staging file, complete once a `stage_*` function returns it. Its name is removed when this drops, also on unwind, unless the file
 /// was moved away.
 pub(crate) struct Staged {
     path: PathBuf,
@@ -104,6 +106,12 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    /// Creates the empty staging file next to `destination` and returns it open.
+    fn create(destination: &Path) -> Result<(Self, File), FileDialogError> {
+        let (path, writer) = create_partial(destination)?;
+        Ok((Self { path, moved: false }, writer))
+    }
+
     /// Moves the file over `destination`, replacing what is there.
     fn replace(mut self, destination: &Path) -> std::io::Result<()> {
         std::fs::rename(&self.path, destination)?;
@@ -148,8 +156,15 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if !self.moved {
-            let _ = std::fs::remove_file(&self.path);
+        if self.moved {
+            return;
+        }
+        match std::fs::remove_file(&self.path) {
+            Err(err) if err.kind() != ErrorKind::NotFound => log::warn!(
+                "frust-file-dialogs: a hidden temporary file was not removed: {:?}",
+                err.kind()
+            ),
+            _ => {}
         }
     }
 }
@@ -271,6 +286,10 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    fn copy_file(source: &Path, destination: &Path) -> Result<(), FileDialogError> {
+        copy_file_with(source, destination, None, &mut |_, _| {})
+    }
 
     #[test]
     fn copies_over_an_existing_destination() {
@@ -404,6 +423,105 @@ mod tests {
             assert_eq!(std::fs::read(&free).unwrap(), b"new");
             assert_eq!(leftovers(&dir).len(), 3);
         }
+    }
+
+    /// Keeps the lines this thread logs, for [`logged`].
+    struct ThreadLog;
+
+    /// Keyed by thread, so tests running in parallel do not see each other's lines.
+    static LINES: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Removes and returns the lines this thread logged.
+    fn take_lines() -> Vec<String> {
+        let me = std::thread::current().id();
+        let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine = Vec::new();
+        lines.retain(|(thread, line)| {
+            if *thread == me {
+                mine.push(line.clone());
+            }
+            *thread != me
+        });
+        mine
+    }
+
+    impl log::Log for ThreadLog {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            LINES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((std::thread::current().id(), record.args().to_string()));
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The lines `f` logs on this thread.
+    fn logged(f: impl FnOnce()) -> Vec<String> {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&ThreadLog).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+        take_lines();
+        f();
+        take_lines()
+    }
+
+    #[test]
+    fn a_staging_name_that_cannot_be_removed_is_logged_once_without_its_path() {
+        let dir = TestDir::new();
+        let source = dir.write("source", b"new");
+        let out = dir.path().join("out");
+        let mut staged = stage_copy(&source, &out, None, &mut |_, _| {}).unwrap();
+        staged.move_to_new(&out).unwrap();
+        // A folder in its place is something `remove_file` refuses everywhere.
+        let _ = std::fs::remove_file(&staged.path);
+        std::fs::create_dir(&staged.path).unwrap();
+        let lines = logged(|| drop(staged));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("was not removed"), "{lines:?}");
+        assert!(!lines[0].contains("partial"), "{lines:?}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_removed_staging_name_logs_nothing() {
+        let dir = TestDir::new();
+        let source = dir.write("source", b"new");
+        let out = dir.path().join("out");
+        let mut staged = stage_copy(&source, &out, None, &mut |_, _| {}).unwrap();
+        staged.move_to_new(&out).unwrap();
+        assert!(logged(|| drop(staged)).is_empty());
+        assert_eq!(leftovers(&dir).len(), 2);
+    }
+
+    /// The Android host renames its finished copy over the path it is given.
+    #[test]
+    fn a_staged_file_filled_by_path_is_moved_or_removed() {
+        let dir = TestDir::new();
+        let out = dir.path().join("out");
+        let failed = stage_with(&out, |partial| {
+            std::fs::write(partial, b"half").unwrap();
+            Err(FileDialogError::Io)
+        });
+        assert!(failed.is_err());
+        assert!(leftovers(&dir).is_empty());
+        let replacement = dir.write("replacement", b"whole");
+        let mut staged = stage_with(&out, |partial| {
+            std::fs::rename(&replacement, partial).map_err(io_error)
+        })
+        .unwrap();
+        assert!(!out.exists());
+        staged.move_to_new(&out).unwrap();
+        drop(staged);
+        assert_eq!(std::fs::read(&out).unwrap(), b"whole");
+        assert_eq!(leftovers(&dir), ["out"]);
     }
 
     #[test]

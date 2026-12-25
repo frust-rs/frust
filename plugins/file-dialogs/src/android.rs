@@ -25,6 +25,7 @@
 //! | `copyDocumentPrefix` | `(long requestId, String uri, String destPath, long maxBytes) -> int` | as `copyDocument`, but a longer document is cut short at `maxBytes` |
 //! | `writeDocument` | `(long requestId, String treeUri, String displayName, String mimeType, String sourcePath) -> int` | [`PENDING`] or [`NOT_INITIALIZED`]; answered through `nativeOnTree` carrying the name the provider gave the document, or `nativeOnCode` |
 //! | `cancel` | `(long requestId) -> void` | nothing; an unknown or already-answered id is ignored |
+//! | `exportFinished` | `(long requestId) -> boolean` | whether that export finished copying, so `cancel` no longer stops it |
 //! | `isTreeGranted` | `(String uri) -> boolean` | whether a persisted read grant covers `uri` |
 //! | `isTreeWritable` | `(String uri) -> boolean` | whether a persisted write grant covers `uri` |
 //! | `releaseTree` | `(String uri) -> void` | nothing; drops the persisted grant, read and write |
@@ -78,7 +79,8 @@
 //! chunks or entries and remove their partial output. A write is the exception to the
 //! local cancel ([`CancelEnd::Host`]): it waits for the host's own answer, which is
 //! either the name of a document that stays or a cancel whose document is already
-//! removed. A user dismissing a dialog keeps its own result (`Ok(None)`, an empty `Vec` or
+//! removed. So does an export whose copy finished before the cancel reached the host
+//! (`exportFinished`), which keeps its document. A user dismissing a dialog keeps its own result (`Ok(None)`, an empty `Vec` or
 //! [`ExportOutcome::Cancelled`]); [`FileDialogError::Cancelled`] means the
 //! token fired. The progress export only stores the latest value in the
 //! request's slot and wakes the waiter, which forwards it through a
@@ -201,7 +203,8 @@ struct Slot {
 /// What ends a request's wait once its token fired and the host was told.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum CancelEnd {
-    /// The cancel itself: the host may be behind a system dialog.
+    /// The cancel itself: the host may be behind a system dialog. An export that already
+    /// finished copying still waits for the host's answer.
     #[default]
     Local,
     /// Only the host's answer, which comes after it cleaned up.
@@ -774,7 +777,7 @@ fn request_answer(
 }
 
 /// The cancel hook for `request_id`: tell the host, then end the wait locally
-/// unless only the host may end it. A [`CancelEnd::Host`] request the host could
+/// unless only the host may end it or its export had already finished. A [`CancelEnd::Host`] request the host could
 /// not be told of goes on, and the host still answers it. Runs on whichever thread called [`CancelToken::cancel`].
 fn cancel_request(request_id: u64) {
     let sent = with_host(|env, class| {
@@ -786,15 +789,26 @@ fn cancel_request(request_id: u64) {
                 &[JValue::Long(request_id as jlong)],
             )?
             .v()
+        })?;
+        // Asked after `cancel`, which settles it: the host then stops or keeps the export.
+        run_jni(env, "FrustFileDialogsHost.exportFinished", |env| {
+            env.call_static_method(
+                class,
+                jni_str!("exportFinished"),
+                jni_sig!("(J)Z"),
+                &[JValue::Long(request_id as jlong)],
+            )?
+            .z()
         })
     });
-    if let Err(err) = sent {
+    let export_finished = sent.unwrap_or_else(|err| {
         log::warn!("frust-file-dialogs: cancelling the request on the host failed: {err}");
-    }
+        false
+    });
     let host_ends = lock(&WAITS)
         .get(&request_id)
         .is_some_and(|slot| slot.cancel_end == CancelEnd::Host);
-    if host_ends {
+    if host_ends || export_finished {
         return;
     }
     deliver(request_id, Answer::Cancelled);
