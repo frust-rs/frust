@@ -1125,7 +1125,7 @@ pub mod authoring {
     /// is a [`VerticalBarEdge`].
     pub use frust_core::{
         CornerInset, CornerInsets, DisplayFeature, DisplayFeatureKind, DisplayFeatures,
-        VerticalBarEdge, WindowEdgeInsets, WindowInsets,
+        FoldPosture, VerticalBarEdge, WindowEdgeInsets, WindowInsets,
     };
 
     /// The window-shape value recovered via
@@ -1138,7 +1138,11 @@ pub mod authoring {
     /// [`WindowState`] (the live maximized/fullscreen/focused/minimized flags,
     /// absent off desktop) is lifted the same way; see the facade's window-control
     /// re-export.
-    pub use frust_core::{Orientation, WindowMetrics, WindowState};
+    pub use frust_core::{
+        HEIGHT_CLASS_EXPANDED_MIN, HEIGHT_CLASS_MEDIUM_MIN, HeightSizeClass, Orientation,
+        WIDTH_CLASS_EXPANDED_MIN, WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN,
+        WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass, WindowMetrics, WindowSizeClass, WindowState,
+    };
 
     /// The accessibility-node vocabulary a widget that *contributes* a
     /// semantics node needs — as opposed to one that only forwards a child's.
@@ -2225,8 +2229,11 @@ pub use frust_render::{max_backdrops_per_frame, set_max_backdrops_per_frame};
 /// `DisplayFeature.margins`) and the display-feature types sit here as well as in
 /// [`authoring`].
 pub use frust_core::{
-    DisplayFeature, DisplayFeatureKind, DisplayFeatures, Orientation, VerticalBarEdge,
-    WindowEdgeInsets, WindowInsets, WindowMetrics,
+    DisplayFeature, DisplayFeatureKind, DisplayFeatures, FoldPosture, HEIGHT_CLASS_EXPANDED_MIN,
+    HEIGHT_CLASS_MEDIUM_MIN, HeightSizeClass, Orientation, VerticalBarEdge,
+    WIDTH_CLASS_EXPANDED_MIN, WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN,
+    WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass, WindowEdgeInsets, WindowInsets, WindowMetrics,
+    WindowSizeClass,
 };
 
 /// The pointer-cursor vocabulary, flat-re-exported from `frust-core::event` (and
