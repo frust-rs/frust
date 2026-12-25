@@ -32,11 +32,17 @@ const HAN: &[u8] = include_bytes!("../../../testing/fonts/NotoSansJP-Subset.otf"
 const THAI: &[u8] = include_bytes!("../../../testing/fonts/NotoSansThai-Subset.ttf");
 const INTER: &[u8] = include_bytes!("../../frust-shell-web/fonts/InterVariable.ttf");
 
+/// Mid-tone colours: every channel is between 0 and 255 and differs from the
+/// others, so a wrong un-premultiply or a swapped channel shows.
+const RUST: Color = Color::from_rgb8(190, 90, 40);
+const TEAL_60: Color = Color::from_rgba8(30, 120, 150, 153);
+
 // `rasterize` uses the best SIMD level the CPU has. In an experiment made
 // before this crate existed, a phone at Neon and x86 at the baseline level
 // differed in at most 8 bytes of about 2 MB, each by 1. For these goldens the
 // scalar and AVX2 levels of an i5-12600 differ in 0 bytes. The limits below
-// leave room above both.
+// leave room above both. They hold the premultiplied bytes: at a low alpha one
+// level there is many levels of the straight colour.
 /// The most a byte may differ from the baseline's.
 const MAX_BYTE_DELTA: u8 = 2;
 /// The most bytes that may differ at all, per thousand (0.5 %).
@@ -47,6 +53,7 @@ struct Golden {
     name: &'static str,
     font: &'static [u8],
     text: &'static str,
+    color: Color,
     /// A weight to ask of a variable face, which must then draw it by its
     /// variation coordinates; `None` for the regular weight.
     variable_weight: Option<FontWeight>,
@@ -61,6 +68,7 @@ fn latin() {
         name: "latin",
         font: LATIN,
         text: "Hello, Hello",
+        color: RUST,
         variable_weight: None,
         max_width: None,
         size: (173, 44),
@@ -68,16 +76,18 @@ fn latin() {
     });
 }
 
+/// The marks over the capital reach above the line's box, and the image grows.
 #[test]
 fn vietnamese() {
     check(&Golden {
         name: "vietnamese",
         font: INTER,
-        text: "Tiếng Việt: phở, bánh mì, đường",
+        text: "Tiếng Việt: phở, bánh mì, NGUYỄN",
+        color: Color::BLACK,
         variable_weight: Some(FontWeight::SEMI_BOLD),
         max_width: None,
-        size: (492, 39),
-        baseline: 30.0,
+        size: (532, 44),
+        baseline: 35.0,
     });
 }
 
@@ -87,6 +97,7 @@ fn han() {
         name: "han",
         font: HAN,
         text: "日本語, 日本",
+        color: Color::BLACK,
         variable_weight: None,
         max_width: None,
         size: (177, 47),
@@ -100,6 +111,7 @@ fn thai() {
         name: "thai",
         font: THAI,
         text: "ที่นี่ผู้ดูแลกุ้งปิ้ง",
+        color: Color::BLACK,
         variable_weight: None,
         max_width: None,
         size: (189, 49),
@@ -114,6 +126,7 @@ fn arabic() {
         name: "arabic",
         font: ARABIC,
         text: "مرحبا, مرحبا",
+        color: TEAL_60,
         variable_weight: None,
         max_width: Some(240.0),
         size: (240, 68),
@@ -144,7 +157,7 @@ fn check(golden: &Golden) {
         .register_fonts(golden.font.to_vec())
         .expect("the bundled face registers");
     let names = families.into_iter().map(|family| family.name);
-    let mut style = TextStyle::new(32.0, Color::BLACK).with_family(FontFamily::stack(names));
+    let mut style = TextStyle::new(32.0, golden.color).with_family(FontFamily::stack(names));
     if let Some(weight) = golden.variable_weight {
         style = style.with_weight(weight);
     }
@@ -174,6 +187,7 @@ fn check(golden: &Golden) {
     let image = rasterize(&mut cx, golden.text, &style, &options).expect("the text draws");
     assert_eq!(cx.notdef_glyph_count(), 0, "a character has no glyph");
     assert_eq!(image.skipped_glyphs, 0, "a glyph was not drawn");
+    assert!(!image.clipped, "ink was cut off");
     assert_eq!(
         ((image.width, image.height), image.baseline),
         (golden.size, golden.baseline),
@@ -191,7 +205,7 @@ fn check(golden: &Golden) {
         .unwrap_or_else(|error| panic!("no baseline at {}: {error}", path.display()))
         .into_rgba8();
     assert_eq!(drawn.dimensions(), expected.dimensions(), "baseline size");
-    if let Err(difference) = compare(drawn.as_raw(), expected.as_raw()) {
+    if let Err(difference) = compare(&premultiplied(&drawn), &premultiplied(&expected)) {
         let actual =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-actual.png", golden.name));
         drawn.save(&actual).expect("the drawn image is written");
@@ -207,6 +221,18 @@ fn baseline_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/goldens")
         .join(format!("{name}.png"))
+}
+
+/// The bytes the renderer wrote, up to rounding, before they became straight.
+fn premultiplied(image: &RgbaImage) -> Vec<u8> {
+    image
+        .pixels()
+        .flat_map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            let scaled = |channel| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
+            [scaled(r), scaled(g), scaled(b), a]
+        })
+        .collect()
 }
 
 /// Holds `drawn` to the two limits against `expected`.
