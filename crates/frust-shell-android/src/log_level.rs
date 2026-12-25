@@ -41,7 +41,7 @@ mod android {
 
     /// The raw value of [`super::LEVEL_PROPERTY`], `None` when unset or empty.
     pub(crate) fn property_value() -> Option<String> {
-        let name = CStr::from_bytes_with_nul(b"debug.frust.log\0").expect("static NUL-terminated");
+        let name = c"debug.frust.log";
         let mut buf = [0 as c_char; PROP_VALUE_MAX];
         // SAFETY: `name` is a valid NUL-terminated string for the call's duration, and `buf` is
         // writable for `PROP_VALUE_MAX` bytes, the most `__system_property_get` ever writes
