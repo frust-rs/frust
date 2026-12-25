@@ -135,10 +135,9 @@ glifo = { version = "=0.3.0", default-features = false, features = ["std"] }
 # Dev-only hinting-instance probe (crates/frust-engine/tests/hint_instance_probe.rs): never a runtime
 # dependency. Must move with glifo's skrifa pin; same version and features glifo enables.
 skrifa = { version = "0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
-# CPU rasterizer on the same core as the engine (moves in lockstep with `vello_common`/`glifo` above). Two
-# users: frust-text-raster, a runtime dependency (text to pixels without a GPU), and frust-testing's golden
-# oracle, which the key is named after. `u8_pipeline` is mandatory: vello_cpu 0.2.0 fails to compile without
-# a pipeline, and u8 is what the engine rasterizes with. Keep `png`/`multithreading` off.
+# CPU rasterizer on the engine's core (lockstep with the two rows above): a runtime dependency of
+# frust-text-raster and frust-testing's oracle, which names the key. `u8_pipeline` is mandatory (0.2.0 does
+# not compile without a pipeline; u8 is what the engine rasterizes with). Keep `png`/`multithreading` off.
 vello_cpu_oracle = { package = "vello_cpu", version = "=0.2.0", default-features = false, features = [
     "std",
     "text",
