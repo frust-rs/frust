@@ -16,38 +16,30 @@
 //! fonts for Chinese are of that kind: register a font that covers the scripts
 //! you draw ([`TextContext::register_fonts`]) to be sure they are drawn.
 //!
-//! A face that does not parse is skipped too, and so is a glyph built to take
-//! very long to draw. The glyphs of a face that parses are not checked for
-//! damage: `glifo` can still panic on a corrupt outline or on corrupt `COLR`
-//! data, so register only font files you trust.
+//! A face that does not parse is skipped too. The glyphs *inside* one that does
+//! are not checked: a font built to be malicious can make drawing panic, hang or
+//! use a great deal of time and memory, here as on screen, where the same library
+//! reads it. Register only fonts you trust: [`rasterize`] has no timeout.
 //!
 //! The guide is `docs/render/text-rasterize.md` in the repository.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
-use std::ops::Range;
 
-use frust_scene::{FontHandle, GlyphRun};
+use frust_scene::GlyphRun;
 use frust_text::{TextContext, TextStyle};
 use glifo::FontEmbolden;
 use kurbo::{Affine, Diagonal2, Point, Rect, Vec2};
 use peniko::{Brush, FontData};
 use read_fonts::model::pen::OutlinePen;
-use read_fonts::ps::cff::{CffFontRef, blend::BlendState, dict, fd_select::FdSelect, index::Index};
-use read_fonts::ps::cs::{self, CharstringContext, CharstringKind, CommandSink};
+use read_fonts::ps::cff::CffFontRef;
 use read_fonts::ps::error::Error as CharstringError;
-use read_fonts::tables::cff::Cff;
-use read_fonts::tables::cff2::Cff2;
-use read_fonts::tables::colr::{ClipBox, Colr, Paint};
+use read_fonts::tables::colr::{ClipBox, Colr};
 use read_fonts::tables::glyf::{Anchor, CompositeGlyph, CompositeGlyphFlags, Glyf, Glyph as Shape};
-use read_fonts::tables::varc::{Condition, Varc, VarcComponent, VarcFlags};
-use read_fonts::tables::variations::ItemVariationStore;
-use read_fonts::tables::{
-    gvar::GlyphDelta, gvar::Gvar, hmtx::Hmtx, layout::CoverageTable, loca::Loca,
-};
-use read_fonts::types::{F2Dot14, Fixed, GlyphId, Tag, Uint24};
-use read_fonts::{FontRead, FontRef, TableProvider};
+use read_fonts::tables::{gvar::GlyphDelta, gvar::Gvar, hmtx::Hmtx, loca::Loca};
+use read_fonts::types::{F2Dot14, Fixed, GlyphId, Tag};
+use read_fonts::{FontRef, TableProvider};
 use vello_cpu_oracle as vello_cpu;
 
 use vello_cpu::{Glyph, Level, PixmapMut, RenderContext, RenderSettings, Resources};
@@ -93,16 +85,13 @@ pub struct RasterizedText {
     /// The face's own box stood in for a glyph this crate cannot measure, so
     /// `clipped` cannot be relied on: ink that leaves that box may be cut off
     /// without it. The image may also be up to one em larger on each side than
-    /// its ink. No ordinary outline font causes this; the guide lists what does.
+    /// its ink. Few ordinary fonts cause this; the guide lists what does.
     pub approximate_bounds: bool,
-    /// How many glyphs were left out. All of a run's are when its face cannot
-    /// be drawn: it does not parse, has no outlines (`glyf`, `CFF `, `CFF2`)
-    /// and no `COLR` table, or draws from bitmaps first, as many emoji fonts
-    /// do. One glyph alone is when it would take far more work to draw than any
-    /// real glyph does, which only a corrupt or hostile font asks for, or when
-    /// that cannot be told (the guide says for which).
+    /// How many glyphs were left out because their face cannot be drawn: it
+    /// does not parse, has no outlines (`glyf`, `CFF `, `CFF2`) and no `COLR`
+    /// table, or draws from bitmaps first, as many emoji fonts do.
     ///
-    /// Two kinds of glyph in a face that is drawn **draw nothing** and are not
+    /// The rule is per run, so two kinds of glyph **draw nothing** and are not
     /// counted: one that is only a bitmap in a face that has outlines, and one
     /// missing from `COLR` in a face without outlines. A character no font
     /// covers is not counted either: it is drawn as a missing-glyph box
@@ -271,8 +260,7 @@ fn rasterize_at(
     let box_width = max_width.map_or(longest, |width| width.max(longest));
     let bare = image_size(f64::from(box_width), size.height, scale, options)?;
     let layout = layout.aligned_to(box_width);
-    let mut runs = layout.to_scene_runs(Point::ZERO);
-    let costly_glyphs = drop_costly_glyphs(&mut runs);
+    let runs = layout.to_scene_runs(Point::ZERO);
 
     let em = runs.iter().fold(0.0, |em: f32, run| em.max(run.font_size));
     let (ink, approximate_bounds) = ink_bounds(&runs, Affine::scale(scale));
@@ -293,7 +281,7 @@ fn rasterize_at(
         origin_y: canvas.origin_y,
         clipped: canvas.clipped,
         approximate_bounds,
-        skipped_glyphs: skipped_glyphs.saturating_add(costly_glyphs),
+        skipped_glyphs,
     })
 }
 
@@ -381,588 +369,8 @@ const INK_MARGIN: f64 = 1.0 / 32.0;
 /// The same, in font units: `glifo` rounds a variable outline to whole units.
 const INK_MARGIN_UNITS: f64 = 1.0;
 
-/// Deeper than this, `glifo`'s font reader refuses a composite glyph. It has no
-/// limit of its own for the conditions in `VARC`, so they get the same one here.
+/// Deeper than this, `glifo`'s font reader refuses a composite glyph.
 const MAX_COMPONENT_DEPTH: u32 = 32;
-
-/// The most [`Work`] a glyph may take; one over it is left out of the drawing.
-///
-/// Nested components, subroutines and paints can double at each level, so a
-/// small font can ask `glifo` for hours of work. No real glyph comes near: the
-/// largest count over every glyph of the fonts in this repository is 3,836, for
-/// an emoji of the `COLR` test font.
-const WORK_BUDGET: usize = 1 << 20;
-
-/// The work of visiting one component or one paint, which costs a reader far
-/// more than a point does.
-const VISIT_WORK: usize = 64;
-
-/// Deeper than this, `glifo`'s font reader refuses a `COLR` paint graph.
-const MAX_PAINT_DEPTH: u32 = 64;
-
-/// What it takes to read a glyph, counted instead of timed so that every
-/// machine agrees: about one unit for a point, a delta or a charstring's byte.
-/// It is never less than what the reader does, whatever is wrong with the font.
-#[derive(Default)]
-struct Work(Cell<usize>);
-
-impl Work {
-    /// Adds `units`; `None` once the glyph is over the budget.
-    fn spend(&self, units: usize) -> Option<()> {
-        self.0.set(self.0.get().saturating_add(units));
-        (self.0.get() <= WORK_BUDGET).then_some(())
-    }
-
-    /// Puts the glyph over the budget, where its work cannot be told.
-    fn refuse(&self) -> Option<()> {
-        self.spend(WORK_BUDGET + 1)
-    }
-}
-
-/// Removes the glyphs over [`WORK_BUDGET`] from `runs`, and returns how many.
-fn drop_costly_glyphs(runs: &mut [GlyphRun]) -> u32 {
-    let mut dropped = 0u32;
-    for run in runs {
-        let Some((face, _)) = drawable_face(run.font.font()) else {
-            continue;
-        };
-        let coords = coords_of(&run.font);
-        let reader = Reader::new(&face, &coords);
-        let mut affordable = HashMap::new();
-        run.glyphs.retain(|glyph| {
-            let keep = *affordable
-                .entry(glyph.id)
-                .or_insert_with(|| reader.work(GlyphId::new(glyph.id)) <= WORK_BUDGET);
-            dropped = dropped.saturating_add(u32::from(!keep));
-            keep
-        });
-    }
-    dropped
-}
-
-/// The variation coordinates `font` is drawn at.
-fn coords_of(font: &FontHandle) -> Vec<F2Dot14> {
-    let coords = font.normalized_coords().iter();
-    coords.map(|coord| F2Dot14::from_bits(*coord)).collect()
-}
-
-/// The subroutines of a `CFF ` or `CFF2` outline; every call is counted, so an
-/// evaluation ends when it is over the budget.
-struct Subroutines<'a> {
-    /// The table, its charstrings, and the global and local subroutines.
-    cff: (&'a [u8], &'a Index<'a>, &'a Index<'a>, &'a Index<'a>),
-    byte_work: usize,
-    work: &'a Work,
-}
-
-impl Subroutines<'_> {
-    fn spend(&self, units: usize) -> Result<(), CharstringError> {
-        let spent = self.work.spend(units);
-        spent.ok_or(CharstringError::CharstringNestingDepthLimitExceeded)
-    }
-
-    fn count<'s>(&self, code: &'s [u8]) -> Result<&'s [u8], CharstringError> {
-        self.spend(self.byte_work.saturating_mul(1 + code.len()))?;
-        Ok(code)
-    }
-}
-
-impl CharstringContext for Subroutines<'_> {
-    fn kind(&self) -> CharstringKind {
-        self.cff.kind()
-    }
-
-    fn seac_components(&self, base: i32, accent: i32) -> Result<[&[u8]; 2], CharstringError> {
-        // Each of the two is searched for in the list of glyph names.
-        self.spend((self.cff.1.count() as usize).saturating_mul(2))?;
-        let [base, accent] = self.cff.seac_components(base, accent)?;
-        Ok([self.count(base)?, self.count(accent)?])
-    }
-
-    fn global_subr(&self, index: i32) -> Result<&[u8], CharstringError> {
-        self.count(self.cff.global_subr(index)?)
-    }
-
-    fn subr(&self, index: i32) -> Result<&[u8], CharstringError> {
-        self.count(self.cff.subr(index)?)
-    }
-}
-
-/// Draws nothing, for an evaluation that only counts.
-struct NoSink;
-
-impl CommandSink for NoSink {
-    fn move_to(&mut self, _: Fixed, _: Fixed) {}
-    fn line_to(&mut self, _: Fixed, _: Fixed) {}
-    fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
-    fn close(&mut self) {}
-}
-
-/// The most regions one delta of `store` has, and the number of axes.
-fn store_size(store: &ItemVariationStore<'_>) -> (usize, usize) {
-    let data = store.item_variation_data();
-    let regions = data.iter().flatten().flatten();
-    let regions = regions.map(|data| data.region_indexes().len()).max();
-    let axes = store.variation_region_list();
-    let axes = axes.map_or(0, |list| usize::from(list.axis_count()));
-    (regions.unwrap_or(0), axes)
-}
-
-/// The work of reading one delta from `store`.
-fn delta_work(store: Option<ItemVariationStore<'_>>) -> usize {
-    let (regions, axes) = store.map_or((0, 0), |store| store_size(&store));
-    regions * (1 + axes)
-}
-
-/// A `CFF ` or `CFF2` table as `glifo`'s font reader sees it. [`CffFontRef`],
-/// which measures, is stricter and picks a glyph's subroutines by other rules.
-struct CffReader<'a> {
-    data: &'a [u8],
-    is_cff2: bool,
-    global_subrs: Index<'a>,
-    charstrings: Index<'a>,
-    font_dicts: Index<'a>,
-    select: Option<FdSelect<'a>>,
-    private: Range<usize>,
-    store: Option<ItemVariationStore<'a>>,
-    /// The work of a charstring's byte: one that blends or picks its variation
-    /// data goes through the axes of the regions.
-    byte_work: usize,
-}
-
-impl<'a> CffReader<'a> {
-    /// `None` where the reader refuses the table too.
-    fn new(face: &FontRef<'a>) -> Option<Self> {
-        let cff2 = || {
-            let cff: Cff2<'a> = face.cff2().ok()?;
-            let (data, top) = (cff.offset_data().as_bytes(), cff.top_dict_data());
-            Self::with_top_dict(data, true, top, cff.global_subrs().into())
-        };
-        cff2().or_else(|| {
-            let cff: Cff<'a> = face.cff().ok()?;
-            let (data, top) = (cff.offset_data().as_bytes(), cff.top_dicts().get(0).ok()?);
-            Self::with_top_dict(data, false, top, cff.global_subrs().into())
-        })
-    }
-
-    fn with_top_dict(
-        data: &'a [u8],
-        is_cff2: bool,
-        top_dict: &'a [u8],
-        global_subrs: Index<'a>,
-    ) -> Option<Self> {
-        let from = |at: usize| data.get(at..).unwrap_or_default();
-        let index = |at| Index::new(from(at), is_cff2).ok();
-        let mut cff = Self {
-            data,
-            is_cff2,
-            global_subrs,
-            charstrings: Index::Empty,
-            font_dicts: Index::Empty,
-            select: None,
-            private: 0..0,
-            store: None,
-            byte_work: 1,
-        };
-        for entry in dict::entries(top_dict, None) {
-            match entry.ok()? {
-                dict::Entry::CharstringsOffset(at) => cff.charstrings = index(at)?,
-                dict::Entry::FdArrayOffset(at) => cff.font_dicts = index(at)?,
-                dict::Entry::FdSelectOffset(at) => {
-                    cff.select = Some(FdSelect::read(from(at).into()).ok()?);
-                }
-                dict::Entry::PrivateDictRange(range) => cff.private = range,
-                dict::Entry::VariationStoreOffset(at) if is_cff2 => {
-                    // Two bytes of length come first.
-                    let store = from(at.checked_add(2)?);
-                    cff.store = Some(ItemVariationStore::read(store.into()).ok()?);
-                }
-                _ => {}
-            }
-        }
-        if let Some(store) = &cff.store {
-            let (regions, axes) = store_size(store);
-            // It keeps the scalars of 16 regions, and computes the others again.
-            cff.byte_work = 1 + axes * (1 + regions.saturating_sub(16));
-        }
-        Some(cff)
-    }
-
-    /// `None` where the reader gives up on the glyph, or when the budget is spent.
-    fn glyph_work(&self, glyph: GlyphId, coords: &[F2Dot14], work: &Work) -> Option<()> {
-        let private = if self.font_dicts.count() == 0 {
-            self.private.clone()
-        } else {
-            let select = self.select.as_ref();
-            let index = select.and_then(|select| select.font_index(glyph));
-            let font_dict = self.font_dicts.get(index.unwrap_or(0).into()).ok()?;
-            work.spend(font_dict.len())?;
-            let mut private = None;
-            for entry in dict::entries(font_dict, None) {
-                if let dict::Entry::PrivateDictRange(range) = entry.ok()? {
-                    private = Some(range);
-                }
-            }
-            private?
-        };
-        let blend = |index| match self.store.clone() {
-            Some(store) => BlendState::new(store, coords, index).ok().map(Some),
-            None => Some(None),
-        };
-        let private_dict = self.data.get(private.clone())?;
-        work.spend(self.byte_work.saturating_mul(16 + private_dict.len()))?;
-        let (mut subrs_at, mut store_index) = (None, 0);
-        for entry in dict::entries(private_dict, blend(0)?) {
-            match entry.ok()? {
-                dict::Entry::SubrsOffset(at) => subrs_at = Some(private.start.checked_add(at)?),
-                dict::Entry::VariationStoreIndex(index) => store_index = index,
-                _ => {}
-            }
-        }
-        let subrs = match subrs_at {
-            Some(at) => Index::new(self.data.get(at..).unwrap_or_default(), self.is_cff2).ok()?,
-            None => Index::Empty,
-        };
-        let calls = Subroutines {
-            cff: (self.data, &self.charstrings, &self.global_subrs, &subrs),
-            byte_work: self.byte_work,
-            work,
-        };
-        let code = self.charstrings.get(glyph.to_u32() as usize).ok()?;
-        let code = calls.count(code).ok()?;
-        cs::evaluate(&calls, blend(store_index)?, code, &mut NoSink).ok()?;
-        Some(())
-    }
-}
-
-/// The tables `glifo` and its font reader go through to draw a glyph, to count
-/// the work of it.
-///
-/// The counting walks visit all that the reader visits, and more. In each method
-/// `None` means only that the budget is spent: what cannot be read adds nothing
-/// and the count goes on, because the reader often does too. It draws a glyph
-/// without its deltas when they are bad, and tries a paint again after an error.
-/// Deltas count at any coordinates, for a component can have its own.
-struct Reader<'a> {
-    coords: &'a [F2Dot14],
-    colr: Option<Colr<'a>>,
-    /// The work of one delta of a paint.
-    paint_delta: usize,
-    varc: Option<(Varc<'a>, CoverageTable<'a>)>,
-    /// The axes of the face, which a `VARC` component can set.
-    axes: usize,
-    glyf: Option<(Loca<'a>, Glyf<'a>)>,
-    gvar: Option<Gvar<'a>>,
-    cff: Option<CffReader<'a>>,
-    /// The work of the advance width, which is read with a `CFF2` outline.
-    advance_delta: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(face: &FontRef<'a>, coords: &'a [F2Dot14]) -> Self {
-        let colr = face.colr().ok();
-        let paint_store = colr.as_ref().and_then(|colr| colr.item_variation_store());
-        let hvar = face.hvar().ok();
-        let varc = face.varc().ok();
-        Self {
-            coords,
-            paint_delta: delta_work(paint_store.and_then(Result::ok)),
-            colr,
-            varc: varc.and_then(|varc| varc.coverage().ok().map(|covered| (varc, covered))),
-            axes: face.fvar().map_or(0, |fvar| fvar.axis_count().into()),
-            glyf: face.loca(None).ok().zip(face.glyf().ok()),
-            gvar: face.gvar().ok(),
-            cff: CffReader::new(face),
-            advance_delta: delta_work(hvar.and_then(|hvar| hvar.item_variation_store().ok())),
-        }
-    }
-
-    /// The work of drawing `glyph`, counted to a little past the budget at most.
-    fn work(&self, glyph: GlyphId) -> usize {
-        let work = Work::default();
-        let _ = self.glyph_work(glyph, &work);
-        work.0.get()
-    }
-
-    fn glyph_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
-        let Some(colr) = &self.colr else {
-            return self.outline_work(glyph, work);
-        };
-        if let Ok(Some((paint, _))) = colr.v1_base_glyph(glyph) {
-            return self.paint_work(colr, &paint, None, 0, work);
-        }
-        let Ok(Some(layers)) = colr.v0_base_glyph(glyph) else {
-            return self.outline_work(glyph, work);
-        };
-        for layer in layers {
-            work.spend(VISIT_WORK)?;
-            if let Ok((shape, _)) = colr.v0_layer(layer) {
-                self.outline_work(shape.into(), work)?;
-            }
-        }
-        Some(())
-    }
-
-    /// `filled` is the glyph that each colour in `paint` is drawn through, one
-    /// at a time.
-    fn paint_work(
-        &self,
-        colr: &Colr<'_>,
-        paint: &Paint<'_>,
-        filled: Option<GlyphId>,
-        depth: u32,
-        work: &Work,
-    ) -> Option<()> {
-        work.spend(VISIT_WORK)?;
-        if depth >= MAX_PAINT_DEPTH {
-            return Some(());
-        }
-        let data = paint.offset_data();
-        // The formats with deltas are the odd ones, but for two; none has more
-        // than six.
-        let varies = matches!(data.read_at::<u8>(0), Ok(format) if format % 2 == 1)
-            && !matches!(paint, Paint::ColrLayers(_) | Paint::ColrGlyph(_));
-        let paint_delta = if varies { self.paint_delta } else { 0 };
-        work.spend(paint_delta.saturating_mul(6))?;
-        // Where the 24-bit offset in byte `at` of the paint leads. Byte 1 of
-        // every format below holds its colour line, its child or its source.
-        let follow = |at| data.split_off(data.read_at::<Uint24>(at).ok()?.to_u32() as usize);
-        let visit = |paint: Option<Paint<'_>>, filled| match paint {
-            Some(paint) => self.paint_work(colr, &paint, filled, depth + 1, work),
-            None => Some(()),
-        };
-        let child = |at, filled| visit(follow(at).and_then(|data| Paint::read(data).ok()), filled);
-        let fill = || filled.map_or(Some(()), |glyph| self.outline_work(glyph, work));
-        match paint {
-            Paint::Solid(_) | Paint::VarSolid(_) => fill(),
-            Paint::LinearGradient(_)
-            | Paint::VarLinearGradient(_)
-            | Paint::RadialGradient(_)
-            | Paint::VarRadialGradient(_)
-            | Paint::SweepGradient(_)
-            | Paint::VarSweepGradient(_) => {
-                let stops = follow(1).and_then(|line| line.read_at::<u16>(1).ok());
-                let stop_work = paint_delta.saturating_mul(2).saturating_add(1);
-                work.spend(stop_work.saturating_mul(stops.unwrap_or(0).into()))?;
-                fill()
-            }
-            Paint::ColrLayers(layers) => {
-                let first = layers.first_layer_index() as usize;
-                let end = first.saturating_add(layers.num_layers().into());
-                (first..end).try_for_each(|layer| {
-                    visit(colr.v1_layer(layer).ok().map(|(paint, _)| paint), filled)
-                })
-            }
-            Paint::ColrGlyph(glyph) => {
-                let base = colr.v1_base_glyph(glyph.glyph_id().into()).ok().flatten();
-                visit(base.map(|(paint, _)| paint), filled)
-            }
-            Paint::Glyph(glyph) => {
-                let glyph = glyph.glyph_id().into();
-                // The reader first tries to fill the glyph with each colour. If
-                // that fails it clips to the glyph and starts over.
-                child(1, Some(glyph))?;
-                self.outline_work(glyph, work)?;
-                child(1, None)
-            }
-            // A layer ends the first try, so nothing in it is filled there.
-            Paint::Composite(_) => {
-                child(5, None)?;
-                child(1, None)
-            }
-            _ => child(1, filled),
-        }
-    }
-
-    fn outline_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
-        if let Some((varc, covered)) = &self.varc
-            && let Some(index) = covered.get(glyph)
-        {
-            self.varc_work((varc, covered), glyph, index, &mut Vec::new(), work)?;
-        }
-        // Also for such a glyph: the reader ignores a `VARC` table with a bad
-        // variation store.
-        self.base_work(glyph, work)
-    }
-
-    fn varc_work(
-        &self,
-        tables: (&Varc<'_>, &CoverageTable<'_>),
-        glyph: GlyphId,
-        index: u16,
-        parents: &mut Vec<GlyphId>,
-        work: &Work,
-    ) -> Option<()> {
-        let (varc, covered) = tables;
-        if parents.len() >= MAX_COMPONENT_DEPTH as usize {
-            return Some(());
-        }
-        let Ok(shape) = varc.glyph(index.into()) else {
-            return Some(());
-        };
-        parents.push(glyph);
-        for part in shape.components() {
-            work.spend(VISIT_WORK)?;
-            // Where the next component starts is not known then.
-            let Ok(part) = part else {
-                break;
-            };
-            self.component_work(varc, &part, work)?;
-            let part = part.gid();
-            match covered.get(part).filter(|_| !parents.contains(&part)) {
-                Some(index) => self.varc_work(tables, part, index, parents, work)?,
-                None => self.base_work(part, work)?,
-            }
-        }
-        parents.pop();
-        Some(())
-    }
-
-    /// The condition, the coordinates and the transform of a `VARC` component.
-    fn component_work(&self, varc: &Varc<'_>, part: &VarcComponent<'_>, work: &Work) -> Option<()> {
-        let values = part.axis_values();
-        let values = values.map_or(0, |values| values.count_or_compute());
-        work.spend(values)?;
-        let own_coords = VarcFlags::HAVE_AXES | VarcFlags::RESET_UNSPECIFIED_AXES;
-        if part.flags().intersects(own_coords) {
-            let store = varc.multi_var_store().and_then(Result::ok);
-            let regions = store.and_then(|store| store.region_list().ok());
-            work.spend(self.axes + regions.map_or(0, |list| list.region_count().into()))?;
-            // Which subroutines a charstring calls can depend on the coordinates,
-            // and those are not computed here.
-            let cff = self.cff.as_ref().filter(|_| self.glyf.is_none());
-            if cff.is_some_and(|cff| cff.store.is_some()) {
-                return work.refuse();
-            }
-        }
-        if let Some(index) = part.condition_index()
-            && let Some(Ok(list)) = varc.condition_list()
-            && let Ok(condition) = list.conditions().get(index as usize)
-        {
-            Self::condition_work(varc, &condition, 0, work)?;
-        }
-        if let Some(index) = part.axis_values_var_index() {
-            Self::tuple_work(varc, index, values, work)?;
-        }
-        match part.transform_var_index() {
-            // A transform has nine fields.
-            Some(index) => Self::tuple_work(varc, index, 9, work),
-            None => Some(()),
-        }
-    }
-
-    fn condition_work(
-        varc: &Varc<'_>,
-        condition: &Condition<'_>,
-        depth: u32,
-        work: &Work,
-    ) -> Option<()> {
-        work.spend(VISIT_WORK)?;
-        if depth > MAX_COMPONENT_DEPTH {
-            return work.refuse();
-        }
-        let visit = |nested: &Condition<'_>| Self::condition_work(varc, nested, depth + 1, work);
-        match condition {
-            Condition::Format1AxisRange(_) => Some(()),
-            Condition::Format2VariableValue(value) => {
-                Self::tuple_work(varc, value.var_index(), 1, work)
-            }
-            Condition::Format3And(all) => {
-                let mut nested = all.conditions().iter().flatten();
-                nested.try_for_each(|nested| visit(&nested))
-            }
-            Condition::Format4Or(any) => {
-                let mut nested = any.conditions().iter().flatten();
-                nested.try_for_each(|nested| visit(&nested))
-            }
-            Condition::Format5Negate(not) => {
-                let nested = not.condition().ok();
-                nested.map_or(Some(()), |nested| visit(&nested))
-            }
-        }
-    }
-
-    /// `count` deltas from the variation store of `VARC`.
-    fn tuple_work(varc: &Varc<'_>, index: u32, count: usize, work: &Work) -> Option<()> {
-        let store = varc.multi_var_store().and_then(Result::ok);
-        let Some((store, regions)) = store.and_then(|store| {
-            let regions = store.region_list().ok()?;
-            Some((store, regions))
-        }) else {
-            return Some(());
-        };
-        let Ok(data) = store.variation_data().get((index >> 16) as usize) else {
-            return Some(());
-        };
-        let regions = regions.regions();
-        data.region_indices().iter().try_for_each(|index| {
-            let region = regions.get(index.get().into());
-            let axes = region.map_or(0, |region| usize::from(region.region_axis_count()));
-            work.spend(1 + axes + count)
-        })
-    }
-
-    /// The outline in `glyf` or `CFF `.
-    fn base_work(&self, glyph: GlyphId, work: &Work) -> Option<()> {
-        if let Some((loca, glyf)) = &self.glyf {
-            return self.shape_work((loca, glyf), glyph, 0, work);
-        }
-        if let Some(cff) = &self.cff {
-            work.spend(self.advance_delta)?;
-            // The evaluation is the reader's own, so it ends where that ends.
-            let _ = cff.glyph_work(glyph, self.coords, work);
-        }
-        work.spend(0)
-    }
-
-    fn shape_work(
-        &self,
-        tables: (&Loca<'_>, &Glyf<'_>),
-        glyph: GlyphId,
-        depth: u32,
-        work: &Work,
-    ) -> Option<()> {
-        work.spend(VISIT_WORK)?;
-        if depth > MAX_COMPONENT_DEPTH {
-            return Some(());
-        }
-        let points = match tables.0.get_glyf(glyph, tables.1) {
-            Ok(Some(Shape::Simple(simple))) => {
-                simple.num_points() + simple.end_pts_of_contours().len()
-            }
-            Ok(Some(Shape::Composite(parts))) => {
-                let mut count = 0;
-                for (part, _) in parts.component_glyphs_and_flags() {
-                    self.shape_work(tables, part.into(), depth + 1, work)?;
-                    count += 1;
-                }
-                count
-            }
-            Ok(None) | Err(_) => 0,
-        };
-        work.spend(points)?;
-        let Some(gvar) = &self.gvar else {
-            return Some(());
-        };
-        // The reader draws the shape without its deltas when they are bad.
-        let Ok(Some(data)) = gvar.glyph_variation_data(glyph) else {
-            return Some(());
-        };
-        let axes = usize::from(gvar.axis_count());
-        for tuple in data.tuples() {
-            work.spend(1 + axes)?;
-            // A reader steps over the positions without a delta one by one.
-            let (count, end) = tuple.deltas().fold((0, 0), |(count, _), delta| {
-                (count + 1, usize::from(delta.position) + 1)
-            });
-            // It may also step through a list of points without deltas. A longer
-            // one than this stands for all points, and is not stepped through.
-            let listed = Some(tuple.point_numbers().count()).filter(|count| *count <= 0x7fff);
-            work.spend(points.max(count).max(end).max(listed.unwrap_or(0)))?;
-        }
-        Some(())
-    }
-}
 
 /// A box that holds every pixel `runs` can ink, mapped by `to_pixels`, and
 /// whether a face's own box stood in for part of it.
@@ -976,7 +384,12 @@ fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> (Option<Rect>, bool) {
         let Some((face, units_per_em)) = drawable_face(run.font.font()) else {
             continue;
         };
-        let coords = coords_of(&run.font);
+        let coords: Vec<F2Dot14> = run
+            .font
+            .normalized_coords()
+            .iter()
+            .map(|coord| F2Dot14::from_bits(*coord))
+            .collect();
         let outlines = Outlines::new(&face, units_per_em, &coords);
         let to_run = to_pixels * run.transform;
         let size = f64::from(run.font_size) / f64::from(units_per_em);
@@ -2281,6 +1694,24 @@ mod tests {
         assert!(whole.width() < 4.0 * 48.0, "{whole}");
     }
 
+    /// `glifo` draws a face that calls itself CID-keyed and has no font
+    /// dictionaries; the parser that measures refuses it.
+    #[test]
+    fn a_cff_table_that_cannot_be_measured_gets_the_face_box() {
+        let mut font = CJK.to_vec();
+        let offset = table_offset(&font, b"CFF ");
+        // The operator of the font dictionaries' offset, made an unknown one.
+        let operator = font[offset..][..100].windows(2).position(|b| b == [12, 36]);
+        font[offset + operator.expect("a CID-keyed font") + 1] = 0xff;
+
+        let (known, guessed) = (run_of(CJK.to_vec()), run_of(font));
+        assert!(!ink_bounds(&[known], Affine::IDENTITY).1);
+        let (bounds, approximate) = ink_bounds(std::slice::from_ref(&guessed), Affine::IDENTITY);
+        assert!(approximate && bounds.is_some_and(|bounds| bounds.area() > 0.0));
+        let (skipped, rgba) = draw_glyphs(&[guessed]);
+        assert!(skipped == 0 && rgba.iter().any(|byte| *byte != 0));
+    }
+
     /// Whatever room the limit leaves, even one that ends between two marks.
     #[test]
     fn missing_ink_is_always_reported() {
@@ -2758,8 +2189,8 @@ mod tests {
         glyph
     }
 
-    /// `font` with the `glyf` data of some glyphs replaced, and without `drop`.
-    fn with_glyphs(font: &[u8], glyphs: &[(u16, Vec<u8>)], drop: &[&[u8; 4]]) -> Vec<u8> {
+    /// `font` with the `glyf` data of some glyphs replaced, and with `gvar`.
+    fn with_glyphs(font: &[u8], glyphs: &[(u16, Vec<u8>)], gvar: Vec<u8>) -> Vec<u8> {
         let face = FontRef::new(font).expect("the font parses");
         let table = |tag| face.table_data(Tag::new(tag)).expect("the table is there");
         let (old, loca) = (table(b"glyf"), face.loca(None).expect("loca"));
@@ -2776,401 +2207,29 @@ mod tests {
         // `indexToLocFormat`: the offsets are 32 bits wide.
         let mut head = table(b"head").as_bytes().to_vec();
         head[51] = 1;
-        let new = [(*b"glyf", glyf), (*b"loca", offsets), (*b"head", head)];
-        sfnt(font, &[drop, &[b"glyf", b"loca", b"head"]].concat(), &new)
+        let new = [
+            (*b"glyf", glyf),
+            (*b"loca", offsets),
+            (*b"head", head),
+            (*b"gvar", gvar),
+        ];
+        sfnt(font, &[b"glyf", b"loca", b"head", b"gvar"], &new)
     }
 
-    /// Pairs of a glyph and the one it is to hold twice, from `root`: 31 levels.
-    fn doubling(font: &[u8], root: u16, spare: u16) -> Vec<(u16, u16)> {
-        let free = (1..glyph_count(font)).filter(|id| *id != root && *id != spare);
-        let chain: Vec<u16> = std::iter::once(root).chain(free).take(32).collect();
-        assert_eq!(chain.len(), 32);
-        chain.windows(2).map(|pair| (pair[0], pair[1])).collect()
-    }
-
-    /// A `CFF ` INDEX with 32-bit offsets.
-    fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
-        let mut index = (items.len() as u16).to_be_bytes().to_vec();
-        index.push(4);
-        let mut offset = 1u32;
-        index.extend(offset.to_be_bytes());
-        for item in items {
-            offset += item.len() as u32;
-            index.extend(offset.to_be_bytes());
-        }
-        index.extend(items.concat());
-        index
-    }
-
-    /// A number in a `CFF ` dictionary, always 5 bytes long.
-    fn cff_number(number: usize) -> Vec<u8> {
-        [vec![29], (number as u32).to_be_bytes().to_vec()].concat()
-    }
-
-    /// The subroutines of [`nested_subroutines`] and its charstrings.
-    fn nested_charstrings(count: u16, root: u16) -> [Vec<u8>; 2] {
-        // In a charstring a byte `139 + n` is the number `n`, which is 107 less
-        // than the subroutine's index; 29 calls it and 11 returns.
-        let calls = |next: u8| [32 + next, 29].repeat(100);
-        let mut subrs: Vec<Vec<u8>> = (1..10)
-            .map(|next| [calls(next), vec![11]].concat())
-            .collect();
-        subrs.push(vec![11]);
-        let square = vec![139, 139, 21, 239, 6, 239, 7, 39, 6, 14];
-        let glyphs: Vec<Vec<u8>> = (0..count)
-            .map(|id| {
-                if id == root {
-                    [calls(0), vec![14]].concat()
-                } else {
-                    square.clone()
-                }
-            })
-            .collect();
-        [cff_index(&subrs), cff_index(&glyphs)]
-    }
-
-    /// A `CFF ` table whose `root` calls nested subroutines, each one the next
-    /// a hundred times, and whose other glyphs are a square. `tail` ends it, and
-    /// `more` is added to its top dictionary, given where the tail starts.
-    fn nested_subroutines(
-        count: u16,
-        root: u16,
-        tail: &[u8],
-        more: impl Fn(usize) -> Vec<u8>,
-    ) -> Vec<u8> {
-        let [subrs, glyphs] = nested_charstrings(count, root);
-        let start = [vec![1, 0, 4, 4], cff_index(&[b"A".to_vec()])].concat();
-        // The top dictionary says where the charstrings are.
-        let top = |at: usize| {
-            let end = at + glyphs.len();
-            cff_index(&[[cff_number(at), vec![17], more(end)].concat()])
-        };
-        let at = start.len() + top(0).len() + 2 + subrs.len();
-        [start, top(at), vec![0, 0], subrs, glyphs, tail.to_vec()].concat()
-    }
-
-    /// The same as a `CFF2` table, with a variation store that has no regions.
-    fn nested_subroutines_cff2(count: u16, root: u16) -> Vec<u8> {
-        // An INDEX has a 32-bit count here.
-        let [subrs, glyphs] =
-            nested_charstrings(count, root).map(|index| [&[0, 0], &index[..]].concat());
-        let dicts = [&[0, 0], &cff_index(&[vec![139, 139, 18]])[..]].concat();
-        // Its length, one set of data, two axes; then the data, of no items.
-        let mut store = vec![0, 22, 0, 1, 0, 0, 0, 12, 0, 1, 0, 0, 0, 16];
-        store.extend([0, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let top = |at: usize| {
-            let dicts_at = at + glyphs.len();
-            let store_at = dicts_at + dicts.len();
-            [
-                [cff_number(at), vec![17]].concat(),
-                [cff_number(dicts_at), vec![12, 36]].concat(),
-                [cff_number(store_at), vec![24]].concat(),
-            ]
-            .concat()
-        };
-        let len = top(0).len();
-        let start = vec![2, 0, 5, 0, len as u8];
-        let at = start.len() + len + subrs.len();
-        [start, top(at), subrs, glyphs, dicts, store].concat()
-    }
-
-    /// A `COLR` table with the paints in `paints` for `root`.
-    fn colr_table(root: u16, paints: &[u8]) -> Vec<u8> {
-        // Version 1, no version 0 records; the base glyph list follows.
-        let mut colr = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 34];
-        colr.resize(34, 0);
-        colr.extend([0, 0, 0, 1]);
-        colr.extend(root.to_be_bytes());
-        colr.extend([0, 0, 0, 10]);
-        colr.extend(paints);
-        colr
-    }
-
-    /// Composites that each paint the next one twice.
-    fn doubling_paints() -> Vec<u8> {
-        [[32, 0, 0, 8, 3, 0, 0, 8].repeat(40), vec![2, 0, 0, 0x40, 0]].concat()
-    }
-
-    /// A `VARC` table with the components of some glyphs, a list of conditions,
-    /// and a variation store whose list of no regions is at `regions`: 8.
-    fn varc_table(glyphs: &[(u16, Vec<u8>)], conditions: &[u8], regions: u32) -> Vec<u8> {
-        let mut glyphs = glyphs.to_vec();
-        glyphs.sort();
-        let mut varc = vec![0, 1, 0, 0, 0, 0, 0, 24];
-        // The coverage, the store, the conditions, no axis lists, the glyphs.
-        let store = 24 + 4 + 2 * glyphs.len() as u32;
-        let list = store + 10;
-        varc.extend(store.to_be_bytes());
-        varc.extend(if conditions.is_empty() { 0 } else { list }.to_be_bytes());
-        varc.extend([0; 4]);
-        varc.extend((list + conditions.len() as u32).to_be_bytes());
-        varc.extend([0, 1, 0, glyphs.len() as u8]);
-        varc.extend(glyphs.iter().flat_map(|(glyph, _)| glyph.to_be_bytes()));
-        varc.extend([0, 1]);
-        varc.extend(regions.to_be_bytes());
-        varc.extend([0; 4]);
-        varc.extend(conditions);
-        // An INDEX as in `CFF2`: its count is 32 bits wide.
-        let parts: Vec<Vec<u8>> = glyphs.into_iter().map(|(_, parts)| parts).collect();
-        varc.extend([0, 0]);
-        varc.extend(cff_index(&parts));
-        varc
-    }
-
-    /// The components of the first glyph of each pair: the second one, twice.
-    fn doubling_parts(pairs: &[(u16, u16)]) -> Vec<(u16, Vec<u8>)> {
-        let parts = |part: u16| {
-            let [high, low] = part.to_be_bytes();
-            vec![0, high, low, 0, high, low]
-        };
-        let pairs = pairs.iter();
-        pairs.map(|(glyph, part)| (*glyph, parts(*part))).collect()
-    }
-
-    /// A `gvar` table for two axes: where its shared tuples are said to start,
-    /// the data, and where the data of each glyph ends.
-    fn gvar_table(count: u16, shared: u32, data: &[u8], end: impl Fn(u16) -> u32) -> Vec<u8> {
+    /// A `gvar` table for two axes, whose `data` is all for `glyph`.
+    fn gvar_table(count: u16, glyph: u16, data: &[u8]) -> Vec<u8> {
         let start = 20 + 4 * (u32::from(count) + 1);
         // No shared tuples, and 32-bit offsets.
         let mut gvar = vec![0, 1, 0, 0, 0, 2, 0, 0];
-        gvar.extend(shared.to_be_bytes());
+        gvar.extend(20u32.to_be_bytes());
         gvar.extend(count.to_be_bytes());
         gvar.extend([0, 1]);
         gvar.extend(start.to_be_bytes());
         gvar.extend([0; 4]);
+        let end = |id| if id < glyph { 0 } else { data.len() as u32 };
         gvar.extend((0..count).flat_map(|id| end(id).to_be_bytes()));
         gvar.extend(data);
         gvar
-    }
-
-    /// The test font's glyphs for "Ho" and a third one, and a tree of doubling
-    /// composites from the first.
-    struct Tree {
-        root: u16,
-        other: u16,
-        spare: u16,
-        pairs: Vec<(u16, u16)>,
-        glyphs: Vec<(u16, Vec<u8>)>,
-    }
-
-    fn tree() -> Tree {
-        let (mut cx, style) = setup(INTER.to_vec(), 32.0);
-        let ids = glyph_ids(&mut cx, &style, "Hol");
-        let (root, other, spare) = (ids[0], ids[1], ids[2]);
-        let pairs: Vec<_> = doubling(INTER, root, other)
-            .into_iter()
-            .filter(|(glyph, _)| *glyph != spare)
-            .collect();
-        assert_eq!(pairs.len(), 31, "the third glyph is not in the tree");
-        let mut glyphs: Vec<_> = pairs
-            .iter()
-            .map(|(glyph, part)| (*glyph, composite_glyph(&[*part, *part])))
-            .collect();
-        // Nothing at the end: the reader refuses more than 65,535 points.
-        glyphs.push((pairs[pairs.len() - 1].1, Vec::new()));
-        Tree {
-            root,
-            other,
-            spare,
-            pairs,
-            glyphs,
-        }
-    }
-
-    /// Asserts that "Ho" in `font`, renamed to `name`, ends in time and leaves
-    /// out the first letter only; `plain` draws the second as `font` does.
-    fn assert_only_the_root_is_skipped(name: &str, font: &[u8], weight: FontWeight, plain: &[u8]) {
-        let (mut cx, style) = setup(renamed(font, "Inter", name), 32.0);
-        let style = style.with_weight(weight);
-        let image = in_time(move || {
-            rasterize(&mut cx, "Ho", &style, &RasterizeOptions::new()).expect("draws")
-        });
-        assert_eq!(image.skipped_glyphs, 1, "{name}");
-
-        let mut run = run_of(plain.to_vec());
-        run.glyphs.truncate(1);
-        run.glyphs[0].id = tree().other.into();
-        run.font_size = 32.0;
-        let (_, alone) = draw_glyphs(&[run]);
-        let alone = alone.as_chunks::<4>().0.iter();
-        let alone: u64 = alone.map(|p| u64::from(p[3])).sum();
-        assert!(
-            alone > 0 && ink(&image).abs_diff(alone) * 50 < alone,
-            "{name}: {} {alone}",
-            ink(&image)
-        );
-    }
-
-    const NO_GLYF: &[&[u8; 4]] = &[b"glyf", b"loca"];
-
-    /// The test font with `CFF ` outlines instead of its own.
-    fn with_cff(cff: Vec<u8>) -> Vec<u8> {
-        sfnt(INTER, NO_GLYF, &[(*b"CFF ", cff)])
-    }
-
-    /// The same with plain squares. The one glyph that is not is not drawn.
-    fn squares() -> Vec<u8> {
-        with_cff(nested_subroutines(glyph_count(INTER), 0, &[], |_| {
-            Vec::new()
-        }))
-    }
-
-    /// Small acyclic fonts, one for each table a glyph can nest in, that would
-    /// keep the font reader busy for hours: only the glyph itself is left out.
-    #[test]
-    fn a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn() {
-        let tree = tree();
-        let count = glyph_count(INTER);
-        let cff = nested_subroutines(count, tree.root, &[], |_| Vec::new());
-        let cff2 = nested_subroutines_cff2(count, tree.root);
-        let colr = colr_table(tree.root, &doubling_paints());
-        let varc = varc_table(&doubling_parts(&tree.pairs), &[], 8);
-        for (name, font, plain) in [
-            ("Anter", with_glyphs(INTER, &tree.glyphs, &[]), INTER),
-            ("Bnter", with_cff(cff), &squares()),
-            (
-                "Nnter",
-                sfnt(INTER, NO_GLYF, &[(*b"CFF2", cff2)]),
-                &squares(),
-            ),
-            ("Cnter", sfnt(INTER, &[], &[(*b"COLR", colr)]), INTER),
-            ("Dnter", sfnt(INTER, &[], &[(*b"VARC", varc)]), INTER),
-        ] {
-            assert_only_the_root_is_skipped(name, &font, FontWeight::REGULAR, plain);
-        }
-    }
-
-    /// The reader draws a glyph with bad variation data without its deltas, so
-    /// the parts after it are still to be counted.
-    #[test]
-    fn bad_deltas_before_a_costly_part_do_not_hide_it() {
-        let mut tree = tree();
-        // The first part's data is said to end far outside the table.
-        let parts = [tree.spare, tree.pairs[0].1];
-        tree.glyphs[0].1 = composite_glyph(&parts);
-        let gvar = gvar_table(glyph_count(INTER), 20, &[], |id| {
-            if id < tree.spare { 0 } else { 0x00ff_ffff }
-        });
-        let font = with_glyphs(INTER, &tree.glyphs, &[b"gvar"]);
-        let font = sfnt(&font, &[], &[(*b"gvar", gvar)]);
-        assert_only_the_root_is_skipped("Enter", &font, FontWeight::BOLD, INTER);
-    }
-
-    /// The same with every glyph's data unreadable.
-    #[test]
-    fn bad_shared_tuples_do_not_hide_a_costly_glyph() {
-        let tree = tree();
-        let gvar = gvar_table(glyph_count(INTER), 0x00ff_ffff, &[], |_| 0);
-        let font = with_glyphs(INTER, &tree.glyphs, &[b"gvar"]);
-        let font = sfnt(&font, &[], &[(*b"gvar", gvar)]);
-        assert_only_the_root_is_skipped("Fnter", &font, FontWeight::BOLD, INTER);
-    }
-
-    /// The reader takes the first font dictionary for a glyph that `FDSelect`
-    /// does not have.
-    #[test]
-    fn a_glyph_without_a_font_dictionary_does_not_hide_its_subroutines() {
-        // One dictionary, with an empty private one, and a list of no ranges.
-        let dicts = cff_index(&[vec![139, 139, 18]]);
-        let tail = [&dicts[..], &[3, 0, 0, 0, 0]].concat();
-        let count = glyph_count(INTER);
-        let cff = nested_subroutines(count, tree().root, &tail, |at| {
-            let select = cff_number(at + dicts.len());
-            [cff_number(at), vec![12, 36], select, vec![12, 37]].concat()
-        });
-        assert_only_the_root_is_skipped("Gnter", &with_cff(cff), FontWeight::REGULAR, &squares());
-    }
-
-    /// The reader draws a face that calls itself CID-keyed and has no font
-    /// dictionaries; the parser that measures refuses it.
-    #[test]
-    fn a_cff_table_that_cannot_be_measured_does_not_hide_its_subroutines() {
-        let cff = nested_subroutines(glyph_count(INTER), tree().root, &[], |_| {
-            vec![139, 139, 139, 12, 30]
-        });
-        assert_only_the_root_is_skipped("Hnter", &with_cff(cff), FontWeight::REGULAR, &squares());
-    }
-
-    /// The reader walks what a glyph paint holds a second time even after an
-    /// error in it, when a layer was opened before the error.
-    #[test]
-    fn a_bad_paint_does_not_hide_the_second_try() {
-        let tree = tree();
-        let [high, low] = tree.other.to_be_bytes();
-        // Then a composite of a colour over a list of layers that is not there.
-        let paints = [
-            [10, 0, 0, 6, high, low].repeat(40),
-            vec![32, 0, 0, 14, 3, 0, 0, 8],
-            vec![1, 1, 0, 0, 0, 0],
-            vec![2, 0, 0, 0x40, 0],
-        ];
-        let colr = colr_table(tree.root, &paints.concat());
-        let font = sfnt(INTER, &[], &[(*b"COLR", colr)]);
-        assert_only_the_root_is_skipped("Mnter", &font, FontWeight::REGULAR, INTER);
-    }
-
-    /// The reader ignores a `VARC` table with a bad variation store, and draws
-    /// the glyphs that it covers from `glyf`.
-    #[test]
-    fn a_bad_varc_table_does_not_hide_the_outlines() {
-        let tree = tree();
-        let [high, low] = tree.other.to_be_bytes();
-        let varc = varc_table(&[(tree.root, vec![0, high, low])], &[], 0x00ff_ffff);
-        let font = with_glyphs(INTER, &tree.glyphs, &[]);
-        let font = sfnt(&font, &[], &[(*b"VARC", varc)]);
-        assert_only_the_root_is_skipped("Knter", &font, FontWeight::REGULAR, INTER);
-    }
-
-    /// Conditions nest like components do.
-    #[test]
-    fn a_costly_condition_counts() {
-        let tree = tree();
-        let [high, low] = tree.other.to_be_bytes();
-        // One condition, 8 bytes in: "and" of the next one, twice, and at last
-        // that the first axis is between -1 and 1.
-        let conditions = [
-            vec![0, 0, 0, 1, 0, 0, 0, 8],
-            [0, 3, 2, 0, 0, 9, 0, 0, 9].repeat(40),
-            vec![0, 1, 0, 0, 0xc0, 0, 0x40, 0],
-        ];
-        let parts = [(tree.root, vec![0x80, 0x80, high, low, 0])];
-        let varc = varc_table(&parts, &conditions.concat(), 8);
-        let font = sfnt(INTER, &[], &[(*b"VARC", varc)]);
-        assert_only_the_root_is_skipped("Lnter", &font, FontWeight::REGULAR, INTER);
-    }
-
-    /// A `VARC` component with coordinates of its own can make a `CFF2` outline
-    /// call other subroutines than the ones that are counted.
-    #[test]
-    fn a_cff2_outline_at_unknown_coordinates_is_skipped() {
-        let tree = tree();
-        let [high, low] = tree.other.to_be_bytes();
-        let varc = varc_table(&[(tree.root, vec![1, high, low])], &[], 8);
-        // The one costly glyph is not used.
-        let cff2 = nested_subroutines_cff2(glyph_count(INTER), 0);
-        let font = sfnt(INTER, NO_GLYF, &[(*b"CFF2", cff2), (*b"VARC", varc)]);
-        assert_only_the_root_is_skipped("Onter", &font, FontWeight::REGULAR, &squares());
-    }
-
-    /// The reader fills a glyph paint once for each colour under it.
-    #[test]
-    fn every_colour_of_a_glyph_paint_counts_its_outline() {
-        const LAYERS: u8 = 200;
-        let tree = tree();
-        let [high, low] = tree.other.to_be_bytes();
-        // The paint, its layers, and the list of layers: one colour, many times.
-        let mut paints = vec![10, 0, 0, 6, high, low, 1, LAYERS, 0, 0, 0, 0];
-        paints.extend([0, 0, 0, LAYERS]);
-        let solid = 4 + 4 * u32::from(LAYERS);
-        paints.extend(solid.to_be_bytes().repeat(LAYERS.into()));
-        paints.extend([2, 0, 0, 0x40, 0]);
-        let mut colr = colr_table(tree.root, &paints);
-        // The list is 12 bytes into the paints, which start at 44.
-        colr[18..22].copy_from_slice(&56u32.to_be_bytes());
-        let font = sfnt(INTER, &[], &[(*b"COLR", colr)]);
-        let (mut cx, style) = setup(renamed(&font, "Inter", "Pnter"), 32.0);
-        let [paint, outline] = ["H", "o"].map(|text| work_of(&mut cx, &style, text));
-        assert!(paint > usize::from(LAYERS) * outline, "{paint} {outline}");
     }
 
     /// Reading all the deltas again for each component would take minutes.
@@ -3189,7 +2248,6 @@ mod tests {
             (ids[0], composite_glyph(&vec![part; PARTS])),
             (part, triangle),
         ];
-        let font = with_glyphs(INTER, &glyphs, &[b"gvar"]);
 
         // Each tuple is at the bold end of the second axis, weight, and holds a
         // delta for every component and for the four points after them.
@@ -3202,41 +2260,16 @@ mod tests {
             data.extend([0x80, 0, 0, 0, 0x40, 0]);
         }
         data.extend(deltas.repeat(TUPLES));
-        let gvar = gvar_table(glyph_count(INTER), 20, &data, |id| {
-            if id < ids[0] { 0 } else { data.len() as u32 }
-        });
-        let font = sfnt(&font, &[], &[(*b"gvar", gvar)]);
+        let gvar = gvar_table(glyph_count(INTER), ids[0], &data);
+        let font = with_glyphs(INTER, &glyphs, gvar);
         let (mut cx, named) = setup(renamed(&font, "Inter", "Jnter"), 32.0);
         let style = style.with_family(named.family);
-        let work = work_of(&mut cx, &style, "H");
-        assert!(work > PARTS * VISIT_WORK + TUPLES * PARTS, "{work}");
         let image = in_time(move || {
             rasterize(&mut cx, "Ho", &style, &RasterizeOptions::new()).expect("draws")
         });
         assert_eq!(image.skipped_glyphs, 0);
-        assert!(ink(&image) > 0 && !image.clipped);
-    }
-
-    /// The largest [`Work`] of a glyph in `text`.
-    fn work_of(cx: &mut TextContext, style: &TextStyle, text: &str) -> usize {
-        let runs = cx.layout(text, style, None).to_scene_runs(Point::ZERO);
-        let work = runs.iter().flat_map(|run| {
-            let (face, _) = drawable_face(run.font.font()).expect("drawable");
-            let coords = coords_of(&run.font);
-            let reader = Reader::new(&face, &coords);
-            let glyphs = run.glyphs.iter();
-            let work = glyphs.map(|glyph| reader.work(GlyphId::new(glyph.id)));
-            work.collect::<Vec<_>>()
-        });
-        work.max().expect("the text has a glyph")
-    }
-
-    #[test]
-    fn real_glyphs_are_far_below_the_work_budget() {
-        for (name, font, text, style) in inked_cases() {
-            let (mut cx, named) = setup(font, 32.0);
-            let work = work_of(&mut cx, &style.with_family(named.family), text);
-            assert!((1..WORK_BUDGET / 100).contains(&work), "{name}: {work}");
-        }
+        // Measured, so the deltas were read.
+        assert!(!image.approximate_bounds && !image.clipped);
+        assert!(ink(&image) > 0);
     }
 }

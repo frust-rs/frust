@@ -87,6 +87,8 @@ struct DrawnText {
     skipped_glyphs: u32,
     /// Whether ink may be missing at the edges.
     clipped: bool,
+    /// Whether a font's own box stood in for a glyph, so `clipped` may miss lost ink.
+    approximate_bounds: bool,
     took: Duration,
 }
 
@@ -256,6 +258,7 @@ impl ImagesPage {
             baseline: drawn.baseline,
             skipped_glyphs: drawn.skipped_glyphs,
             clipped: drawn.clipped,
+            approximate_bounds: drawn.approximate_bounds,
             image: ImageSource::from_rgba8(drawn.rgba, drawn.width, drawn.height),
             took,
         })
@@ -268,13 +271,16 @@ impl ImagesPage {
             Raster::Failed(err) => format!("Rasterise failed: {err}"),
             Raster::Ready(drawn) => {
                 let size = drawn.image.natural_size();
+                let yes_no = |flag| if flag { "yes" } else { "no" };
                 format!(
-                    "{} x {} px, baseline {:.1}, skipped glyphs: {}, clipped: {}, {:.1} ms",
+                    "{} x {} px, baseline {:.1}, skipped glyphs: {}, clipped: {}, \
+                     approximate bounds: {}, {:.1} ms",
                     size.width,
                     size.height,
                     drawn.baseline,
                     drawn.skipped_glyphs,
-                    if drawn.clipped { "yes" } else { "no" },
+                    yes_no(drawn.clipped),
+                    yes_no(drawn.approximate_bounds),
                     drawn.took.as_secs_f64() * 1000.0
                 )
             }
@@ -466,6 +472,7 @@ mod tests {
             baseline: 41.25,
             skipped_glyphs: 3,
             clipped: true,
+            approximate_bounds: false,
             took: Duration::from_micros(2_500),
         }));
         let mut tcx = TextContext::new();
@@ -486,7 +493,10 @@ mod tests {
         };
         let image = node("Rasterised text").bounds().expect("bounds");
         assert_eq!((image.width(), image.height()), (100.0, 40.0));
-        node("200 x 80 px, baseline 41.2, skipped glyphs: 3, clipped: yes, 2.5 ms");
+        node(
+            "200 x 80 px, baseline 41.2, skipped glyphs: 3, clipped: yes, approximate bounds: no, \
+             2.5 ms",
+        );
     }
 
     /// Every grid cell gets a real width: an unbounded-main-axis layout would give the

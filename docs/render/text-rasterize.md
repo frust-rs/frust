@@ -16,7 +16,6 @@ thread:
 1. **Layout.** `TextContext::layout` matches fonts, shapes and wraps, as it does for a window.
 2. **Glyph runs.** `TextLayout::to_scene_runs` gives the same `GlyphRun`s a window's scene holds. A
    face that cannot be drawn is found here, and its glyphs are counted instead of drawn.
-   `drop_costly_glyphs` then removes the glyphs over the work budget (see Fonts).
 3. **Size.** `ink_bounds` computes a box around all the ink from the points of the outlines, and the
    image grows from the text's box to hold it (see Ink and padding).
 4. **CPU fill.** `vello_cpu` fills the outlines into the transparent image, once. A run's variation
@@ -46,7 +45,7 @@ on arm64 unless a cargo feature of its own is on.
 | `origin_x`, `origin_y` | The top left corner of the text's box in the image: the padding plus the room for ink that leaves the box on that side |
 | `clipped` | Ink reaches past the image, so some may be missing (see Ink and padding) |
 | `approximate_bounds` | A face's own box stood in for a glyph that cannot be measured, so ink may be cut off without `clipped` (see Ink and padding) |
-| `skipped_glyphs` | Glyphs left out because their face cannot be drawn, or because one alone is over the work budget (see Fonts). A character no font covers is not counted: it is drawn as the missing-glyph box. Nor is a glyph that is only a bitmap in a face with outlines, or that `COLR` lacks in a face without: it draws nothing |
+| `skipped_glyphs` | Glyphs left out because their face cannot be drawn (see Fonts). A character no font covers is not counted: it is drawn as the missing-glyph box. Nor is a glyph that is only a bitmap in a face with outlines, or that `COLR` lacks in a face without: it draws nothing |
 
 `RasterizeOptions`:
 
@@ -89,7 +88,7 @@ a side, the room a variable font needs; a stand-in box can add up to one em:
 
 ## Fonts
 
-Whether a run is drawn depends on the tables of the face the layout chose:
+The rule is per run, by the tables of the face the layout chose:
 
 | Face | Result |
 |------|--------|
@@ -106,30 +105,19 @@ stays empty and its glyphs are in `skipped_glyphs`. Which system font answers di
 and version (observed results: [gate-records.md](gate-records.md)). To be sure, register a font
 that covers the scripts (`TextContext::register_fonts`) and name its family in the style.
 
-**The work budget.** Composites, `CFF` subroutines and `COLR` paints can nest, each level using the
-next one twice, so a few hundred bytes of font data can keep the glyph renderer busy for hours. The
-work of each distinct glyph is counted first, without drawing it: components, points, deltas,
-charstring bytes, paints and `VARC` conditions. One over `WORK_BUDGET` (about a million units; the
-largest glyph of the fonts in this repository takes 3,836) is never given to `vello_cpu`. Only that
-glyph is left out and counted in `skipped_glyphs`; the rest of its run is drawn. The count uses no
-clock, so every machine skips the same glyphs.
-
-Broken data does not end the count early. The font reader under `glifo` draws a shape without its
-deltas when they are bad, and tries some paints again after an error, so the count goes on past
-whatever it cannot read and may come out higher than the real work. A glyph whose work cannot be
-told is left out too: `VARC` conditions nested more than 32 deep, and a `VARC` component that sets
-its own coordinates over variable `CFF2` outlines. When bumping `glifo` or `read-fonts`, compare
-`Reader` and `CffReader` with the new reader's walks.
-
-The glyphs inside a face that parses are not checked for damage, and a corrupt one can still panic:
-register only font files you trust.
+**Untrusted fonts.** The glyphs inside a face that parses are not checked. A corrupt outline or
+corrupt `COLR` data can panic, and a font built to be malicious can also make drawing hang or use a
+great deal of time and memory: composites, `CFF` subroutines and `COLR` paints can nest, each level
+using the next one twice. The on-screen renderer reads fonts through the same library and is
+exposed in the same way. Register only fonts you trust.
 
 ## Threading
 
-`rasterize` blocks until the image is done, so call it on a worker (`frust::spawn_blocking`), not in
-`build` or an event handler. It takes `&mut TextContext`, so each thread owns its own context.
-Creating one per job works; a worker that draws many strings should keep its context, which caches
-shaping and font fallback. `spawn_blocking` panics on the web, which has no worker threads.
+`rasterize` runs on the caller's thread, blocks it until the image is done and has no timeout, so
+call it on a worker (`frust::spawn_blocking`), not in `build` or an event handler. It takes
+`&mut TextContext`, so each thread owns its own context. Creating one per job works; a worker that
+draws many strings should keep its context, which caches shaping and font fallback.
+`spawn_blocking` panics on the web, which has no worker threads.
 
 Fonts registered by the app are recorded for the whole process: a context built after the
 registration resolves them, on any thread. A context that is already running picks up later ones

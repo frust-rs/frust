@@ -124,9 +124,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   every CPU; `approximate_bounds` in the result says when the font's own box stood in for a glyph
   that cannot be measured. It lives in the new crate `frust-text-raster`. The pixels are not
   promised to match on-screen text; underline, line-through, bitmap emoji and some Apple system Han
-  fonts are not drawn. Glyphs that are left out are counted in `skipped_glyphs`, and so is one that
-  only a corrupt or hostile font has, whose drawing would take far too long
-  ([guide](docs/render/text-rasterize.md)).
+  fonts are not drawn, and `skipped_glyphs` counts the glyphs left out. Register only fonts you
+  trust ([guide](docs/render/text-rasterize.md)).
 - `frust-background-task`: `LongTask` backends for Android (a `mediaProcessing` or `dataSync`
   foreground service with a progress notification and Cancel) and iOS (a continued processing task
   on iOS 26+, else a short background assertion). Add them with

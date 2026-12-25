@@ -72,19 +72,19 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 **Evidence**: `image_size` and `Canvas::new` in `crates/frust-text-raster/src/lib.rs`; its tests `the_size_limits_are_exact`, `the_pixel_budget_refuses_sides_that_are_each_legal`, `raising_the_pixel_budget_admits_the_image` and `the_widest_image_still_holds_its_last_glyph`.
 
-### `text-rasterize-corrupt-glyph-panics` — a corrupt glyph inside a font that parses can panic
+### `text-rasterize-untrusted-fonts` — a corrupt or malicious font that parses can panic, hang or use a great deal of memory
 
-**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. So is a glyph that would take far more work to draw than any real one (`WORK_BUDGET`), which could otherwise keep the renderer busy for hours; this holds when its tables are corrupt too, because the count goes on past what it cannot read. A `VARC` glyph with a component that sets its own coordinates over variable `CFF2` outlines is skipped as well, since its work cannot be told. The glyphs inside a face that does parse are not checked for damage: `glifo`, the glyph renderer, can still panic on a corrupt outline, on one with more than 65,535 points in all its components, and on corrupt `COLR` data. In a build with `panic = "abort"` that ends the app.
+**Observed**: a face that does not parse, has no `head` table or has zero units per em is skipped and counted. The glyphs inside a face that does parse are not checked. `glifo`, the glyph renderer, can panic on a corrupt outline, on one with more than 65,535 points in all its components, and on corrupt `COLR` data; in a build with `panic = "abort"` that ends the app. A font built to be malicious can also make drawing hang or use a great deal of time and memory, for example with components, subroutines or paints that nest and use the next level twice. `rasterize` runs on the caller's thread and has no timeout. The on-screen renderer reads fonts through the same library and is exposed in the same way.
 
 **Applies to**: every platform; only fonts the app registers from outside its own bundle are a realistic source.
 
-**Workaround**: register only font files you trust.
+**Workaround**: register only fonts you trust.
 
-**Why accepted**: the crate walks each glyph with `read-fonts` to measure it and to count its work, but `glifo` draws through `skrifa`, whose checks are its own. To know that a glyph will not panic, the crate would have to repeat them all and follow every change to them, or take `skrifa` as a direct runtime dependency, which the pin policy forbids ([version-pins.md](../render/version-pins.md)).
+**Why accepted**: `glifo` draws through `skrifa`, whose rules for walking a font are its own. To know that a glyph will neither panic nor hang, the crate would have to repeat them all and follow every change to them, and the same font would still reach the on-screen renderer.
 
-**Trigger for removal**: `glifo` returns an error for an outline or a `COLR` glyph it cannot read.
+**Trigger for removal**: `glifo` returns an error for a glyph it cannot read, and limits the work one glyph can ask for.
 
-**Evidence**: `drawable_face`, `drop_costly_glyphs` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped`, `a_registered_font_with_a_broken_head_does_not_panic`, `a_glyph_that_would_take_hours_is_skipped_and_the_rest_is_drawn` and `bad_deltas_before_a_costly_part_do_not_hide_it`.
+**Evidence**: `drawable_face` and the crate docs (*Fonts that cannot be drawn*) in `crates/frust-text-raster/src/lib.rs`; its tests `unparsable_font_data_is_skipped` and `a_registered_font_with_a_broken_head_does_not_panic`.
 
 ### `text-rasterize-cpu-pixel-variance` — pixels may differ by one level between CPUs
 
