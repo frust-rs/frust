@@ -42,7 +42,8 @@ const TEAL_60: Color = Color::from_rgba8(30, 120, 150, 153);
 // differed in at most 8 bytes of about 2 MB, each by 1. For these goldens the
 // scalar and AVX2 levels of an i5-12600 differ in 0 bytes. The limits below
 // leave room above both. They hold the premultiplied bytes: at a low alpha one
-// level there is many levels of the straight colour.
+// level there is many levels of the straight colour. The size and the baseline
+// are the same on every CPU, so they are compared exactly.
 /// The most a byte may differ from the baseline's.
 const MAX_BYTE_DELTA: u8 = 2;
 /// The most bytes that may differ at all, per thousand (0.5 %).
@@ -86,8 +87,8 @@ fn vietnamese() {
         color: Color::BLACK,
         variable_weight: Some(FontWeight::SEMI_BOLD),
         max_width: None,
-        size: (532, 44),
-        baseline: 35.0,
+        size: (532, 45),
+        baseline: 36.0,
     });
 }
 

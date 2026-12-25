@@ -38,7 +38,31 @@ What it cost in an experiment, one 160 px line at three widths:
 
 OnePlus 9 (Snapdragon 888, Android 15), release build, median of 15, measured 2026-12-25. The times
 are the raster step alone, from an experiment that came before the crate: they are not a benchmark
-of `rasterize`, which also lays out and un-premultiplies.
+of `rasterize`, which also lays out and un-premultiplies. The heap peaks are not those of the crate
+either; its own are below.
+
+## Linux
+
+Linux desktop, 2026-12-25 (Intel i5-12600, x86_64, Manjaro), release build, median of 31 with the
+fastest and the slowest run, on a machine that was also doing other work. Each run is a whole
+`rasterize` on one `TextContext`; the slowest is mostly the first, which loads the fonts. The demo
+is the playground's line, wrapped at 300 units.
+
+| Drawn | Image | Detected level (AVX2) | Scalar level | Heap peak |
+|-------|-------|----------------------:|-------------:|----------:|
+| Demo, 48 px | 608 x 199 | 0.67 ms (0.63 to 46.95) | 0.86 ms (0.81 to 0.96) | 0.61 MiB |
+| Demo, 96 px | 1208 x 390 | 1.45 ms (1.39 to 2.29) | 1.88 ms (1.79 to 2.07) | 2.06 MiB |
+| Demo, 160 px | 2008 x 644 | 2.89 ms (2.68 to 5.25) | 3.61 ms (3.22 to 3.97) | 5.34 MiB |
+| One line, 160 px | 8807 x 218 | 4.61 ms (4.32 to 23.39) | 6.22 ms (5.75 to 6.60) | 8.02 MiB |
+
+- The peak is 1.08 to 1.33 times the image's bytes. While the image was still cropped from a larger
+  canvas it was 2.7 to 3.6 times, in the same four cases.
+- The scalar level costs 1.25 to 1.35 times the detected one. It is not used: it cannot be chosen on
+  arm64 ([text-rasterize.md](text-rasterize.md)).
+- Computing the ink of the demo took 26 us (24 to 72).
+- **Not run:** the same on a phone, and a comparison of sizes between x86_64 and arm64 machines. The
+  unit test `every_machine_computes_the_same_sizes_and_positions` makes that comparison on any
+  machine it runs on.
 
 ## Apple
 

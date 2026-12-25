@@ -88,14 +88,14 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 ### `text-rasterize-cpu-pixel-variance` — pixels may differ by one level between CPUs
 
-**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. In one experiment a phone (OnePlus 9, Snapdragon 888, Neon) and an x86 Linux desktop at its detected level gave byte-identical output for twelve test images; the same desktop held at its baseline level differed from the phone in three of them, by one colour level in at most 8 bytes of about 2 MB. Scalar and AVX2 output on one desktop matched for the five golden images.
+**Observed**: `vello_cpu` runs at the best SIMD level the CPU has. In one experiment a phone (OnePlus 9, Snapdragon 888, Neon) and an x86 Linux desktop at its detected level gave byte-identical output for twelve test images; the same desktop held at its baseline level differed from the phone in three of them, by one colour level in at most 8 bytes of about 2 MB. Scalar and AVX2 output on one desktop matched for the five golden images. Only the pixels differ: the size, the origin, the baseline and `clipped` are computed from the outlines and are the same on every CPU.
 
 **Applies to**: every platform; only code that compares or hashes images from different machines.
 
 **Workaround**: compare with a tolerance of one level, and do not use a hash of the pixels as an identity across machines.
 
-**Why accepted**: one level cannot be seen, and a fixed baseline level would slow every image down.
+**Why accepted**: one level cannot be seen, and no level gives every CPU the same output. The scalar one could, but `fearless_simd` 0.4.1 has no scalar level on arm64 unless its feature `force_support_fallback` is on, which would need a dependency row of its own.
 
-**Trigger for removal**: `vello_cpu` guarantees the same output at every SIMD level.
+**Trigger for removal**: `vello_cpu` guarantees the same output at every SIMD level, or offers its scalar level on every CPU.
 
-**Evidence**: `draw_runs` (`Level::try_detect`) in `crates/frust-text-raster/src/lib.rs`; the tolerance in `crates/frust-text-raster/tests/goldens.rs`; the comparison above, measured 2026-12-25.
+**Evidence**: `rasterize` (`Level::try_detect`) in `crates/frust-text-raster/src/lib.rs`; its test `the_cpu_level_changes_no_size_and_no_position`; the tolerance in `crates/frust-text-raster/tests/goldens.rs`; the comparison above, measured 2026-12-25.

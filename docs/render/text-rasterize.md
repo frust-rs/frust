@@ -10,22 +10,27 @@ Read when: drawing text into an image, changing `frust-text-raster`, or bumping 
 
 ## Data Flow
 
-`rasterize(&mut TextContext, &str, &TextStyle, &RasterizeOptions)` runs four steps on the calling
+`rasterize(&mut TextContext, &str, &TextStyle, &RasterizeOptions)` runs five steps on the calling
 thread:
 
 1. **Layout.** `TextContext::layout` matches fonts, shapes and wraps, as it does for a window.
 2. **Glyph runs.** `TextLayout::to_scene_runs` gives the same `GlyphRun`s a window's scene holds. A
    face that cannot be drawn is found here, and its glyphs are counted instead of drawn.
-3. **CPU fill.** `vello_cpu` fills the outlines into transparent pixels, once, with a margin around
-   the image. A run's variation coordinates, synthetic bold and synthetic slant are drawn; hinting
-   is always off.
-4. **Crop.** The ink found in the margin says how far the image must grow; the rest is cut away.
+3. **Size.** `ink_bounds` computes a box around all the ink from the points of the outlines, and the
+   image grows from the text's box to hold it (see Ink and padding).
+4. **CPU fill.** `vello_cpu` fills the outlines into the transparent image, once. A run's variation
+   coordinates, synthetic bold and synthetic slant are drawn; hinting is always off.
 5. **Un-premultiply.** `vello_cpu` writes premultiplied pixels; they become straight alpha in place.
 
 The layout is shared with the window, but the pixels are not promised to match on-screen text: see
-[the limitation](../limitations/text-rasterize.md). A colour channel may also differ by one level
-between CPUs, so compare images from different machines with a tolerance. In a translucent colour,
-glyphs that overlap (joined Arabic letters do) are darker where they meet.
+[the limitation](../limitations/text-rasterize.md). In a translucent colour, glyphs that overlap
+(joined Arabic letters do) are darker where they meet.
+
+**Between CPUs.** For the same text, options and fonts, `width`, `height`, `origin_x`, `origin_y`,
+`baseline` and `clipped` are the same on every CPU, so a caller can align by them. A colour channel
+may differ by one level, so compare the pixels of different machines with a tolerance. `vello_cpu`
+draws with the best SIMD level the CPU has, and those levels round differently. A fixed level is not
+an option: `fearless_simd` has no scalar level on arm64 unless a cargo feature of its own is on.
 
 ## Key Types
 
@@ -36,9 +41,9 @@ glyphs that overlap (joined Arabic letters do) are darker where they meet.
 | `width`, `height` | Pixels, ink outside the box and padding included |
 | `rgba` | Straight RGBA8, row by row from the top left, `width * height * 4` bytes; a fully transparent pixel is all zeros |
 | `baseline` | The first line's baseline, in pixels from the top of the image |
-| `origin_x`, `origin_y` | The top left corner of the text's box in the image: the padding plus the ink that leaves the box on that side |
-| `clipped` | Ink reached the edge of the area drawn, so some may be missing (see Ink and padding) |
-| `skipped_glyphs` | Glyphs left out because their face cannot be drawn (see Fonts). A character no font covers is not counted: it is drawn as the missing-glyph box |
+| `origin_x`, `origin_y` | The top left corner of the text's box in the image: the padding plus the room for ink that leaves the box on that side |
+| `clipped` | Ink reaches past the image, so some may be missing (see Ink and padding) |
+| `skipped_glyphs` | Glyphs left out because their face cannot be drawn (see Fonts). A character no font covers is not counted: it is drawn as the missing-glyph box. Nor is a glyph that is only a bitmap in a face with outlines, or that `COLR` lacks in a face without: it draws nothing |
 
 `RasterizeOptions`:
 
@@ -60,8 +65,19 @@ and alignment only moves the shorter lines of a text with hard line breaks.
 **Ink and padding.** Ink can leave the box: an accent stacked over a capital, a tight line height, a
 synthetic slant, an overhanging glyph. The image grows on that side to hold it, and `padding` is
 added outside it. The room for such ink is one em on each side, or less when the limits below leave
-less; ink that reaches the end of it sets `clipped`. To place the image over a layout, put
+less; ink that reaches past it and the padding sets `clipped`. To place the image over a layout, put
 `origin_x`, `origin_y` at the box's corner.
+
+The ink is computed in plain `f64` from the outlines, never read back from the pixels: whether the
+faintest edge pixel rounds to zero depends on the CPU. The computed box holds the ink and may be a
+few pixels larger, so an edge row or column can be empty:
+
+- `glyf`, `CFF ` and `CFF2` outlines are measured point by point, plus a margin of one font unit and
+  1/32 px. In a variable `glyf` face a whole outline gets the largest movement of any of its points.
+- Synthetic bold adds the most a sharp corner can grow, four times the growth of a straight edge.
+- A `COLR` glyph uses its clip box or its layers' outlines. Without either, and for a glyph that
+  cannot be measured (`VARC`, a composite placed by matching points), the face's own box from `head`
+  stands in. A font whose box is wrong can then lose ink without setting `clipped`.
 
 ## Fonts
 
@@ -101,8 +117,10 @@ with `TextContext::sync_app_fonts`.
 `rasterize` refuses a larger image with `TooLarge`, before any pixel is allocated:
 
 - **Area:** `RasterizeOptions::max_pixels`, by default `DEFAULT_MAX_PIXELS` (64 million pixels,
-  256 MB of RGBA). The pixels drawn, margin included, stay inside it. Raise it only for a size the
-  device can hold: a phone may let the allocation succeed and then end the app.
+  256 MB of RGBA). Raise it only for a size the device can hold: a phone may let the allocation
+  succeed and then end the app.
+- **Peak memory:** the image is held once, so 4 bytes for each of its pixels (4 x `max_pixels` at
+  most), plus the renderer's working memory: 8 to 33 % more in the measured cases.
 - **Sides:** `MAX_WIDTH` and `MAX_HEIGHT`, which no option raises. Both were measured for
   `vello_cpu` 0.2.0: one pixel wider and it paints wrong pixels, one pixel taller and it panics.
   Measure them again on every bump of that pin.
@@ -195,7 +213,9 @@ The playground's Images page has the same shape in its *Rasterise* group.
 
 `cargo test -p frust-text-raster` runs the unit tests and the golden images in
 `crates/frust-text-raster/tests/goldens/` (Latin, Vietnamese, Han, Thai, Arabic). The goldens are
-compared with a tolerance, because pixels may differ by one level between CPUs. Two of them are in
+compared with a tolerance, because pixels may differ by one level between CPUs; their sizes and
+baselines are compared exactly. The unit tests draw the same scripts at every SIMD level of the
+machine, at several sizes, and hold the computed box to the ink that is drawn. Two goldens are in
 mid-tone colours, one translucent, so an error in the un-premultiply step shows. To regenerate them
 after an intended change, run
 `UPDATE_GOLDENS=1 cargo test -p frust-text-raster --test goldens` and look at every PNG.

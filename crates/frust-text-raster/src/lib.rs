@@ -6,7 +6,8 @@
 //! `vello_cpu`. It runs on any thread that owns the context.
 //!
 //! The pixels are **not** promised to match the same text on screen, and may
-//! differ by one level between CPUs. Underline and line-through are not drawn.
+//! differ by one level between CPUs; the size and every position do not.
+//! Underline and line-through are not drawn.
 //!
 //! # Fonts that cannot be drawn
 //!
@@ -21,15 +22,21 @@
 //!
 //! The guide is `docs/render/text-rasterize.md` in the repository.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
 use frust_scene::GlyphRun;
 use frust_text::{TextContext, TextStyle};
 use glifo::FontEmbolden;
-use kurbo::{Affine, Diagonal2, Point};
+use kurbo::{Affine, Diagonal2, Point, Rect, Vec2};
 use peniko::{Brush, FontData};
-use read_fonts::types::Tag;
+use read_fonts::model::pen::OutlinePen;
+use read_fonts::ps::cff::CffFontRef;
+use read_fonts::tables::colr::{ClipBox, Colr};
+use read_fonts::tables::glyf::{Anchor, CompositeGlyph, CompositeGlyphFlags, Glyf, Glyph as Shape};
+use read_fonts::tables::{gvar::Gvar, hmtx::Hmtx, loca::Loca};
+use read_fonts::types::{F2Dot14, GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use vello_cpu_oracle as vello_cpu;
 
@@ -66,18 +73,20 @@ pub struct RasterizedText {
     /// The first line's baseline, in pixels from the top of the image.
     pub baseline: f32,
     /// The left edge of the text's box, in pixels from the left of the image:
-    /// the padding, plus any ink that leaves the box on that side.
+    /// the padding, plus the room for ink that leaves the box on that side.
     pub origin_x: u32,
     /// The top edge of the text's box, in pixels from the top of the image.
     pub origin_y: u32,
-    /// Ink reached the edge of the area drawn, so some may be missing: it lies
-    /// more than one em outside the text's box, or a size limit left less room.
+    /// Some ink may be missing: it reaches more than one em outside the text's
+    /// box, or a size limit left less room.
     pub clipped: bool,
     /// How many glyphs were left out because their face cannot be drawn: it
     /// does not parse, has no outlines (`glyf`, `CFF `, `CFF2`) and no `COLR`
     /// table, or draws from bitmaps first, as many emoji fonts do.
     ///
-    /// The rule is per run. A character no font covers is not counted: it is
+    /// The rule is per run, so two gaps are **not** counted: a glyph that is
+    /// only a bitmap in a face that has outlines, and one missing from `COLR`
+    /// in a face without outlines. Nor is a character no font covers: it is
     /// drawn as a missing-glyph box ([`TextContext::notdef_glyph_count`]).
     pub skipped_glyphs: u32,
 }
@@ -113,8 +122,9 @@ pub struct RasterizeOptions {
     /// Transparent pixels added on every side, after `scale`. Default 0: the
     /// image already grows to hold ink that leaves the text's box.
     pub padding: u32,
-    /// The most pixels (width times height) the image may have; each takes 4
-    /// bytes. Default [`DEFAULT_MAX_PIXELS`]. Raise it only for a size the
+    /// The most pixels (width times height) the image may have. Default
+    /// [`DEFAULT_MAX_PIXELS`]. The peak memory is 4 bytes for each, held once,
+    /// plus the renderer's own working memory. Raise it only for a size the
     /// device can hold: a system may end the app instead of failing the
     /// allocation. [`MAX_WIDTH`] and [`MAX_HEIGHT`] hold whatever it is.
     pub max_pixels: u64,
@@ -191,7 +201,9 @@ pub enum RasterizeError {
 /// transparent image.
 ///
 /// The image is the text's box times [`RasterizeOptions::scale`], rounded up,
-/// grown on each side by the ink that leaves the box, plus the padding. The box
+/// grown on each side by the ink that leaves the box, plus the padding. That
+/// ink is computed from the glyphs' outlines, so the size is the same on every
+/// CPU; the image may be a few pixels larger than what is drawn. The box
 /// is [`max_width`](RasterizeOptions::max_width) wide, or as wide as the
 /// longest line when that is wider or there is no `max_width`; lines are
 /// aligned across it by [`TextStyle::align`].
@@ -200,6 +212,19 @@ pub enum RasterizeError {
 ///
 /// See [`RasterizeError`]. The size is checked before any pixel is allocated.
 pub fn rasterize(
+    cx: &mut TextContext,
+    text: &str,
+    style: &TextStyle,
+    options: &RasterizeOptions,
+) -> Result<RasterizedText, RasterizeError> {
+    let level = Level::try_detect().unwrap_or(Level::baseline());
+    rasterize_at(level, cx, text, style, options)
+}
+
+/// [`rasterize`] with the CPU instructions of `level`. Only the drawing uses
+/// them: every number of the result but the pixels is computed without.
+fn rasterize_at(
+    level: Level,
     cx: &mut TextContext,
     text: &str,
     style: &TextStyle,
@@ -227,25 +252,23 @@ pub fn rasterize(
     let runs = layout.to_scene_runs(Point::ZERO);
 
     let em = runs.iter().fold(0.0, |em: f32, run| em.max(run.font_size));
-    let canvas = Canvas::new(bare, (f64::from(em) * scale).ceil() as u32, options);
+    let ink = ink_bounds(&runs, Affine::scale(scale));
+    let canvas = Canvas::new(bare, ink, (f64::from(em) * scale).ceil() as u32, options);
     let mut rgba = transparent_pixels(canvas.width, canvas.height)?;
-    let origin = (f64::from(canvas.box_x.start), f64::from(canvas.box_y.start));
-    let to_canvas = Affine::translate(origin) * Affine::scale(scale);
-    let skipped_glyphs = draw_runs(&runs, to_canvas, canvas.width, canvas.height, &mut rgba)?;
-    let clipped = canvas.ink_at_edge(&rgba);
-    let (columns, rows) = canvas.image_area(&rgba, options.padding);
-    crop(&mut rgba, u32::from(canvas.width), &columns, &rows);
+    let origin = (f64::from(canvas.origin_x), f64::from(canvas.origin_y));
+    let to_image = Affine::translate(origin) * Affine::scale(scale);
+    let (width, height) = (canvas.width, canvas.height);
+    let skipped_glyphs = draw_runs(&runs, to_image, width, height, level, &mut rgba)?;
     unpremultiply(&mut rgba);
 
-    let origin_y = canvas.box_y.start - rows.start;
     Ok(RasterizedText {
-        width: columns.end - columns.start,
-        height: rows.end - rows.start,
+        width: u32::from(width),
+        height: u32::from(height),
         rgba,
-        baseline: (layout.first_baseline() * scale + f64::from(origin_y)) as f32,
-        origin_x: canvas.box_x.start - columns.start,
-        origin_y,
-        clipped,
+        baseline: (layout.first_baseline() * scale + f64::from(canvas.origin_y)) as f32,
+        origin_x: canvas.origin_x,
+        origin_y: canvas.origin_y,
+        clipped: canvas.clipped,
         skipped_glyphs,
     })
 }
@@ -276,93 +299,387 @@ fn area(width: u32, height: u32) -> u64 {
     u64::from(width) * u64::from(height)
 }
 
-/// The area drawn: the image with a margin around it, where ink that leaves the
-/// text's box lands and can be measured, so the text is drawn only once.
+/// The image to draw: the text's box, the ink that leaves it, and the padding.
 struct Canvas {
     width: u16,
     height: u16,
-    /// The columns and the rows of the text's box.
-    box_x: Range<u32>,
-    box_y: Range<u32>,
+    /// The top left corner of the text's box.
+    origin_x: u32,
+    origin_y: u32,
+    /// Whether `ink` reaches past the image.
+    clipped: bool,
 }
 
 impl Canvas {
-    /// The canvas of a `bare` image (padding included): one `em` of margin, or
-    /// what the limits leave, so the canvas never exceeds them either.
-    fn new(bare: (u16, u16), em: u32, options: &RasterizeOptions) -> Self {
+    /// Grows a `bare` image (padding included) by the `ink` outside the text's
+    /// box: at most one `em` on a side, or what the limits leave.
+    fn new(bare: (u16, u16), ink: Option<Rect>, em: u32, options: &RasterizeOptions) -> Self {
         let (width, height) = (u32::from(bare.0), u32::from(bare.1));
-        let mut x = em.min((MAX_WIDTH - width) / 2);
-        let mut y = em.min((MAX_HEIGHT - height) / 2);
-        while area(width + 2 * x, height + 2 * y) > options.max_pixels && x + y > 0 {
-            (x, y) = (x / 2, y / 2);
+        let padding = options.padding;
+        let ink = ink.unwrap_or_default();
+        // No side alone may grow past a limit, so the sums below cannot wrap.
+        let most = em.min(MAX_HEIGHT);
+        let past = |edge: f64| (edge.ceil().max(0.0) as u32).min(most);
+        let mut left = past(-ink.x0);
+        let mut right = past(ink.x1 - f64::from(width - 2 * padding));
+        let mut top = past(-ink.y0);
+        let mut bottom = past(ink.y1 - f64::from(height - 2 * padding));
+        while width + left + right > MAX_WIDTH {
+            (left, right) = (left / 2, right / 2);
         }
-        let (left, top) = (x + options.padding, y + options.padding);
+        while height + top + bottom > MAX_HEIGHT {
+            (top, bottom) = (top / 2, bottom / 2);
+        }
+        while area(width + left + right, height + top + bottom) > options.max_pixels
+            && left + right + top + bottom > 0
+        {
+            (left, right) = (left / 2, right / 2);
+            (top, bottom) = (top / 2, bottom / 2);
+        }
+        let (width, height) = (width + left + right, height + top + bottom);
+        let (origin_x, origin_y) = (left + padding, top + padding);
+        let image = Rect::new(0.0, 0.0, f64::from(width), f64::from(height))
+            - Vec2::new(f64::from(origin_x), f64::from(origin_y));
         Self {
             // Both fit: the limits are below `u16::MAX`.
-            width: (width + 2 * x) as u16,
-            height: (height + 2 * y) as u16,
-            box_x: left..left + width - 2 * options.padding,
-            box_y: top..top + height - 2 * options.padding,
+            width: width as u16,
+            height: height as u16,
+            origin_x,
+            origin_y,
+            clipped: !image.contains_rect(ink),
         }
     }
+}
 
-    /// Whether ink touches the canvas's outermost pixels.
-    fn ink_at_edge(&self, rgba: &[u8]) -> bool {
-        let mut rows = self.rows(rgba);
-        let inked = |row: &[[u8; 4]]| row.iter().any(is_ink);
-        rows.clone().any(|row| row.first().is_some_and(is_ink))
-            || rows.clone().any(|row| row.last().is_some_and(is_ink))
-            || rows.next().is_some_and(inked)
-            || rows.next_back().is_some_and(inked)
-    }
+/// Room left around computed ink for what the drawing rounds, in pixels.
+const INK_MARGIN: f64 = 1.0 / 32.0;
 
-    /// The columns and rows the image keeps: the text's box, grown to the ink
-    /// outside it, plus `padding`.
-    fn image_area(&self, rgba: &[u8], padding: u32) -> (Range<u32>, Range<u32>) {
-        let (mut x, mut y) = (self.box_x.clone(), self.box_y.clone());
-        for (row, pixels) in (0u32..).zip(self.rows(rgba)) {
-            let (before, rest) = pixels.split_at(self.box_x.start as usize);
-            let after = &rest[(self.box_x.end - self.box_x.start) as usize..];
-            if let Some(column) = before.iter().position(is_ink) {
-                x.start = x.start.min(column as u32);
-            }
-            if let Some(column) = after.iter().rposition(is_ink) {
-                x.end = x.end.max(self.box_x.end + column as u32 + 1);
-            }
-            if !self.box_y.contains(&row) && pixels.iter().any(is_ink) {
-                y = y.start.min(row)..y.end.max(row + 1);
-            }
-        }
-        // Ink past the margin lies in the canvas's padding, and stays.
-        let grow = |ink: Range<u32>, size: u16| {
-            ink.start.saturating_sub(padding)..(ink.end + padding).min(u32::from(size))
+/// The same, in font units: `glifo` rounds a variable outline to whole units.
+const INK_MARGIN_UNITS: f64 = 1.0;
+
+/// Deeper than this, `glifo`'s font reader refuses a composite glyph.
+const MAX_COMPONENT_DEPTH: u32 = 32;
+
+/// A box that holds every pixel `runs` can ink, mapped by `to_pixels`.
+///
+/// It comes from the outlines' points in plain `f64`, never from drawn pixels:
+/// whether a faint edge pixel rounds to zero depends on the CPU, and the size
+/// of the image must not. It may be a little larger than the ink.
+fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> Option<Rect> {
+    let mut ink = Ink::default();
+    for run in runs {
+        let Some((face, units_per_em)) = drawable_face(run.font.font()) else {
+            continue;
         };
-        (grow(x, self.width), grow(y, self.height))
+        let coords: Vec<F2Dot14> = run
+            .font
+            .normalized_coords()
+            .iter()
+            .map(|coord| F2Dot14::from_bits(*coord))
+            .collect();
+        let outlines = Outlines::new(&face, units_per_em, &coords);
+        let to_run = to_pixels * run.transform;
+        let size = f64::from(run.font_size) / f64::from(units_per_em);
+        let to_glyph = to_run.with_translation(Vec2::ZERO)
+            * lean(run.font.skew_degrees())
+            * Affine::scale_non_uniform(size, -size);
+        let bold = embolden(run.font.embolden(), units_per_em);
+        // A corner grows by the miter limit at most.
+        let bold = bold.amount.xx * bold.miter_limit;
+        let mut measured = HashMap::new();
+        for glyph in &run.glyphs {
+            let bounds = *measured
+                .entry(glyph.id)
+                .or_insert_with(|| outlines.ink(GlyphId::new(glyph.id), to_glyph, bold).0);
+            let at = to_run * Point::new(f64::from(glyph.x), f64::from(glyph.y));
+            ink.add_rect(bounds.map(|bounds| bounds + at.to_vec2()));
+        }
+    }
+    ink.0.map(|ink| ink.inflate(INK_MARGIN, INK_MARGIN))
+}
+
+/// The box around the points added so far.
+#[derive(Default)]
+struct Ink(Option<Rect>);
+
+impl Ink {
+    fn add(&mut self, point: Point) {
+        self.add_rect(Some(Rect::from_points(point, point)));
     }
 
-    fn rows<'a>(&self, rgba: &'a [u8]) -> std::slice::ChunksExact<'a, [u8; 4]> {
-        let pixels = rgba.as_chunks::<BYTES_PER_PIXEL>().0;
-        pixels.chunks_exact(usize::from(self.width))
+    fn add_rect(&mut self, rect: Option<Rect>) {
+        self.0 = match (self.0, rect) {
+            (Some(ink), Some(rect)) => Some(ink.union(rect)),
+            (ink, rect) => ink.or(rect),
+        };
+    }
+
+    /// Moves every point by any of the vectors in `by`, mapped by `to`.
+    fn spread(&mut self, to: Affine, by: Rect) {
+        let by = to.with_translation(Vec2::ZERO).transform_rect_bbox(by);
+        self.0 = self.0.map(|ink| {
+            Rect::new(
+                ink.x0 + by.x0,
+                ink.y0 + by.y0,
+                ink.x1 + by.x1,
+                ink.y1 + by.y1,
+            )
+        });
     }
 }
 
-fn is_ink(pixel: &[u8; 4]) -> bool {
-    pixel[3] != 0
+/// Collects the points of a `CFF ` or `CFF2` outline.
+struct InkPen {
+    ink: Ink,
+    to: Affine,
 }
 
-/// Keeps only `columns` and `rows` of an image `width` pixels wide.
-fn crop(rgba: &mut Vec<u8>, width: u32, columns: &Range<u32>, rows: &Range<u32>) {
-    let bytes = |pixels: u32| pixels as usize * BYTES_PER_PIXEL;
-    let kept = bytes(columns.end - columns.start);
-    let mut end = 0;
-    // Each row moves towards the front, never over one still to be moved.
-    for row in rows.clone() {
-        let start = row as usize * bytes(width) + bytes(columns.start);
-        rgba.copy_within(start..start + kept, end);
-        end += kept;
+impl InkPen {
+    fn point(&mut self, x: f32, y: f32) {
+        self.ink
+            .add(self.to * Point::new(f64::from(x), f64::from(y)));
     }
-    rgba.truncate(end);
-    rgba.shrink_to_fit();
+}
+
+impl OutlinePen for InkPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.point(x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.point(x, y);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.point(cx0, cy0);
+        self.point(x, y);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.point(cx0, cy0);
+        self.point(cx1, cy1);
+        self.point(x, y);
+    }
+
+    fn close(&mut self) {}
+}
+
+/// The tables that say where a face's glyphs have ink.
+struct Outlines<'a> {
+    units_per_em: u16,
+    coords: &'a [F2Dot14],
+    /// The face's own box around all its glyphs.
+    face_box: Rect,
+    /// `VARC` shapes come before the others, and are not read here.
+    varc: bool,
+    glyf: Option<(Loca<'a>, Glyf<'a>, Hmtx<'a>)>,
+    gvar: Option<Gvar<'a>>,
+    cff: Option<CffFontRef<'a>>,
+    colr: Option<Colr<'a>>,
+}
+
+impl<'a> Outlines<'a> {
+    fn new(face: &FontRef<'a>, units_per_em: u16, coords: &'a [F2Dot14]) -> Self {
+        let table = |tag: &[u8; 4]| face.table_data(Tag::new(tag));
+        let units = Some(i32::from(units_per_em));
+        let cff2 = table(b"CFF2").and_then(|cff| CffFontRef::new_cff2(cff.as_bytes(), units).ok());
+        let cff = || CffFontRef::new_cff(table(b"CFF ")?.as_bytes(), 0, units).ok();
+        Self {
+            units_per_em,
+            coords,
+            face_box: face.head().map_or(Rect::ZERO, |head| {
+                font_box(head.x_min(), head.y_min(), head.x_max(), head.y_max())
+            }),
+            varc: table(b"VARC").is_some(),
+            glyf: face.loca(None).ok().and_then(|loca| {
+                let (glyf, hmtx) = (face.glyf().ok()?, face.hmtx().ok()?);
+                Some((loca, glyf, hmtx))
+            }),
+            gvar: face.gvar().ok().filter(|_| !coords.is_empty()),
+            cff: cff2.or_else(cff),
+            colr: face.colr().ok(),
+        }
+    }
+
+    /// The ink of `glyph`, mapped by `to`, with its outline grown by `bold`
+    /// font units on every side. A glyph this cannot measure gets the face's box.
+    fn ink(&self, glyph: GlyphId, to: Affine, bold: f64) -> Ink {
+        let margin = |units: f64| Rect::ZERO.inflate(units, units);
+        if let Some(mut ink) = self.color(glyph, to) {
+            ink.spread(to, margin(INK_MARGIN_UNITS));
+            return ink;
+        }
+        let mut ink = self.outline(glyph, to);
+        ink.spread(to, margin(bold + INK_MARGIN_UNITS));
+        ink
+    }
+
+    fn face_box(&self, to: Affine) -> Ink {
+        Ink(Some(to.transform_rect_bbox(self.face_box)))
+    }
+
+    /// The ink of a glyph `COLR` draws: its clip box, or its layers' outlines.
+    fn color(&self, glyph: GlyphId, to: Affine) -> Option<Ink> {
+        let colr = self.colr.as_ref()?;
+        if let Ok(Some(_)) = colr.v1_base_glyph(glyph) {
+            let Ok(Some(clip)) = colr.v1_clip_box(glyph) else {
+                return Some(self.face_box(to));
+            };
+            let (min, max) = ((clip.x_min(), clip.y_min()), (clip.x_max(), clip.y_max()));
+            let mut ink = Ink(Some(to.transform_rect_bbox(font_box(
+                min.0.to_i16(),
+                min.1.to_i16(),
+                max.0.to_i16(),
+                max.1.to_i16(),
+            ))));
+            // This kind of box moves with the variation coordinates.
+            if matches!(clip, ClipBox::Format2(_)) && !self.coords.is_empty() {
+                ink.add_rect(self.face_box(to).0);
+            }
+            return Some(ink);
+        }
+        let mut ink = Ink::default();
+        for layer in colr.v0_base_glyph(glyph).ok()?? {
+            if let Ok((shape, _)) = colr.v0_layer(layer) {
+                ink.add_rect(self.outline(shape.into(), to).0);
+            }
+        }
+        Some(ink)
+    }
+
+    fn outline(&self, glyph: GlyphId, to: Affine) -> Ink {
+        let ink = if self.varc {
+            None
+        } else if self.glyf.is_some() {
+            self.glyf_outline(glyph, to)
+        } else if let Some(cff) = &self.cff {
+            self.cff_outline(cff, glyph, to)
+        } else {
+            Some(Ink::default())
+        };
+        ink.unwrap_or_else(|| self.face_box(to))
+    }
+
+    fn cff_outline(&self, cff: &CffFontRef<'_>, glyph: GlyphId, to: Affine) -> Option<Ink> {
+        let subfont = cff.subfont(cff.subfont_index(glyph)?, self.coords).ok()?;
+        let ink = Ink::default();
+        let mut pen = InkPen { ink, to };
+        let size = Some(f32::from(self.units_per_em));
+        cff.draw(&subfont, glyph, self.coords, size, &mut pen)
+            .ok()?;
+        Some(pen.ink)
+    }
+
+    fn glyf_outline(&self, glyph: GlyphId, to: Affine) -> Option<Ink> {
+        let (loca, glyf, hmtx) = self.glyf.as_ref()?;
+        let (mut ink, metrics) = self.shape(glyph, to, 0)?;
+        // The reader moves the outline so that it starts at its side bearing.
+        let x_min = match loca.get_glyf(metrics, glyf).ok()? {
+            Some(shape) => shape.x_min(),
+            None => 0,
+        };
+        let bearing = hmtx.side_bearing(metrics).unwrap_or_default();
+        let mut start = Vec2::new(f64::from(x_min) - f64::from(bearing), 0.0);
+        let mut slack = 0.0;
+        if let Some(gvar) = &self.gvar {
+            let moved = gvar.phantom_point_deltas(glyf, loca, self.coords, glyph);
+            start.x += moved.ok()?.map_or(0.0, |moved| moved[0].x.to_f64());
+            slack = INK_MARGIN_UNITS;
+        }
+        ink.spread(to, Rect::ZERO.inflate(slack, slack) - start);
+        Some(ink)
+    }
+
+    /// The points of a `glyf` shape, and the glyph its side bearing comes from.
+    fn shape(&self, glyph: GlyphId, to: Affine, depth: u32) -> Option<(Ink, GlyphId)> {
+        let (loca, glyf, _) = self.glyf.as_ref()?;
+        let mut ink = Ink::default();
+        match loca.get_glyf(glyph, glyf).ok()? {
+            None => {}
+            Some(Shape::Composite(parts)) => return self.composite(glyph, &parts, to, depth),
+            Some(Shape::Simple(simple)) => {
+                for point in simple.points() {
+                    ink.add(to * Point::new(f64::from(point.x), f64::from(point.y)));
+                }
+                let points = simple.num_points();
+                if points > 0 && ink.0.is_none() {
+                    return None;
+                }
+                ink.spread(to, self.variation(glyph, 0..points)?);
+            }
+        }
+        Some((ink, glyph))
+    }
+
+    fn composite(
+        &self,
+        glyph: GlyphId,
+        parts: &CompositeGlyph<'_>,
+        to: Affine,
+        depth: u32,
+    ) -> Option<(Ink, GlyphId)> {
+        if depth >= MAX_COMPONENT_DEPTH {
+            return None;
+        }
+        let (mut ink, mut metrics) = (Ink::default(), glyph);
+        for (index, part) in parts.components().enumerate() {
+            let Anchor::Offset { x, y } = part.anchor else {
+                return None;
+            };
+            let (mut x, mut y) = (f64::from(x), f64::from(y));
+            let matrix = part.transform;
+            let [xx, yx, xy, yy] =
+                [matrix.xx, matrix.yx, matrix.xy, matrix.yy].map(|value| f64::from(value.to_f32()));
+            let scaled = CompositeGlyphFlags::SCALED_COMPONENT_OFFSET;
+            if part.flags & (scaled | CompositeGlyphFlags::UNSCALED_COMPONENT_OFFSET) == scaled {
+                // The reader's own estimate of a vector's length.
+                let length = |a: f64, b: f64| a.abs().max(b.abs()) + 0.375 * a.abs().min(b.abs());
+                x *= length(xx, xy);
+                y *= length(yy, yx);
+            }
+            let to_part = to * Affine::new([xx, yx, xy, yy, x, y]);
+            let (mut shape, source) = self.shape(part.glyph.into(), to_part, depth + 1)?;
+            shape.spread(to, self.variation(glyph, index..index + 1)?);
+            ink.add_rect(shape.0);
+            if part.flags.contains(CompositeGlyphFlags::USE_MY_METRICS) {
+                metrics = source;
+            }
+        }
+        Some((ink, metrics))
+    }
+
+    /// A box around the ways the coordinates move `points` of `glyph`. A point
+    /// with no delta of its own moves as far as its neighbours do, or less.
+    fn variation(&self, glyph: GlyphId, points: Range<usize>) -> Option<Rect> {
+        let Some(gvar) = &self.gvar else {
+            return Some(Rect::ZERO);
+        };
+        let mut moved = Rect::ZERO.inflate(INK_MARGIN_UNITS, INK_MARGIN_UNITS);
+        let Some(data) = gvar.glyph_variation_data(glyph).ok()? else {
+            return Some(moved);
+        };
+        for (tuple, scalar) in data.active_tuples_at(self.coords) {
+            let mut by = Rect::ZERO;
+            for delta in tuple.deltas() {
+                if points.contains(&usize::from(delta.position)) {
+                    let delta = Vec2::new(f64::from(delta.x_delta), f64::from(delta.y_delta));
+                    by = by.union_pt((delta * scalar.to_f64()).to_point());
+                }
+            }
+            moved = Rect::new(
+                moved.x0 + by.x0,
+                moved.y0 + by.y0,
+                moved.x1 + by.x1,
+                moved.y1 + by.y1,
+            );
+        }
+        Some(moved)
+    }
+}
+
+fn font_box(x_min: i16, y_min: i16, x_max: i16, y_max: i16) -> Rect {
+    let [x0, y0, x1, y1] = [x_min, y_min, x_max, y_max].map(f64::from);
+    Rect::new(x0, y0, x1, y1)
 }
 
 /// Zeroed pixels, or `TooLarge` when they cannot be allocated.
@@ -388,10 +705,11 @@ fn draw_runs(
     to_image: Affine,
     width: u16,
     height: u16,
+    level: Level,
     rgba: &mut [u8],
 ) -> Result<u32, RasterizeError> {
     let settings = RenderSettings {
-        level: Level::try_detect().unwrap_or(Level::baseline()),
+        level,
         num_threads: 0,
     };
     let mut cx = RenderContext::new_with(width, height, settings);
@@ -421,7 +739,7 @@ fn draw_run(
     to_image: Affine,
 ) -> bool {
     let font = run.font.font();
-    let Some(units_per_em) = drawable_units_per_em(font) else {
+    let Some((_, units_per_em)) = drawable_face(font) else {
         return false;
     };
     // Unreachable from a layout, which paints every run in its style's colour.
@@ -436,13 +754,9 @@ fn draw_run(
         .font_embolden(embolden(run.font.embolden(), units_per_em))
         .normalized_coords(run.font.normalized_coords())
         .hint(false);
-    // Glyph space is y-down here, so leaning the top to the right is a negative
-    // shear.
     let builder = match run.font.skew_degrees() {
         0.0 => builder,
-        degrees => {
-            builder.glyph_transform(Affine::skew(-f64::from(degrees).to_radians().tan(), 0.0))
-        }
+        degrees => builder.glyph_transform(lean(degrees)),
     };
     builder.fill_glyphs(run.glyphs.iter().map(|glyph| Glyph {
         id: glyph.id,
@@ -452,13 +766,21 @@ fn draw_run(
     true
 }
 
-/// `font`'s units per em, or `None` when the face must not reach `glifo`, which
-/// unwraps the face's parse and its `head` table and divides by the units per
-/// em.
-fn drawable_units_per_em(font: &FontData) -> Option<u16> {
+/// `font`'s face and units per em, or `None` when the face must not reach
+/// `glifo`, which unwraps the face's parse and its `head` table and divides by
+/// the units per em.
+fn drawable_face(font: &FontData) -> Option<(FontRef<'_>, u16)> {
     let face = FontRef::from_index(font.data.data(), font.index).ok()?;
     let units_per_em = face.head().ok()?.units_per_em();
-    (units_per_em > 0 && has_drawable_glyphs(&face)).then_some(units_per_em)
+    (units_per_em > 0 && has_drawable_glyphs(&face)).then_some((face, units_per_em))
+}
+
+/// The slant of a synthetic italic. Glyph space is y-down here, so leaning the
+/// top to the right is a negative shear. Through `f32`, because the last bit of
+/// an `f64` tangent may differ between CPUs.
+fn lean(degrees: f32) -> Affine {
+    let shear = f64::from(degrees).to_radians().tan() as f32;
+    Affine::skew(-f64::from(shear), 0.0)
 }
 
 /// Whether `glifo` has something to draw for `face`; it skips a glyph it cannot
@@ -526,6 +848,8 @@ mod tests {
 
     const LATIN: &[u8] = include_bytes!("../../../testing/fonts/NotoSans-Subset.ttf");
     const ARABIC: &[u8] = include_bytes!("../../../testing/fonts/NotoSansArabic-Subset.ttf");
+    const THAI: &[u8] = include_bytes!("../../../testing/fonts/NotoSansThai-Subset.ttf");
+    const INTER: &[u8] = include_bytes!("../../frust-shell-web/fonts/InterVariable.ttf");
     const CJK: &[u8] = include_bytes!("../../../testing/fonts/NotoSansJP-Subset.otf");
     const COLR: &[u8] = include_bytes!("../../../testing/fonts/NotoEmoji-COLRv1-Subset.ttf");
     const CBDT: &[u8] = include_bytes!("../../../testing/fonts/NotoColorEmoji-CBDT-Subset.ttf");
@@ -897,6 +1221,7 @@ mod tests {
 
     #[test]
     fn the_canvas_stays_inside_every_limit() {
+        let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
         for (size, em, max_pixels) in [
             ((65_408, 65_532), 100, u64::MAX),
             ((65_000, 40), 1_000, u64::MAX),
@@ -907,13 +1232,284 @@ mod tests {
             let options = RasterizeOptions::new()
                 .with_max_pixels(max_pixels)
                 .with_padding(2);
-            let canvas = Canvas::new(size, em, &options);
+            let canvas = Canvas::new(size, Some(everywhere), em, &options);
             let (width, height) = (u32::from(canvas.width), u32::from(canvas.height));
             assert!(width <= MAX_WIDTH && height <= MAX_HEIGHT, "{size:?}");
             assert!(area(width, height) <= max_pixels, "{size:?}");
-            assert_eq!(canvas.box_x.len(), usize::from(size.0) - 4);
-            assert_eq!(canvas.box_y.len(), usize::from(size.1) - 4);
+            assert!(width >= u32::from(size.0) && height >= u32::from(size.1));
+            assert!(canvas.clipped);
         }
+    }
+
+    #[test]
+    fn the_canvas_grows_by_the_ink_outside_the_box() {
+        let canvas = |ink: Rect, padding| {
+            let options = RasterizeOptions::new().with_padding(padding);
+            let bare = 100 + 2 * padding as u16;
+            let canvas = Canvas::new((bare, bare), Some(ink), 30, &options);
+            let origin = (canvas.origin_x, canvas.origin_y);
+            ((canvas.width, canvas.height), origin, canvas.clipped)
+        };
+        let inside = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(canvas(inside, 0), ((100, 100), (0, 0), false));
+        assert_eq!(canvas(inside, 5), ((110, 110), (5, 5), false));
+        let around = Rect::new(-0.1, -30.0, 101.2, 129.9);
+        assert_eq!(canvas(around, 0), ((103, 160), (1, 30), false));
+        // One em is the most a side grows; the padding may hold the rest.
+        let past = Rect::new(-32.0, 0.0, 100.0, 100.0);
+        assert_eq!(canvas(past, 0), ((130, 100), (30, 0), true));
+        assert_eq!(canvas(past, 2), ((134, 104), (32, 2), false));
+    }
+
+    /// Every CPU level this machine can draw at, the detected one last.
+    fn levels() -> Vec<Level> {
+        let detected = Level::try_detect().unwrap_or(Level::baseline());
+        let mut levels = vec![Level::baseline()];
+        #[cfg(target_arch = "x86_64")]
+        levels.extend(detected.as_sse4_2().map(Level::Sse4_2));
+        levels.push(detected);
+        levels
+    }
+
+    /// Fonts, texts and styles that cover the ways a glyph gets its outline
+    /// and the ways ink leaves the box.
+    fn inked_cases() -> Vec<(&'static str, Vec<u8>, &'static str, TextStyle)> {
+        let style = || TextStyle::new(1.0, RED);
+        let tight = || style().with_line_height(LineHeight::FontSizeRelative(0.6));
+        let bold = || style().with_weight(FontWeight::BOLD);
+        let italic = || style().with_style(FontStyle::Italic);
+        let vietnamese = "Tiếng Việt: phở, bánh mì, NGUYỄN";
+        let thai = "ที่นี่ผู้ดูแลกุ้งปิ้ง";
+        vec![
+            ("latin", LATIN.to_vec(), "Hello, Hello", style()),
+            ("latin tight", LATIN.to_vec(), "Hello\nHello", tight()),
+            ("latin bold", LATIN.to_vec(), "Hello", bold()),
+            ("latin italic", LATIN.to_vec(), "Hello", italic()),
+            (
+                "latin moved left",
+                renamed(&with_side_bearings(LATIN, -200), "Noto Sans", "Woto Sans"),
+                "Hello",
+                style(),
+            ),
+            ("arabic", ARABIC.to_vec(), "مرحبا, مرحبا", style()),
+            ("arabic italic", ARABIC.to_vec(), "مرحبا", italic()),
+            ("han", CJK.to_vec(), "日本語, 日本", style()),
+            ("han bold italic", CJK.to_vec(), "日本語", {
+                bold().with_style(FontStyle::Italic)
+            }),
+            ("thai", THAI.to_vec(), thai, style()),
+            ("thai tight", THAI.to_vec(), thai, tight()),
+            ("variable", INTER.to_vec(), vietnamese, style()),
+            ("variable bold", INTER.to_vec(), vietnamese, bold()),
+            ("variable thin", INTER.to_vec(), vietnamese, {
+                style().with_weight(FontWeight::THIN)
+            }),
+            ("variable black", INTER.to_vec(), vietnamese, {
+                style().with_weight(FontWeight::BLACK)
+            }),
+            ("variable tight", INTER.to_vec(), vietnamese, tight()),
+            ("variable italic", INTER.to_vec(), vietnamese, italic()),
+            ("color", COLR.to_vec(), "😀", style()),
+            ("color tight", COLR.to_vec(), "😀", tight()),
+        ]
+    }
+
+    /// Calls `check` with each of [`inked_cases`] at several sizes and scales.
+    fn for_each_inked_case(
+        mut check: impl FnMut(&str, &mut TextContext, &str, &TextStyle, RasterizeOptions),
+    ) {
+        for (name, font, text, style) in inked_cases() {
+            let (mut cx, named) = setup(font, 1.0);
+            for size in [13.0, 32.0, 48.0, 160.0] {
+                let mut style = style.clone().with_family(named.family.clone());
+                style.size = size;
+                for scale in [0.5, 1.0, 1.7, 3.3] {
+                    let options = RasterizeOptions::new().with_scale(scale);
+                    let name = format!("{name} {size} x {scale}");
+                    check(&name, &mut cx, text, &style, options);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cpu_level_changes_no_size_and_no_position() {
+        for_each_inked_case(|name, cx, text, style, options| {
+            let mut figures = levels().into_iter().map(|level| {
+                let image = rasterize_at(level, cx, text, style, &options).expect("draws");
+                assert!(ink(&image) > 0, "{name}");
+                (
+                    (image.width, image.height),
+                    (image.origin_x, image.origin_y),
+                    image.baseline.to_bits(),
+                    (image.clipped, image.skipped_glyphs),
+                )
+            });
+            let first = figures.next().expect("there is a level");
+            assert!(figures.all(|other| other == first), "{name}");
+        });
+    }
+
+    /// The sizes and positions of every case, as one number that has to come out
+    /// the same on every machine: a test process has only its own CPU's levels.
+    /// An intended change of a size changes it too.
+    #[test]
+    fn every_machine_computes_the_same_sizes_and_positions() {
+        let (mut lines, mut hash) = (String::new(), 0xcbf2_9ce4_8422_2325_u64);
+        for_each_inked_case(|name, cx, text, style, options| {
+            let image = rasterize(cx, text, style, &options).expect("draws");
+            lines += &format!(
+                "{name}: {} x {}, origin {} {}, baseline {}, clipped {}\n",
+                image.width,
+                image.height,
+                image.origin_x,
+                image.origin_y,
+                image.baseline,
+                image.clipped
+            );
+        });
+        for byte in lines.bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        assert_eq!(hash, 0x371d_9645_1ca2_16cb, "{lines}");
+    }
+
+    /// How far `image` reaches past the text's box at the left, the top, the
+    /// right and the bottom.
+    fn growth(image: &RasterizedText, box_width: f64, box_height: f64) -> [i64; 4] {
+        let right = i64::from(image.width - image.origin_x) - box_width as i64;
+        let bottom = i64::from(image.height - image.origin_y) - box_height as i64;
+        let (left, top) = (i64::from(image.origin_x), i64::from(image.origin_y));
+        [left, top, right, bottom]
+    }
+
+    /// The box around the ink is computed, so hold it to what is drawn.
+    #[test]
+    fn the_computed_size_holds_all_the_ink_and_little_more() {
+        for_each_inked_case(|name, cx, text, style, options| {
+            let scale = f64::from(options.scale);
+            let em = f64::from(style.size) * scale;
+            let layout = cx.layout(text, style, None).size();
+            let (box_width, box_height) = (
+                (layout.width * scale).ceil(),
+                (layout.height * scale).ceil(),
+            );
+
+            let image = rasterize(cx, text, style, &options).expect("draws");
+            assert!(!image.clipped, "{name}");
+            let grown = growth(&image, box_width, box_height);
+
+            let padding = em as u32 + 8;
+            let options = options.with_padding(padding);
+            let roomy = rasterize(cx, text, style, &options).expect("draws");
+            let (width, height) = (roomy.width as usize, roomy.height as usize);
+            let (left, last_column) = ink_columns(&roomy, 0..height);
+            let inked = |row: usize| {
+                pixels(&roomy)[row * width..][..width]
+                    .iter()
+                    .any(|p| p[3] != 0)
+            };
+            let top = (0..height).find(|row| inked(*row)).expect("ink");
+            let last_row = (0..height).rfind(|row| inked(*row)).expect("ink");
+            let [to_left, to_top, to_right, to_bottom] = growth(&roomy, box_width, box_height);
+            let drawn = [
+                to_left - left as i64,
+                to_top - top as i64,
+                to_right - (width - 1 - last_column) as i64,
+                to_bottom - (height - 1 - last_row) as i64,
+            ];
+            for (grown, drawn) in grown.into_iter().zip(drawn) {
+                let spare = grown - drawn.max(0);
+                assert!(spare >= 0, "{name}: ink outside the image, {spare}");
+                assert!(
+                    spare as f64 <= 2.0 + em / 12.0,
+                    "{name}: {spare} px to spare"
+                );
+            }
+        });
+    }
+
+    /// Each glyph alone and large, where a font unit is a third of a pixel.
+    #[test]
+    fn the_computed_ink_holds_every_glyph() {
+        for (name, font, text, style) in inked_cases() {
+            let (mut cx, named) = setup(font, 1.0);
+            let mut style = style.with_family(named.family);
+            style.size = 400.0;
+            let runs = cx.layout(text, &style, None).to_scene_runs(Point::ZERO);
+            for run in &runs {
+                for glyph in &run.glyphs {
+                    let mut run = run.clone();
+                    run.glyphs = vec![frust_scene::Glyph {
+                        x: 300.0,
+                        y: 700.0,
+                        ..*glyph
+                    }];
+                    run.transform = Affine::IDENTITY;
+                    let runs = [run];
+                    let mut rgba = transparent_pixels(1200, 1200).expect("allocates");
+                    let level = Level::baseline();
+                    draw_runs(&runs, Affine::IDENTITY, 1200, 1200, level, &mut rgba)
+                        .expect("draws");
+                    let mut drawn = Ink::default();
+                    for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                        if pixel[3] != 0 {
+                            drawn.add(Point::new((i % 1200) as f64, (i / 1200) as f64));
+                        }
+                    }
+                    let Some(drawn) = drawn.0 else { continue };
+                    let ink = ink_bounds(&runs, Affine::IDENTITY).expect("ink");
+                    let ink = Rect::new(ink.x0.floor(), ink.y0.floor(), ink.x1, ink.y1);
+                    assert!(
+                        ink.contains_rect(drawn),
+                        "{name} {}: {ink} {drawn}",
+                        glyph.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// A glyph that cannot be measured counts as large as the face's own box.
+    #[test]
+    fn a_color_glyph_without_a_clip_box_gets_the_face_box() {
+        let mut font = COLR.to_vec();
+        let offset = table_offset(&font, b"COLR");
+        // The offset of the version 1 header's clip list.
+        font[offset + 22..][..4].fill(0);
+        // Swapped into the run, not registered: every context of the process
+        // would find a second emoji font.
+        let (mut cx, style) = setup(COLR.to_vec(), 48.0);
+        let boxed = cx.layout("😀", &style, None).to_scene_runs(Point::ZERO);
+        let mut whole = boxed.clone();
+        whole[0].font = frust_scene::FontHandle::new(FontData::new(Blob::from(font), 0));
+        let ink = |runs: &[GlyphRun]| ink_bounds(runs, Affine::IDENTITY).expect("ink");
+        let (whole, boxed) = (ink(&whole), ink(&boxed));
+        assert!(whole.contains_rect(boxed) && whole != boxed);
+        assert!(whole.width() < 4.0 * 48.0, "{whole}");
+    }
+
+    /// Whatever room the limit leaves, even one that ends between two marks.
+    #[test]
+    fn missing_ink_is_always_reported() {
+        let (mut cx, style) = setup(INTER.to_vec(), 160.0);
+        let style = style.with_line_height(LineHeight::FontSizeRelative(0.2));
+        let mut draw = |max_pixels| {
+            let options = RasterizeOptions::new().with_max_pixels(max_pixels);
+            rasterize(&mut cx, "Ễ", &style, &options)
+        };
+        let whole = draw(DEFAULT_MAX_PIXELS).expect("draws");
+        assert!(!whole.clipped);
+        let (all, mut cut) = (area(whole.width, whole.height), 0);
+        for max_pixels in (1..=20).map(|part| all * part / 20) {
+            let Ok(image) = draw(max_pixels) else {
+                continue;
+            };
+            let missing = ink(&image) < ink(&whole);
+            cut += u32::from(missing);
+            assert!(image.clipped || !missing, "{image:?}");
+        }
+        assert!(cut > 2, "{cut}");
     }
 
     #[test]
@@ -934,7 +1530,9 @@ mod tests {
             // The image ends where the ink does.
             let inked = |row: usize| {
                 let width = image.width as usize;
-                pixels(&image)[row * width..][..width].iter().any(is_ink)
+                pixels(&image)[row * width..][..width]
+                    .iter()
+                    .any(|pixel| pixel[3] != 0)
             };
             let padding = padding as usize;
             assert!(inked(padding) && (0..padding).all(|row| !inked(row)));
@@ -1000,7 +1598,15 @@ mod tests {
         let (image_width, image_height) = (MAX_WIDTH as u16, 32);
         let mut rgba = transparent_pixels(image_width, image_height).expect("allocates");
         let to_right = Affine::translate((f64::from(MAX_WIDTH) - width.ceil(), 0.0));
-        draw_runs(&runs, to_right, image_width, image_height, &mut rgba).expect("draws");
+        draw_runs(
+            &runs,
+            to_right,
+            image_width,
+            image_height,
+            Level::baseline(),
+            &mut rgba,
+        )
+        .expect("draws");
         let painted: Vec<usize> = rgba
             .as_chunks::<4>()
             .0
@@ -1099,6 +1705,7 @@ mod tests {
             ("hvgl", with(&bare, &[hvgl()]), 3),
             ("hvgl, COLR", with(&bare, &[hvgl(), colr()]), 3),
             ("COLR", with(&bare, &[colr()]), 0),
+            ("CFF2", with(&bare, &[(*b"CFF2", vec![0; 8])]), 0),
             ("CBDT", with(&bare, &color_bitmaps()), 3),
             ("EBDT", with(&bare, &bitmaps()), 3),
             ("sbix over no outlines", with(&bare, &[sbix(3)]), 3),
@@ -1230,7 +1837,8 @@ mod tests {
     /// Draws `runs` into 32 x 32 pixels; also how many glyphs were skipped.
     fn draw_glyphs(runs: &[GlyphRun]) -> (u32, Vec<u8>) {
         let mut rgba = transparent_pixels(32, 32).expect("allocates");
-        let skipped = draw_runs(runs, Affine::IDENTITY, 32, 32, &mut rgba).expect("draws");
+        let skipped =
+            draw_runs(runs, Affine::IDENTITY, 32, 32, Level::baseline(), &mut rgba).expect("draws");
         (skipped, rgba)
     }
 
@@ -1297,13 +1905,29 @@ mod tests {
         font
     }
 
+    /// Where `tag`'s table starts in `font`.
+    fn table_offset(font: &[u8], tag: &[u8; 4]) -> usize {
+        let record = table_record(font, tag);
+        font[record + 8..record + 12]
+            .iter()
+            .fold(0, |offset, byte| offset << 8 | usize::from(*byte))
+    }
+
+    /// `font` with every outline moved to start `units` right of its origin.
+    fn with_side_bearings(font: &[u8], units: i16) -> Vec<u8> {
+        let mut font = font.to_vec();
+        let (hhea, hmtx) = (table_offset(&font, b"hhea"), table_offset(&font, b"hmtx"));
+        let metrics = usize::from(u16::from_be_bytes([font[hhea + 34], font[hhea + 35]]));
+        for metric in font[hmtx..].as_chunks_mut::<4>().0.iter_mut().take(metrics) {
+            metric[2..].copy_from_slice(&units.to_be_bytes());
+        }
+        font
+    }
+
     /// `font` with a `head.unitsPerEm` of zero.
     fn with_zero_units_per_em(font: &[u8]) -> Vec<u8> {
         let mut font = font.to_vec();
-        let record = table_record(&font, b"head");
-        let offset = font[record + 8..record + 12]
-            .iter()
-            .fold(0, |offset, byte| offset << 8 | usize::from(*byte));
+        let offset = table_offset(&font, b"head");
         font[offset + 18..offset + 20].fill(0);
         font
     }
