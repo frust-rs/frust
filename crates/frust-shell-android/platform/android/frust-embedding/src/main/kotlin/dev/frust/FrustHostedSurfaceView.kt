@@ -127,6 +127,7 @@ class FrustHostedSurfaceView internal constructor(
     private var gestureIsTap = false
 
     init {
+        FrustSurfaceView.disableAutoHandwriting(this)
         holder.setFormat(PixelFormat.TRANSLUCENT)
         holder.addCallback(this)
         isClickable = true
@@ -151,6 +152,14 @@ class FrustHostedSurfaceView internal constructor(
         // Rust side ignores hosted input, a cancel included.
         cancelGesture()
         frustView.hostedSurfaceDestroyed(surfaceId)
+    }
+
+    /** The main surface's stylus bookkeeping, for a field inside this surface. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        frustView.noteContactTool(event)
+        val handled = super.dispatchTouchEvent(event)
+        frustView.trackHandwriting(this, event)
+        return handled
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
