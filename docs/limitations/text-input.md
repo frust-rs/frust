@@ -417,5 +417,5 @@ down, or the behaviour is ruled to stay.
 
 **Evidence**: `crates/frust-widgets/src/textinput.rs` (the `PointerPhase::Down` and
 `PointerPhase::Cancel` arms); `crates/frust-widgets/src/scroll.rs` (the drag takeover);
-`docs/shells/gate-records.md`, the iOS re-run of 2026-11-12 and *Android: foldable emulator run
-2026-12-26*.
+`docs/shells/gate-records.md`, *iOS: re-run 2026-11-12 after the keyboard edge, the caret reveal and
+the accessibility fix* and *Android: foldable emulator run 2026-12-26*.

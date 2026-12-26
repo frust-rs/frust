@@ -90,10 +90,11 @@ that text on screen, and `--play-shots` and `--shot-size` take store screenshots
 never starts an emulator; `--help` lists every option. Results:
 [gate-records.md](../shells/gate-records.md).
 
-It writes to `build/foldable-poses-<UTC timestamp>` in the repository unless `--out` names another
-directory (git-ignored; it holds unfiltered device logs). A posture step passes only when the
-committed device state, the pose the image reports to apps for it, and the display size all agree. A
-check that could not be made is `UNKNOWN`, never a pass. Exit status:
+It writes to `build/foldable-poses-<UTC timestamp>` in the repository (git-ignored) unless `--out`
+names another directory; either holds unfiltered device logs. A posture step passes only when the
+committed device state and the pose the image reports to apps for it agree and the display size
+fits: the opened step records the size, closed must differ from it, half-opened and reopened must
+equal it. A check that could not be made is `UNKNOWN`, never a pass. Exit status:
 
 | Status | Meaning |
 |---|---|
