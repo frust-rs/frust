@@ -14,10 +14,11 @@
 //! project whose generated Gradle config predates the redirect keeps
 //! building.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::android_build::AndroidArtifact;
 use crate::build_dirs::BuildLayout;
@@ -94,6 +95,116 @@ pub fn warn_if_legacy_jni_libs(project_dir: &Path, on_line: &mut dyn FnMut(&str)
              {MIGRATION_RECIPE_DOC}",
             jni_libs.display(),
         ));
+    }
+}
+
+/// Removes every ABI directory under `project_dir`'s staged native libraries
+/// ([`BuildLayout::android_jni_libs`]) that `abis`, the ABIs this build
+/// targets, does not name, with one `on_line` note when it removed any.
+///
+/// Gradle packages the whole directory and `cargo ndk -o` only writes the
+/// ABIs it builds, so a directory an earlier build left for another ABI would
+/// ship in this one's APK. A targeted ABI's directory and loose files are
+/// left alone. A symlinked entry is unlinked, never followed, and a staging
+/// directory that resolves outside the project is not touched at all. An
+/// empty `abis` removes nothing.
+pub fn retain_staged_abis(
+    project_dir: &Path,
+    abis: &[&str],
+    on_line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let jni_libs = project_dir.join(BuildLayout::android_jni_libs());
+    if abis.is_empty() || !jni_libs.is_dir() {
+        return Ok(());
+    }
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .with_context(|| format!("resolving `{}`", path.display()))
+    };
+    if !resolve(&jni_libs)?.starts_with(resolve(project_dir)?) {
+        return Ok(());
+    }
+    let reading = || format!("reading `{}`", jni_libs.display());
+    let mut removed = Vec::new();
+    for entry in std::fs::read_dir(&jni_libs).with_context(reading)? {
+        let entry = entry.with_context(reading)?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !path.is_dir() || abis.contains(&name.as_str()) {
+            continue;
+        }
+        let result = if entry.file_type().with_context(reading)?.is_symlink() {
+            // A directory symlink is a directory to Windows, a file elsewhere.
+            std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))
+        } else {
+            std::fs::remove_dir_all(&path)
+        };
+        result.with_context(|| {
+            format!(
+                "removing the native libraries an earlier build staged in `{}`",
+                path.display()
+            )
+        })?;
+        removed.push(name);
+    }
+    if !removed.is_empty() {
+        removed.sort();
+        on_line(&format!(
+            "Removed staged native libraries this build does not target: {}",
+            removed.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// How often [`lock_staging`] looks again while another build holds the lock.
+const STAGING_LOCK_POLL: Duration = Duration::from_millis(200);
+
+/// Held from staging until the built APK has been read or installed; dropping
+/// it (or the process ending) lets the next Android build of the project go.
+#[derive(Debug)]
+pub(crate) struct StagingLock {
+    _file: Option<File>,
+}
+
+/// Takes `project_dir`'s Android staging lock, waiting (with one `on_line`
+/// note) while another build, in this process or another, holds it.
+///
+/// The staging directory and the APK path are shared by every session of a
+/// project, and [`retain_staged_abis`] deletes what this build does not
+/// target, so without the lock a phone session would delete the libraries an
+/// emulator session just staged. `None` when `cancelled` turned true while
+/// waiting. A file system without file locks yields an unheld lock rather
+/// than a failed build.
+pub(crate) fn lock_staging(
+    project_dir: &Path,
+    cancelled: &dyn Fn() -> bool,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<StagingLock>> {
+    let path = project_dir.join(BuildLayout::android_staging_lock());
+    let dir = project_dir.join(BuildLayout::android_root());
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating `{}`", dir.display()))?;
+    let file = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening `{}`", path.display()))?;
+    let mut noted = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(StagingLock { _file: Some(file) })),
+            Err(TryLockError::Error(_)) => return Ok(Some(StagingLock { _file: None })),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if !noted {
+            on_line("Waiting for another Android build of this project to finish…");
+            noted = true;
+        }
+        if cancelled() {
+            return Ok(None);
+        }
+        std::thread::sleep(STAGING_LOCK_POLL);
     }
 }
 
@@ -475,6 +586,34 @@ mod tests {
     /// about the warning.
     fn silent() -> impl FnMut(&str) {
         |_| {}
+    }
+
+    /// A second build of the project waits, saying so once, until the first
+    /// one lets go; one cancelled while waiting gets no lock.
+    #[test]
+    fn the_staging_lock_makes_a_second_build_wait() {
+        let dir = unique_temp_dir("staging-lock");
+        let first = lock_staging(&dir, &|| false, &mut silent())
+            .unwrap()
+            .expect("free");
+
+        let mut lines = Vec::new();
+        let cancelled = lock_staging(&dir, &|| true, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(cancelled.is_none());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+
+        // The first look finds the lock held; the holder lets go before the
+        // second.
+        let mut held = Some(first);
+        let mut waits = 0;
+        let second = lock_staging(&dir, &|| false, &mut |_| {
+            waits += 1;
+            drop(held.take());
+        })
+        .unwrap();
+        assert!(second.is_some());
+        assert_eq!(waits, 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

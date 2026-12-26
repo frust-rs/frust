@@ -3,7 +3,10 @@
 //! (`crate::identity`), route the flavor and merge-write the identity with
 //! the version into `android/local.properties` ([`prepare_identity`]) → gate
 //! release builds on a keystore and hand the resolved material to Gradle as
-//! a short-lived `android/.frust-signing.properties` → build or copy the
+//! a short-lived `android/.frust-signing.properties` → take the project's
+//! staging lock ([`artifacts::lock_staging`]) and drop the ABIs an earlier
+//! build staged that this one does not target ([`retain_staged_abis`]) →
+//! build or copy the
 //! declared native libraries into `build/android/jniLibs/<abi>/`
 //! ([`crate::native_libs::android::stage`]) and the declared assets into
 //! `build/android/assets/frust_assets` ([`stage_assets`]) → compute
@@ -34,6 +37,7 @@ use crate::identity::{self, AppIdentity, IdentityPlatform};
 use crate::manifest::Manifest;
 use crate::native_libs::Lane;
 use crate::process::{ProcessRunner, tail_lines};
+pub use artifacts::retain_staged_abis;
 use tasks::FlavorRoute;
 
 /// The artifact `frust build apk`/`appbundle` requests.
@@ -251,6 +255,11 @@ fn build_pipeline(
             .map_err(|err| anyhow::anyhow!(err))?;
     }
 
+    // Held until this function returns: the staging directory and the APK path
+    // are shared by every build of the project.
+    let _staging = artifacts::lock_staging(project_dir, &|| false, on_line)?;
+    let abis = target_abis(target);
+    retain_staged_abis(project_dir, &abis, on_line)?;
     // Declared `[[native-library]]` entries are built (or copied) into
     // `build/android/jniLibs/<abi>/` for the ABIs Gradle is about to package,
     // before it runs; an app that declares none runs nothing here.
@@ -258,7 +267,7 @@ fn build_pipeline(
         runner,
         project_dir,
         &native_libraries,
-        &target_abis(target),
+        &abis,
         info.mode,
         env,
         on_line,
@@ -2618,6 +2627,53 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A library an earlier build staged for another ABI is gone before
+    /// Gradle packages the staging directory.
+    #[test]
+    fn a_stale_abi_is_removed_before_gradle_runs() {
+        let dir = unique_project_dir("stale-abi");
+        let jni = dir.join(crate::build_dirs::BuildLayout::android_jni_libs());
+        for abi in ["arm64-v8a", "x86_64"] {
+            fs::create_dir_all(jni.join(abi)).unwrap();
+            fs::write(jni.join(abi).join("libmyapp.so"), abi).unwrap();
+        }
+        let out_dir = dir.join("build/android/app/outputs/apk/debug");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("app-debug.apk"), b"fake-apk-bytes").unwrap();
+        let runner = preflight_ok_runner().with(
+            gradlew_key(
+                &dir,
+                "assembleDebug -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false",
+            ),
+            Output {
+                success: true,
+                stdout: "BUILD SUCCESSFUL".to_string(),
+                stderr: String::new(),
+            },
+        );
+        let mut lines = Vec::new();
+        build_with_env(
+            &runner,
+            &dir,
+            &info(BuildMode::Debug, None),
+            &arm64_apk(),
+            NO_EXTRA,
+            &fake_env(),
+            &mut |line| lines.push(line.to_string()),
+        )
+        .unwrap();
+        assert!(!jni.join("x86_64").exists());
+        assert!(jni.join("arm64-v8a/libmyapp.so").is_file());
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(text))
+                .unwrap_or_else(|| panic!("no `{text}` in {lines:?}"))
+        };
+        assert!(at("does not target: x86_64") < at("[gradle]"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// With nothing declared the build runs exactly the commands it ran
