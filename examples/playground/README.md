@@ -44,7 +44,14 @@ The sections, in order:
    switch between a single scrolling column and a two-pane master/detail split
    at a named breakpoint; also displays a live readout of window-control
    corner-insets (iPadOS 26+ windowed apps only; zero elsewhere) for gate
-   verification.
+   verification, of the size class, fold and cutouts (the active fold as a
+   translucent band, each cutout outlined), and a `frust::two_pane` demo: two
+   tinted blocks, `pane: first` and `pane: second`, split at an active fold that
+   crosses their box, side by side when the box is at least 840px wide, and
+   `pane: first` alone otherwise. The page scrolls, so the box has no stable
+   window position, which `two_pane` is meant to have: scroll it across a
+   horizontal fold to see that split. Fine for a demo; an app should place
+   `two_pane` outside any scroll view.
 4. **Terminal** — a checked-in byte stream replayed through a **real** VT
    emulator (the pinned `vt100` crate) into a batched, painted 80×45 character
    grid: five on-page profiles (idle / typing / build-log / htop / firehose),
