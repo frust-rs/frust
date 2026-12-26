@@ -63,6 +63,18 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   covers the whole window. This covers `bottom_sheet`, a bottom-edge `overlay_modal` and
   `glyph_sheet`; a full-height bottom panel is not capped. To restore the old behaviour, call
   `.max_width(None)` on the sheet's view.
+- `frust-widgets`: the navigator's edge swipe back has a new release rule, for every app that uses
+  the swipe. A flick of at least one navigator width per second now decides by its direction. The
+  old threshold was 1300 logical px per second, so on a narrower navigator a slower rightward flick
+  now pops the page. A leftward flick now cancels even past half way. Below the flick speed the page
+  pops only past half way, measured from where the navigator takes the gesture. There is no setting
+  for the old rule. To keep a page from being swiped away, push it with
+  `PushOptions::pop_swipe(false)`.
+- `frust-widgets`: the `PageTransition::IosPush` preset looks different. The page below is no longer
+  faded during a push; instead a black scrim covers it and the top page casts a shadow at its start
+  edge, both following progress, in a push, a pop and a held edge swipe (also the swipe of a page
+  pushed without an animated transition). Neither is painted when the top page is not opaque or
+  under reduced motion. Update any screenshot tests that capture these frames.
 
 ### Added
 
@@ -177,6 +189,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- `frust-widgets`: the edge swipe no longer makes the page jump when the navigator takes the
+  gesture. The drag is measured from that point, so the page starts from rest and then follows the
+  finger.
 - `frust-background-task` (Android): an app that removes the `FOREGROUND_SERVICE` permission but
   keeps the service now has `BackgroundTask` refused, with the work running unprotected, instead of
   crashing.

@@ -20,7 +20,7 @@ observation.
   - **Alpha-zero paint redirect:** the split-crossfade presets (`M3SharedAxisX`, `M3FadeThrough`,
     `Glyph`) are hard splits: before it only the leaving page ramps 1→0, after it only the entering
     page ramps 0→1, so at most one page is visible at any instant and both resolve to alpha 0 at the
-    split. Never assume a dual-visible window: `IosPush` (parallax + dim) and `ReducedCrossfade`
+    split. Never assume a dual-visible window: `IosPush` (parallax + scrim) and `ReducedCrossfade`
     keep both visible. A page at alpha 0 still runs its paint pass (hero-rect capture, paint-time
     state) redirected into `frust_core::DiscardScene`, so no scene command is emitted.
   - **Hero hand-over and reduce motion:** a hero paints in place on any frame where the page that
@@ -28,6 +28,9 @@ observation.
     captured with the rect, one paint late; a rounded hero clips at rest outside a navigator too.
     Under `ReducedCrossfade` (resolved from reduce motion or chosen) heroes do not fly; each
     crossfades with its page.
+  - **`IosPush` depth:** under an opaque top page, a push, pop or held swipe paints a black scrim
+    over the page below and a start-edge shadow on the top page, both following progress; neither
+    under reduced motion.
   - **Held edge swipe:** from the steal until its settle finalizes, the dragged page is out of the
     page list but may still be restored, so published reads count it. `depth()`, `can_pop` and
     back interest keep their pre-swipe values (a back press while the finger holds is claimed,

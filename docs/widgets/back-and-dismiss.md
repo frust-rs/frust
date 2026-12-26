@@ -18,6 +18,11 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     `reduce_motion` an armed swipe collapses to `ReducedCrossfade` on its first
     paint. **R-B3-inner:** a left-edge `Down` does not capture, so a nested navigator underneath can
     arm too; the outer only defers at the `Move` steal, after reading back the inner's claim.
+  - **Edge-swipe drag and release:** slop and direction are measured from the `Down`, but progress
+    is measured from the `Move` where the navigator takes the gesture, so the page starts from
+    rest. A release flick of at least one navigator width per second decides by its direction
+    (rightward pops, leftward cancels); a slower release pops only past half way. A system `Cancel`
+    always cancels.
   - **While an edge swipe is undecided** (from the steal until its settle finalizes), depth,
     `can_pop` and back interest keep the pre-swipe values, so a back press is claimed; a `Pop`
     back completes the swipe and pops nothing beneath it. `PageReach` follows the published depth
