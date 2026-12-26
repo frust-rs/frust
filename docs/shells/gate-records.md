@@ -141,11 +141,11 @@ after leaving a page whose field had focus; a scroll drag starting on a field fo
 covered: foldable hardware, a real pen or camera.
 
 **Android: blank surface after a resize, 2026-12-26**, same emulator, 10 unfolds and 10 rotations
-per case. Under 30 busy host processes the surface was blank 9 s later in 5 unfolds and 4 rotations;
-without load in none. OnePlus 9 (Android 15), 8 busy loops: 0 of 10 rotations. In 8 of the 9 blanks
-frust had presented its newest frame at the new size; in one its render thread still waited for the
-GPU. SwiftShader took up to 133 s to finish a frame; the emulator's composer waits 3 s. The frame is
-lost below frust.
+per case. Under 30 busy host processes the surface was blank 9 s later in 5 unfolds and 4 rotations
+(one began blank) and stayed so with no input; without load in none. OnePlus 9, 8 busy loops: 0 of
+10 rotations. By 30 s frust had presented its newest frame at the new size in 8 of the 9; in one its
+render thread still waited for the GPU. SwiftShader took up to 133 s a frame; the emulator's
+composer waits 3 s. The frame is lost below frust.
 
 ## Hardware keyboard manual test (Android and iOS)
 
