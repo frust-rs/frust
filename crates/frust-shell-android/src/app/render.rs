@@ -146,7 +146,9 @@ fn publish_retained(renderer: &mut SurfaceRenderer) -> bool {
 /// was reconfigured, or no image could be acquired). Without one, an idle screen
 /// keeps what it had until the next input.
 ///
-/// Both conditions bound the retry. `phase` must still be `SurfaceReady`: with
+/// Both conditions limit where the retry applies; neither caps how often it
+/// repeats. A ready surface whose acquire keeps failing is asked again on every
+/// tick, paced by vsync and the acquire wait, with no backoff. `phase` must still be `SurfaceReady`: with
 /// no surface (lost, or an install that failed) every frame is skipped until the
 /// next surface callback. A frame the engine `refused` is left alone, since the
 /// same scene would be refused again every tick; the one refusal a repaint fixes

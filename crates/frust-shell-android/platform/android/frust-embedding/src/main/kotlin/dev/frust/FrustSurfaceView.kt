@@ -2923,8 +2923,8 @@ class FrustSurfaceView(
      * can disable swipe typing on some IMEs, and zero-composing was verified
      * without it.
      *
-     * [onCreateInputConnection] passes [ImeWireHints.DEFAULT] for the "nothing
-     * published yet" case, since no field is even focused there.
+     * [createInputConnection] builds no connection while no field is active;
+     * [ImeWireHints.DEFAULT] is only its fallback for a state not yet read.
      */
     private fun applyImeHints(outAttrs: EditorInfo, hints: ImeWireHints) {
         var inputType = InputType.TYPE_CLASS_TEXT

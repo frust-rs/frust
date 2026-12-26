@@ -136,8 +136,8 @@ runs with `--align-device-states`. Screenshots stay on the test host.
   field. Afterwards finger keys typed nothing, in other apps too, until the keyboard app's data
   was cleared.
 
-Open defects, also in the older build: the blank surface below; a hardware key reopens the keyboard
-after leaving a page whose field had focus; a scroll drag starting on a field focuses it. Not
+Open defects, also in the older build: the blank surface below; a scroll drag starting on a field
+focuses it. A hardware key reopening the keyboard was fixed and re-run here the same day. Not
 covered: foldable hardware, a real pen or camera.
 
 **Android: blank surface after a resize, 2026-12-26**, same emulator, 10 unfolds and 10 rotations
