@@ -534,7 +534,7 @@ fn only_the_editor_gets_a_connection_and_it_edits_through_its_own_view() {
         "internal fun createInputConnection(target: View, outAttrs: EditorInfo): InputConnection?",
     );
     assert!(
-        at(create, "if (target !== imeEditor) return null")
+        at(create, "if (!isImeEditor(target)) return null")
             < at(create, "FrustInputConnection(target)"),
         "a view that is not the editor gets no connection"
     );
