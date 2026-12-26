@@ -75,8 +75,9 @@
 //! turns active or inactive; it repaints whenever the bounds change. The overlay portal is not used:
 //! the facade only anchors a floated surface to its owner's own bounds, never to
 //! a window rect. Any device on iOS 27.1 or later may report cutouts (an ordinary
-//! iPhone reports its status-area cutout); only a folding iPhone reports a fold;
-//! other platforms report no features and a bar edge of `none`.
+//! iPhone reports its status-area cutout); only a folding iPhone reports a fold.
+//! Android reports folds and cutouts too. The vertical-bar edge is iOS-only
+//! (`none` elsewhere), and desktop and web report no features.
 //!
 //! Below those lines the readout adds the window's size class (`size class:`),
 //! the fold posture (`posture:`, `none` without an active fold), the first fold
@@ -300,7 +301,7 @@ const CUTOUT_STROKE_WIDTH: f64 = 1.0;
 /// The part of a window-space `bounds` (the fold's or a cutout's) that lies
 /// inside `area` (the wrapper's own window-space box), or `None` when they do
 /// not overlap.
-fn fold_band_rect(bounds: Rect, area: Rect) -> Option<Rect> {
+fn clip_to_area(bounds: Rect, area: Rect) -> Option<Rect> {
     let rect = bounds.intersect(area);
     (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
 }
@@ -397,7 +398,7 @@ impl Widget for FoldBandWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.child.paint_child(ctx, scene);
         let area = Rect::from_origin_size(ctx.origin(), ctx.size());
-        if let Some(rect) = self.bounds.and_then(|bounds| fold_band_rect(bounds, area)) {
+        if let Some(rect) = self.bounds.and_then(|bounds| clip_to_area(bounds, area)) {
             scene.fill_rect(
                 Point::new(rect.x0, rect.y0),
                 Size::new(rect.width(), rect.height()),
@@ -407,7 +408,7 @@ impl Widget for FoldBandWidget {
         for rect in self
             .cutouts
             .iter()
-            .filter_map(|cutout| fold_band_rect(*cutout, area))
+            .filter_map(|cutout| clip_to_area(*cutout, area))
         {
             outline_rect(scene, rect);
         }
@@ -802,15 +803,15 @@ mod tests {
     }
 
     #[test]
-    fn fold_band_rect_is_the_part_of_the_fold_inside_the_area() {
+    fn clip_to_area_is_the_part_of_the_fold_inside_the_area() {
         let bounds = Rect::new(455.5, 0.0, 495.5, 669.0);
         let area = Rect::new(0.0, 0.0, 900.0, 600.0);
         assert_eq!(
-            fold_band_rect(bounds, area),
+            clip_to_area(bounds, area),
             Some(Rect::new(455.5, 0.0, 495.5, 600.0))
         );
         assert_eq!(
-            fold_band_rect(bounds, Rect::new(0.0, 0.0, 400.0, 600.0)),
+            clip_to_area(bounds, Rect::new(0.0, 0.0, 400.0, 600.0)),
             None
         );
     }
@@ -1036,7 +1037,7 @@ mod tests {
             WindowInsets::default().with_display_features(DisplayFeatures::from_slice(&[cutout()]));
         let frame = frame(insets);
         let page_box = frame.layout[0].1;
-        let clipped = fold_band_rect(rect, page_box).expect("the cutout meets the page");
+        let clipped = clip_to_area(rect, page_box).expect("the cutout meets the page");
         assert_eq!(frame.cutout_strokes.len(), 4, "one stroke per edge");
         let on_clipped = |p: &Point| {
             p.x >= clipped.x0 && p.x <= clipped.x1 && p.y >= clipped.y0 && p.y <= clipped.y1

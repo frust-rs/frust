@@ -65,6 +65,7 @@ use frust_reactive::{
 };
 use frust_scene::{Scene, SceneBuilder};
 use frust_shell_common::font_registry::FontRegistryWatcher;
+use frust_shell_common::mouse_pointer::WHEEL_SCALE_RATE_PER_STEP;
 use frust_shell_common::perf::UiSpans;
 use frust_shell_common::pressed_keys::PressedKeys;
 use frust_shell_common::{
@@ -1489,16 +1490,6 @@ fn map_scroll_delta(delta: MouseScrollDelta, scale: f64) -> ScrollDelta {
     }
 }
 
-/// Multiplicative rate for the ctrl/⌘+wheel desktop zoom mapping: each
-/// wheel-notch "line" of vertical delta scales the view by a factor of
-/// `exp(WHEEL_SCALE_RATE_PER_LINE)` (~10% per notch).
-///
-/// **Community-approximate**: there is no published "the" wheel-zoom rate —
-/// this is chosen to match the feel of ctrl+wheel zoom in mainstream
-/// browsers and image viewers, where a handful of notches noticeably zooms
-/// the view without a single notch feeling abrupt.
-const WHEEL_SCALE_RATE_PER_LINE: f64 = 0.1;
-
 /// Map a winit [`MouseScrollDelta`] to a multiplicative
 /// [`ScaleEvent::scale_delta`] for the ctrl/⌘+wheel desktop zoom mapping.
 ///
@@ -1507,7 +1498,7 @@ const WHEEL_SCALE_RATE_PER_LINE: f64 = 0.1;
 /// converted to logical px via `scale` and then to a line-equivalent count by
 /// dividing by [`WHEEL_LINE_PX`], the same constant `ScrollView` uses for a
 /// precision-trackpad delta — then fed through
-/// `exp(WHEEL_SCALE_RATE_PER_LINE * lines)`.
+/// `exp(WHEEL_SCALE_RATE_PER_STEP * lines)`: one line is one wheel step.
 ///
 /// Sign: unlike [`map_scroll_delta`], the vertical component is **not**
 /// negated here. Winit's raw positive `y` is the wheel-up gesture (see that
@@ -1523,7 +1514,7 @@ fn map_wheel_scale_delta(delta: MouseScrollDelta, scale: f64) -> f64 {
         MouseScrollDelta::LineDelta(_, y) => y as f64,
         MouseScrollDelta::PixelDelta(px) => (px.y / scale) / WHEEL_LINE_PX,
     };
-    (WHEEL_SCALE_RATE_PER_LINE * lines).exp()
+    (WHEEL_SCALE_RATE_PER_STEP * lines).exp()
 }
 
 /// Whether `modifiers` holds the desktop ctrl/⌘+wheel zoom chord: ⌘ (`meta`)
@@ -4590,7 +4581,7 @@ mod tests {
         ClipboardAccess, ClipboardError, ClipboardFailure, ClipboardRequest, ClipboardWarnings,
         ComposeLatch, DesktopConfig, DesktopExtensions, ElementState, FileDropAccumulator,
         FileHoverLatch, Ime, ImeSync, LogicalSize, MouseScrollDelta, NoExtensions, OverridePoll,
-        PasteText, ShellUserEvent, WHEEL_SCALE_RATE_PER_LINE, WindowKnobSource, WinitCursorIcon,
+        PasteText, ShellUserEvent, WHEEL_SCALE_RATE_PER_STEP, WindowKnobSource, WinitCursorIcon,
         WinitKey, WinitNamedKey, WinitTheme, apply_window_size, base_theme,
         brightness_change_to_notify, brightness_from_winit, build_tree_update, clipboard_loop,
         clipboard_warning, cursor_change_to_apply, default_theme, finish,
@@ -5367,14 +5358,14 @@ mod tests {
         // `scale_delta > 1.0`.
         let zoom_in = map_wheel_scale_delta(MouseScrollDelta::LineDelta(0.0, 1.0), 1.0);
         assert!(zoom_in > 1.0, "wheel up must zoom in, got {zoom_in}");
-        assert_eq!(zoom_in, (WHEEL_SCALE_RATE_PER_LINE).exp());
+        assert_eq!(zoom_in, (WHEEL_SCALE_RATE_PER_STEP).exp());
     }
 
     #[test]
     fn map_wheel_scale_delta_wheel_down_zooms_out() {
         let zoom_out = map_wheel_scale_delta(MouseScrollDelta::LineDelta(0.0, -1.0), 1.0);
         assert!(zoom_out < 1.0, "wheel down must zoom out, got {zoom_out}");
-        assert_eq!(zoom_out, (-WHEEL_SCALE_RATE_PER_LINE).exp());
+        assert_eq!(zoom_out, (-WHEEL_SCALE_RATE_PER_STEP).exp());
     }
 
     #[test]
@@ -5407,7 +5398,7 @@ mod tests {
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 80.0)),
             2.0,
         );
-        assert_eq!(one_line, WHEEL_SCALE_RATE_PER_LINE.exp());
+        assert_eq!(one_line, WHEEL_SCALE_RATE_PER_STEP.exp());
     }
 
     #[test]

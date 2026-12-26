@@ -117,7 +117,7 @@ pub use frame_gate::{
 pub use locale_default::{
     BackgroundFlush, BackgroundFlushOutcome, FontCacheFlush, LocaleDefaultWatcher,
 };
-pub use mouse_pointer::MousePointer;
+pub use mouse_pointer::{MousePointer, WHEEL_SCALE_RATE_PER_STEP};
 pub use platform_view::{PlatformViewState, ViewCommand};
 pub use render_split::{
     Ack, AckWaiter, FrameMeta, NO_RENDER_THREAD_VAR, RenderBatch, RenderCommand, RenderEvent,

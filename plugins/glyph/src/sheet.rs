@@ -492,10 +492,10 @@ impl<State: 'static> GlyphSheetView<State> {
     }
 
     /// Cap the panel's width, in logical px (default
-    /// [`GLYPH_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
-    /// non-finite value) spans the whole area.
+    /// [`GLYPH_SHEET_MAX_WIDTH`]); a narrower area still wins. `None`, a
+    /// non-finite value or a value that is not positive spans the whole area.
     pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
-        self.max_width = max_width.into().filter(|w| w.is_finite());
+        self.max_width = max_width.into().filter(|w| w.is_finite() && *w > 0.0);
         self
     }
 
@@ -1867,6 +1867,15 @@ mod tests {
         let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0)).max_width(None);
         let w = laid_out(&view, Size::new(1000.0, 600.0));
         assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0));
+    }
+
+    #[test]
+    fn a_non_positive_max_width_spans_the_whole_area() {
+        for cap in [0.0, -120.0] {
+            let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0)).max_width(cap);
+            let w = laid_out(&view, Size::new(1000.0, 600.0));
+            assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0), "cap {cap}");
+        }
     }
 
     #[test]

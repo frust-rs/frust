@@ -296,9 +296,7 @@ use crate::overlay::modal::{ModalDismiss, StagedPop, capped_width, finite_width}
 use crate::overlay::{OverlayContainer, container, on_surface_variant, radius, scrim};
 use crate::tokens::MaterialSpring;
 
-/// The widest a bottom sheet's panel gets by default, in logical px (the M3
-/// bottom-sheet maximum width).
-pub const BOTTOM_SHEET_MAX_WIDTH: f64 = 640.0;
+pub use crate::overlay::modal::BOTTOM_SHEET_MAX_WIDTH;
 
 /// Drag-handle visual indicator width, in logical px (M3 token
 /// `m3_comp_sheet_bottom_docked_drag_handle_width`).
@@ -448,8 +446,8 @@ impl<State: 'static> BottomSheetView<State> {
     }
 
     /// Cap the panel's width, in logical px (default
-    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
-    /// non-finite value) spans the whole area.
+    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None`, a
+    /// non-finite value or a value that is not positive spans the whole area.
     pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
         self.max_width = finite_width(max_width.into());
         self
@@ -1606,6 +1604,16 @@ mod tests {
         let mut w = build(&view);
         settle(&mut w, Size::new(1000.0, 600.0));
         assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0));
+    }
+
+    #[test]
+    fn a_non_positive_max_width_spans_the_whole_area() {
+        for cap in [0.0, -120.0] {
+            let view: BottomSheetView<()> = bottom_sheet(leaf_any(300.0, 200.0)).max_width(cap);
+            let mut w = build(&view);
+            settle(&mut w, Size::new(1000.0, 600.0));
+            assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0), "cap {cap}");
+        }
     }
 
     #[test]

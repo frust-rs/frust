@@ -153,7 +153,7 @@ fn the_pack_follows_the_rust_slot_order() {
     assert!(features.contains("private const val KIND_FOLD = 0f"));
     assert!(features.contains("private const val KIND_CUTOUT = 1f"));
     let pack = block(&features, "fun pack(");
-    assert!(pack.contains("folds: List<FoldRect>, cutouts: List<Rect>, max: Int = 4"));
+    assert!(pack.contains("folds: List<FoldRect>, cutouts: List<Rect>, max: Int = 5"));
     for write in [
         "out[at] = bounds.left.toFloat()",
         "out[at + 1] = bounds.top.toFloat()",

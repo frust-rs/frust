@@ -353,8 +353,10 @@ impl AndroidAppHandle {
 
     /// `nativeOnDisplayFeatures`: folds and cutouts as a
     /// [`DISPLAY_FEATURE_STRIDE`](frust_shell_common::DISPLAY_FEATURE_STRIDE)
-    /// pack in physical window px. Replaces only the display features of the
-    /// stored insets; an unchanged push neither relayouts nor re-provides.
+    /// pack in physical px, in the surface view's own coordinates (which differ
+    /// from window coordinates when native app chrome pads the root). Replaces
+    /// only the display features of the stored insets; an unchanged push neither
+    /// relayouts nor re-provides.
     pub(crate) fn set_display_features(&mut self, pack: &[f32]) {
         let scale = sanitize_scale(self.scale);
         let (features, dropped) =
