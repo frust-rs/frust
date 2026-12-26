@@ -1165,6 +1165,7 @@ impl<State: 'static> NavigatorWidget<State> {
             self.edge.active = false;
             self.edge.armed = false;
             self.edge.inner_claimed = false;
+            self.edge.drop_scroll_vetoes();
             if let Some(mut stashed) = t.stashed.take() {
                 if t.restore_on_finalize {
                     // Cancelled interactive pop: the page was never popped — restore
@@ -1387,7 +1388,13 @@ impl<State: 'static> NavigatorWidget<State> {
                     && self.swipe_armable()
                     && self.pages.len() > 1
                     && p.position.x <= EDGE_SWIPE_ZONE_DP;
+                // A new press: whatever an earlier gesture captured is stale.
+                self.edge.drop_scroll_vetoes();
                 if self.edge.armed {
+                    // Captured now, while the scroll surfaces around this
+                    // navigator are still forwarding the `Down`; raised only
+                    // if the swipe is stolen.
+                    self.edge.scroll_vetoes = crate::scroll::ambient_scroll_vetoes();
                     self.edge.down_start = p.position;
                     self.edge.tracker.clear();
                     self.edge.tracker.record(t_ms, p.position.x);
@@ -1486,6 +1493,10 @@ impl<State: 'static> NavigatorWidget<State> {
                     self.begin_interactive_pop();
                     self.edge.armed = false;
                     self.edge.active = true;
+                    // The navigator owns the drag until release: a scroll
+                    // surface around it must not take over when the finger
+                    // wanders vertically.
+                    self.edge.raise_scroll_vetoes();
                     ctx.capture_pointer();
                     ctx.request_redraw();
                     EventResult::Handled
@@ -1495,6 +1506,7 @@ impl<State: 'static> NavigatorWidget<State> {
                     // starts in the edge zone but drags vertically still scrolls).
                     self.edge.armed = false;
                     self.edge.inner_claimed = false;
+                    self.edge.drop_scroll_vetoes();
                     self.route_top(ctx, event)
                 } else {
                     // Still within slop: keep observing, forward to the page.
@@ -1508,6 +1520,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 // stale record from this one.
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 let press = self.barrier_press.take();
                 let routed = self.route_top(ctx, event);
                 // Barrier tap completes: the page left the release unhandled too,

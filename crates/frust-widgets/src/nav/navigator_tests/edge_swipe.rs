@@ -1032,6 +1032,104 @@ fn vertical_drag_in_edge_zone_stays_with_page() {
     assert!(nav_widget(&root).transition.is_none());
 }
 
+// --- Once the navigator has taken the swipe, a vertical wander of the finger
+//     must not hand the gesture to a scroll surface around the navigator. ---
+
+/// A navigator taller than the viewport inside a vertical scroll view, one
+/// page pushed. Returns the controller, the scroll controller and the root.
+type ScrollApp = Box<dyn FnMut(&mut ()) -> crate::ScrollView<()>>;
+type ScrollRoot = RenderRoot<(), crate::ScrollView<()>>;
+
+fn swipe_in_scroll_rig() -> (
+    NavigatorController<()>,
+    crate::ScrollController,
+    ScrollRoot,
+    ScrollApp,
+) {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let scroll = crate::ScrollController::new();
+    let mut app: ScrollApp = {
+        let (ctrl, scroll) = (controller.clone(), scroll.clone());
+        Box::new(move |_: &mut ()| {
+            crate::scroll_view(
+                crate::SizedBox::<()>(None, Some(300.0))
+                    .child(navigator(&ctrl, || sized_page(100.0, 300.0)).pop_swipe(true)),
+            )
+            .controller(scroll.clone())
+        })
+    };
+    controller.push(|| sized_page(100.0, 280.0));
+    let mut root = RenderRoot::new();
+    root.rebuild(&mut app, &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    root.paint(&mut TransitionScene::default(), ft(0));
+    (controller, scroll, root, app)
+}
+
+#[test]
+fn a_swipe_that_curves_vertically_stays_with_the_navigator() {
+    let (controller, scroll, mut root, mut app) = swipe_in_scroll_rig();
+    let mut scene = TransitionScene::default();
+    assert_eq!(controller.depth(), 2);
+
+    root.event(&mut (), &down(5.0, 20.0));
+    root.paint(&mut scene, ft(100));
+    root.event(&mut (), &move_to(25.0, 22.0)); // steal: rightward past the slop
+    root.paint(&mut scene, ft(300));
+    // The finger keeps going right but drifts well past the slop vertically,
+    // both ways, as a hand does.
+    root.event(&mut (), &move_to(50.0, 60.0));
+    root.paint(&mut scene, ft(316));
+    root.event(&mut (), &move_to(70.0, 95.0));
+    root.paint(&mut scene, ft(332));
+    root.event(&mut (), &move_to(90.0, 30.0)); // progress 0.65
+    assert_eq!(scroll.offset(), 0.0, "the scroll surface took the drag");
+
+    // Rest past the velocity window, then lift: past half way, so it pops.
+    root.paint(&mut scene, ft(600));
+    root.event(&mut (), &up(90.0, 30.0));
+    for t in (616..1_600).step_by(16) {
+        root.rebuild(&mut app, &mut ());
+        root.layout(Size::new(100.0, 100.0));
+        root.paint(&mut scene, ft(t));
+    }
+    assert_eq!(
+        controller.depth(),
+        1,
+        "the swipe was taken from the navigator"
+    );
+    assert_eq!(scroll.offset(), 0.0, "the scroll surface moved");
+}
+
+/// After a swipe ends, the scroll surface around the navigator scrolls again.
+#[test]
+fn the_scroll_surface_scrolls_again_after_a_swipe() {
+    let (_controller, scroll, mut root, mut app) = swipe_in_scroll_rig();
+    let mut scene = TransitionScene::default();
+    root.event(&mut (), &down(5.0, 20.0));
+    root.paint(&mut scene, ft(100));
+    root.event(&mut (), &move_to(25.0, 22.0));
+    root.paint(&mut scene, ft(300));
+    root.event(&mut (), &move_to(40.0, 22.0));
+    root.paint(&mut scene, ft(600));
+    root.event(&mut (), &up(40.0, 22.0)); // below half, slow: cancels
+    for t in (616..1_600).step_by(16) {
+        root.rebuild(&mut app, &mut ());
+        root.layout(Size::new(100.0, 100.0));
+        root.paint(&mut scene, ft(t));
+    }
+
+    root.event(&mut (), &down(50.0, 90.0));
+    root.paint(&mut scene, ft(1_700));
+    root.event(&mut (), &move_to(50.0, 40.0));
+    root.paint(&mut scene, ft(1_716));
+    root.event(&mut (), &move_to(50.0, 20.0));
+    assert!(
+        scroll.offset() > 0.0,
+        "a later vertical drag did not scroll"
+    );
+}
+
 // --- A depth-1 stack disables the gesture. ---
 
 #[test]

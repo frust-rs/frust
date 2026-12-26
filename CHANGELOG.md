@@ -194,6 +194,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-widgets`: the edge swipe no longer makes the page jump when the navigator takes the
   gesture. The drag is measured from that point, so the page starts from rest and then follows the
   finger.
+- `frust-widgets`: a navigator inside a scroll view keeps its edge swipe when the finger drifts
+  vertically. The scroll view used to take the drag over and fling.
 - `frust-background-task` (Android): an app that removes the `FOREGROUND_SERVICE` permission but
   keeps the service now has `BackgroundTask` refused, with the work running unprotected, instead of
   crashing.

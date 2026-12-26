@@ -12,7 +12,9 @@
 //! pop progress is measured from the `Move` that steals, so the dragged page
 //! starts at rest and then follows the finger one to one.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use frust_core::{EventCtx, EventResult, InputEvent, PointerPhase, VelocityTracker};
 use kurbo::Point;
@@ -99,6 +101,13 @@ pub(super) struct EdgeSwipe {
     /// the rest of this state on `Up`/`Cancel` and on any structural op that
     /// disarms.
     pub(super) inner_claimed: bool,
+    /// The veto cells of every scroll surface that forwarded the arming `Down`
+    /// to this navigator ([`ambient_scroll_vetoes`](crate::scroll::ambient_scroll_vetoes)),
+    /// nearest first. Raised at the steal and lowered when the swipe ends, so
+    /// a scroll surface around the navigator cannot take the gesture over when
+    /// the finger wanders vertically. Empty for a navigator under no scroll
+    /// surface.
+    pub(super) scroll_vetoes: Vec<Rc<Cell<bool>>>,
 }
 
 impl EdgeSwipe {
@@ -110,6 +119,23 @@ impl EdgeSwipe {
             drag_origin_x: 0.0,
             tracker: VelocityTracker::new(),
             inner_claimed: false,
+            scroll_vetoes: Vec::new(),
+        }
+    }
+
+    /// Raise every captured scroll veto: the navigator owns the drag from here.
+    pub(super) fn raise_scroll_vetoes(&self) {
+        for veto in &self.scroll_vetoes {
+            veto.set(true);
+        }
+    }
+
+    /// Lower and forget the captured scroll vetoes. Safe to call when none
+    /// were raised: a surface makes a fresh cell for each gesture, so a cell
+    /// this swipe never raised is `false` already.
+    pub(super) fn drop_scroll_vetoes(&mut self) {
+        for veto in self.scroll_vetoes.drain(..) {
+            veto.set(false);
         }
     }
 }
@@ -282,6 +308,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -292,6 +319,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -306,6 +334,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }
