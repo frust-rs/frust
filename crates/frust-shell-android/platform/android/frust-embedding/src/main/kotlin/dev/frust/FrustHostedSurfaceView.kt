@@ -9,6 +9,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.core.view.NestedScrollingChild3
@@ -154,11 +155,17 @@ class FrustHostedSurfaceView internal constructor(
         frustView.hostedSurfaceDestroyed(surfaceId)
     }
 
-    /** The main surface's stylus bookkeeping, for a field inside this surface. */
+    /**
+     * The main surface's stylus bookkeeping, for a field inside this surface. A
+     * stroke that becomes handwriting is withheld here, before [onTouchEvent],
+     * so it starts no nested drag either.
+     */
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         frustView.noteContactTool(event)
+        if (frustView.withholdStroke(this, event)) return true
         val handled = super.dispatchTouchEvent(event)
         frustView.trackHandwriting(this, event)
+        frustView.endContact(event)
         return handled
     }
 
@@ -436,6 +443,9 @@ class FrustHostedSurfaceView internal constructor(
 
     override fun dispatchNestedPreFling(velocityX: Float, velocityY: Float): Boolean =
         nested.dispatchNestedPreFling(velocityX, velocityY)
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? =
+        super.getAccessibilityNodeProvider()?.let { frustView.notingActions(it) }
 
     override fun armCustomActions(): Boolean = frustView.hostedArmCustomActions(surfaceId)
 

@@ -613,7 +613,8 @@ impl AndroidAppHandle {
         if !self.ime_state().is_some_and(|ime| ime.active) {
             return None;
         }
-        // Collects the whole tree: called once per stylus stroke, never per frame.
+        // Collects the whole tree: called when a stylus goes down or
+        // activates a field, never per frame.
         let update = self.app.semantics();
         let bounds = focused_editable(&update)?.bounds()?;
         physical_editor_rect(

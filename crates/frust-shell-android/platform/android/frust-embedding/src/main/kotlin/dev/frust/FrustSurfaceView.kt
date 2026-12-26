@@ -9,6 +9,7 @@ import android.database.ContentObserver
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -30,6 +31,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -1790,47 +1793,132 @@ class FrustSurfaceView(
     private var gestureIsTap = false
 
     /**
-     * Whether the last contact to go down, on this view or a hosted surface's,
-     * was a stylus (either end): the pointer behind whatever focus follows.
+     * Whether the gesture being dispatched, on this view or a hosted surface's,
+     * is a stylus's (either end). Set when it goes down and dropped with its
+     * last event, or sooner by a key or an accessibility action
+     * ([forgetStylus]), so focus that arrives any other way shows the keyboard.
      */
     private var lastContactStylus = false
 
+    // What the last contact to go down found: the IME state, and the focus
+    // holder's generation while a field was active ([stylusTappedEditor]).
+    private var stateAtDown: ImeWireState? = null
+    private var editorAtDown: Long? = null
+
     // A stylus stroke that went down in the focused editor and may still start
-    // handwriting ([trackHandwriting]), and where it went down.
+    // handwriting ([trackHandwriting]), where it went down, and whether that
+    // was on the field itself rather than in the margin around it.
     private var handwritingArmed = false
     private var strokeDownX = 0f
     private var strokeDownY = 0f
+    private var strokeOnField = false
+
+    /** The view whose current gesture went to handwriting, until its next down ([withholdStroke]). */
+    private var handedOverFrom: View? = null
+
+    // The focused editor's rectangle ([usableEditorRect]), and whether it was asked for.
+    private var editorRect: FloatArray? = null
+    private var editorRectKnown = false
 
     /**
-     * Stylus bookkeeping around the ordinary touch path, which every event
-     * still takes: the tool is noted before it, because the IME poll inside it
-     * reads that, and the stroke is tracked after it, because the down itself
-     * may focus the field. A gesture a native sibling owns is not tracked.
+     * Stylus bookkeeping around the ordinary touch path. The tool is noted
+     * before it, because the IME poll inside it reads that, and a stroke that
+     * becomes handwriting never reaches it ([withholdStroke]). A down is
+     * tracked after it, because the down itself may focus the field. A gesture
+     * a native sibling owns is not tracked.
      */
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         noteContactTool(event)
+        if (withholdStroke(this, event)) return true
         val handled = super.dispatchTouchEvent(event)
         if (platformViewForwardTarget == null) trackHandwriting(this, event)
+        endContact(event)
         return handled
     }
 
-    /** Record the tool of a contact going down ([lastContactStylus]). */
+    /**
+     * Record the tool of a contact going down ([lastContactStylus]) and what it
+     * finds, before the tree sees it. Only a gesture's first pointer is read: a
+     * stylus that lands after another pointer is treated as touch.
+     */
     internal fun noteContactTool(event: MotionEvent) {
         if (event.actionMasked != MotionEvent.ACTION_DOWN) return
         val tool = event.getToolType(0)
         lastContactStylus =
             tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+        stateAtDown = lastKnownState
+        editorAtDown = if (imeActive) lastImeFocusHolderEpoch else null
+        handwritingArmed = false
+        strokeOnField = false
+        editorRectKnown = false
+    }
+
+    /** The gesture's last event was dispatched: focus from here on is not the stylus's. */
+    internal fun endContact(event: MotionEvent) {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) forgetStylus()
+    }
+
+    /** Input other than the stylus arrived, or its gesture ended ([lastContactStylus]). */
+    private fun forgetStylus() {
+        lastContactStylus = false
     }
 
     /**
-     * Start stylus handwriting over the focused field, from [view]'s touch
-     * stream ([event] in its own coordinates), after the tree saw the event.
+     * Whether [event] belongs to handwriting and must not reach the tree, asked
+     * by [view] before it dispatches.
      *
-     * A stylus down inside the editor arms the stroke; its first move past the
-     * touch slop, before the long-press timeout (a later one drags a
-     * selection), starts the session. The platform then sends `ACTION_CANCEL`,
-     * which takes the ordinary path; a keyboard that cannot start one leaves
-     * the stroke a touch. A second pointer disarms it.
+     * The move that turns an armed stroke into handwriting is withheld however
+     * far it jumped, so it can start no selection or sheet drag. The tree's
+     * gesture is ended with one cancel through the ordinary path, the session
+     * starts, and the rest of the gesture, the platform's own cancel included,
+     * is swallowed until [view]'s next down. If the keyboard app then starts no
+     * session the stroke is lost: availability was checked just before.
+     */
+    internal fun withholdStroke(view: View, event: MotionEvent): Boolean {
+        if (handedOverFrom === view) {
+            if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
+            handedOverFrom = null
+        }
+        if (Build.VERSION.SDK_INT < 34 || !startsHandwriting(view, event)) return false
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        view.dispatchTouchEvent(cancel)
+        cancel.recycle()
+        handedOverFrom = view
+        imm.startStylusHandwriting(view)
+        return true
+    }
+
+    /**
+     * Whether [event] turns the armed stroke into handwriting: its first move
+     * past the touch slop, before the long-press timeout (a later one drags a
+     * selection), unless the stroke already selected text (a double tap), which
+     * the keyboard would replace.
+     */
+    private fun startsHandwriting(view: View, event: MotionEvent): Boolean {
+        if (!handwritingArmed || event.actionMasked != MotionEvent.ACTION_MOVE) return false
+        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        val dx = event.x - strokeDownX
+        val dy = event.y - strokeDownY
+        if (dx * dx + dy * dy <= slop * slop) return false
+        handwritingArmed = false
+        val held = event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
+        return !held && !strokeSelectedText() && canHandwrite(view)
+    }
+
+    /** Whether text is selected that was not when the contact went down. */
+    private fun strokeSelectedText(): Boolean {
+        val now = lastKnownState ?: return false
+        val before = stateAtDown
+        return now.selBase != now.selExt &&
+            (before == null || before.selBase != now.selBase || before.selExt != now.selExt)
+    }
+
+    /**
+     * Follow [view]'s touch stream ([event] in its own coordinates) after the
+     * tree saw the event: a stylus down inside the editor arms the stroke
+     * ([startsHandwriting]), and anything but a move, a second pointer
+     * included, disarms it.
      */
     internal fun trackHandwriting(view: View, event: MotionEvent) {
         if (Build.VERSION.SDK_INT < 34) return
@@ -1839,21 +1927,11 @@ class FrustSurfaceView(
                 strokeDownX = event.x
                 strokeDownY = event.y
                 handwritingArmed = canHandwrite(view) && strokeStartsInEditor(view)
+                strokeOnField = handwritingArmed && strokeStartsOnField()
                 // Writing in a field is not a scroll of whatever holds the view.
                 if (handwritingArmed) view.parent?.requestDisallowInterceptTouchEvent(true)
             }
-            MotionEvent.ACTION_MOVE -> if (handwritingArmed) {
-                val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-                val dx = event.x - strokeDownX
-                val dy = event.y - strokeDownY
-                if (dx * dx + dy * dy <= slop * slop) return
-                handwritingArmed = false
-                val held = event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
-                val editor = imeEditor
-                if (editor != null && !held && canHandwrite(view)) {
-                    imm.startStylusHandwriting(editor)
-                }
-            }
+            MotionEvent.ACTION_MOVE -> {}
             else -> handwritingArmed = false
         }
     }
@@ -1863,25 +1941,57 @@ class FrustSurfaceView(
         handle != 0L && isImeEditor(view) && stylusWritesIn(lastKnownState)
 
     /**
-     * Whether the field [state] describes takes its text from the stylus that
-     * made the last contact, so the soft keyboard stays down for it. Never a
-     * secret field (Android offers no handwriting there), and never when the
-     * keyboard app has no handwriting: both keep the keyboard.
+     * Whether the field [state] describes takes its text from the stylus whose
+     * gesture is being dispatched, so the soft keyboard stays down for it. Only
+     * when handwriting is really possible: with no handwriting in the keyboard
+     * app, or a custom editor that publishes no focused rectangle, the keyboard
+     * is the only way in.
      */
     private fun stylusWritesIn(state: ImeWireState?): Boolean =
-        lastContactStylus && state != null && !state.hints.secret && isHandwritingAvailable()
+        lastContactStylus && state != null && allowsHandwriting(state) &&
+            isHandwritingAvailable() && usableEditorRect() != null
+
+    /**
+     * Whether the field itself allows handwriting: never a secret one (Android
+     * offers none there), nor a read-only or disabled one, which suppresses the
+     * soft keyboard.
+     */
+    private fun allowsHandwriting(state: ImeWireState): Boolean =
+        state.active && !state.suppressSoftKeyboard && !state.hints.secret
 
     /** Asked before every start: the user can switch keyboards at any time. */
     private fun isHandwritingAvailable(): Boolean =
         Build.VERSION.SDK_INT >= 34 && imm.isStylusHandwritingAvailable()
 
     /**
+     * Whether a stylus tap ending now asks for the keyboard: it went down on
+     * the field, which was the editor already ([focusHolder] stood still). The
+     * tap that activates a field leaves the keyboard down.
+     */
+    private fun stylusTappedEditor(focusHolder: Long): Boolean =
+        strokeOnField && editorAtDown == focusHolder
+
+    /**
+     * The focused editor's rectangle, or `null` when there is none to write in.
+     * The query collects the semantics tree, so the answer is kept until the
+     * next contact goes down or the editor changes ([pollImeAfterDispatch]).
+     */
+    private fun usableEditorRect(): FloatArray? {
+        if (handle == 0L) return null
+        if (!editorRectKnown) {
+            editorRectKnown = true
+            editorRect = nativeImeEditorRect(handle)
+                ?.takeIf { it.size >= 4 && it[2] > 0f && it[3] > 0f }
+        }
+        return editorRect
+    }
+
+    /**
      * Whether the stroke went down in the focused editor's handwriting bounds:
      * its rectangle grown as `EditText`'s is, within [view].
      */
     private fun strokeStartsInEditor(view: View): Boolean {
-        val rect = nativeImeEditorRect(handle)
-        if (rect == null || rect.size < 4) return false
+        val rect = usableEditorRect() ?: return false
         val growX = HANDWRITING_BOUNDS_X_DP * scaleFactor
         val growY = HANDWRITING_BOUNDS_Y_DP * scaleFactor
         val left = maxOf(rect[0] - growX, 0f)
@@ -1890,6 +2000,33 @@ class FrustSurfaceView(
         val bottom = minOf(rect[1] + rect[3] + growY, view.height.toFloat())
         return strokeDownX >= left && strokeDownX < right && strokeDownY >= top && strokeDownY < bottom
     }
+
+    /** Whether the stroke went down on the field itself, so a tap beside it is not a tap on it. */
+    private fun strokeStartsOnField(): Boolean {
+        val rect = usableEditorRect() ?: return false
+        return strokeDownX >= rect[0] && strokeDownX < rect[0] + rect[2] &&
+            strokeDownY >= rect[1] && strokeDownY < rect[1] + rect[3]
+    }
+
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? =
+        super.getAccessibilityNodeProvider()?.let { notingActions(it) }
+
+    /**
+     * [provider], the accessibility adapter's, with each action it performs
+     * noted as input that is not the stylus's: focus it moves shows the keyboard.
+     */
+    internal fun notingActions(provider: AccessibilityNodeProvider): AccessibilityNodeProvider =
+        object : AccessibilityNodeProvider() {
+            override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? =
+                provider.createAccessibilityNodeInfo(virtualViewId)
+
+            override fun findFocus(focusType: Int): AccessibilityNodeInfo? = provider.findFocus(focusType)
+
+            override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
+                forgetStylus()
+                return provider.performAction(virtualViewId, action, arguments)
+            }
+        }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (handle == 0L) {
@@ -2497,6 +2634,7 @@ class FrustSurfaceView(
      * as `c`; a dead key carries no character.
      */
     private fun offerKey(event: KeyEvent): Int {
+        forgetStylus()
         val action = if (event.action == KeyEvent.ACTION_DOWN) KEY_ACTION_DOWN else KEY_ACTION_UP
         if (action == KEY_ACTION_DOWN) {
             offeredDownKeys.add(event.keyCode)
@@ -2661,7 +2799,7 @@ class FrustSurfaceView(
         outAttrs.initialSelStart = state?.selBase ?: -1
         outAttrs.initialSelEnd = state?.selExt ?: -1
         if (Build.VERSION.SDK_INT >= 35) {
-            outAttrs.setStylusHandwritingEnabled(state?.active == true && !hints.secret)
+            outAttrs.setStylusHandwritingEnabled(state != null && allowsHandwriting(state))
         }
         return FrustInputConnection(target).also {
             it.seed(state)
@@ -2891,9 +3029,10 @@ class FrustSurfaceView(
      * otherwise re-show it. This is a no-op when the keyboard is already up, and
      * it never calls `restartInput`, which would drop an active composition.
      *
-     * A field a stylus activated or tapped takes its text by handwriting, so
-     * neither path shows the keyboard for it ([stylusWritesIn]); the next
-     * finger tap does. A keyboard already up is left alone.
+     * A field a stylus activates takes its text by handwriting where that is
+     * possible ([stylusWritesIn]), so the keyboard stays down for it; the next
+     * tap on the field, by finger or stylus ([stylusTappedEditor]), shows it. A
+     * keyboard already up is left alone.
      *
      * The polled IME state carries no field or caret rectangle, so the tap is
      * not hit-tested against the focused field: a tap elsewhere on the surface,
@@ -2916,6 +3055,9 @@ class FrustSurfaceView(
         // surface the focused field is in (`"hostedSurface"`), which sits in
         // another window that holds the input focus (a sheet's dialog).
         val editor = if (state.active) editorFor(state.hostedSurface) else this
+        if (!imeActive || focusMoved || suppressSoftKeyboardChanged || editor !== imeEditor) {
+            editorRectKnown = false
+        }
         if (state.active && !imeActive) {
             // Order is load-bearing: onCheckIsTextEditor() reads both.
             imeActive = true
@@ -2984,7 +3126,9 @@ class FrustSurfaceView(
             // `lastKnownState`), so a pre-advanced snapshot can't hide a
             // change.
             activeConnection?.reconcileTo(state)
-            if (touchUp && !state.suppressSoftKeyboard && !stylusWritesIn(state)) {
+            if (touchUp && !state.suppressSoftKeyboard &&
+                (!stylusWritesIn(state) || stylusTappedEditor(focusHolderEpoch))
+            ) {
                 imeEditor?.let { imm.showSoftInput(it, 0) }
             }
         }
