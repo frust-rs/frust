@@ -432,11 +432,11 @@ fn a_navigator_in_a_hidden_pane_claims_no_back_press() {
     let inner = state.inner.clone();
     let build = move |s: &mut Nav| {
         let inner = inner.clone();
-        let page = move || any(navigator(&inner, || any(text("root"))));
+        let page = move || any(navigator(&inner, || text("root")));
         two_pane(text("list"), navigator(&s.outer, page))
     };
     let mut tester = Tester::new(state, build, WIDE);
-    tester.state().inner.push(|| any(text("detail")));
+    tester.state().inner.push(|| text("detail"));
     tester.pump_and_settle();
     assert!(tester.state().inner.back_interest());
 
