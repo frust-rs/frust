@@ -517,10 +517,12 @@ fn swipe_settle_delivers_its_result_on_the_settle_frames_rebuild() {
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut sink, ft(100));
     // Progress is measured from the stealing Move at x=25, not from the Down,
-    // so a second Move drags to (80 - 25) / 100 = 0.55.
+    // so a second Move drags to (80 - 25) / 100 = 0.55. The two are over
+    // 100 ms apart, so the release is no flick.
     root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
+    root.paint(&mut sink, ft(250));
     root.event(&mut state, &move_to(80.0, 50.0));
-    root.paint(&mut sink, ft(200));
+    root.paint(&mut sink, ft(260));
     root.event(&mut state, &up(80.0, 50.0));
     assert!(
         !state.popped,

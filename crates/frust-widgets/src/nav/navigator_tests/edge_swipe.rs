@@ -499,10 +499,12 @@ fn reduced_interactive_pop_commit_and_cancel_still_finalize() {
         let mut scene = TransitionScene::default();
         root.event(&mut state, &down(5.0, 50.0));
         root.paint(&mut scene, ft(100));
-        // Progress is measured from the steal at x=25, so x=80 is 0.55.
+        // Progress is measured from the steal at x=25, so x=80 is 0.55. The
+        // Moves are over 100 ms apart, so the release is no flick.
         root.event(&mut state, &move_to(25.0, 50.0));
+        root.paint(&mut scene, ft(250));
         root.event(&mut state, &move_to(80.0, 50.0));
-        root.paint(&mut scene, ft(200));
+        root.paint(&mut scene, ft(260));
         root.event(&mut state, &up(80.0, 50.0));
         assert!(!state.popped, "not delivered before the swipe settles");
         for t in [300u64, 316, 332, 348, 400, 500, 800, 1200, 2000] {
@@ -665,10 +667,12 @@ fn swipe_complete_delivers_result_to_callback() {
     // Swipe across and release past the commit point → complete.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut sink, ft(100));
-    // Progress is measured from the steal at x=25, so x=80 is 0.55.
+    // Progress is measured from the steal at x=25, so x=80 is 0.55. The Moves
+    // are over 100 ms apart, so the release is no flick.
     root.event(&mut state, &move_to(25.0, 50.0));
+    root.paint(&mut sink, ft(250));
     root.event(&mut state, &move_to(80.0, 50.0));
-    root.paint(&mut sink, ft(200));
+    root.paint(&mut sink, ft(260));
     root.event(&mut state, &up(80.0, 50.0));
 
     // Drive to settle/finalize. The callback is queued at finalize (a
@@ -829,6 +833,11 @@ fn a_rightward_flick_below_half_completes_the_pop() {
 #[test]
 fn a_slow_rightward_release_below_half_cancels() {
     assert_release(50.0, 55.0, 0.3, 0.5, 2);
+}
+
+#[test]
+fn a_release_at_exactly_one_width_per_second_is_a_flick() {
+    assert_release(45.0, 55.0, 0.3, 1.0, 1);
 }
 
 #[test]
