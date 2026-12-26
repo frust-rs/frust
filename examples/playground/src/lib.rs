@@ -37,6 +37,10 @@
 //!   "Standard" shape) — nothing is ever behind an overflow menu at this
 //!   width.
 //!
+//! Only that navigation chrome switches. The body is the same child at the same
+//! position in both shapes, so a page keeps its state when a resize or a fold
+//! crosses the breakpoint.
+//!
 //! [`bottom_nav_bar`] still rides the existing
 //! [`navigation_bar`](frust_material::navigation_bar)/[`nav_item`](frust_material::nav_item)
 //! chrome (neither needs an icon, so growing the label list costs nothing
@@ -105,11 +109,11 @@ use frust::motion::patterns::SharedAxis;
 use frust::motion::switcher::pattern_switcher;
 use frust::{
     Align, Alignment, Axis, Brightness, ButtonStyle, Color, Component, DeepLink, DragCoordinator,
-    EdgeInsets, Either, FlexView, Get, GetUntracked, GlassTier, MotionScheme, NavigatorController,
-    Padding, PageTransition, PanZoomController, PanZoomTransform, RwSignal, ScrollController,
-    ScrollInfo, ScrollSubscription, Set, SizedBox, Theme, TransitionSpec, Update, View,
-    WindowMetrics, button, column, container, deep_links, icon, icons, inflexible, navigator, row,
-    safe_area, scroll_view, set_app_theme, stack, text, use_context,
+    EdgeInsets, FlexView, Get, GetUntracked, GlassTier, MotionScheme, NavigatorController, Padding,
+    PageTransition, PanZoomController, PanZoomTransform, RwSignal, ScrollController, ScrollInfo,
+    ScrollSubscription, Set, SizedBox, Theme, TransitionSpec, Update, View, WindowMetrics, button,
+    column, container, deep_links, either, icon, icons, inflexible, navigator, row, safe_area,
+    scroll_view, set_app_theme, stack, text, use_context,
 };
 use frust_material::{app_bar, nav_item, navigation_bar};
 
@@ -799,66 +803,70 @@ fn home_page(state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
     )
     .reverse(reverse);
 
-    // The body must be the FLEXIBLE element either way: an `inflexible` body
-    // would size its container (the row at wide width, the column at narrow
-    // width) to the body's own intrinsic extent, so the viewport would never
-    // be smaller than the content and scrolling would never engage.
     let theme = frust::use_context::<Theme>().unwrap_or_else(frust_material::baseline);
     let background_color = theme.scheme().surface;
     let bar_color = theme.scheme().surface_container;
+
+    // One skeleton at every width, so the body keeps its place in the tree (and
+    // with it the page's scroll offset, routes, focus and field text) when a
+    // resize or a fold crosses the breakpoint. Only the rail and the bar switch,
+    // each with a zero-size stand-in; everything around the body differs in its
+    // settings alone.
+    //
+    // The body must be the FLEXIBLE element of both the row and the column: an
+    // `inflexible` body would size its container to the body's own intrinsic
+    // extent, so the viewport would never be smaller than the content and
+    // scrolling would never engage.
+    let rail = either(wide, || side_rail(section), || SizedBox(Some(0.0), None));
+    let bar = either(
+        wide,
+        || SizedBox(None, Some(0.0)),
+        || bottom_nav_bar(section),
+    );
+    let content = row().child(rail).flex(1, column().flex(1, body).child(bar));
+    let page = stack()
+        .child(AppBackground(background_color))
+        .child(column().child(playground_app_bar(state)).flex(1, content));
 
     // One safe area around the whole column: unlike a design-system app bar
     // that consumes the top window inset itself, the M3 `app_bar` above is a
     // plain 64dp row, so the shell owns every edge's inset here.
     //
-    // At wide width nothing sits on the bottom edge, so the safe area consumes
-    // it (`.bottom(true)`) beside the side rail.
+    // At wide width nothing sits on the bottom edge, so that safe area consumes
+    // the bottom inset too, and the inner one below covers no edge.
     //
-    // At narrow width the bottom edge belongs to the keyboard: a second,
+    // At narrow width the bottom edge belongs to the keyboard: the inner,
     // bottom-only safe area with `keyboard(true)` holds the page and the
     // navigation bar above the soft keyboard (bottom padding is
     // `max(system inset, keyboard)`), so the scroll body ends at the keyboard's
-    // top edge and the content does not slide when the keyboard opens (the
-    // system inset no longer collapses into the bar's height). That area
+    // top edge and the content does not slide when the keyboard opens. That area
     // consumes the bottom inset, so the bar inside it stays at its bare band;
     // the system-inset strip it leaves below is filled with the bar's own
-    // container colour by the layer underneath, which keeps today's look: the
-    // bar's fill runs through the bottom system inset. With the keyboard up the
-    // bar sits directly above the keyboard.
-    let column = if wide {
-        let content = row().child(side_rail(section)).flex(1, body);
-        Either::Left(
-            safe_area(column().child(playground_app_bar(state)).flex(1, content)).bottom(true),
-        )
-    } else {
-        let content = column().flex(1, body).child(bottom_nav_bar(section));
-        let page = stack()
-            .child(AppBackground(background_color))
-            .child(column().child(playground_app_bar(state)).flex(1, content));
-        let held_above_keyboard = safe_area(page)
-            .top(false)
-            .left(false)
-            .right(false)
-            .bottom(true)
-            .keyboard(true);
-        Either::Right(
-            safe_area(
-                stack()
-                    .child(AppBackground(bar_color))
-                    .child(held_above_keyboard),
-            )
-            .bottom(false),
-        )
-    };
+    // container colour by the layer underneath, so the bar's fill runs through
+    // the bottom system inset. With the keyboard up the bar sits directly above
+    // the keyboard.
+    let held_above_keyboard = safe_area(page)
+        .top(false)
+        .left(false)
+        .right(false)
+        .bottom(!wide)
+        .keyboard(!wide);
+    let under_page = if wide { background_color } else { bar_color };
+    let shell = safe_area(
+        stack()
+            .child(AppBackground(under_page))
+            .child(held_above_keyboard),
+    )
+    .bottom(wide);
 
     // `AppBackground` is the BOTTOM-most layer (see the module docs' "Mode B
     // background" section above): under the ON `FRUST_TRANSLUCENT_SURFACE`/
     // `translucentSurface` mobile glue, an unpainted pixel anywhere in
-    // `column` would otherwise be a window straight through the surface, not
+    // `shell` would otherwise be a window straight through the surface, not
     // just `platform_views`'s own deliberate slot.
     stack()
         .child(AppBackground(background_color))
-        .child(column)
+        .child(shell)
         .child(deep_link_router(state))
         .when(!pending.is_empty(), |layers| {
             layers.child(toast_overlay(&pending))
