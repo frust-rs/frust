@@ -202,6 +202,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Android: a hardware key no longer reopens the soft keyboard after the focused text field has gone,
   for example on a page without a field. The view now ends its input connection when no field is
   focused, and gives the keyboard app none until one is.
+- Android: a frame that could not be presented because the surface was being reconfigured or was
+  not ready is now followed by another frame. Before, the screen could keep stale or blank content
+  until the next input.
 
 ## 0.6.10 — 2026-12-21
 

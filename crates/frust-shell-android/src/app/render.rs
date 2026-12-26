@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use frust_render::overlay::{OverlayFrame, SegmentedPresents};
-use frust_render::{AcquireOutcome, EncodeOutcome, FrameOutcome, RenderContext, SurfaceRenderer};
+use frust_render::{
+    AcquireOutcome, EncodeOutcome, FrameOutcome, RenderContext, SurfacePhase, SurfaceRenderer,
+};
 use frust_scene::Scene;
 use frust_shell_common::hosted_surface::assemble_hosted_draws;
 use frust_shell_common::perf::{
@@ -137,6 +139,25 @@ pub(super) fn note_scale(renderer: &mut SurfaceRenderer, scale: f64) {
 fn publish_retained(renderer: &mut SurfaceRenderer) -> bool {
     publish_ledger(renderer);
     renderer.take_retained_refusal()
+}
+
+/// Whether a frame that ended in `outcome` owes the UI thread another frame:
+/// it presented nothing for a reason a later frame can get past (the swapchain
+/// was reconfigured, or no image could be acquired). Without one, an idle screen
+/// keeps what it had until the next input.
+///
+/// Both conditions bound the retry. `phase` must still be `SurfaceReady`: with
+/// no surface (lost, or an install that failed) every frame is skipped until the
+/// next surface callback. A frame the engine `refused` is left alone, since the
+/// same scene would be refused again every tick; the one refusal a repaint fixes
+/// (a retained page no longer held) asks for itself.
+fn wants_another_frame(outcome: FrameOutcome, phase: SurfacePhase, refused: bool) -> bool {
+    match outcome {
+        FrameOutcome::Redraw | FrameOutcome::Skipped => {
+            phase == SurfacePhase::SurfaceReady && !refused
+        }
+        FrameOutcome::Rendered | FrameOutcome::SurfaceLost => false,
+    }
 }
 
 /// The submit of a frame with overlays: the main segment and every overlay's
@@ -349,9 +370,18 @@ pub(crate) fn render_scene(
     }
 
     match render_result {
-        // Stale swapchain (e.g. mid-rotation): reconfigured internally; the next
-        // frame draws against the fresh configuration.
-        Ok(FrameOutcome::Redraw) => {}
+        // Nothing presented: a stale swapchain (e.g. mid-rotation) was
+        // reconfigured internally, or no image could be acquired. The
+        // process-wide repaint flag makes the next Choreographer tick's gate
+        // run, so one more frame is painted and submitted: one request per
+        // unpresented frame, paced by vsync, never a loop on this thread. A
+        // paused activity posts no ticks, and a tick with no surface returns
+        // before reading the flag.
+        Ok(outcome @ (FrameOutcome::Redraw | FrameOutcome::Skipped)) => {
+            if wants_another_frame(outcome, renderer.phase(), refused) {
+                request_retained_repaint();
+            }
+        }
         // Surface lost: dropped by the machine; wait for surfaceChanged to
         // recreate it (Android pairs loss with a destroy/create cycle).
         Ok(FrameOutcome::SurfaceLost) => {
@@ -384,7 +414,6 @@ pub(crate) fn render_scene(
                 spans.emit_log();
             }
         }
-        Ok(FrameOutcome::Skipped) => {}
         Err(err) => log::error!("frust-shell-android: render error: {err:#}"),
     }
 
