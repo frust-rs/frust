@@ -152,11 +152,15 @@ pub(super) struct TransitionScene {
     layer_alpha: Vec<f32>,
 }
 impl PaintScene for TransitionScene {
-    /// Keeps opaque fills only, which are page bodies. A slide transition also
-    /// paints the navigator's translucent scrim and edge shadow, which are not
-    /// pages (their own tests are in `transition.rs`).
+    /// Leaves out the iOS preset's scrim and edge shadow, which the navigator
+    /// paints during a slide and which are not pages (their own tests are in
+    /// `transition.rs`). Both are black at no more than the scrim's alpha; the
+    /// shadow is a gradient, which this scene's default `fill_rect_brush` turns
+    /// into a transparent fill. Every other fill is kept, a translucent
+    /// route-owned barrier included.
     fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
-        if color.components[3] < 1.0 {
+        let [r, g, b, a] = color.components;
+        if [r, g, b] == [0.0; 3] && a <= crate::nav::transition::IOS_SCRIM_MAX_ALPHA {
             return;
         }
         let alpha = self.layer_alpha.last().copied().unwrap_or(1.0);

@@ -2333,7 +2333,20 @@ impl<State: 'static> NavigatorWidget<State> {
         let (enter_layer, leave_layer) = resolve_layers(preset, adv.value, is_pop, area);
         let (enter_barrier, leave_barrier) =
             self.transition_barriers(adv.value.clamp(0.0, 1.0), is_pop, has_stashed);
-        let cover = ios_cover(preset, adv.value, is_pop);
+        // Only an opaque top page gets the iOS depth. A non-opaque one leaves
+        // the page below visible at rest, where nothing paints the scrim, so it
+        // would pop in or out as the transition starts or settles. The top page
+        // is the one stashed by a pop, else the stack top.
+        let top_page = if is_pop {
+            self.transition.as_ref().and_then(|t| t.stashed.as_ref())
+        } else {
+            self.pages.last()
+        };
+        let cover = if top_page.is_some_and(|page| page.opaque) {
+            ios_cover(preset, adv.value, is_pop)
+        } else {
+            0.0
+        };
 
         // Shared-element ("hero") directives for this frame, derived from the
         // rects the *previous* frame captured (page layout is static during a
@@ -2650,7 +2663,8 @@ fn paint_barrier(ctx: &PaintCtx, scene: &mut dyn PaintScene, barrier: PageBarrie
 /// Paint the iOS preset's depth between the two pages of a transition: a black
 /// scrim over the whole navigator area, then the shadow the top page (offset by
 /// `top_dx`) casts just outside its leading edge. Both are linear in `cover`
-/// ([`ios_cover`]); a `cover` of `0` paints nothing. The caller's clip keeps the
+/// ([`ios_cover`]); a `cover` of `0` paints nothing, which is also what the
+/// caller passes when the top page is not opaque. The caller's clip keeps the
 /// shadow inside the navigator.
 fn paint_ios_depth(ctx: &PaintCtx, scene: &mut dyn PaintScene, cover: f64, top_dx: f64) {
     if cover <= 0.0 {

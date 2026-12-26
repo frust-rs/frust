@@ -3427,3 +3427,47 @@ fn other_presets_paint_no_scrim_or_shadow() {
         }
     }
 }
+
+#[test]
+fn a_non_opaque_page_gets_no_scrim_or_shadow_on_a_push_or_pop() {
+    let (controller, mut root, mut app) = barrier_fixture(None);
+    controller.push_with_options(
+        || sized_page(100.0, 80.0),
+        PushOptions::transparent().transition(depth_spec(PageTransition::IosPush)),
+    );
+    depth_frame(&mut root, &mut app, ft(100)).assert_no_depth();
+    let mid = depth_frame(&mut root, &mut app, ft(150));
+    assert_eq!(mid.page(80.0).1, 50.0, "mid push");
+    mid.assert_no_depth();
+    for t in [250u64, 300] {
+        depth_frame(&mut root, &mut app, ft(t)).assert_no_depth();
+    }
+
+    controller.pop();
+    depth_frame(&mut root, &mut app, ft(1000)).assert_no_depth();
+    let mid = depth_frame(&mut root, &mut app, ft(1050));
+    assert_eq!(mid.page(80.0).1, 50.0, "mid pop");
+    mid.assert_no_depth();
+}
+
+#[test]
+fn a_non_opaque_page_gets_no_scrim_or_shadow_under_a_held_swipe() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    // Pushed without an animated transition, so it swipes with IosPush
+    // geometry.
+    controller.push_with_options(|| sized_page(100.0, 80.0), PushOptions::transparent());
+    depth_frame(&mut root, &mut app, ft(0)).assert_no_depth();
+
+    root.event(&mut (), &down(5.0, 50.0));
+    root.event(&mut (), &move_to(25.0, 50.0)); // steal, progress 0
+    depth_frame(&mut root, &mut app, ft(16)).assert_no_depth();
+    root.event(&mut (), &move_to(65.0, 50.0)); // progress 0.4
+    let held = depth_frame(&mut root, &mut app, ft(200));
+    assert!((held.page(80.0).1 - 40.0).abs() < 1e-9, "the swipe is held");
+    held.assert_no_depth();
+}

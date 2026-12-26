@@ -213,7 +213,8 @@ pub enum PageTransition {
     /// iOS-style push/pop: incoming slides full-width from the edge; outgoing
     /// parallaxes by [`IOS_PARALLAX_FRACTION`]. Both pages stay opaque: the
     /// navigator paints a scrim over the page below and a shadow at the top
-    /// page's leading edge, both linear in how far the top page covers it.
+    /// page's leading edge, both linear in how far the top page covers it —
+    /// only when the top page is opaque.
     IosPush,
     /// Bottom-sheet-style slide-up: the entering page translates in from the
     /// bottom (full height → 0); pop reverses (slides back down and out). The
@@ -981,6 +982,9 @@ pub fn resolve_layers(
 /// its complement on a pop, clamped. The navigator's scrim and edge shadow are
 /// linear in it. `0` for every other preset (a reduced-motion collapse has
 /// already become [`PageTransition::ReducedCrossfade`]), which paints neither.
+///
+/// This is the preset's geometry only: it knows no pages. The navigator also
+/// paints neither when the top page is not opaque.
 pub(super) fn ios_cover(preset: PageTransition, value: f64, is_pop: bool) -> f64 {
     if preset != PageTransition::IosPush {
         return 0.0;
