@@ -105,6 +105,42 @@ design-system-sample (no `frust.toml`, so `frust run` cannot launch it), huddle,
 Glyph app bar with a centred title on the simulator, detail pages and modals in the open and
 partially open poses, and any physical device.
 
+**Android: foldable emulator run 2026-12-26**, Phases 1 to 4 of the foldables work at `d6debe280`
+against `8c6836677` (before them), `scripts/testing/android-foldable-poses.sh`, screenshots read by
+eye. Emulator 37.1.11 on Linux with SwiftShader (frame timing means nothing), Android 15
+(`android-35` google_apis x86_64), profiles 7.6in Foldable, 8in Foldable and pixel_tablet (Google's
+T-Config_Orientation names 1:1 and 4:3 foldables, which need a newer emulator). The emulator numbers
+its fold states one higher than the image does, so a closed device looks half open until the script
+runs with `--align-device-states`. Screenshots stay on the test host.
+
+- Relaunch: pass. Before, closing, reopening, density and split-screen relaunched the activity;
+  after, all 12 steps keep one process with no relaunch.
+- State: **fails in the playground.** Typed text survives every step; scroll position and a pushed
+  route are lost when the window crosses 600 dp, because the playground swaps its whole shell there.
+  material3-demo keeps both.
+- Fill: pass, every pose and both orientations, tablet included; no bars.
+- Display features: pass. Open: fold inactive. Half open: active, `book` in portrait (336.8,0
+  0.4x841.1), `tabletop` in landscape. Closed: no fold, width Medium to Compact. Emulated cutouts
+  match the system's rects. The 8in profile has no half-open pose.
+- Unfocused half: pass; lifecycle Inactive, charts keep moving.
+- Camera (emulated): pass; upright in each pose, given back after another camera app.
+- Keyboard and mouse: pass for typing, click, wheel, Ctrl+wheel zoom, attach and detach (virtual
+  devices).
+- Density with a native view on screen: pass, stays aligned.
+- Two pane: **not run**, no example has a `two_pane` page.
+- Size: arm64 release APK 36,277,573 to 36,337,287 bytes (+59,714, all four phases). Computed by
+  subtracting stale x86_64 libraries; a clean build after measured 36,330,026.
+- Store shots: pass; `--shot-size` gives exact 2106x2106, 2688x2016 and 1260x2016 captures, app
+  filling each.
+- Stylus (simulated): pass; handwriting reaches fields with and without focus, not the password
+  field. Afterwards finger keys typed nothing, in other apps too, until the keyboard app's data
+  was cleared.
+
+Open defects, all but the last also in the older build: with the host CPU saturated, a fold or
+rotation leaves the frust surface blank until the next input; a hardware key reopens the keyboard
+after leaving a page whose field had focus; a scroll drag starting on a field focuses it; the state
+loss above. Not covered: foldable hardware, a real pen or camera.
+
 ## Hardware keyboard manual test (Android and iOS)
 
 **Run state:** Android RUN 2026-11-30 with a physical Bluetooth keyboard (Xiaomi 12, Android 17,

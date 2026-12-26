@@ -11,6 +11,7 @@
 #   scripts/testing/android-foldable-poses.sh --serial <emulator-serial>
 #       --package <application id> [--activity <component>] [--out <dir>]
 #       [--play-shots] [--shot-size <W>x<H>]... [--marker <text>]
+#       [--align-device-states]
 #
 #   --serial SERIAL        Running emulator, e.g. emulator-5554. Required.
 #   --package ID           Application id of the installed app. Required.
@@ -27,6 +28,10 @@
 #                          2106x2106, 2688x2016 and 1260x2016.
 #   --marker TEXT          Text that must still be on screen after every step,
 #                          read from `uiautomator dump`.
+#   --align-device-states  Before the walk, shift the emulator's device-state
+#                          ids to the ones the system image maps (see "Device
+#                          states" below). Needs an image that allows
+#                          `adb root`, and restarts the Android framework.
 #
 # Environment:
 #   FOLDABLE_SETTLE   Seconds to wait after each step (default: 5).
@@ -42,8 +47,14 @@
 #   emulator @frust_fold76 -no-window -gpu host -accel on -noaudio -no-boot-anim -no-snapshot -port 5554
 #   adb -s emulator-5554 wait-for-device
 #
+# Device states: emulator 37 numbers closed, half-opened and opened 1, 2 and 3,
+# while the API 35 google_apis image maps 0, 1 and 2. Unaligned, the closed pose
+# keeps the full-size display and is reported to apps as half open, and the
+# half-opened pose is reported as flat. The closed step is then UNKNOWN; run
+# again with --align-device-states. The change lasts until the next cold boot.
+#
 # Steps: launch; posture opened, half-opened, closed, reopened; rotate and back;
-# density change and reset; split-screen enter, resize (always SKIP) and leave.
+# density change and reset; split-screen enter, resize (divider drag) and leave.
 #
 # After every step: the pid is unchanged, logcat shows no activity relaunch for
 # the package, the marker (if given) is still on screen, and a screenshot
@@ -79,6 +90,7 @@ ACTIVITY=""
 OUT=""
 MARKER=""
 PLAY=0
+ALIGN=0
 SHOT_SIZES=()
 SETTLE="${FOLDABLE_SETTLE:-5}"
 
@@ -90,6 +102,7 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] || die "--out needs a value"; OUT="$2"; shift 2 ;;
     --marker) [ $# -ge 2 ] || die "--marker needs a value"; MARKER="$2"; shift 2 ;;
     --play-shots) PLAY=1; shift ;;
+    --align-device-states) ALIGN=1; shift ;;
     --shot-size)
       [ $# -ge 2 ] || die "--shot-size needs a value"
       [[ "$2" =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]] || die "--shot-size must be <W>x<H>, got '$2'"
@@ -143,7 +156,6 @@ fi
 mkdir -p "$OUT"
 
 PKG_RE="${PACKAGE//./\\.}"
-SETTINGS_PKG="com.android.settings"
 REMOTE_DUMP="/sdcard/frust-foldable-poses.xml"
 
 # --- Cleanup: undo only what this script changed -----------------------------
@@ -156,6 +168,7 @@ SIZE_CHANGED=0
 SIZE_BEFORE=""       # pre-existing size override, if any
 SPLIT=0
 SPLIT_TASK=""
+SPLIT_OTHER=""       # package in the other half of the split
 POSTURE_CHANGED=0    # set while the emulator may not be in the opened pose
 
 restore_density() {
@@ -201,10 +214,10 @@ launch_app() {
 }
 
 leave_split() {
-  [ -z "$SPLIT_TASK" ] || dsh dumpsys activity service SystemUIService WMShell \
-    splitscreen removeFromSideStage "$SPLIT_TASK" >/dev/null
-  # Removing the other half collapses a split however it was entered.
-  [ "$PACKAGE" = "$SETTINGS_PKG" ] || dsh am force-stop "$SETTINGS_PKG" >/dev/null
+  # Removing the other half collapses the split.
+  [ -z "$SPLIT_OTHER" ] || dsh am force-stop "$SPLIT_OTHER" >/dev/null
+  dsh input keyevent KEYCODE_HOME >/dev/null
+  sleep 1
   launch_app >/dev/null 2>&1 || true
   SPLIT=0
 }
@@ -250,6 +263,51 @@ set_posture() {
   return 1
 }
 
+# Size of the first display as WxH, any override and rotation applied.
+display_size() {
+  dsh dumpsys window displays | grep -Eo 'cur=[0-9]+x[0-9]+' | sed -n '1s/cur=//p' || true
+}
+
+# Subtract one from every device-state id when the emulator counts from 1 and
+# the image maps an id 0, then restart the framework, which reads the file only
+# at start. The restart also drops the folded area, so it is put back.
+align_device_states() {
+  local file=/data/system/devicestate/device_state_configuration.xml
+  local ids config area try
+  ids="$(dsh cmd device_state print-states | grep -Eo 'identifier=[0-9]+' | cut -d= -f2)"
+  if grep -qx 0 <<<"$ids" || ! grep -qx 1 <<<"$ids" \
+    || ! grep -q '^0:' <<<"$(dsh cmd overlay lookup android android:array/config_device_state_postures)"; then
+    note "device-state ids already match the image"
+    return 0
+  fi
+  area="$(dsh wm folded-area | grep -Eo '[0-9]+,[0-9]+,[0-9]+,[0-9]+' || true)"
+  adb_ root >/dev/null 2>&1 || true
+  sleep 2
+  adb_ wait-for-device
+  [ "$(dsh id -u)" = 0 ] || die "--align-device-states needs an image that allows 'adb root'"
+  config="$(dsh cat "$file")"
+  [[ "$config" == *"<identifier>1</identifier>"* ]] || die "cannot read $file"
+  config="$(awk '{
+    out = ""
+    while (match($0, /<identifier>[0-9]+</)) {
+      out = out substr($0, 1, RSTART - 1) "<identifier>" (substr($0, RSTART + 12, RLENGTH - 13) - 1) "<"
+      $0 = substr($0, RSTART + RLENGTH)
+    }
+    print out $0 }' <<<"$config")"
+  adb -s "$SERIAL" shell "cat > $file" <<<"$config" || die "cannot write $file"
+  dsh stop >/dev/null
+  dsh setprop sys.boot_completed 0 >/dev/null
+  dsh start >/dev/null
+  for try in $(seq 1 90); do
+    sleep 2
+    [ "$(dsh getprop sys.boot_completed)" != 1 ] || break
+    [ "$try" -lt 90 ] || die "the framework did not come back after the restart"
+  done
+  sleep 15
+  [ -z "$area" ] || adb_ shell wm folded-area "$area" >/dev/null 2>&1 \
+    || die "cannot restore the folded area $area"
+}
+
 wake_device() {
   dsh input keyevent KEYCODE_WAKEUP >/dev/null
   dsh wm dismiss-keyguard >/dev/null
@@ -269,9 +327,34 @@ app_task_id() {
     | sed -nE "s|.*[Rr]esumedActivity.* $PKG_RE/[^ }]* t([0-9]+).*|\1|p" | sed -n '1p'
 }
 
+# "<package> <left> <top> <right> <bottom>" of every activity in a split half.
+split_halves() {
+  dsh dumpsys activity containers | grep ActivityRecord | sed -nE \
+    's!.* ([A-Za-z0-9_.]+)/[^ ]* t[0-9]+\}.* mode=(MULTI-WINDOW|multi-window) .* bounds=\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]$!\1 \3 \4 \5 \6!p' || true
+}
+
+# Bounds of the app's half as "<left> <top> <right> <bottom>".
+app_half() {
+  split_halves | awk -v app="$PACKAGE" '$1 == app { print $2, $3, $4, $5; exit }'
+}
+
 app_in_multiwindow() {
-  grep -Eq "(Task=$SPLIT_TASK |$PKG_RE/[^ ]* t$SPLIT_TASK\}).* mode=multi-window" \
-    <<<"$(dsh dumpsys activity containers)"
+  [ -n "$(app_half)" ]
+}
+
+# Centre "<x> <y>" of a launcher icon for a preinstalled app, never this one.
+launcher_icon() {
+  local xml label box
+  dsh rm -f "$REMOTE_DUMP" >/dev/null
+  dsh uiautomator dump "$REMOTE_DUMP" >/dev/null
+  xml="$(dsh cat "$REMOTE_DUMP" | grep -o '<node [^>]*>' || true)"
+  for label in Messages Photos Chrome YouTube Gmail; do
+    box="$(grep -F " text=\"$label\"" <<<"$xml" | grep -F launcher \
+      | grep -Eo 'bounds="[^"]*"' | grep -Eo '[0-9]+' | sed -n '1,4p' | tr '\n' ' ' || true)"
+    [ -n "$box" ] || continue
+    awk '{ print int(($1 + $3) / 2), int(($2 + $4) / 2) }' <<<"$box"
+    return 0
+  done
 }
 
 # Size and rotation of the first display, to tell whether a rotate took effect.
@@ -420,11 +503,12 @@ PLAY_FILES=()
 PLAY_KINDS=()
 
 # keep_play KIND NAME — copy the current step screenshot as a Play shot, only
-# when the pose really changed and the app is what the screenshot shows.
+# when the pose really changed, the app is what the screenshot shows and the file
+# is a PNG (the ratio report divides by its size).
 keep_play() {
   local kind="$1" name="$2"
-  if [ -n "$SKIP_WHY" ] || ! app_in_front || [ ! -s "$OUT/$STEP_NAME.png" ]; then
-    note "not saving $name: the pose was not applied or the app is not in front"
+  if [ -n "$SKIP_WHY$UNSURE" ] || ! app_in_front || [ -z "$(png_size "$OUT/$STEP_NAME.png")" ]; then
+    note "not saving $name: the pose was not applied, the app is not in front or the screenshot is not a PNG"
     return 0
   fi
   cp -f "$OUT/$STEP_NAME.png" "$OUT/$name"
@@ -432,14 +516,24 @@ keep_play() {
   PLAY_KINDS+=("$kind")
 }
 
+OPEN_SIZE=""         # display size in the last opened pose
+
 posture_step() {
-  local name="$1" id="$2"
+  local name="$1" id="$2" size
   begin "$name"
-  POSTURE_CHANGED=1
   if set_posture "$id"; then
     DETAIL="; $POSTURE_HOW"
+    POSTURE_CHANGED=1
     [ "$id" -ne 3 ] || POSTURE_CHANGED=0
     wake_device
+    sleep "$SETTLE"
+    size="$(display_size)"
+    DETAIL="$DETAIL; display ${size:-unknown}"
+    case "$id" in
+      3) OPEN_SIZE="$size" ;;
+      1) [ -n "$size" ] && [ "$size" != "$OPEN_SIZE" ] \
+           || UNSURE="; the display did not fold (see --align-device-states)" ;;
+    esac
   else
     SKIP_WHY="$POSTURE_HOW"
   fi
@@ -468,6 +562,8 @@ shot_size_step() {
 
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+[ "$ALIGN" -eq 0 ] || align_device_states
 
 size_report="$(dsh wm size)"
 SIZE_BEFORE="$(sed -n 's/^Override size: //p' <<<"$size_report")"
@@ -560,53 +656,70 @@ else
 fi
 finish
 
-# 8. split-screen. `am start --windowingMode` does not register a split with
-# the window manager shell on API 35, so ask the shell itself to move the app's
-# task to the side stage (position 0, the primary half), then open Settings
-# adjacent to it (NEW_TASK | LAUNCH_ADJACENT = 0x10001000). Fallback: the
-# Meta+Ctrl+Left split shortcut. Either way the window mode is read back, and
-# a split that did not happen is a SKIP, never a PASS.
-start_adjacent() {
-  dsh am start -a android.settings.SETTINGS -f 0x10001000 >/dev/null
-  sleep "$SETTLE"
-}
-
+# 8. split-screen. On the API 35 image neither `am start --windowingMode`, nor
+# the window manager shell's moveToSideStage, nor LAUNCH_ADJACENT gives a split;
+# the Meta+Ctrl+Left shortcut does, once a second app is picked on the home
+# screen. The window mode is read back, and a split that did not happen is a
+# SKIP, never a PASS.
 begin split-enter
-if [ "$PACKAGE" = "$SETTINGS_PKG" ]; then
-  SKIP_WHY="Settings is the second activity, so it cannot be split with itself"
+launch_app >/dev/null 2>&1 || true
+sleep 2
+SPLIT_TASK="$(app_task_id)"
+SPLIT=1
+# keycodes: 117 META_LEFT, 113 CTRL_LEFT, 21 DPAD_LEFT
+dsh input keycombination 117 113 21 >/dev/null
+sleep "$SETTLE"
+icon="$(launcher_icon)"
+if [ -z "$icon" ]; then
+  SKIP_WHY="no known app icon on the home screen to pair with"
 else
-  dsh am start -a android.settings.SETTINGS >/dev/null
-  sleep 2
-  launch_app >/dev/null 2>&1 || true
-  sleep 2
-  SPLIT_TASK="$(app_task_id)"
-  if [ -z "$SPLIT_TASK" ]; then
-    SKIP_WHY="could not find the app's task id"
+  # shellcheck disable=SC2086
+  dsh input tap $icon >/dev/null
+  sleep "$SETTLE"
+  SPLIT_OTHER="$(split_halves | awk -v app="$PACKAGE" '$1 != app { print $1; exit }')"
+  if app_in_multiwindow && [ -n "$SPLIT_OTHER" ]; then
+    DETAIL="; task $SPLIT_TASK beside $SPLIT_OTHER"
   else
-    SPLIT=1
-    dsh dumpsys activity service SystemUIService WMShell \
-      splitscreen moveToSideStage "$SPLIT_TASK" 0 >/dev/null
-    start_adjacent
-    if app_in_multiwindow; then
-      DETAIL="; WMShell moveToSideStage"
-    else
-      # keycodes: 117 META_LEFT, 113 CTRL_LEFT, 21 DPAD_LEFT
-      launch_app >/dev/null 2>&1 || true
-      dsh input keycombination 117 113 21 >/dev/null
-      start_adjacent
-      if app_in_multiwindow; then
-        DETAIL="; Meta+Ctrl+Left"
-      else
-        SKIP_WHY="could not enter split-screen on this image"
-        leave_split
-      fi
-    fi
+    SKIP_WHY="could not enter split-screen on this image"
   fi
 fi
+[ -z "$SKIP_WHY" ] || leave_split
 finish
 
 begin split-resize
-SKIP_WHY="adb cannot drag the split divider (wm size would resize the whole display)"
+if [ "$SPLIT" -eq 0 ]; then
+  SKIP_WHY="not in split-screen"
+else
+  half="$(app_half)"
+  read -r left top right bottom <<<"$half"
+  display="$(display_size)"
+  width="${display%x*}"
+  height="${display#*x}"
+  # The divider is about 26 px thick; drag it a quarter of the display away from
+  # the edge the app's half touches.
+  if [ "$bottom" -lt "$height" ]; then
+    drag="$((width / 2)) $((bottom + 13)) $((width / 2)) $((bottom + height / 4))"
+  elif [ "$top" -gt 0 ]; then
+    drag="$((width / 2)) $((top - 13)) $((width / 2)) $((top - height / 4))"
+  elif [ "$right" -lt "$width" ]; then
+    drag="$((right + 13)) $((height / 2)) $((right + width / 4)) $((height / 2))"
+  else
+    drag="$((left - 13)) $((height / 2)) $((left - width / 4)) $((height / 2))"
+  fi
+  # A drag that lands while the split is still settling is ignored: try twice.
+  for try in 1 2; do
+    # shellcheck disable=SC2086
+    dsh input swipe $drag 1500 >/dev/null
+    sleep "$SETTLE"
+    resized="$(app_half)"
+    [ "$resized" = "$half" ] || break
+  done
+  if [ -n "$resized" ] && [ "$resized" != "$half" ]; then
+    DETAIL="; app bounds $half -> $resized"
+  else
+    SKIP_WHY="the divider drag did not resize the app"
+  fi
+fi
 finish
 
 # 9. leave split-screen
