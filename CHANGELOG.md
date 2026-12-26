@@ -195,7 +195,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   outside the project (a symlinked `build/`), nothing is removed and a note says so. Libraries that
   come inside a Gradle dependency (CameraX, for example) are still packaged for every ABI it has. A
   second Android build or run of the same project waits for the first one to finish before it writes
-  anything Gradle reads.
+  the app identity, the version or the signing file.
 - `frust build` and `frust run` (Android): a `frust.embedding.dir` line in
   `android/gradle.properties` that already points at the embedding, such as a committed relative
   path, is left as written instead of being replaced with an absolute path of this machine.
