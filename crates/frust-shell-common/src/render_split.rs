@@ -177,8 +177,9 @@ pub fn latest_retained_ledger() -> Option<Arc<RetainedLedger>> {
 }
 
 /// Whether the render side owes the UI thread one more paint because a frame
-/// was refused for drawing a retained page the renderer no longer held. One
-/// flag per process, like the ledger slot beside it.
+/// presented nothing: it was refused for drawing a retained page the renderer
+/// no longer held, or (Android) its swapchain was reconfigured or no image
+/// could be acquired. One flag per process, like the ledger slot beside it.
 static RETAINED_REPAINT_OWED: AtomicBool = AtomicBool::new(false);
 
 /// Record that a frame was just refused for drawing a retained page the
@@ -187,6 +188,11 @@ static RETAINED_REPAINT_OWED: AtomicBool = AtomicBool::new(false);
 /// more paint against that empty ledger. Called by the render side — which
 /// cannot reach the UI thread's state — right after it published; an atomic
 /// store, never blocks.
+///
+/// The Android shell also calls it for a frame that presented nothing because
+/// its swapchain was reconfigured or no image could be acquired, while the
+/// surface is still ready: nothing was refused there and no ledger changed,
+/// but an idle screen would otherwise keep what it showed before.
 ///
 /// For the shells whose frame clock ticks on regardless of dirtiness (the
 /// Android Choreographer, the iOS `CADisplayLink`) and whose frame gate would

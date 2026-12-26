@@ -65,12 +65,12 @@ use frust_reactive::{
 };
 use frust_scene::{Scene, SceneBuilder};
 use frust_shell_common::font_registry::FontRegistryWatcher;
-use frust_shell_common::mouse_pointer::WHEEL_SCALE_RATE_PER_STEP;
 use frust_shell_common::perf::UiSpans;
 use frust_shell_common::pressed_keys::PressedKeys;
 use frust_shell_common::{
-    LocaleDefaultWatcher, OverridePoll, SurfaceSize, ThemeOverrideWatcher, WindowMetricsPublisher,
-    default_theme, effective_brightness_for_platform_change, render_thread_enabled,
+    LocaleDefaultWatcher, OverridePoll, SurfaceSize, ThemeOverrideWatcher,
+    WHEEL_SCALE_RATE_PER_STEP, WindowMetricsPublisher, default_theme,
+    effective_brightness_for_platform_change, render_thread_enabled,
 };
 use frust_text::TextContext;
 use frust_theme::{Brightness, Theme};

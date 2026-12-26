@@ -411,3 +411,19 @@ the same accuracy the reference renderer ships, and tightening it costs flatteni
 curve.
 
 **Trigger for removal**: a flattening tolerance change or an analytic edge path that ships.
+
+### `mobile-unpresented-frame-retry-gaps` — a frame that presented nothing is not always retried, and Android's retry has no backoff
+
+**Observed** (from the code): on iOS, and on Android's hosted and overlay surfaces, a frame that was
+not presented is not followed by another for that reason, so the screen can keep stale content until
+the next input. Android's main-surface retry has no backoff: a ready surface whose acquire keeps
+failing is asked again every vsync tick.
+
+**Applies to**: iOS and Android apps.
+
+**Why accepted**: not built.
+
+**Trigger for removal**: those surfaces ask for another frame, and the retry is bounded.
+
+**Evidence**: `crates/frust-shell-android/src/app/render.rs` (`wants_another_frame`,
+`render_hosted_scenes`, `submit_with_overlays`); `crates/frust-shell-ios/src/app/executor.rs`.

@@ -273,8 +273,10 @@ impl<B: HintBackend> HintSession<B> {
         }
     }
 
-    /// Whether a platform session is open.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether a platform session is open. Only the `tests/adpf.rs` harness
+    /// reads it (the crate's own builds never do), so it cannot be gated on
+    /// `cfg(test)`: the lib's unit-test build would then leave it unused.
+    #[allow(dead_code)]
     pub(crate) fn is_open(&self) -> bool {
         self.session.is_some()
     }
@@ -406,7 +408,11 @@ impl<B: HintBackend> Drop for HintSession<B> {
 // Android: the NDK binding and the process-wide slot
 // ---------------------------------------------------------------------
 
+// The re-exports are consumed by the render and UI threads in `jni_glue` and
+// `app`; the `tests/adpf.rs` harness includes this file by path and uses none
+// of them, so the unused-import lint is silenced for test builds only.
 #[cfg(target_os = "android")]
+#[cfg_attr(test, allow(unused_imports))]
 pub(crate) use platform::{RenderHint, current_tid, resume, suspend};
 
 #[cfg(target_os = "android")]

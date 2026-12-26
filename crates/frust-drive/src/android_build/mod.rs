@@ -1,10 +1,13 @@
 //! Android release build pipeline: preflight (reusing `android_run`'s
-//! checks, minus the device-only `adb` one) → resolve the app identity
+//! checks, minus the device-only `adb` one) → take the project's staging lock
+//! ([`artifacts::lock_staging`]), held to the end → resolve the app identity
 //! (`crate::identity`), route the flavor and merge-write the identity with
 //! the version into `android/local.properties` ([`prepare_identity`]) → gate
 //! release builds on a keystore and hand the resolved material to Gradle as
-//! a short-lived `android/.frust-signing.properties` → build or copy the
-//! declared native libraries into `build/android/jniLibs/<abi>/`
+//! a short-lived `android/.frust-signing.properties` → drop the ABIs an
+//! earlier build staged that this one does not target
+//! ([`retain_staged_abis`]) → build or copy the declared native libraries
+//! into `build/android/jniLibs/<abi>/`
 //! ([`crate::native_libs::android::stage`]) and the declared assets into
 //! `build/android/assets/frust_assets` ([`stage_assets`]) → compute
 //! the `assemble<Flavor><Mode>`/`bundle<Flavor><Mode>` Gradle task (see
@@ -34,6 +37,7 @@ use crate::identity::{self, AppIdentity, IdentityPlatform};
 use crate::manifest::Manifest;
 use crate::native_libs::Lane;
 use crate::process::{ProcessRunner, tail_lines};
+pub use artifacts::retain_staged_abis;
 use tasks::FlavorRoute;
 
 /// The artifact `frust build apk`/`appbundle` requests.
@@ -184,6 +188,12 @@ fn build_pipeline(
     let outcome =
         preflight::run_without_device_checks(&preflight_ctx).map_err(|err| anyhow::anyhow!(err))?;
 
+    // Every file below that Gradle reads (`local.properties`, the signing
+    // file, the staged libraries and assets) and the APK path are shared by
+    // every build of the project. Held until this function returns, and
+    // declared before the signing guard so that it is released after it.
+    let _staging = artifacts::lock_staging(project_dir, &|| false, on_line)?;
+
     let manifest = crate::manifest::load_optional(project_dir)?;
     // Before any packaging step: a build never ships without a plugin's
     // library because the dependency graph could not be read.
@@ -251,6 +261,8 @@ fn build_pipeline(
             .map_err(|err| anyhow::anyhow!(err))?;
     }
 
+    let abis = target_abis(target);
+    retain_staged_abis(project_dir, &abis, on_line)?;
     // Declared `[[native-library]]` entries are built (or copied) into
     // `build/android/jniLibs/<abi>/` for the ABIs Gradle is about to package,
     // before it runs; an app that declares none runs nothing here.
@@ -258,7 +270,7 @@ fn build_pipeline(
         runner,
         project_dir,
         &native_libraries,
-        &target_abis(target),
+        &abis,
         info.mode,
         env,
         on_line,
@@ -774,6 +786,139 @@ pub(crate) mod asset_probe {
     }
 }
 
+/// A runner double that notes, at each Gradle invocation, whether the
+/// generated signing file exists and whether the staging lock is held.
+/// Shared by the build-lane and run-lane tests of the lock's order.
+#[cfg(test)]
+pub(crate) mod lock_probe {
+    use std::fs::{File, TryLockError};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use anyhow::{Result, bail};
+
+    use crate::android_build::artifacts::{SIGNING_FILE_AT_RELEASE, StagingLock, lock_staging};
+    use crate::process::{FakeProcessRunner, Output, ProcessRunner, StreamHandle};
+
+    pub(crate) struct LockProbe {
+        inner: FakeProcessRunner,
+        project_dir: PathBuf,
+        /// Fail the Gradle call itself, the early `?` return.
+        gradle_errs: bool,
+        /// `(signing file exists, lock held)`, once per Gradle invocation.
+        seen: Mutex<Vec<(bool, bool)>>,
+    }
+
+    impl LockProbe {
+        pub(crate) fn new(inner: FakeProcessRunner, project_dir: &Path, gradle_errs: bool) -> Self {
+            Self {
+                inner,
+                project_dir: project_dir.to_path_buf(),
+                gradle_errs,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub(crate) fn seen(&self) -> Vec<(bool, bool)> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl ProcessRunner for LockProbe {
+        fn run(&self, cmd: &str, args: &[&str]) -> Result<Output> {
+            self.inner.run(cmd, args)
+        }
+
+        fn run_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+            on_line: &mut dyn FnMut(&str),
+        ) -> Result<Output> {
+            if args.contains(&"--project-cache-dir") {
+                self.seen.lock().unwrap().push((
+                    signing_file(&self.project_dir).exists(),
+                    lock_is_held(&self.project_dir),
+                ));
+                if self.gradle_errs {
+                    bail!("gradle could not be started");
+                }
+            }
+            self.inner.run_streaming(cmd, args, cwd, env, on_line)
+        }
+
+        fn spawn_streaming(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &[(&str, &str)],
+        ) -> Result<StreamHandle> {
+            self.inner.spawn_streaming(cmd, args, cwd, env)
+        }
+    }
+
+    pub(crate) fn signing_file(project_dir: &Path) -> PathBuf {
+        project_dir.join("android/.frust-signing.properties")
+    }
+
+    fn lock_is_held(project_dir: &Path) -> bool {
+        let path = project_dir.join(crate::build_dirs::BuildLayout::android_staging_lock());
+        File::open(path).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    }
+
+    /// Takes the staging lock as another build of `project_dir` would.
+    pub(crate) fn hold_lock(project_dir: &Path) -> StagingLock {
+        lock_staging(project_dir, &|| false, &mut |_| {})
+            .unwrap()
+            .expect("free")
+    }
+
+    /// Whether `line` is the note a build prints when it starts to wait.
+    pub(crate) fn is_waiting(line: &str) -> bool {
+        line.contains("Waiting for another Android build")
+    }
+
+    /// Runs `lane`, a release build or run of `project_dir`, while another
+    /// build holds the lock, and checks the order on the way: nothing shared is
+    /// written before the wait ends, Gradle sees the signing file under the
+    /// lock, and the file is gone when the lock is released.
+    pub(crate) fn assert_lock_order(
+        project_dir: &Path,
+        probe: &LockProbe,
+        lane: impl FnOnce(&mut dyn FnMut(&str)),
+    ) {
+        let mut other = Some(hold_lock(project_dir));
+        let mut at_wait = None;
+        lane(&mut |line| {
+            if is_waiting(line) {
+                at_wait = Some((
+                    signing_file(project_dir).exists(),
+                    project_dir.join("android/local.properties").exists(),
+                ));
+                drop(other.take());
+            }
+        });
+        assert_eq!(at_wait, Some((false, false)), "written before the lock");
+        assert_eq!(probe.seen(), [(true, true)], "at the Gradle call");
+        let released: Vec<bool> = SIGNING_FILE_AT_RELEASE
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| *path == signing_file(project_dir))
+            .map(|(_, existed)| *existed)
+            .collect();
+        assert_eq!(
+            released,
+            [false, false],
+            "the other build's release, then this one's"
+        );
+        assert!(!signing_file(project_dir).exists());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,6 +1077,33 @@ mod tests {
         assert!(local_props.contains("frust.versionCode=1"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A release build waits for the staging lock before it writes a file
+    /// Gradle reads, and deletes the signing file before it lets go, whether
+    /// Gradle succeeds or cannot be run.
+    #[test]
+    fn the_staging_lock_covers_the_signing_file() {
+        for gradle_errs in [false, true] {
+            let dir = unique_project_dir("lock-order");
+            write_release_signing(&dir.join("android"));
+            plant_release_apk(&dir);
+            let probe =
+                lock_probe::LockProbe::new(release_runner_emitting(&dir, ""), &dir, gradle_errs);
+            lock_probe::assert_lock_order(&dir, &probe, |on_line| {
+                let result = build_with_env(
+                    &probe,
+                    &dir,
+                    &info(BuildMode::Release, None),
+                    &arm64_apk(),
+                    NO_EXTRA,
+                    &fake_env(),
+                    on_line,
+                );
+                assert_eq!(result.is_err(), gradle_errs, "{result:?}");
+            });
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     /// Runs an Android build in a project with `frust.toml` body `toml`
@@ -2618,6 +2790,53 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A library an earlier build staged for another ABI is gone before
+    /// Gradle packages the staging directory.
+    #[test]
+    fn a_stale_abi_is_removed_before_gradle_runs() {
+        let dir = unique_project_dir("stale-abi");
+        let jni = dir.join(crate::build_dirs::BuildLayout::android_jni_libs());
+        for abi in ["arm64-v8a", "x86_64"] {
+            fs::create_dir_all(jni.join(abi)).unwrap();
+            fs::write(jni.join(abi).join("libmyapp.so"), abi).unwrap();
+        }
+        let out_dir = dir.join("build/android/app/outputs/apk/debug");
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(out_dir.join("app-debug.apk"), b"fake-apk-bytes").unwrap();
+        let runner = preflight_ok_runner().with(
+            gradlew_key(
+                &dir,
+                "assembleDebug -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false",
+            ),
+            Output {
+                success: true,
+                stdout: "BUILD SUCCESSFUL".to_string(),
+                stderr: String::new(),
+            },
+        );
+        let mut lines = Vec::new();
+        build_with_env(
+            &runner,
+            &dir,
+            &info(BuildMode::Debug, None),
+            &arm64_apk(),
+            NO_EXTRA,
+            &fake_env(),
+            &mut |line| lines.push(line.to_string()),
+        )
+        .unwrap();
+        assert!(!jni.join("x86_64").exists());
+        assert!(jni.join("arm64-v8a/libmyapp.so").is_file());
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(text))
+                .unwrap_or_else(|| panic!("no `{text}` in {lines:?}"))
+        };
+        assert!(at("does not target: x86_64") < at("[gradle]"), "{lines:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// With nothing declared the build runs exactly the commands it ran

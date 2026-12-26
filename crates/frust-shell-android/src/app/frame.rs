@@ -213,7 +213,9 @@ impl AndroidAppHandle {
         // like the drains above and ORed into `signals_dirty` like the hot-patch
         // request, so this tick runs and paints against that ledger — without
         // forcing a relayout — instead of an idle screen keeping the frame
-        // before the refused one.
+        // before the refused one. The render side raises the same flag for a
+        // frame that presented nothing because its swapchain was reconfigured
+        // or no image could be acquired (`render::wants_another_frame`).
         let signals_dirty =
             signals_dirty | frust_shell_common::render_split::take_retained_repaint();
         // A texture-bus producer pushed a frame into a registered sink since

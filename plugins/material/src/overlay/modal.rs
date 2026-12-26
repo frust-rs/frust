@@ -1084,7 +1084,7 @@ impl<State: 'static> OverlayModalView<State> {
     /// filling the whole height ([`OverlayExtent::Fraction`] of `1.0` or more
     /// with [`OverlayLimit::None`]), which is a full-screen surface.
     pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
-        self.max_width = finite_width(max_width.into());
+        self.max_width = usable_width_cap(max_width.into());
         self
     }
 
@@ -2004,7 +2004,7 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
 }
 
 /// A width cap with the non-finite and non-positive values read as "no cap".
-pub(crate) fn finite_width(max_width: Option<f64>) -> Option<f64> {
+pub(crate) fn usable_width_cap(max_width: Option<f64>) -> Option<f64> {
     max_width.filter(|w| w.is_finite() && *w > 0.0)
 }
 

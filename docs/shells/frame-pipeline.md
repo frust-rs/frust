@@ -82,3 +82,11 @@ rebuild, IME re-sync, change-flag drain, layout or pre-paint semantics push) exa
 other than the repaint wake, nor self-requested redraw, since the last completed frame
 (`other_frame_cause`), tracked scope clean, no pending change flags or result flush, the last paint
 asked for no further frame, layout current. Web wakes on it but its rebuild stays unconditional.
+
+**Unpresented-frame retry (Android).** A main-surface frame that presented nothing because its
+swapchain was reconfigured or no image could be acquired raises the same process-wide flag as a
+refused retained page (`frust_shell_common::render_split::request_retained_repaint`), so the next
+Choreographer tick's gate runs one more frame. It does so only while the surface is still ready and
+the engine did not refuse the frame (`wants_another_frame`). The retry is not capped: a ready
+surface whose acquire keeps failing is asked again every vsync tick. iOS, and Android's hosted and
+overlay surfaces, do not do this yet (see [LIMITATIONS.md](../LIMITATIONS.md)).

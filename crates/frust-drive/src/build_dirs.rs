@@ -93,6 +93,13 @@ impl BuildLayout {
         Self::android_root().join("jniLibs")
     }
 
+    /// The file an Android build locks from before it writes the app identity,
+    /// the version or the signing file until it has read back or installed its
+    /// output (`android_build::artifacts::lock_staging`).
+    pub fn android_staging_lock() -> PathBuf {
+        Self::android_root().join(".staging.lock")
+    }
+
     /// The Android assets source directory the staged asset directory is
     /// placed in: `build/android/assets`.
     pub fn android_assets() -> PathBuf {

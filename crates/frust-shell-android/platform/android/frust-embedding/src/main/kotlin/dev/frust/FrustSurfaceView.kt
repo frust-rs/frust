@@ -2786,12 +2786,14 @@ class FrustSurfaceView(
     /**
      * The input connection for [target], this view or a hosted surface's
      * view: a fresh [FrustInputConnection] against the same IME state when
-     * [target] is [imeEditor], `null` otherwise, so a view that is not the
-     * editor never takes the IME's text. While nothing is active this view is
-     * the editor, as it always was.
+     * [target] is the editor ([isImeEditor]), `null` otherwise, so a view that
+     * is not the editor never takes the IME's text. With no active field there
+     * is no editor and no connection: the platform asks here whatever
+     * `onCheckIsTextEditor` answers, and a keyboard app holding a connection
+     * may open its keyboard for a hardware key.
      */
     internal fun createInputConnection(target: View, outAttrs: EditorInfo): InputConnection? {
-        if (target !== imeEditor) return null
+        if (!isImeEditor(target)) return null
         val state = lastKnownState
         val hints = state?.hints ?: ImeWireHints.DEFAULT
         applyImeHints(outAttrs, hints)
@@ -2921,8 +2923,8 @@ class FrustSurfaceView(
      * can disable swipe typing on some IMEs, and zero-composing was verified
      * without it.
      *
-     * [onCreateInputConnection] passes [ImeWireHints.DEFAULT] for the "nothing
-     * published yet" case, since no field is even focused there.
+     * [createInputConnection] builds no connection while no field is active;
+     * [ImeWireHints.DEFAULT] is only its fallback for a state not yet read.
      */
     private fun applyImeHints(outAttrs: EditorInfo, hints: ImeWireHints) {
         var inputType = InputType.TYPE_CLASS_TEXT
@@ -3001,7 +3003,9 @@ class FrustSurfaceView(
      * After every native dispatch, reconcile the soft keyboard with the focused
      * widget's IME surface: newly-active ⇒ take focus + restart input (and
      * show the keyboard, unless [ImeWireState.suppressSoftKeyboard] says the
-     * field wants no on-screen keyboard); newly-inactive ⇒ hide it.
+     * field wants no on-screen keyboard); newly-inactive ⇒ hide it, then end
+     * the editor's input session, so the keyboard app keeps no connection it
+     * could reopen the keyboard for.
      *
      * A **steady-active** field whose [ImeWireState.hints] changed since
      * the last poll (e.g. a field that starts with every assistance flag on and
@@ -3078,9 +3082,18 @@ class FrustSurfaceView(
             }
         } else if (!state.active && imeActive) {
             imeActive = false
+            val endedEditor = imeEditor
             val token = editorWindowToken()
             imeEditor = this
+            activeConnection = null
             imm.hideSoftInputFromWindow(token, 0)
+            // Hiding leaves the keyboard app connected to the field that is
+            // gone, and it may reopen the keyboard for the next hardware key.
+            // No view is the editor now, so the restart ends that connection
+            // (createInputConnection answers null).
+            if (endedEditor != null && endedEditor.isAttachedToWindow) {
+                imm.restartInput(endedEditor)
+            }
         } else if (state.active && imeActive && editor !== imeEditor) {
             // The field moved to or from a hosted surface's view (see
             // handOffEditor); a move inside one surface keeps its editor.

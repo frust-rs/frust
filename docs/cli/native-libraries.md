@@ -112,9 +112,10 @@ Xcode only package what is already staged.
 
 - **Android.** `frust build apk|appbundle` and `frust run -d <android>` run one `cargo ndk` per
   `package` library for the ABIs Gradle packages, or copy the `android-*` prebuilt file, into
-  `build/android/jniLibs/<abi>/` before Gradle (after a hot session's own library stage). Staging
-  never deletes a file in `jniLibs`. The library build does not receive the app's `--define`s or
-  `--link-libcxx-shared`.
+  `build/android/jniLibs/<abi>/` before Gradle (after a hot session's own library stage). Before
+  staging, the ABI directories this build does not target are removed from `jniLibs`, files placed
+  there by hand included; within a targeted ABI's directory nothing is deleted. The library build
+  does not receive the app's `--define`s or `--link-libcxx-shared`.
 - **iOS.** Each library is wrapped as a framework under `build/ios/bundle/<sdk>/Frameworks`
   (`iphoneos` or `iphonesimulator`) before every `xcodebuild`, with a generated `Info.plist` and its
   install name set. A `package` library builds for the SDK's target triple; a prebuilt one uses the

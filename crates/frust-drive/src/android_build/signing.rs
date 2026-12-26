@@ -61,7 +61,8 @@
 //! `build.gradle.kts` actually contains the `frustSigning(...)` read. A project
 //! generated before that read existed (there is no `frust upgrade`), an edited
 //! signing block, Gradle's configuration cache, or a concurrent build deleting
-//! the fixed-name file all break it — and the template's fallthrough *succeeds*,
+//! the fixed-name file (one the project's staging lock did not hold back, on a
+//! file system without file locks) all break it — and the template's fallthrough *succeeds*,
 //! debug-signing with a warning, so `out.success` alone would report a green
 //! release build over a debug-signed APK. So the pipelines also key off what
 //! Gradle **did**: [`reported_debug_signing`] greps the captured output of a
@@ -509,6 +510,11 @@ const GENERATED_HEADER: &str = "\
 /// unprefixed keys and an absolute `storeFile`, owner-only, returning the
 /// guard that deletes it again. Call this immediately before invoking Gradle
 /// and let the guard drop the moment Gradle returns.
+///
+/// The path is shared by every build of the project, so the caller holds the
+/// staging lock (`artifacts::lock_staging`) before this call and until after
+/// the guard has dropped; otherwise one build's guard deletes the file another
+/// build's Gradle is about to read.
 ///
 /// **Ordering matters and is load-bearing:** the [`crate::interrupt`] scrub is
 /// armed before this function makes any filesystem call at all, and the
