@@ -152,7 +152,13 @@ pub(super) struct TransitionScene {
     layer_alpha: Vec<f32>,
 }
 impl PaintScene for TransitionScene {
-    fn fill_rect(&mut self, origin: Point, size: Size, _color: peniko::Color) {
+    /// Keeps opaque fills only, which are page bodies. A slide transition also
+    /// paints the navigator's translucent scrim and edge shadow, which are not
+    /// pages (their own tests are in `transition.rs`).
+    fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
+        if color.components[3] < 1.0 {
+            return;
+        }
         let alpha = self.layer_alpha.last().copied().unwrap_or(1.0);
         self.fills.push((origin, size, alpha));
     }

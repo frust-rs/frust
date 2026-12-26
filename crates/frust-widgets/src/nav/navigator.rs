@@ -160,7 +160,7 @@ use frust_core::{
 };
 use frust_theme::{MotionExtras, Theme};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
-use peniko::Color;
+use peniko::{Brush, Color, Gradient};
 
 use crate::repaint_boundary::{RetainedBoundary, within};
 
@@ -170,8 +170,9 @@ use super::options::{HeldToken, NavOp, PageKey, PageSpec, ReplaceExtras, ResultS
 use super::path::Location;
 use super::route_state::RouteStack;
 use super::transition::{
-    Layer, PageTransition, Timing, TransitionDriver, TransitionSpec, TransitionState, lerp_rect,
-    make_driver, resolve_layers, resolve_spec_with, settle_driver,
+    IOS_SCRIM_MAX_ALPHA, IOS_SHADOW_MAX_ALPHA, IOS_SHADOW_WIDTH_FRACTION, Layer, PageTransition,
+    Timing, TransitionDriver, TransitionSpec, TransitionState, ios_cover, lerp_rect, make_driver,
+    resolve_layers, resolve_spec_with, settle_driver,
 };
 
 pub use super::ambient::PageReach;
@@ -2332,6 +2333,7 @@ impl<State: 'static> NavigatorWidget<State> {
         let (enter_layer, leave_layer) = resolve_layers(preset, adv.value, is_pop, area);
         let (enter_barrier, leave_barrier) =
             self.transition_barriers(adv.value.clamp(0.0, 1.0), is_pop, has_stashed);
+        let cover = ios_cover(preset, adv.value, is_pop);
 
         // Shared-element ("hero") directives for this frame, derived from the
         // rects the *previous* frame captured (page layout is static during a
@@ -2365,13 +2367,17 @@ impl<State: 'static> NavigatorWidget<State> {
         // morph. The overlay is painted by the hero on the page drawn LAST, so it
         // always lands above both page layers. A page's barrier, if it has one,
         // paints immediately before the page itself, at the navigator's own
-        // origin: it never takes the page layer's offset or scale.
+        // origin: it never takes the page layer's offset or scale. The iOS
+        // preset's scrim and edge shadow go between the two pages, painted by
+        // the navigator itself so they stay outside both pages' retained
+        // brackets.
         let (new_entering, new_leaving);
         if is_pop {
             paint_barrier(ctx, scene, enter_barrier);
             new_entering =
                 self.paint_entering_heroes(ctx, scene, enter_layer, area, nav_origin, enter_dirs);
             paint_barrier(ctx, scene, leave_barrier);
+            paint_ios_depth(ctx, scene, cover, leave_layer.dx);
             new_leaving = self.paint_leaving_heroes(
                 ctx,
                 scene,
@@ -2393,6 +2399,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 leave_dirs,
             );
             paint_barrier(ctx, scene, enter_barrier);
+            paint_ios_depth(ctx, scene, cover, enter_layer.dx);
             new_entering =
                 self.paint_entering_heroes(ctx, scene, enter_layer, area, nav_origin, enter_dirs);
         }
@@ -2638,6 +2645,31 @@ fn paint_barrier(ctx: &PaintCtx, scene: &mut dyn PaintScene, barrier: PageBarrie
     let c = color.components;
     let faded = Color::new([c[0], c[1], c[2], c[3] * presence]);
     scene.fill_rect(ctx.origin(), ctx.size(), faded);
+}
+
+/// Paint the iOS preset's depth between the two pages of a transition: a black
+/// scrim over the whole navigator area, then the shadow the top page (offset by
+/// `top_dx`) casts just outside its leading edge. Both are linear in `cover`
+/// ([`ios_cover`]); a `cover` of `0` paints nothing. The caller's clip keeps the
+/// shadow inside the navigator.
+fn paint_ios_depth(ctx: &PaintCtx, scene: &mut dyn PaintScene, cover: f64, top_dx: f64) {
+    if cover <= 0.0 {
+        return;
+    }
+    let cover = cover as f32;
+    let black = |alpha: f32| Color::new([0.0, 0.0, 0.0, alpha]);
+    let (origin, area) = (ctx.origin(), ctx.size());
+    scene.fill_rect(origin, area, black(IOS_SCRIM_MAX_ALPHA * cover));
+
+    let width = area.width * IOS_SHADOW_WIDTH_FRACTION;
+    let edge = origin.x + top_dx;
+    let gradient = Gradient::new_linear((edge, origin.y), (edge - width, origin.y))
+        .with_stops([black(IOS_SHADOW_MAX_ALPHA * cover), black(0.0)]);
+    scene.fill_rect_brush(
+        Point::new(edge - width, origin.y),
+        Size::new(width, area.height),
+        &Brush::Gradient(gradient),
+    );
 }
 
 /// Paint one transition page with a hero reporter installed over its subtree,
