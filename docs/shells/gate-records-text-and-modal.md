@@ -119,3 +119,28 @@ text and focus from screenshots. Baseline is the build installed before (it pred
 
 NOT RUN on either phone: Gboard or another keyboard, a hardware keyboard, TalkBack, a second
 window or split screen, a release build.
+
+## Edge-swipe frame times and release rule (iOS)
+
+**iPhone: run 2026-12-27** on an iPhone 13 mini (iOS 27.3, 60 Hz), `examples/playground` in profile
+mode from `d7f73212`, per-frame times from `FRUST_TRACE_RAW`. The playground has no heavy pushed
+page with an animated transition, so the Forms page's full-width navigator was changed for the run
+only (never committed): 520 points tall, the `IosPush` preset, and a pushed page of 28 text rows.
+Work is rebuild + layout + paint + encode + submit (the wait for a drawable left out), against a
+16.7 ms frame.
+
+| Case (three runs) | Frames per run | Median work | 95th percentile | Frames over 16.7 ms |
+|---|---|---|---|---|
+| Held edge swipe, 120 points per second across the screen | 175 to 180 | 5.1 to 5.3 ms | 6.6 to 7.1 ms | 1, 1, 0 |
+| Button push of the same page (retained pages) | 34 to 37 | 5.1 to 5.5 ms | 7.9 to 13.2 ms | 0, 1, 0 |
+
+Paint itself took a median 0.18 to 0.20 ms in the swipe against 0.13 to 0.15 ms in the push. On
+this page and phone a held swipe, which paints both pages every frame, costs the same as a push
+that composites retained pages, so the swipe is left painting inline. Not measured: a 120 Hz phone
+(the 95th percentile is near that 8.3 ms frame), and a heavier page.
+
+Release rule, scripted drags with the route depth read back: a slow drag to 30% cancels; a fast
+drag to 30% held 1.5 s before lifting cancels; the same fast drag lifted at once pops; a slow drag
+past half pops. OWED by hand: that the page starts from rest, slow lift-offs with a finger roll,
+a leftward flick past half, and the scrim and shadow (not visible in a dark-theme screenshot of
+pages with no background of their own).
