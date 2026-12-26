@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 447
+Entries: 449
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -29,7 +29,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 14 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
-| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 17 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
+| [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 8 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
@@ -46,7 +46,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
 | [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
-| [limitations/text-input.md](limitations/text-input.md) | 19 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts, text scale, undo and stylus handwriting. |
+| [limitations/text-input.md](limitations/text-input.md) | 20 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts, text scale, undo and stylus handwriting. |
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's Han font, decorations, size, untrusted fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 15 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
