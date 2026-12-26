@@ -442,6 +442,20 @@ fn prepare_pipeline(
         &feature_refs,
     ));
 
+    // Held until the APK is installed: the staging directory and the APK path
+    // are shared by every session of the project, so a second one (another
+    // device, another ABI) waits here. Then only this device's ABI is kept, or
+    // the APK would also carry what an earlier build staged for another.
+    let Some(staging) = crate::android_build::artifacts::lock_staging(
+        &project.root,
+        &|| cancel.load(Ordering::SeqCst),
+        on_line,
+    )?
+    else {
+        return Ok(None);
+    };
+    crate::android_build::retain_staged_abis(&project.root, &[abi.as_str()], on_line)?;
+
     on_line(&format!("Building `{}`…", project.app_id));
     let build_start = Instant::now();
     // Wall-clock twin of `build_start`, captured at the same point: `Instant`
@@ -576,6 +590,7 @@ fn prepare_pipeline(
     on_line(&format!("Installing on {}…", device.name));
     let install_start = Instant::now();
     let install_out = adb::install(runner, &device.id, &apk_path)?;
+    drop(staging);
     if !install_out.success {
         bail!("`adb install` failed: {}", install_out.stderr.trim());
     }
@@ -2614,7 +2629,12 @@ mod tests {
                     &apk_path,
                 ),
             );
-            let mut stage = |_: &str, on_line: &mut dyn FnMut(&str)| -> Result<()> {
+            // Left by an earlier run on an emulator.
+            let staged = dir.join(crate::build_dirs::BuildLayout::android_jni_libs());
+            fs::create_dir_all(staged.join("x86_64")).unwrap();
+            let mut stage = |abi: &str, on_line: &mut dyn FnMut(&str)| -> Result<()> {
+                fs::create_dir_all(staged.join(abi)).unwrap();
+                fs::write(staged.join(abi).join("libfat.so"), "fat").unwrap();
                 on_line("[stage] fat library staged");
                 Ok(())
             };
@@ -2638,6 +2658,8 @@ mod tests {
             .err()
             .expect("the scripted install stops the pipeline");
             assert!(err.to_string().contains("adb install"), "{err}");
+            assert!(!staged.join("x86_64").exists(), "another ABI was kept");
+            assert_eq!(staged.join("arm64-v8a/libfat.so").is_file(), hot);
             let jni =
                 std::path::absolute(dir.join(crate::build_dirs::BuildLayout::android_jni_libs()))
                     .unwrap();
