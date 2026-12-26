@@ -96,12 +96,23 @@ fn every_targeted_abi_is_kept() {
 #[test]
 fn only_abi_named_directories_are_removed() {
     let project = project("other-names");
-    for name in ["arm64-v8a", "x86", "x86_64", "notes", "x86_64-backup"] {
+    for name in [
+        "arm64-v8a",
+        "armeabi",
+        "riscv64",
+        "x86",
+        "x86_64",
+        "notes",
+        "x86_64-backup",
+    ] {
         stage(&project, name);
     }
     let lines = retain(&project, &["arm64-v8a"]);
     assert_eq!(staged(&project), ["arm64-v8a", "notes", "x86_64-backup"]);
-    assert!(lines[0].ends_with(": x86, x86_64"), "{lines:?}");
+    assert!(
+        lines[0].ends_with(": armeabi, riscv64, x86, x86_64"),
+        "{lines:?}"
+    );
     let _ = fs::remove_dir_all(&project);
 }
 

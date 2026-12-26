@@ -93,8 +93,9 @@ impl BuildLayout {
         Self::android_root().join("jniLibs")
     }
 
-    /// The file an Android build locks while it stages, packages and reads
-    /// back its output (`android_build::artifacts::lock_staging`).
+    /// The file an Android build locks from before it writes the app identity,
+    /// the version or the signing file until it has read back or installed its
+    /// output (`android_build::artifacts::lock_staging`).
     pub fn android_staging_lock() -> PathBuf {
         Self::android_root().join(".staging.lock")
     }

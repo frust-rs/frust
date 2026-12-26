@@ -98,13 +98,13 @@ pub fn warn_if_legacy_jni_libs(project_dir: &Path, on_line: &mut dyn FnMut(&str)
     }
 }
 
-/// The one Android ABI beside [`tasks::ALL_ABIS`]. Frust builds nothing for
-/// it, but a library placed by hand would still be packaged.
-const UNTARGETED_ABI: &str = "x86";
+/// The Android ABI names beside [`tasks::ALL_ABIS`]. Frust builds nothing for
+/// them, but a library placed by hand would still be packaged.
+const UNTARGETED_ABIS: [&str; 3] = ["x86", "riscv64", "armeabi"];
 
 /// Whether `name` is an Android ABI, and so a directory Gradle packages.
 fn is_abi_name(name: &str) -> bool {
-    tasks::ALL_ABIS.contains(&name) || name == UNTARGETED_ABI
+    tasks::ALL_ABIS.contains(&name) || UNTARGETED_ABIS.contains(&name)
 }
 
 /// Removes every ABI directory under `project_dir`'s staged native libraries
@@ -181,8 +181,8 @@ pub fn retain_staged_abis(
 /// How often [`lock_staging`] looks again while another build holds the lock.
 const STAGING_LOCK_POLL: Duration = Duration::from_millis(200);
 
-/// Held from before the first write of a file Gradle reads until the built APK
-/// has been read or installed; dropping it (or the process ending) lets the
+/// Held from before a lane writes the app identity, the version or the signing
+/// file until the built APK has been read or installed; dropping it (or the process ending) lets the
 /// next Android build of the project go.
 #[derive(Debug)]
 pub(crate) struct StagingLock {
