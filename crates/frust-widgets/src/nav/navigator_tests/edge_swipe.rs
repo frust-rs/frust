@@ -801,9 +801,9 @@ fn release_moving(from_x: f64, to_x: f64) -> (f64, f64, usize) {
     release_after_rest(from_x, to_x, 0)
 }
 
-/// [`release_moving`], with the finger then held at `to_x` for `rest_ms` of
-/// frames (no `Move` delivered) before the `Up`. The velocity returned is the
-/// one the drag had before the rest.
+/// [`release_moving`], with the finger then held at `to_x` for `rest_ms` (no
+/// `Move` delivered, nothing painted) before the `Up`. The velocity returned is
+/// the one the drag had before the rest.
 fn release_after_rest(from_x: f64, to_x: f64, rest_ms: u64) -> (f64, f64, usize) {
     let (_controller, mut root, mut app, _) = swipe_rig(1);
     let mut scene = TransitionScene::default();
@@ -817,8 +817,10 @@ fn release_after_rest(from_x: f64, to_x: f64, rest_ms: u64) -> (f64, f64, usize)
     root.event(&mut (), &move_to(to_x, 50.0));
     let progress = held_progress(&root);
     let velocity = nav_widget(&root).edge.tracker.velocity() / 100.0;
-    for t in (416..=400 + rest_ms).step_by(16) {
-        full_frame(&mut root, &mut app, &mut (), ft(t));
+    // The finger rests: no `Move` is delivered and nothing is painted. The
+    // shell dates the `Up` by moving the input clock forward as it arrives.
+    if rest_ms > 0 {
+        root.advance_input_time(ft(400 + rest_ms));
     }
     root.event(&mut (), &up(to_x, 50.0));
     run_until_settled(&mut root, &mut app, &mut (), 500);
@@ -882,18 +884,19 @@ fn a_leftward_nudge_held_still_past_half_completes() {
     assert_eq!(pages, 1, "the rest ended the flick, so the pop completes");
 }
 
-/// The input clock a release is timed on is the last paint's, so a held swipe
-/// has to keep frames coming.
+/// A held swipe paints only when something changes: its samples are dated by
+/// the event pass's input clock, so a resting finger needs no frames.
 #[test]
-fn a_held_swipe_requests_frames_until_it_is_released_and_settled() {
+fn a_held_swipe_requests_no_frame_while_the_finger_rests() {
     let (_controller, mut root, mut app, _) = swipe_rig(1);
     let (_, at_rest) = full_frame(&mut root, &mut app, &mut (), ft(16));
     assert!(!at_rest, "a resting navigator requests no frame");
 
     hold_swipe(&mut root, &mut app);
+    assert!(nav_widget(&root).edge.active, "the swipe is driving");
     for t in [144, 160, 400, 2_000] {
         let (_, needs_frame) = full_frame(&mut root, &mut app, &mut (), ft(t));
-        assert!(needs_frame, "the held swipe requested no frame at {t} ms");
+        assert!(!needs_frame, "the held swipe requested a frame at {t} ms");
     }
 
     root.event(&mut (), &up(40.0, 50.0));

@@ -154,9 +154,8 @@ use std::rc::Rc;
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EditingState, EventCtx,
-    EventResult, FrameTime, HeroDirective, HeroFrames, ImeState, InputEvent, KeyboardType,
-    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP,
-    View, Widget,
+    EventResult, HeroDirective, HeroFrames, ImeState, InputEvent, KeyboardType, LayoutCtx,
+    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP, View, Widget,
 };
 use frust_theme::{MotionExtras, Theme};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
@@ -526,11 +525,6 @@ pub struct NavigatorWidget<State: 'static> {
     pub(super) pop_swipe_enabled: bool,
     /// The in-progress edge-swipe gesture state.
     pub(super) edge: EdgeSwipe,
-    /// The most recent raw input time ([`PaintCtx::input_time`]) seen during
-    /// [`paint`](NavigatorWidget::paint), reused as the event-pass timestamp for
-    /// velocity tracking — the event pass carries no clock of its own (time is
-    /// provided only at paint). The same seam [`ScrollWidget`](crate::ScrollWidget) uses.
-    last_input_time: FrameTime,
     /// The shared depth slot published to the [`NavigatorController`] every
     /// `build`/`rebuild`. A clone of the controller's
     /// `Rc<Cell<usize>>`, updated by [`publish_state`](Self::publish_state)
@@ -1259,13 +1253,6 @@ impl<State: 'static> NavigatorWidget<State> {
         self.publish_transition_progress(from, Some(false));
     }
 
-    /// The event-pass timestamp (ms) for velocity tracking — the last input time
-    /// seen at paint, since the event pass carries no clock (see
-    /// [`last_input_time`](NavigatorWidget::last_input_time)).
-    fn event_time_ms(&self) -> f64 {
-        self.last_input_time.as_secs_f64() * 1000.0
-    }
-
     /// The set of pages an input event can reach, as an index range into
     /// `self.pages` (ascending = bottom-to-top).
     ///
@@ -1337,7 +1324,7 @@ impl<State: 'static> NavigatorWidget<State> {
     }
 
     /// The event body with an explicit timestamp so velocity math is deterministic
-    /// in tests ([`Widget::event`] supplies the real paint-derived clock).
+    /// in tests ([`Widget::event`] supplies the event pass's input clock).
     ///
     /// Ordering: an active interactive swipe is driven first (it bypasses the
     /// mid-transition input block); then a pointer gesture a floated surface
@@ -2424,11 +2411,9 @@ impl<State: 'static> NavigatorWidget<State> {
             t.hero_leaving = new_leaving;
         }
 
-        // A held swipe advances nothing, yet keeps requesting frames: the event
-        // pass has no clock and stamps each pointer sample with the last paint's
-        // input time. If painting stopped while the finger rested, the release
-        // would read the speed from before the rest.
-        if adv.animating || self.edge.active {
+        // A held swipe advances nothing and requests no frame: its samples are
+        // dated by the event pass's own clock (see `event`), not by a paint.
+        if adv.animating {
             ctx.request_frame();
         }
         if adv.done {
@@ -2869,7 +2854,6 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             held_flight: None,
             pop_swipe_enabled: self.resolve_pop_swipe(),
             edge: EdgeSwipe::new(),
-            last_input_time: FrameTime::ZERO,
             depth: Rc::clone(&self.controller.depth),
             back_interest: Rc::clone(&self.controller.back_interest),
             top_can_pop: Rc::clone(&self.controller.top_can_pop),
@@ -3129,9 +3113,6 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        // Record the raw input clock so the between-frames event pass (which
-        // carries no clock) has a timestamp for edge-swipe velocity tracking.
-        self.last_input_time = ctx.input_time();
         if self.transition.is_some() {
             // Animated page switch: paint both involved pages with per-frame
             // offsets/opacity and drive the transition off the frame clock.
@@ -3201,7 +3182,13 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
         }
         // The rest of the event body (edge-swipe arm/steal/drive + the
         // mid-transition input block + top-page routing) runs against the
-        // paint-derived event-pass clock. See [`event_at`](Self::event_at).
+        // event pass's raw input clock ([`EventCtx::input_time`]), which dates
+        // the edge-swipe velocity samples. Shells move that clock forward when
+        // an event arrives, so a finger that rests and then lifts is timed at
+        // the lift; a shell path that does not (mobile touch delivery with
+        // pointer resampling switched off) reads the last paint's time, and
+        // there a release after a rest can still read the earlier speed.
+        // See [`event_at`](Self::event_at).
         //
         // Input-blocking contract (STRICT): while a non-interactive transition is
         // in flight, `event_at` suppresses ALL routing to pages — a mid-transition
@@ -3210,7 +3197,7 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
         // via `cancel_top`). An interactive edge-swipe is the deliberate
         // exception: it drives a held transition and keeps receiving its own
         // pointer stream.
-        let t_ms = self.event_time_ms();
+        let t_ms = ctx.input_time().as_secs_f64() * 1000.0;
         self.event_at(ctx, event, t_ms)
     }
 
