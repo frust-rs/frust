@@ -46,21 +46,25 @@ use super::transition::{PageTransition, TransitionDriver, make_driver, settle_dr
 /// only.
 pub(super) const EDGE_SWIPE_ZONE_DP: f64 = 20.0;
 
-/// Progress past which a *released* edge-swipe completes the pop; at or below
-/// it, the pop cancels and the page springs back. Progress is the fraction of
-/// the width travelled since the steal, not since the `Down`.
+/// Progress past which a *released* edge-swipe that is not a flick (see
+/// [`EDGE_SWIPE_FLING_WIDTHS_PER_SEC`]) completes the pop; at or below it, the
+/// pop cancels and the page springs back. Progress is the fraction of the width
+/// travelled since the steal, not since the `Down`.
 ///
 /// The standard halfway commit point — Flutter's `CupertinoPageRoute` uses the
 /// same 0.5 threshold for its interactive back gesture.
 pub(super) const EDGE_SWIPE_COMMIT_PROGRESS: f64 = 0.5;
 
-/// Release x-velocity (logical px/s) past which an edge-swipe completes the pop
-/// regardless of how far it dragged (a fast flick from near the edge still
-/// pops).
+/// Release x-speed, in navigator widths per second, from which an edge-swipe
+/// release is a flick: its direction alone decides (rightward pops, leftward
+/// cancels), whatever the progress. Below it,
+/// [`EDGE_SWIPE_COMMIT_PROGRESS`] decides.
 ///
-/// **Community-approximate**: matches Flutter's Cupertino commit velocity
-/// (~1300 pt/s); UIKit's exact interactive-pop fling threshold is private.
-const EDGE_SWIPE_FLING_VELOCITY: f64 = 1300.0;
+/// Flutter's Cupertino back gesture uses the same rule and value:
+/// `_kMinFlingVelocity = 1.0` screen widths per second in
+/// `_CupertinoBackGestureController.dragEnd`
+/// (`packages/flutter/lib/src/cupertino/route.dart`).
+const EDGE_SWIPE_FLING_WIDTHS_PER_SEC: f64 = 1.0;
 
 /// The interactive edge-swipe gesture state. Mirrors
 /// [`ScrollWidget`](crate::ScrollWidget)'s arm/steal model: `armed` on a
@@ -227,7 +231,7 @@ impl<State: 'static> NavigatorWidget<State> {
 
     /// Drive an in-progress interactive edge-swipe from a pointer event:
     /// `Move` maps the drag-x travelled since the steal to held progress; `Up`
-    /// settles by progress/velocity;
+    /// settles by flick direction, else by the halfway point;
     /// `Cancel` (system gesture steal) cancels the pop with no state mutation.
     ///
     /// This runs *before* the mid-transition input block in
@@ -254,19 +258,23 @@ impl<State: 'static> NavigatorWidget<State> {
                 EventResult::Handled
             }
             PointerPhase::Up => {
-                let finger_v = self.edge.tracker.velocity();
+                // The spring drives *progress* and the flick threshold is in
+                // widths/s, so convert the px/s finger velocity by the drag
+                // axis length.
+                let v = self.edge.tracker.velocity() / width;
                 let progress = self
                     .transition
                     .as_ref()
                     .map(|t| t.driver.value())
                     .unwrap_or(0.0);
-                // Complete if dragged past the commit point, or flicked rightward
-                // fast enough — the low-progress high-velocity case.
-                let complete =
-                    progress > EDGE_SWIPE_COMMIT_PROGRESS || finger_v > EDGE_SWIPE_FLING_VELOCITY;
-                // The spring drives *progress*, so convert the px/s finger velocity
-                // into progress/s by the drag axis length.
-                self.settle_interactive(complete, finger_v / width);
+                // A flick either way decides by its direction; otherwise the
+                // commit point does.
+                let complete = if v.abs() >= EDGE_SWIPE_FLING_WIDTHS_PER_SEC {
+                    v > 0.0
+                } else {
+                    progress > EDGE_SWIPE_COMMIT_PROGRESS
+                };
+                self.settle_interactive(complete, v);
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;

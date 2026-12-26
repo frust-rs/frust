@@ -262,15 +262,18 @@ fn release_past_half_completes_pop() {
     root.layout(Size::new(100.0, 100.0));
     root.paint(&mut scene, ft(0));
 
-    // Slow drag (100 ms apart → low velocity) past the halfway commit point.
+    // Drag past the halfway commit point, the last two Moves more than the
+    // 100 ms velocity window apart, so the release is no flick and the halfway
+    // point alone decides it. The rig is 100 wide, so anything from 100 px/s
+    // would be a flick.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(100));
     // The steal Move itself holds progress 0 (it is measured from there, not
     // from the Down), so a further Move carries the page past the half.
     root.event(&mut state, &move_to(25.0, 50.0)); // steal
     root.paint(&mut scene, ft(200));
-    root.event(&mut state, &move_to(90.0, 50.0)); // progress 0.65, velocity ~650 px/s
     root.paint(&mut scene, ft(300));
+    root.event(&mut state, &move_to(90.0, 50.0)); // progress 0.65, velocity 0
     root.event(&mut state, &up(90.0, 50.0)); // >0.5 → complete
 
     // After settle the pop completed: only page A (height 100) remains.
@@ -752,8 +755,8 @@ fn low_progress_high_velocity_release_completes() {
     root.layout(Size::new(100.0, 100.0));
     root.paint(&mut scene, ft(0));
 
-    // Fast flick: x 5→45 in 20 ms ≈ 2000 px/s, but progress only 0.20 (< 0.5),
-    // measured from the steal at x=25.
+    // Fast flick: x 5→45 in 20 ms ≈ 2000 px/s, 20 widths/s here, but progress
+    // only 0.20 (< 0.5), measured from the steal at x=25.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(10));
     root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
@@ -780,6 +783,62 @@ fn low_progress_high_velocity_release_completes() {
         1,
         "the stack shrank to one page"
     );
+}
+
+// --- The release rule: a flick (one width/s or more) decides by its
+//     direction, otherwise the halfway point decides. ---
+
+/// Steal a swipe, drag so the last 100 ms run from `from_x` to `to_x`, and
+/// release at `to_x`. Returns the held progress and the velocity in widths/s at
+/// the release, and the stack depth once settled. The rig is 100 wide and the
+/// steal is at x=25, so the progress is `(to_x - 25) / 100` and the velocity
+/// `(to_x - from_x) / 10`.
+fn release_moving(from_x: f64, to_x: f64) -> (f64, f64, usize) {
+    let (_controller, mut root, mut app, _) = swipe_rig(1);
+    let mut scene = TransitionScene::default();
+    root.event(&mut (), &down(5.0, 50.0));
+    root.paint(&mut scene, ft(100));
+    root.event(&mut (), &move_to(25.0, 50.0)); // steal, progress 0
+    // Past the velocity window, so the two Moves below are the only samples.
+    root.paint(&mut scene, ft(300));
+    root.event(&mut (), &move_to(from_x, 50.0));
+    root.paint(&mut scene, ft(400));
+    root.event(&mut (), &move_to(to_x, 50.0));
+    let progress = held_progress(&root);
+    let velocity = nav_widget(&root).edge.tracker.velocity() / 100.0;
+    root.event(&mut (), &up(to_x, 50.0));
+    run_until_settled(&mut root, &mut app, &mut (), 500);
+    assert!(nav_widget(&root).transition.is_none(), "finalized");
+    (progress, velocity, nav_widget(&root).pages.len())
+}
+
+/// Assert [`release_moving`] released at `progress` and `velocity` and left
+/// `depth` pages.
+fn assert_release(from_x: f64, to_x: f64, progress: f64, velocity: f64, depth: usize) {
+    let (held, v, pages) = release_moving(from_x, to_x);
+    assert!((held - progress).abs() < 1e-9, "released at {held}");
+    assert!((v - velocity).abs() < 1e-9, "released at {v} widths/s");
+    assert_eq!(pages, depth, "pages left after the release");
+}
+
+#[test]
+fn a_rightward_flick_below_half_completes_the_pop() {
+    assert_release(43.0, 55.0, 0.3, 1.2, 1);
+}
+
+#[test]
+fn a_slow_rightward_release_below_half_cancels() {
+    assert_release(50.0, 55.0, 0.3, 0.5, 2);
+}
+
+#[test]
+fn a_leftward_flick_past_half_cancels() {
+    assert_release(107.0, 95.0, 0.7, -1.2, 2);
+}
+
+#[test]
+fn a_nearly_still_release_past_half_completes_the_pop() {
+    assert_release(94.5, 95.0, 0.7, 0.05, 1);
 }
 
 // --- A system Cancel mid-drag takes the cancel path (page restored). ---
@@ -1774,17 +1833,22 @@ fn swipe_rig(pushed: usize) -> SwipeRig {
     (controller, root, app, changes)
 }
 
-/// Steal an edge swipe at x=25 and drag to x=40, progress 0.15 (slowly, so a
-/// release there cancels), then run a full frame, so a rebuild lands while the
-/// finger holds. Progress is measured from the steal, not the `Down`, so a
-/// later Move to `x` holds `(x - 25) / 100`.
+/// Steal an edge swipe at x=25 and drag to x=40, progress 0.15, then run a full
+/// frame, so a rebuild lands while the finger holds. The two Moves are more than
+/// the 100 ms velocity window apart, so a release there is no flick and cancels
+/// (15 px in 100 ms would be 1.5 widths/s on this 100-wide rig). Progress is
+/// measured from the steal, not the `Down`, so a later Move to `x` holds
+/// `(x - 25) / 100`.
 fn hold_swipe(root: &mut RenderRoot<(), NavigatorView<()>>, app: &mut AppLogic) {
     root.event(&mut (), &down(5.0, 50.0));
-    root.paint(&mut TransitionScene::default(), ft(100));
+    root.paint(&mut TransitionScene::default(), ft(20));
     root.event(&mut (), &move_to(25.0, 50.0));
     assert!(nav_widget(root).edge.active, "the swipe stole the gesture");
+    // Late enough to drop both earlier samples, whether the `Down` was stamped
+    // at the first frame or at a second one 16 ms after it.
+    root.paint(&mut TransitionScene::default(), ft(124));
     root.event(&mut (), &move_to(40.0, 50.0));
-    full_frame(root, app, &mut (), ft(116));
+    full_frame(root, app, &mut (), ft(128));
 }
 
 /// Run frames until none is requested, handing `watch` the published state
