@@ -142,6 +142,64 @@ fn edge_drag_steals_from_capturing_child() {
     );
 }
 
+// --- The held progress starts at 0 at the steal and then follows the finger
+//     one to one. ---
+
+/// The held progress of the interactive pop, read off the transition driver.
+fn held_progress(root: &RenderRoot<(), NavigatorView<()>>) -> f64 {
+    nav_widget(root)
+        .transition
+        .as_ref()
+        .expect("an interactive pop is held")
+        .driver
+        .value()
+}
+
+#[test]
+fn held_progress_is_zero_at_the_steal_and_measured_from_it() {
+    let (_controller, mut root, _app, _) = swipe_rig(1);
+
+    root.event(&mut (), &down(5.0, 50.0));
+    root.paint(&mut TransitionScene::default(), ft(100));
+    root.event(&mut (), &move_to(10.0, 50.0));
+    assert!(!nav_widget(&root).edge.active, "still within the slop");
+    root.event(&mut (), &move_to(30.0, 50.0));
+    assert!(nav_widget(&root).edge.active, "the swipe stole the gesture");
+    assert_eq!(held_progress(&root), 0.0, "the page starts from rest");
+
+    // The width is 100.
+    for k in [1.0, 25.0, 60.0] {
+        root.event(&mut (), &move_to(30.0 + k, 50.0));
+        let held = held_progress(&root);
+        assert!(
+            (held - k / 100.0).abs() < 1e-9,
+            "{k} points past the steal held {held}"
+        );
+    }
+
+    // Back past the steal point, and past the far edge: both clamp.
+    root.event(&mut (), &move_to(20.0, 50.0));
+    assert_eq!(held_progress(&root), 0.0);
+    root.event(&mut (), &move_to(200.0, 50.0));
+    assert_eq!(held_progress(&root), 1.0);
+}
+
+#[test]
+fn a_later_swipe_is_measured_from_its_own_steal_point() {
+    let (_controller, mut root, mut app, _) = swipe_rig(1);
+    hold_swipe(&mut root, &mut app);
+    root.event(&mut (), &up(40.0, 50.0));
+    run_until_settled(&mut root, &mut app, &mut (), 200);
+
+    root.event(&mut (), &down(5.0, 50.0));
+    root.event(&mut (), &move_to(60.0, 50.0));
+    assert_eq!(
+        held_progress(&root),
+        0.0,
+        "no origin left from the last drag"
+    );
+}
+
 // --- Drag moves pages, origins tracking progress. ---
 
 #[test]
@@ -159,11 +217,13 @@ fn edge_drag_moves_pages_tracking_progress() {
     root.layout(Size::new(100.0, 100.0));
     root.paint(&mut scene, ft(0));
 
-    // Down at the edge, then drag to x=40 (progress 0.35): B (leaving, iOS-pop)
-    // sits at dx = progress * width.
+    // Down at the edge, steal at x=30, then drag to x=65: B (leaving, iOS-pop)
+    // sits at dx = progress * width. Progress is measured from the steal, not
+    // the Down, so it is (65-30)/100 and not (65-5)/100.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(16));
-    root.event(&mut state, &move_to(40.0, 50.0)); // steal, progress (40-5)/100
+    root.event(&mut state, &move_to(30.0, 50.0)); // steal, progress 0
+    root.event(&mut state, &move_to(65.0, 50.0)); // progress 0.35
     let (f1, _) = full_frame(&mut root, &mut app, &mut state, ft(24));
     let b1 = fill_h(&f1, 60.0).0.x;
     assert!(
@@ -172,7 +232,7 @@ fn edge_drag_moves_pages_tracking_progress() {
     );
 
     // Drag further right → B's origin advances with progress.
-    root.event(&mut state, &move_to(70.0, 50.0)); // progress (70-5)/100 = 0.65
+    root.event(&mut state, &move_to(95.0, 50.0)); // progress (95-30)/100 = 0.65
     let (f2, _) = full_frame(&mut root, &mut app, &mut state, ft(40));
     let b2 = fill_h(&f2, 60.0).0.x;
     assert!(
@@ -205,9 +265,13 @@ fn release_past_half_completes_pop() {
     // Slow drag (100 ms apart → low velocity) past the halfway commit point.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(100));
-    root.event(&mut state, &move_to(70.0, 50.0)); // progress 0.65, velocity ~650 px/s
+    // The steal Move itself holds progress 0 (it is measured from there, not
+    // from the Down), so a further Move carries the page past the half.
+    root.event(&mut state, &move_to(25.0, 50.0)); // steal
     root.paint(&mut scene, ft(200));
-    root.event(&mut state, &up(70.0, 50.0)); // >0.5 → complete
+    root.event(&mut state, &move_to(90.0, 50.0)); // progress 0.65, velocity ~650 px/s
+    root.paint(&mut scene, ft(300));
+    root.event(&mut state, &up(90.0, 50.0)); // >0.5 → complete
 
     // After settle the pop completed: only page A (height 100) remains.
     let fills = run_until_settled(&mut root, &mut app, &mut state, 300);
@@ -402,8 +466,10 @@ fn reduced_interactive_pop_crossfade_tracks_drag() {
         root.paint(&mut scene, ft(t));
         scene.fills
     };
-    let early = frame_at(30.0, 116);
-    let late = frame_at(70.0, 132);
+    // The first Move steals and holds progress 0; the drag is measured from it.
+    frame_at(25.0, 108);
+    let early = frame_at(45.0, 116); // progress 0.2
+    let late = frame_at(85.0, 132); // progress 0.6
 
     for fills in [&early, &late] {
         for h in [100.0, 80.0] {
@@ -430,6 +496,8 @@ fn reduced_interactive_pop_commit_and_cancel_still_finalize() {
         let mut scene = TransitionScene::default();
         root.event(&mut state, &down(5.0, 50.0));
         root.paint(&mut scene, ft(100));
+        // Progress is measured from the steal at x=25, so x=80 is 0.55.
+        root.event(&mut state, &move_to(25.0, 50.0));
         root.event(&mut state, &move_to(80.0, 50.0));
         root.paint(&mut scene, ft(200));
         root.event(&mut state, &up(80.0, 50.0));
@@ -449,9 +517,10 @@ fn reduced_interactive_pop_commit_and_cancel_still_finalize() {
         let mut scene = TransitionScene::default();
         root.event(&mut state, &down(5.0, 50.0));
         root.paint(&mut scene, ft(200));
-        root.event(&mut state, &move_to(30.0, 50.0));
+        root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
+        root.event(&mut state, &move_to(50.0, 50.0)); // progress 0.25
         root.paint(&mut scene, ft(400));
-        root.event(&mut state, &up(30.0, 50.0));
+        root.event(&mut state, &up(50.0, 50.0));
         for t in [500u64, 516, 532, 548, 600, 800, 1200, 2000] {
             root.rebuild(&mut app, &mut state);
             root.layout(Size::new(100.0, 100.0));
@@ -486,9 +555,11 @@ fn mid_release_finalize_ms(theme: Theme) -> u64 {
     let mut scene = TransitionScene::default();
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(100));
-    root.event(&mut state, &move_to(60.0, 50.0));
+    // Progress is measured from the steal at x=25, so x=80 is mid drag (0.55).
+    root.event(&mut state, &move_to(25.0, 50.0));
+    root.event(&mut state, &move_to(80.0, 50.0));
     root.paint(&mut scene, ft(200));
-    root.event(&mut state, &up(60.0, 50.0));
+    root.event(&mut state, &up(80.0, 50.0));
     let released = 216u64;
     for frame in 0..200u64 {
         let now = released + frame * 16;
@@ -591,6 +662,8 @@ fn swipe_complete_delivers_result_to_callback() {
     // Swipe across and release past the commit point → complete.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut sink, ft(100));
+    // Progress is measured from the steal at x=25, so x=80 is 0.55.
+    root.event(&mut state, &move_to(25.0, 50.0));
     root.event(&mut state, &move_to(80.0, 50.0));
     root.paint(&mut sink, ft(200));
     root.event(&mut state, &up(80.0, 50.0));
@@ -631,9 +704,12 @@ fn release_below_threshold_cancels_and_restores() {
     // Small, slow drag (well under half, low velocity) then release → cancel.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(200));
-    root.event(&mut state, &move_to(30.0, 50.0)); // progress 0.25 (< 0.5)
+    // Progress is measured from the steal at x=25, not from the Down.
+    root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
     root.paint(&mut scene, ft(400));
-    root.event(&mut state, &up(30.0, 50.0)); // cancel
+    root.event(&mut state, &move_to(50.0, 50.0)); // progress 0.25 (< 0.5)
+    root.paint(&mut scene, ft(600));
+    root.event(&mut state, &up(50.0, 50.0)); // cancel
 
     // After settle the pop was cancelled: page B (height 60) is restored on top
     // at exact resting geometry (origin ZERO), the stack is unchanged (depth 2).
@@ -676,10 +752,13 @@ fn low_progress_high_velocity_release_completes() {
     root.layout(Size::new(100.0, 100.0));
     root.paint(&mut scene, ft(0));
 
-    // Fast flick: x 5→25 in 10 ms ≈ 2000 px/s, but progress only 0.20 (< 0.5).
+    // Fast flick: x 5→45 in 20 ms ≈ 2000 px/s, but progress only 0.20 (< 0.5),
+    // measured from the steal at x=25.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(10));
-    root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0.20
+    root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
+    root.paint(&mut scene, ft(20));
+    root.event(&mut state, &move_to(45.0, 50.0)); // progress 0.20
     assert!(
         nav_widget(&root)
             .transition
@@ -688,8 +767,7 @@ fn low_progress_high_velocity_release_completes() {
             .unwrap_or(false),
         "progress is below the commit threshold at release"
     );
-    root.paint(&mut scene, ft(20));
-    root.event(&mut state, &up(25.0, 50.0)); // low progress, high velocity → complete
+    root.event(&mut state, &up(45.0, 50.0)); // low progress, high velocity → complete
 
     let fills = run_until_settled(&mut root, &mut app, &mut state, 100);
     assert_eq!(fills.len(), 1, "the fast flick completed the pop");
@@ -726,10 +804,11 @@ fn system_cancel_mid_drag_cancels_pop() {
     // arm must never touch state).
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(100));
-    root.event(&mut state, &move_to(70.0, 50.0)); // steal, progress 0.65
+    root.event(&mut state, &move_to(25.0, 50.0)); // steal, progress 0
+    root.event(&mut state, &move_to(90.0, 50.0)); // progress 0.65
     assert!(nav_widget(&root).edge.active, "the swipe is driving");
     root.paint(&mut scene, ft(200));
-    root.event(&mut state, &cancel_ev(70.0, 50.0)); // system gesture steal
+    root.event(&mut state, &cancel_ev(90.0, 50.0)); // system gesture steal
     assert!(
         !nav_widget(&root).edge.active,
         "the cancel released the drive"
@@ -1695,13 +1774,16 @@ fn swipe_rig(pushed: usize) -> SwipeRig {
     (controller, root, app, changes)
 }
 
-/// Steal an edge swipe at progress 0.35 (slowly, so a release there cancels)
-/// and run a full frame, so a rebuild lands while the finger holds.
+/// Steal an edge swipe at x=25 and drag to x=40, progress 0.15 (slowly, so a
+/// release there cancels), then run a full frame, so a rebuild lands while the
+/// finger holds. Progress is measured from the steal, not the `Down`, so a
+/// later Move to `x` holds `(x - 25) / 100`.
 fn hold_swipe(root: &mut RenderRoot<(), NavigatorView<()>>, app: &mut AppLogic) {
     root.event(&mut (), &down(5.0, 50.0));
     root.paint(&mut TransitionScene::default(), ft(100));
-    root.event(&mut (), &move_to(40.0, 50.0));
+    root.event(&mut (), &move_to(25.0, 50.0));
     assert!(nav_widget(root).edge.active, "the swipe stole the gesture");
+    root.event(&mut (), &move_to(40.0, 50.0));
     full_frame(root, app, &mut (), ft(116));
 }
 

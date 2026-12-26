@@ -7,6 +7,10 @@
 //! The decisive `Move` **steal** site itself stays in
 //! [`navigator`](super::navigator)'s `event_at` router, alongside the rest of
 //! the navigator's event routing.
+//!
+//! The arm, steal and disarm tests measure the drag from the `Down`; the held
+//! pop progress is measured from the `Move` that steals, so the dragged page
+//! starts at rest and then follows the finger one to one.
 
 use std::collections::HashMap;
 
@@ -43,7 +47,8 @@ use super::transition::{PageTransition, TransitionDriver, make_driver, settle_dr
 pub(super) const EDGE_SWIPE_ZONE_DP: f64 = 20.0;
 
 /// Progress past which a *released* edge-swipe completes the pop; at or below
-/// it, the pop cancels and the page springs back.
+/// it, the pop cancels and the page springs back. Progress is the fraction of
+/// the width travelled since the steal, not since the `Down`.
 ///
 /// The standard halfway commit point — Flutter's `CupertinoPageRoute` uses the
 /// same 0.5 threshold for its interactive back gesture.
@@ -68,8 +73,16 @@ pub(super) struct EdgeSwipe {
     /// The gesture stole from the page and is driving a held pop transition; the
     /// navigator owns the pointer stream until release.
     pub(super) active: bool,
-    /// The `Down` position the drag delta is measured from.
+    /// The `Down` position the arm, steal and disarm tests measure slop and
+    /// direction from. The held progress is not measured from it (see
+    /// [`drag_origin_x`](Self::drag_origin_x)).
     pub(super) down_start: Point,
+    /// The x of the `Move` that stole the gesture: the held progress is
+    /// measured from here, so the page starts at rest instead of jumping by
+    /// the slop already travelled. Meaningful only while
+    /// [`active`](Self::active) is set; the steal writes it before setting
+    /// that flag, so the stale value left after a release is never read.
+    pub(super) drag_origin_x: f64,
     /// Trailing-window x-velocity tracker for the release fling decision.
     pub(super) tracker: VelocityTracker,
     /// **R-B3-inner.** Whether a navigator reached by forwarding the most
@@ -90,6 +103,7 @@ impl EdgeSwipe {
             armed: false,
             active: false,
             down_start: Point::ZERO,
+            drag_origin_x: 0.0,
             tracker: VelocityTracker::new(),
             inner_claimed: false,
         }
@@ -212,7 +226,8 @@ impl<State: 'static> NavigatorWidget<State> {
     }
 
     /// Drive an in-progress interactive edge-swipe from a pointer event:
-    /// `Move` maps drag-x to held progress; `Up` settles by progress/velocity;
+    /// `Move` maps the drag-x travelled since the steal to held progress; `Up`
+    /// settles by progress/velocity;
     /// `Cancel` (system gesture steal) cancels the pop with no state mutation.
     ///
     /// This runs *before* the mid-transition input block in
@@ -232,7 +247,7 @@ impl<State: 'static> NavigatorWidget<State> {
         match p.phase {
             PointerPhase::Move => {
                 self.edge.tracker.record(t_ms, p.position.x);
-                let dx = p.position.x - self.edge.down_start.x;
+                let dx = p.position.x - self.edge.drag_origin_x;
                 let progress = (dx / width).clamp(0.0, 1.0);
                 self.set_transition_progress(progress);
                 ctx.request_redraw();

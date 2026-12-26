@@ -1491,9 +1491,11 @@ impl<State: 'static> NavigatorWidget<State> {
                         self.edge.armed = false;
                         return self.route_top(ctx, event);
                     }
-                    let width = ctx.size().width.max(1.0);
-                    let progress = (dx / width).clamp(0.0, 1.0);
-                    self.begin_interactive_pop(progress);
+                    // The drag is measured from here, not from the `Down`,
+                    // so the page starts at rest rather than jumping by the
+                    // slop (Flutter's `DragStartBehavior.start`).
+                    self.edge.drag_origin_x = p.position.x;
+                    self.begin_interactive_pop(0.0);
                     self.edge.armed = false;
                     self.edge.active = true;
                     ctx.capture_pointer();
