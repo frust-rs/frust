@@ -475,12 +475,16 @@ class FrustSurfaceView(
     //    unknown code is dropped.
     //  - [nativeOnMouseScroll]: `dx`/`dy` are physical px in frust's sense, a
     //    positive `dy` growing the scroll offset (the content moves up).
+    //  - [nativeOnMouseZoom]: a wheel turn with Ctrl held, sent in place of the
+    //    scroll; `steps` is in wheel notches, positive away from the user.
     //  - [nativeOnMouseLeft]: the pointer left the view; ends any standing hover.
     private external fun nativeOnMouseHover(handle: Long, x: Float, y: Float)
 
     private external fun nativeOnMouseButton(handle: Long, phase: Int, button: Int, x: Float, y: Float)
 
     private external fun nativeOnMouseScroll(handle: Long, x: Float, y: Float, dx: Float, dy: Float)
+
+    private external fun nativeOnMouseZoom(handle: Long, x: Float, y: Float, steps: Float)
 
     private external fun nativeOnMouseLeft(handle: Long)
 
@@ -1932,6 +1936,8 @@ class FrustSurfaceView(
      * wheel-down grows the scroll offset as it does in a native list;
      * `AXIS_HSCROLL` is positive toward the right, already frust's sense. A
      * scroll over an interactive native slot goes to that slot, like a click.
+     * With Ctrl held it is a zoom instead: the vertical axis goes unconverted
+     * to [nativeOnMouseZoom] and nothing scrolls.
      *
      * `ACTION_BUTTON_PRESS`/`ACTION_BUTTON_RELEASE` carry a press or release
      * that changes no contact (a second button pressed while one is held, or
@@ -2109,6 +2115,13 @@ class FrustSurfaceView(
         val target = platformViewHost?.interactiveTargetAt(event.x, event.y)
         if (target != null) {
             forwardGenericToPlatformView(target, event)
+            return
+        }
+        if (event.metaState and KeyEvent.META_CTRL_ON != 0) {
+            val steps = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (steps == 0f) return
+            forwardMouseModifiers(event)
+            nativeOnMouseZoom(handle, event.x, event.y, steps)
             return
         }
         val config = ViewConfiguration.get(context)

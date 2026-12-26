@@ -95,6 +95,11 @@ const EXPORTS: &[(&str, &str, &str)] = &[
         "native_mouse_scroll(handle, x, y, dx, dy)",
     ),
     (
+        "nativeOnMouseZoom",
+        "handle: jlong, x: jfloat, y: jfloat, steps: jfloat, )",
+        "native_mouse_zoom(handle, x, y, steps)",
+    ),
+    (
         "nativeOnMouseLeft",
         "handle: jlong, )",
         "native_mouse_left(handle)",
@@ -132,6 +137,7 @@ fn every_body_is_guarded_pumps_and_reaches_the_live_handle() {
             "app.mouse_button(phase, button, x, y)",
         ),
         ("fn native_mouse_scroll(", "app.mouse_scroll(x, y, dx, dy)"),
+        ("fn native_mouse_zoom(", "app.mouse_zoom(x, y, steps)"),
         ("fn native_mouse_left(", "app.mouse_left()"),
     ] {
         let body_src = squash(block(&glue, body));
@@ -178,6 +184,7 @@ fn mouse_entries_deliver_directly_and_latch_the_frame_gate() {
         "fn mouse_hover(",
         "fn mouse_button(",
         "fn mouse_scroll(",
+        "fn mouse_zoom(",
         "fn mouse_left(",
         "fn dispatch_mouse(",
     ] {
@@ -212,7 +219,12 @@ fn mouse_coordinates_are_divided_by_the_density() {
         "sanitize_scale(self.scale)",
         "the touch path's scale",
     );
-    for entry in ["fn mouse_hover(", "fn mouse_button(", "fn mouse_scroll("] {
+    for entry in [
+        "fn mouse_hover(",
+        "fn mouse_button(",
+        "fn mouse_scroll(",
+        "fn mouse_zoom(",
+    ] {
         assert_has(block(&input, entry), "self.mouse_logical(x, y)", entry);
     }
     assert_has(
@@ -237,6 +249,7 @@ fn the_view_declares_each_mouse_external() {
         "private external fun nativeOnMouseHover(handle: Long, x: Float, y: Float)",
         "private external fun nativeOnMouseButton(handle: Long, phase: Int, button: Int, x: Float, y: Float)",
         "private external fun nativeOnMouseScroll(handle: Long, x: Float, y: Float, dx: Float, dy: Float)",
+        "private external fun nativeOnMouseZoom(handle: Long, x: Float, y: Float, steps: Float)",
         "private external fun nativeOnMouseLeft(handle: Long)",
     ] {
         assert_has(&view, declaration, "the JNI export's Kotlin twin");
@@ -502,6 +515,30 @@ fn a_wheel_down_grows_the_scroll_offset() {
         &generic,
         "MotionEvent.ACTION_SCROLL -> if (isMousePointer(event)) { dispatchMouseScroll(event) return true }",
         "a mouse or trackpad scroll",
+    );
+}
+
+#[test]
+fn a_ctrl_wheel_zooms_instead_of_scrolling() {
+    let scroll = squash(block(&code(KOTLIN), "private fun dispatchMouseScroll("));
+    let slot = at(&scroll, "forwardGenericToPlatformView(target, event)");
+    let ctrl = at(
+        &scroll,
+        "if (event.metaState and KeyEvent.META_CTRL_ON != 0) {",
+    );
+    let wheel = at(&scroll, "nativeOnMouseScroll(");
+    assert!(
+        slot < ctrl && ctrl < wheel,
+        "a native slot keeps its event, then Ctrl is checked before any scroll"
+    );
+    let zoom = squash(block(
+        &code(KOTLIN),
+        "if (event.metaState and KeyEvent.META_CTRL_ON != 0)",
+    ));
+    assert_has(
+        &zoom,
+        "val steps = event.getAxisValue(MotionEvent.AXIS_VSCROLL) if (steps == 0f) return forwardMouseModifiers(event) nativeOnMouseZoom(handle, event.x, event.y, steps) return }",
+        "raw wheel steps, then out without scrolling",
     );
 }
 

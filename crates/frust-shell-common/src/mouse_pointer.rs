@@ -1,13 +1,19 @@
 //! [`MousePointer`]: the mobile shells' mouse and trackpad adapter. Every event is a bare
 //! [`InputEvent::Pointer`] (the mouse identity), never a touch contact, delivered directly rather
 //! than resampled, with the desktop shell's conventions where it has one: a hover is a primary
-//! `Move`, the secondary button passes a delivery latch, and a scroll is `InputEvent::Scroll` at
-//! the pointer. Middle, which the desktop shell drops, passes a latch of its own like Secondary.
+//! `Move`, the secondary button passes a delivery latch, a scroll is `InputEvent::Scroll` at
+//! the pointer, and a zoom-chord wheel turn is `InputEvent::Scale` there. Middle, which the desktop shell drops, passes a latch of its own like Secondary.
 //! A press the platform takes back ends in `Cancel`, never `Up`, so it cannot click. Coordinates
 //! and deltas are logical px. See `docs/shells/input-and-pointer.md`.
 
-use frust_core::event::{InputEvent, PointerButton, PointerEvent, PointerPhase, ScrollDelta};
+use frust_core::event::{
+    InputEvent, PointerButton, PointerEvent, PointerPhase, ScaleEvent, ScalePhase, ScrollDelta,
+};
 use kurbo::Point;
+
+/// Zoom rate per wheel step, as `exp(rate * steps)`. Duplicates the private
+/// `WHEEL_SCALE_RATE_PER_LINE` in `frust-shell-desktop/src/app_handler.rs`; keep them equal.
+const WHEEL_SCALE_RATE_PER_STEP: f64 = 0.1;
 
 /// Decode the FFI button-phase code the mobile mouse entries share: `0` down,
 /// `1` up, `2` cancel (the platform took the press back). Any other code is
@@ -108,6 +114,24 @@ impl MousePointer {
             position,
             delta: ScrollDelta::Pixels(dx, dy),
         })
+    }
+
+    /// A wheel turn with the zoom chord held: `steps` wheel notches, positive away from the
+    /// user (zoom in), about the pointer. Zero or non-finite steps, and steps so large that the
+    /// factor leaves the normal range, are dropped before the position is recorded.
+    pub fn zoom(&mut self, x: f64, y: f64, steps: f64) -> Option<InputEvent> {
+        let scale_delta = (WHEEL_SCALE_RATE_PER_STEP * steps).exp();
+        if steps == 0.0 || !scale_delta.is_normal() {
+            return None;
+        }
+        let focal = self.place(x, y);
+        Some(InputEvent::Scale(ScaleEvent {
+            phase: ScalePhase::Update,
+            scale_delta,
+            focal,
+            velocity: 0.0,
+            rotation_delta: 0.0,
+        }))
     }
 
     /// The host is losing the surface with buttons still down (Android's `surfaceDestroyed`),
@@ -365,6 +389,59 @@ mod tests {
         assert_eq!(mouse.position(), None, "a dropped scroll records nothing");
         mouse.hover(4.0, 5.0);
         assert_eq!(mouse.scroll(9.0, 9.0, 1.0, f64::INFINITY), None);
+        assert_eq!(mouse.position(), Some(Point::new(4.0, 5.0)));
+    }
+
+    fn zoom_factor(event: Option<InputEvent>) -> f64 {
+        match event {
+            Some(InputEvent::Scale(scale)) => scale.scale_delta,
+            other => panic!("expected a Scale, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn zoom_follows_the_desktop_wheel_curve() {
+        let mut mouse = MousePointer::new();
+        let zoom_in = zoom_factor(mouse.zoom(0.0, 0.0, 1.0));
+        let zoom_out = zoom_factor(mouse.zoom(0.0, 0.0, -1.0));
+        assert!(zoom_in > 1.0, "wheel up zooms in, got {zoom_in}");
+        assert!(zoom_out < 1.0, "wheel down zooms out, got {zoom_out}");
+        assert_eq!(zoom_in, 0.1_f64.exp());
+        assert_eq!(zoom_out, (-0.1_f64).exp());
+        assert_eq!(zoom_factor(mouse.zoom(0.0, 0.0, 2.5)), 0.25_f64.exp());
+    }
+
+    #[test]
+    fn zoom_is_an_update_focused_at_the_pointer() {
+        let mut mouse = MousePointer::new();
+        assert_eq!(
+            mouse.zoom(10.0, 20.0, 1.0),
+            Some(InputEvent::Scale(ScaleEvent {
+                phase: ScalePhase::Update,
+                scale_delta: 0.1_f64.exp(),
+                focal: Point::new(10.0, 20.0),
+                velocity: 0.0,
+                rotation_delta: 0.0,
+            }))
+        );
+        assert_eq!(mouse.position(), Some(Point::new(10.0, 20.0)));
+    }
+
+    #[test]
+    fn zoom_without_a_usable_step_is_dropped_without_moving_the_pointer() {
+        let mut mouse = MousePointer::new();
+        mouse.hover(4.0, 5.0);
+        for steps in [
+            0.0,
+            -0.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e9,
+            -1e9,
+        ] {
+            assert_eq!(mouse.zoom(9.0, 9.0, steps), None, "{steps}");
+        }
         assert_eq!(mouse.position(), Some(Point::new(4.0, 5.0)));
     }
 

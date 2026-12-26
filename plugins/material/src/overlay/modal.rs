@@ -23,6 +23,9 @@
 //! component module contributes its chrome config plus the composed content view
 //! and nothing else.
 //!
+//! A bottom-edge sheet is at most [`BOTTOM_SHEET_MAX_WIDTH`] wide and centred
+//! in a wider area; see [`OverlayModalView::max_width`].
+//!
 //! # Architecture
 //!
 //! Mirrors [`mod@crate::dialog`]/[`crate::sheet`] end to end (see [`super`]'s
@@ -320,6 +323,7 @@ use frust::{
 
 use super::{OverlayContainer, OverlayElevation, OverlaySide, finite_or_zero, reduce_motion};
 use crate::press::presses;
+use crate::sheet::BOTTOM_SHEET_MAX_WIDTH;
 use crate::tokens::{MaterialMotion, MaterialSpacing};
 
 /// Minimum dialog panel width, in logical px (M3 dialog spec; the same bound
@@ -428,7 +432,8 @@ pub enum OverlayGeometry {
         max_width: f64,
     },
     /// Pinned to one edge, full-bleed on the cross axis (the M3 bottom-sheet
-    /// and side-sheet shapes).
+    /// and side-sheet shapes) — except a bottom sheet's width, which
+    /// [`OverlayModalView::max_width`] caps.
     Edge {
         /// The edge the panel is pinned to (and slides in from).
         side: OverlaySide,
@@ -611,7 +616,8 @@ impl OverlayModalConfig {
     ///
     /// A left/right side sheet is [`OVERLAY_EDGE_FRACTION`] of the width capped
     /// at [`OVERLAY_SIDE_SHEET_MAX_WIDTH`] and full height; a top/bottom sheet
-    /// is content-tall and full width.
+    /// is content-tall and full width, a bottom sheet's width capped by
+    /// [`OverlayModalView::max_width`].
     pub fn edge(side: OverlaySide) -> Self {
         let (extent, limit) = if side.is_vertical() {
             (OverlayExtent::Content, OverlayLimit::None)
@@ -989,6 +995,7 @@ pub fn overlay_modal<State: 'static, V: View<State>>(
         on_close: None,
         dismiss_handle: None,
         snap_points: Vec::new(),
+        max_width: Some(BOTTOM_SHEET_MAX_WIDTH),
     }
 }
 
@@ -1007,6 +1014,7 @@ pub struct OverlayModalView<State: 'static> {
     pub(crate) on_close: Option<OnClose>,
     pub(crate) dismiss_handle: Option<ModalDismiss>,
     pub(crate) snap_points: Vec<f64>,
+    pub(crate) max_width: Option<f64>,
 }
 
 impl<State: 'static> OverlayModalView<State> {
@@ -1063,6 +1071,18 @@ impl<State: 'static> OverlayModalView<State> {
     /// builder re-runs on every navigator rebuild.
     pub fn dismiss_handle(mut self, dismiss: ModalDismiss) -> Self {
         self.dismiss_handle = Some(dismiss);
+        self
+    }
+
+    /// Cap a bottom sheet's width, in logical px (default
+    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
+    /// non-finite value) spans the whole area.
+    ///
+    /// Applies to a [`OverlaySide::Bottom`] edge panel only, and not to one
+    /// filling the whole height ([`OverlayExtent::Fraction`] of `1.0` or more
+    /// with [`OverlayLimit::None`]), which is a full-screen surface.
+    pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
+        self.max_width = finite_width(max_width.into());
         self
     }
 
@@ -1303,6 +1323,8 @@ pub struct OverlayModalWidget {
     /// `snap_points` as the shared detent math, rebuilt only where
     /// `snap_points` changes (build and rebuild), never per pointer move.
     detents: Detents,
+    /// A bottom sheet's width cap (see [`OverlayModalView::max_width`]).
+    max_width: Option<f64>,
     /// The panel rect in the widget's own coordinate space (computed at layout,
     /// hit-tested at event time).
     panel: Rect,
@@ -1890,6 +1912,7 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
             pending_result: None,
             snap_points: self.snap_points.clone(),
             detents: Detents::new(&self.snap_points),
+            max_width: self.max_width,
             panel: Rect::ZERO,
             anim: AnimationController::new(self.config.entrance.duration())
                 .with_curve(self.config.entrance.curve(false)),
@@ -1939,6 +1962,10 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
         if element.dismissable != self.dismissable {
             element.dismissable = self.dismissable;
         }
+        if element.max_width != self.max_width {
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         if element.snap_points != self.snap_points {
             element.snap_points = self.snap_points.clone();
             element.detents = Detents::new(&self.snap_points);
@@ -1974,6 +2001,16 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
     }
 }
 
+/// A width cap with the non-finite values read as "no cap".
+pub(crate) fn finite_width(max_width: Option<f64>) -> Option<f64> {
+    max_width.filter(|w| w.is_finite())
+}
+
+/// `width` under an optional cap, never negative.
+pub(crate) fn capped_width(width: f64, max_width: Option<f64>) -> f64 {
+    max_width.map_or(width, |max| width.min(max).max(0.0))
+}
+
 /// Lay the panel out and place the content inside it.
 ///
 /// Split out of [`Widget::layout`] so the geometry is one readable expression
@@ -1985,6 +2022,7 @@ fn layout_panel(
     config: OverlayModalConfig,
     area: Size,
     progress: f64,
+    max_width: Option<f64>,
 ) -> Rect {
     match config.geometry {
         OverlayGeometry::Centered { max_width } => {
@@ -2015,8 +2053,12 @@ fn layout_panel(
             extent,
             limit,
         } => {
+            let full_height = matches!(extent, OverlayExtent::Fraction(f) if f >= 1.0)
+                && limit == OverlayLimit::None;
             let (axis_area, cross) = if side.is_vertical() {
-                (area.height, area.width)
+                let sheet = side == OverlaySide::Bottom && !full_height;
+                let cap = max_width.filter(|_| sheet);
+                (area.height, capped_width(area.width, cap))
             } else {
                 (area.width, area.height)
             };
@@ -2069,7 +2111,10 @@ fn edge_origin(side: OverlaySide, area: Size, size: Size, progress: f64) -> Poin
     let out = thickness * (1.0 - progress);
     match side {
         OverlaySide::Top => Point::new(0.0, -out),
-        OverlaySide::Bottom => Point::new(0.0, area.height - thickness + out),
+        OverlaySide::Bottom => Point::new(
+            (area.width - size.width) / 2.0,
+            area.height - thickness + out,
+        ),
         OverlaySide::Left => Point::new(-out, 0.0),
         OverlaySide::Right => Point::new(area.width - thickness + out, 0.0),
     }
@@ -2145,7 +2190,14 @@ impl Widget for OverlayModalWidget {
             finite_or_zero(bc.max().width),
             finite_or_zero(bc.max().height),
         );
-        self.panel = layout_panel(&mut self.content, ctx, self.config, area, self.progress);
+        self.panel = layout_panel(
+            &mut self.content,
+            ctx,
+            self.config,
+            area,
+            self.progress,
+            self.max_width,
+        );
         bc.constrain(area)
     }
 
@@ -2813,6 +2865,52 @@ mod tests {
                 _ => assert_eq!(panel.y1, WINDOW.height),
             }
         }
+    }
+
+    const WIDE: Size = Size::new(1000.0, 600.0);
+
+    fn layout_wide(w: &mut OverlayModalWidget) {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(WIDE));
+    }
+
+    #[test]
+    fn a_wide_area_caps_and_centres_only_a_bottom_sheet() {
+        let bottom = || settled(OverlayModalConfig::edge(OverlaySide::Bottom));
+        let mut w = build(&view(bottom()));
+        layout_wide(&mut w);
+        let panel = w.panel_rect();
+        assert_eq!((panel.x0, panel.width()), (180.0, 640.0));
+        assert_eq!(panel.y1, WIDE.height);
+        assert_eq!(w.content.origin(), panel.origin());
+
+        let mut w = build(&view(bottom()).max_width(None));
+        layout_wide(&mut w);
+        assert_eq!(w.panel_rect().width(), WIDE.width);
+
+        let full = bottom().extent(OverlayExtent::Fraction(1.0), OverlayLimit::None);
+        let mut w = build(&view(full));
+        layout_wide(&mut w);
+        assert_eq!(w.panel_rect(), Rect::from_origin_size(Point::ORIGIN, WIDE));
+
+        let mut w = build(&view(settled(OverlayModalConfig::edge(OverlaySide::Top))));
+        layout_wide(&mut w);
+        assert_eq!(w.panel_rect().width(), WIDE.width);
+    }
+
+    #[test]
+    fn a_scrim_tap_beside_a_capped_bottom_sheet_dismisses() {
+        let v = view(settled(OverlayModalConfig::edge(OverlaySide::Bottom)))
+            .on_dismiss(|s: &mut Flags| s.dismissed += 1);
+        let mut w = build(&v);
+        layout_wide(&mut w);
+        let y = w.panel_rect().center().y;
+        let mut state = Flags::default();
+        let mut ctx = EventCtx::new(&mut state as &mut dyn Any, Point::ZERO, WIDE);
+        w.event(&mut ctx, &pointer(PointerPhase::Down, 90.0, y));
+        w.event(&mut ctx, &pointer(PointerPhase::Up, 90.0, y));
+        assert_eq!(state.dismissed, 1);
     }
 
     #[test]

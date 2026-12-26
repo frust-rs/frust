@@ -112,11 +112,18 @@
 //! `handle_target` fields), exactly the contract the enter/exit staging already
 //! had: the offset is a paint-time transform, not a layout change.
 //!
+//! # Width
+//!
+//! The panel is at most [`GLYPH_SHEET_MAX_WIDTH`] wide and centred in a wider
+//! area; the scrim still covers the whole area, and a tap beside the panel is a
+//! scrim tap. [`GlyphSheetView::max_width`] changes or removes the cap.
+//!
 //! # Content
 //!
 //! A sheet wraps exactly **one** app-provided content view (a Glyph sheet has no
-//! built-in notion of "rows" to lay out). It lays out full-width below the
-//! drag-handle strip at its own intrinsic height (loose width, unbounded height)
+//! built-in notion of "rows" to lay out). It lays out within the panel's width
+//! below the drag-handle strip at its own intrinsic height (loose width,
+//! unbounded height)
 //! and the panel grows to fit — same overflow contract as
 //! `crate::material::sheet`: an unbounded-height child can push the panel past
 //! the top of the viewport, so wrap genuinely unbounded content in its own
@@ -233,6 +240,8 @@ use frust::{TransitionDriver, TransitionSpec, make_driver};
 
 use crate::press::presses;
 
+/// The widest a sheet's panel gets by default, in logical px.
+pub const GLYPH_SHEET_MAX_WIDTH: f64 = 640.0;
 /// Scrim opacity behind the panel at full enter — the same value
 /// [`crate::dialog`] uses (the Glyph modal barrier constant, applied
 /// here too for a consistent barrier weight across the catalog's two modal
@@ -447,6 +456,8 @@ pub struct GlyphSheetView<State: 'static> {
     /// [`show_glyph_sheet`], never part of the public builder surface (see the
     /// [module docs](self)).
     dismiss_signal: Option<Rc<Cell<u64>>>,
+    /// The panel's width cap; `None` spans the whole area.
+    max_width: Option<f64>,
 }
 
 /// Wrap `content` in an empty Glyph modal sheet. Chain
@@ -459,6 +470,7 @@ pub fn glyph_sheet<State: 'static, V: View<State>>(content: V) -> GlyphSheetView
         on_close: None,
         dismissable: true,
         dismiss_signal: None,
+        max_width: Some(GLYPH_SHEET_MAX_WIDTH),
     }
 }
 
@@ -476,6 +488,14 @@ impl<State: 'static> GlyphSheetView<State> {
     /// or a bare `controller.pop()` (immediate).
     pub fn dismissable(mut self, dismissable: bool) -> Self {
         self.dismissable = dismissable;
+        self
+    }
+
+    /// Cap the panel's width, in logical px (default
+    /// [`GLYPH_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
+    /// non-finite value) spans the whole area.
+    pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
+        self.max_width = max_width.into().filter(|w| w.is_finite());
         self
     }
 
@@ -631,6 +651,8 @@ pub struct GlyphSheetWidget {
     content: ChildPod,
     on_close: Option<OnClose>,
     dismissable: bool,
+    /// The panel's width cap (see [`GlyphSheetView::max_width`]).
+    max_width: Option<f64>,
     /// The shared dismiss-signal cell — the one channel carrying **both** an
     /// Android back press (the `DismissAnimated` seam) and a
     /// [`GlyphSheetHandle::close`]; see
@@ -725,6 +747,7 @@ impl<State: 'static> View<State> for GlyphSheetView<State> {
             content: frust::authoring::build_child(&self.content, ctx),
             on_close: self.on_close.clone(),
             dismissable: self.dismissable,
+            max_width: self.max_width,
             dismiss_signal: self.dismiss_signal.clone(),
             last_seen_dismiss: 0,
             panel: Rect::ZERO,
@@ -756,7 +779,7 @@ impl<State: 'static> View<State> for GlyphSheetView<State> {
         element: &mut GlyphSheetWidget,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        let flags = frust::authoring::rebuild_child(
+        let mut flags = frust::authoring::rebuild_child(
             &prev.content,
             &self.content,
             &mut element.content,
@@ -765,6 +788,10 @@ impl<State: 'static> View<State> for GlyphSheetView<State> {
         // Closures aren't comparable; reinstall the close adapter unconditionally.
         element.on_close = self.on_close.clone();
         element.dismissable = self.dismissable;
+        if element.max_width != self.max_width {
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         // The dismiss-signal cell's identity is fixed at push time (see
         // `show_glyph_sheet`); reinstalling it here never disturbs
         // `last_seen_dismiss`.
@@ -971,15 +998,24 @@ impl Widget for GlyphSheetWidget {
         let area_h = finite_or_zero(bc.max().height);
 
         let content_max_h = (area_h - HANDLE_TOUCH_TARGET).max(0.0);
-        let content_bc = BoxConstraints::loose(Size::new(area_w, content_max_h));
+        let panel_w = self
+            .max_width
+            .map_or(area_w, |max| area_w.min(max).max(0.0));
+        let panel_x = (area_w - panel_w) / 2.0;
+        let content_bc = BoxConstraints::loose(Size::new(panel_w, content_max_h));
         let content_size = self.content.layout_child(ctx, &content_bc);
 
         let panel_h = (HANDLE_TOUCH_TARGET + content_size.height).min(area_h);
         let panel_y = area_h - panel_h;
-        self.panel = Rect::new(0.0, panel_y, area_w, area_h);
-        self.handle_target = Rect::new(0.0, panel_y, area_w, panel_y + HANDLE_TOUCH_TARGET);
+        self.panel = Rect::new(panel_x, panel_y, panel_x + panel_w, area_h);
+        self.handle_target = Rect::new(
+            self.panel.x0,
+            panel_y,
+            self.panel.x1,
+            panel_y + HANDLE_TOUCH_TARGET,
+        );
 
-        let content_x = ((area_w - content_size.width) / 2.0).max(0.0);
+        let content_x = panel_x + ((panel_w - content_size.width) / 2.0).max(0.0);
         self.content
             .set_origin(Point::new(content_x, panel_y + HANDLE_TOUCH_TARGET));
 
@@ -1806,6 +1842,63 @@ mod tests {
         assert_eq!(w.handle_target.y0, w.panel.y0);
         assert_eq!(w.handle_target.height(), HANDLE_TOUCH_TARGET);
         assert_eq!(w.content.origin().y, w.panel.y0 + HANDLE_TOUCH_TARGET);
+    }
+
+    // -- Width cap ------------------------------------------------------------
+
+    #[test]
+    fn a_narrow_area_keeps_the_panel_full_width() {
+        let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0));
+        let w = laid_out(&view, Size::new(400.0, 600.0));
+        assert_eq!((w.panel.x0, w.panel.x1), (0.0, 400.0));
+    }
+
+    #[test]
+    fn a_wide_area_caps_and_centres_the_panel() {
+        let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0));
+        let w = laid_out(&view, Size::new(1000.0, 600.0));
+        assert_eq!((w.panel.x0, w.panel.width()), (180.0, 640.0));
+        assert_eq!((w.handle_target.x0, w.handle_target.x1), (180.0, 820.0));
+        assert_eq!(w.content.origin().x, 350.0);
+    }
+
+    #[test]
+    fn max_width_none_restores_the_full_width() {
+        let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0)).max_width(None);
+        let w = laid_out(&view, Size::new(1000.0, 600.0));
+        assert_eq!((w.panel.x0, w.panel.width()), (0.0, 1000.0));
+    }
+
+    #[test]
+    fn rebuilding_with_another_cap_asks_for_layout() {
+        let prev: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0));
+        let next: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0)).max_width(500.0);
+        let mut w = build(&prev);
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT));
+        let mut lctx = LayoutCtx::new();
+        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(1000.0, 600.0)));
+        assert_eq!((w.panel.x0, w.panel.width()), (250.0, 500.0));
+    }
+
+    #[test]
+    fn a_scrim_tap_beside_the_capped_panel_begins_exit() {
+        let view: GlyphSheetView<()> = glyph_sheet(leaf_any(300.0, 200.0));
+        let mut w = shown(&view);
+        let mut lctx = LayoutCtx::new();
+        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(1000.0, 600.0)));
+        let y = w.panel.y0 + 10.0;
+        drag_event(&mut w, PointerPhase::Down, y, 500.0);
+        assert!(w.drag_active, "the strip on the panel still drags");
+        drag_event(&mut w, PointerPhase::Up, y, 510.0);
+
+        let mut state = ();
+        let area = Size::new(1000.0, 600.0);
+        let mut ctx = EventCtx::new(&mut state as &mut dyn Any, Point::ZERO, area);
+        w.event(&mut ctx, &ev(PointerPhase::Down, 90.0, y));
+        w.event(&mut ctx, &ev(PointerPhase::Up, 90.0, y));
+        assert_eq!(w.phase, Phase::Exit);
     }
 
     // -- Semantics ----------------------------------------------------------

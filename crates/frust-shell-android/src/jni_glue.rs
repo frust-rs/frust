@@ -3322,6 +3322,32 @@ fn native_mouse_scroll(handle: jlong, x: jfloat, y: jfloat, dx: jfloat, dy: jflo
     });
 }
 
+/// `nativeOnMouseZoom`: a wheel turn with Ctrl held at physical `(x, y)`.
+/// `steps` is the vertical wheel axis in notches, positive away from the user
+/// (zoom in).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseZoom<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    x: jfloat,
+    y: jfloat,
+    steps: jfloat,
+) {
+    native_mouse_zoom(handle, x, y, steps);
+}
+
+/// Body of [`Java_dev_frust_FrustSurfaceView_nativeOnMouseZoom`].
+fn native_mouse_zoom(handle: jlong, x: jfloat, y: jfloat, steps: jfloat) {
+    guard("nativeOnMouseZoom", (), || {
+        pump_reactive_runtime();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            app.mouse_zoom(x, y, steps);
+        }
+    });
+}
+
 /// `nativeOnMouseLeft`: the mouse left the view; ends any standing hover.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnMouseLeft<'local>(

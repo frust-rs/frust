@@ -136,6 +136,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   declaration for both service types. New iOS dependency: `objc2-background-tasks` 0.3.2. Checked
   on Android 15 and 13 and on iOS 27.3; iOS 26.x was not run.
 
+### Changed
+
+- `frust-material` and `frust-glyph`: bottom sheets are now at most 640 logical px wide and centred
+  in a wider window; the scrim still covers the whole window. This covers `bottom_sheet`, a
+  bottom-edge `overlay_modal` (not a full-height one) and `glyph_sheet`. `.max_width(..)` restores
+  the old behaviour: call `.max_width(None)` on the sheet's view.
+
 ### Fixed
 
 - `frust-background-task` (Android): an app that removes the `FOREGROUND_SERVICE` permission but
