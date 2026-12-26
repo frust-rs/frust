@@ -180,6 +180,48 @@ pub fn display_features_from_pack(values: &[f32]) -> (DisplayFeatures, usize) {
     (DisplayFeatures::from_slice(&kept), dropped)
 }
 
+/// Divide the rect and margin values of a physical-px display-feature pack by
+/// `scale`, giving the logical pack [`display_features_from_pack`] reads. The
+/// `kind` and `active` slots are untouched, and non-finite input passes through
+/// for the decoder to reject. `scale` must be [`sanitize_scale`]d.
+pub fn scale_display_feature_pack(values: &[f32], scale: f64) -> Vec<f32> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| match i % DISPLAY_FEATURE_STRIDE {
+            0..8 => (f64::from(v) / scale) as f32,
+            _ => v,
+        })
+        .collect()
+}
+
+/// The physical-px pack behind features decoded at `scale`, for re-scaling
+/// after a density change. Rect and margin values are rounded to whole px
+/// (Android's are integers), so a whole-px pack round-trips exactly.
+pub fn physical_display_feature_pack(features: DisplayFeatures, scale: f64) -> Vec<f32> {
+    let px = |v: f64| (v * scale).round() as f32;
+    features
+        .iter()
+        .flat_map(|f| {
+            [
+                px(f.bounds.x0),
+                px(f.bounds.y0),
+                px(f.bounds.width()),
+                px(f.bounds.height()),
+                px(f.margins.left),
+                px(f.margins.top),
+                px(f.margins.right),
+                px(f.margins.bottom),
+                match f.kind {
+                    DisplayFeatureKind::Fold => 0.0,
+                    DisplayFeatureKind::Cutout => 1.0,
+                },
+                if f.active { 1.0 } else { 0.0 },
+            ]
+        })
+        .collect()
+}
+
 /// Decode the `frust_set_vertical_bar_edge` raw value: `1` left, `2` right,
 /// anything else none.
 #[inline]
@@ -677,6 +719,43 @@ mod tests {
             merge_display_features(cur, display_features_from_pack(&pack(0.0, 1.0)).0),
             None
         );
+    }
+
+    #[test]
+    fn scale_pack_divides_rects_and_margins_only() {
+        let chunk = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 1.0, 1.0];
+        let half = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 1.0, 1.0];
+        let v = [chunk, chunk].concat();
+        assert_eq!(scale_display_feature_pack(&v, 2.0), [half, half].concat());
+        assert_eq!(scale_display_feature_pack(&v, 1.0), v);
+        assert!(scale_display_feature_pack(&[], 2.0).is_empty());
+    }
+
+    #[test]
+    fn scale_pack_passes_non_finite_through_to_the_decoder() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut c = pack(0.0, 1.0);
+            c[0] = bad;
+            let out = scale_display_feature_pack(&c, 2.0);
+            assert!(!out[0].is_finite());
+            assert_eq!(display_features_from_pack(&out).0, DisplayFeatures::EMPTY);
+        }
+    }
+
+    #[test]
+    fn rescaling_stored_features_matches_a_fresh_push() {
+        let fold = [1101.0, 0.0, 1.0, 1840.0, 3.0, 0.0, 7.0, 0.0, 0.0, 0.0];
+        let cutout = [-5.0, 13.0, 97.0, 89.0, 0.0, 11.0, 0.0, 0.0, 1.0, 1.0];
+        let physical = [fold, cutout].concat();
+        let decode =
+            |p: &[f32], s: f64| display_features_from_pack(&scale_display_feature_pack(p, s)).0;
+        for from in [1.0, 1.5, 2.625, 3.5] {
+            for to in [1.0, 2.0, 2.625, 3.0] {
+                let back = physical_display_feature_pack(decode(&physical, from), from);
+                assert_eq!(back, physical, "from {from}");
+                assert_eq!(decode(&back, to), decode(&physical, to), "{from} -> {to}");
+            }
+        }
     }
 
     #[test]

@@ -686,6 +686,10 @@ class FrustSurfaceView(
         viBottom: Float,
     )
 
+    // Folds and cutouts: ten floats per feature, physical px in this view's
+    // coordinates — see [FrustDisplayFeatures.pack].
+    private external fun nativeOnDisplayFeatures(handle: Long, pack: FloatArray)
+
     // Android back. Returns whether the framework consumed the press (it
     // will pop on the next rebuild) — see [dispatchBackPress].
     private external fun nativeOnBackPress(handle: Long): Boolean
@@ -1102,6 +1106,13 @@ class FrustSurfaceView(
      */
     private var lastInsets: WindowInsetsCompat? = null
 
+    /** The last folds and cutouts, in window coordinates (see [pushDisplayFeatures]). */
+    private var lastFolds: List<FoldRect> = emptyList()
+    private var lastCutouts: List<Rect> = emptyList()
+
+    /** The pack the current handle last received; `null` when none was sent. */
+    private var sentDisplayFeatures: FloatArray? = null
+
     /** Whether the holder's surface is held: [surfaceCreated] up to [surfaceDestroyed]. */
     private var surfaceHeld = false
 
@@ -1447,6 +1458,39 @@ class FrustSurfaceView(
             viewInsets.right.toFloat(),
             viewInsets.bottom.toFloat(),
         )
+        lastCutouts = windowInsets.displayCutout?.boundingRects ?: emptyList()
+        pushDisplayFeatures()
+    }
+
+    /** New folds from [FrustActivity]'s window-layout listener. Main thread only. */
+    internal fun onFoldsChanged(folds: List<FoldRect>) {
+        lastFolds = folds
+        pushDisplayFeatures()
+    }
+
+    /**
+     * Send the last folds and cutouts when they differ from what the handle
+     * has. Both arrive in window coordinates, even when the parent is padded
+     * (native app chrome), so they are moved into this view's here.
+     */
+    private fun pushDisplayFeatures() {
+        if (handle == 0L) return
+        val origin = IntArray(2)
+        getLocationInWindow(origin)
+        fun local(rect: Rect) = Rect(rect).apply { offset(-origin[0], -origin[1]) }
+        val pack = FrustDisplayFeatures.pack(
+            lastFolds.map { it.copy(bounds = local(it.bounds)) },
+            lastCutouts.map(::local),
+        )
+        if (pack.contentEquals(sentDisplayFeatures)) return
+        sentDisplayFeatures = pack
+        nativeOnDisplayFeatures(handle, pack)
+    }
+
+    /** A moved view changes the features' local rects with no new insets or folds. */
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed) pushDisplayFeatures()
     }
 
     /**
@@ -1613,6 +1657,8 @@ class FrustSurfaceView(
                 // handle must not stay stale until the next system dispatch,
                 // which may never come if nothing about the insets changed.
                 lastInsets?.let { dispatchInsets(it) }
+                // Folds that arrived before this handle existed.
+                pushDisplayFeatures()
                 // Flush a deep link that arrived before this handle existed
                 // (see `pendingDeepLink`'s doc comment) — a cold-start link
                 // must not be silently dropped just because it raced ahead
@@ -3572,6 +3618,9 @@ class FrustSurfaceView(
             nativeOnDestroy(handle)
             handle = 0
         }
+        lastFolds = emptyList()
+        lastCutouts = emptyList()
+        sentDisplayFeatures = null
         resetShortcutCache()
     }
 

@@ -40,7 +40,11 @@ use crate::widget::{ChildPod, PlatformViewFrame};
 pub use config::{FocusRingPolicy, set_app_focus_ring_policy, set_app_tab_traversal};
 use held_keys::HeldKeys;
 use layout::LayoutAudit;
-pub use metrics::{Orientation, WindowMetrics};
+pub use metrics::{
+    HEIGHT_CLASS_EXPANDED_MIN, HEIGHT_CLASS_MEDIUM_MIN, HeightSizeClass, Orientation,
+    WIDTH_CLASS_EXPANDED_MIN, WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN,
+    WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass, WindowMetrics, WindowSizeClass,
+};
 pub use semantics::FocusInfo;
 
 /// Rebuild flush passes per frame: a result that navigates once, plus that page's own result.

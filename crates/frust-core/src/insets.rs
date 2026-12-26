@@ -135,6 +135,15 @@ pub enum DisplayFeatureKind {
     Cutout,
 }
 
+/// How a half-open folding device divides the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FoldPosture {
+    /// The fold runs horizontally: the screen halves are above and below it.
+    Tabletop,
+    /// The fold runs vertically: the screen halves are left and right of it.
+    Book,
+}
+
 /// A region of the display that content should account for (Flutter's
 /// `DisplayFeature`): a fold or a cutout.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,6 +185,18 @@ impl DisplayFeature {
     pub fn with_active(mut self, active: bool) -> Self {
         self.active = active;
         self
+    }
+
+    /// Whether `bounds` runs horizontally: at least as wide as it is tall, so a
+    /// square counts as horizontal.
+    ///
+    /// A flat seamless fold may be zero-thick: a zero-height rect with positive
+    /// width is horizontal, and a zero-width rect with positive height is
+    /// vertical. A rect that is zero in both dimensions (a point) has no
+    /// direction and returns `false`.
+    pub fn is_horizontal(&self) -> bool {
+        let (width, height) = (self.bounds.width(), self.bounds.height());
+        width >= height && !(width == 0.0 && height == 0.0)
     }
 }
 
@@ -245,6 +266,34 @@ impl DisplayFeatures {
         self.iter()
             .find(|f| f.kind == DisplayFeatureKind::Fold && f.active)
             .copied()
+    }
+
+    /// The first feature that is a [`Fold`](DisplayFeatureKind::Fold), active
+    /// or not. Use [`active_fold`](Self::active_fold) to lay out around it.
+    pub fn fold(&self) -> Option<DisplayFeature> {
+        self.iter()
+            .find(|f| f.kind == DisplayFeatureKind::Fold)
+            .copied()
+    }
+
+    /// The posture of the [`active_fold`](Self::active_fold), or `None` without
+    /// one: [`Tabletop`](FoldPosture::Tabletop) when that fold
+    /// [is horizontal](DisplayFeature::is_horizontal), else
+    /// [`Book`](FoldPosture::Book).
+    pub fn posture(&self) -> Option<FoldPosture> {
+        self.active_fold().map(|fold| {
+            if fold.is_horizontal() {
+                FoldPosture::Tabletop
+            } else {
+                FoldPosture::Book
+            }
+        })
+    }
+
+    /// The [`Cutout`](DisplayFeatureKind::Cutout) features, in the order the
+    /// platform reported them.
+    pub fn cutouts(&self) -> impl Iterator<Item = &DisplayFeature> {
+        self.iter().filter(|f| f.kind == DisplayFeatureKind::Cutout)
     }
 }
 
@@ -694,5 +743,57 @@ mod tests {
         assert!(w.same_unscoped(&w.consuming(true, true, true, true)));
         assert!(!w.same_unscoped(&w.with_vertical_bar_edge(VerticalBarEdge::Right)));
         assert!(!w.same_unscoped(&w.with_display_features(DisplayFeatures::EMPTY)));
+    }
+
+    fn fold_with(x1: f64, y1: f64) -> DisplayFeature {
+        DisplayFeature::new(kurbo::Rect::new(0.0, 0.0, x1, y1), DisplayFeatureKind::Fold)
+    }
+
+    #[test]
+    fn is_horizontal_covers_wide_tall_square_and_zero_thickness() {
+        assert!(fold_with(800.0, 12.0).is_horizontal());
+        assert!(!fold_with(12.0, 800.0).is_horizontal());
+        assert!(fold_with(10.0, 10.0).is_horizontal());
+        assert!(fold_with(800.0, 0.0).is_horizontal());
+        assert!(!fold_with(0.0, 800.0).is_horizontal());
+        assert!(!fold_with(0.0, 0.0).is_horizontal());
+    }
+
+    #[test]
+    fn posture_is_none_without_an_active_fold() {
+        assert_eq!(DisplayFeatures::EMPTY.posture(), None);
+        let cutout_only = DisplayFeatures::from_slice(&[cutout()]);
+        assert_eq!(cutout_only.posture(), None);
+        let inactive = DisplayFeatures::from_slice(&[fold(false)]);
+        assert_eq!(inactive.posture(), None);
+    }
+
+    #[test]
+    fn posture_follows_the_active_fold_direction() {
+        for (feature, posture) in [
+            (fold_with(800.0, 12.0), FoldPosture::Tabletop),
+            (fold_with(800.0, 0.0), FoldPosture::Tabletop),
+            (fold_with(12.0, 800.0), FoldPosture::Book),
+            (fold_with(0.0, 800.0), FoldPosture::Book),
+        ] {
+            let features = DisplayFeatures::from_slice(&[cutout(), feature]);
+            assert_eq!(features.posture(), Some(posture), "{feature:?}");
+        }
+    }
+
+    #[test]
+    fn fold_returns_the_first_fold_even_when_inactive() {
+        assert_eq!(DisplayFeatures::EMPTY.fold(), None);
+        assert_eq!(DisplayFeatures::from_slice(&[cutout()]).fold(), None);
+        let features = DisplayFeatures::from_slice(&[cutout(), fold(false), fold(true)]);
+        assert_eq!(features.fold(), Some(fold(false)));
+    }
+
+    #[test]
+    fn cutouts_skips_folds() {
+        let features = DisplayFeatures::from_slice(&[fold(true), cutout(), fold(false), cutout()]);
+        let cutouts: Vec<_> = features.cutouts().copied().collect();
+        assert_eq!(cutouts, [cutout(), cutout()]);
+        assert_eq!(DisplayFeatures::EMPTY.cutouts().count(), 0);
     }
 }

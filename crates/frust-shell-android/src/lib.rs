@@ -197,14 +197,14 @@ pub mod __jni {
     // additionally call the JNI string API through it (`EnvUnowned::with_env`) to
     // read/return a `java.lang.String` — see [`crate::jni_glue`].
     pub use jni::EnvUnowned;
-    pub use jni::objects::{JClass, JObject, JString};
+    pub use jni::objects::{JClass, JFloatArray, JObject, JString};
     pub use jni::sys::{jboolean, jfloat, jint, jlong, jobjectArray, jstring};
 }
 
 /// Bind a generated app's `State`/`build` to the fixed Android JNI exports
 /// (a Makepad `app_main!` precedent).
 ///
-/// Stamps out the twenty-two `Java_dev_frust_FrustSurfaceView_native*` symbols
+/// Stamps out the `Java_dev_frust_FrustSurfaceView_native*` symbols
 /// the Kotlin `FrustSurfaceView` declares `external`, each delegating to the
 /// non-generic runtime in [`jni_glue`]. `nativeInit` constructs the app's erased
 /// view tree from a state factory and `$build`; the rest operate on the
@@ -226,7 +226,8 @@ pub mod __jni {
 /// platform deep link into the process-wide deep-link source.
 /// `nativeInitAccessibility` attaches the accesskit Android
 /// adapter to the host view. Two more exports:
-/// `nativeOnInsetsChanged` delivers the platform window insets (SafeArea), and
+/// `nativeOnInsetsChanged` delivers the platform window insets (SafeArea),
+/// `nativeOnDisplayFeatures` the display's folds and cutouts, and
 /// `nativeOnBackPress` routes a hardware/gesture back press through the framework
 /// (returning whether it consumed it). `nativeOnSurfaceChanged` also gained a
 /// trailing `density` argument alongside these. `nativeSystemUiState`
@@ -665,6 +666,22 @@ macro_rules! android_app {
             $crate::jni_glue::native_on_insets_changed(
                 handle, vp_l, vp_t, vp_r, vp_b, vi_l, vi_t, vi_r, vi_b,
             )
+        }
+
+        /// JNI `nativeOnDisplayFeatures`: deliver the display's folds and
+        /// cutouts (device px).
+        ///
+        /// `pack` holds ten floats per feature: `x, y, width, height`, four
+        /// margins (left, top, right, bottom), `kind` (`0` fold, `1` cutout)
+        /// and `active` (`0` or `1`). An empty array means no features.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnDisplayFeatures<'local>(
+            env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+            pack: $crate::__jni::JFloatArray<'local>,
+        ) {
+            $crate::jni_glue::native_on_display_features(env, handle, pack)
         }
 
         /// JNI `nativeOnBackPress`: the Android back contract. Returns

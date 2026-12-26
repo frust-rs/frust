@@ -178,8 +178,10 @@ pub use anim::{
     set_animation_time_scale,
 };
 pub use app::{
-    FocusInfo, FocusRingPolicy, Orientation, RenderRoot, WindowMetrics, set_app_focus_ring_policy,
-    set_app_tab_traversal,
+    FocusInfo, FocusRingPolicy, HEIGHT_CLASS_EXPANDED_MIN, HEIGHT_CLASS_MEDIUM_MIN,
+    HeightSizeClass, Orientation, RenderRoot, WIDTH_CLASS_EXPANDED_MIN,
+    WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN, WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass,
+    WindowMetrics, WindowSizeClass, set_app_focus_ring_policy, set_app_tab_traversal,
 };
 pub use component::{Component, ComponentView, ComponentWidget, component};
 pub use event::{
@@ -207,7 +209,7 @@ pub use input::{
 };
 pub use insets::{
     CornerInset, CornerInsets, DisplayFeature, DisplayFeatureKind, DisplayFeatures,
-    EdgeInsets as WindowEdgeInsets, VerticalBarEdge, WindowInsets,
+    EdgeInsets as WindowEdgeInsets, FoldPosture, VerticalBarEdge, WindowInsets,
 };
 pub use layout::BoxConstraints;
 pub use overlay::{
