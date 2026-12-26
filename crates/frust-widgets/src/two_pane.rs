@@ -11,10 +11,22 @@
 //!    fold leaving either side thinner than 48 logical px is ignored.
 //! 2. **Width.** The widget is at least [`TwoPane::breakpoint`] wide: side by
 //!    side, shared by [`TwoPane::first_fraction`] around [`TwoPane::gap`].
-//! 3. **Single.** Only the [`TwoPane::single`] pane, filling the box.
+//! 3. **Single.** Only the [`TwoPane::single`] pane, filling the box, or the
+//!    pane that holds keyboard focus (next section).
 //!
 //! The widget fills its constraints; an unbounded axis takes the window's
 //! length. It reports no text baseline.
+//!
+//! # The pane with focus stays
+//!
+//! A change of size, position or fold never hides the pane being typed into:
+//! under rule 3 a pane holding keyboard focus shows, whatever `single` says, and
+//! `single` applies again one frame after focus leaves it. A rebuild that
+//! changes `single` wins over focus.
+//!
+//! So under a fold the arrangement can change while the keyboard is up: when the
+//! keyboard leaves less than 48 px below a horizontal fold, the pane with focus
+//! takes the whole box above it, and the split returns with the space.
 //!
 //! # One-frame lag
 //!
@@ -23,14 +35,21 @@
 //! origin before the first one. While a fold is active, a paint that finds the
 //! widget elsewhere requests another layout, so the split is wrong for the one
 //! frame in which the widget appeared or moved. The origin ignores transforms.
+//! A retained page never stands in for that paint while a fold is active.
+//!
+//! Inside a scrolling or animating parent this lays the widget out again on
+//! every painted frame while a fold is active, and which panes show can change
+//! mid-motion. It is meant for a stable, page-level place.
 //!
 //! # The hidden pane
 //!
 //! It stays mounted and is rebuilt, so its state survives, but it is not laid
 //! out, painted, hit-tested, offered keys, published to semantics or asked to
-//! handle a back press. A gesture it held gets a `Cancel` ahead of that pointer's
-//! next event. Keyboard focus inside it is released, as
-//! [`IndexedStack`](crate::IndexedStack) does; it does not move to the other pane.
+//! handle a back press. A broadcast event still reaches it, a shortcut does not,
+//! and it holds no Tab stop. A gesture it held gets a `Cancel` ahead of that
+//! pointer's next event, or when an ancestor cancels the widget's gesture.
+//! Keyboard focus inside it is released, as [`IndexedStack`](crate::IndexedStack)
+//! does; it does not move to the other pane.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -83,8 +102,10 @@ pub struct TwoPane<A, B> {
 /// In order: an active fold crossing the widget splits it there (left/right of
 /// a vertical fold, above/below a horizontal one); otherwise at or above
 /// [`breakpoint`](TwoPane::breakpoint) both show side by side; otherwise only
-/// the [`single`](TwoPane::single) pane shows. The other pane keeps its state
-/// but gives up keyboard focus and any gesture in progress. The split follows the widget's window position one frame late.
+/// the [`single`](TwoPane::single) pane shows, or the one with keyboard focus.
+/// The other pane keeps its state but gives up any gesture in progress, and
+/// focus when a new `single` hides it. The split follows the widget's window
+/// position one frame late.
 ///
 /// ```
 /// use frust_widgets::{PaneChoice, text, two_pane};
@@ -133,7 +154,8 @@ impl<A, B> TwoPane<A, B> {
         self
     }
 
-    /// Which pane shows when only one fits. Default [`PaneChoice::First`].
+    /// Which pane shows when only one fits. Default [`PaneChoice::First`]. The
+    /// other shows instead while it holds keyboard focus, until this changes.
     #[must_use]
     pub fn single(mut self, pane: PaneChoice) -> Self {
         self.config.single = pane;
@@ -251,6 +273,11 @@ pub struct TwoPaneWidget {
     layout_origin: Point,
     /// The window origin of the last paint.
     painted_origin: Option<Point>,
+    /// The [`Config::single`] of the last paint. A different one is a new choice
+    /// by the app, which wins over focus until a paint has released that focus.
+    painted_single: PaneChoice,
+    /// The last layout showed a pane for its focus, against [`Config::single`].
+    kept_for_focus: bool,
     /// The reach of the page this widget is on, and one cell per pane under it:
     /// what makes a navigator in a hidden pane decline a back press.
     host: Option<PageReach>,
@@ -273,24 +300,52 @@ impl TwoPaneWidget {
         PageReach::new(Rc::clone(&self.reach[i]), self.host.clone())
     }
 
-    /// End the gesture of every pane hidden while it held one, shown again or
-    /// not. Only a pass of the holding pointer may: a widget tracking contacts
-    /// takes a `Cancel` from another pointer for that other one's.
-    fn end_stale_gestures(&mut self, ctx: &mut EventCtx) {
-        if ctx.pointer_id() != self.holder {
-            return;
+    /// The pane rule 3 shows: the only one with focus, else the app's choice.
+    fn single_pane(&self) -> PaneChoice {
+        if self.config.single != self.painted_single {
+            return self.config.single;
         }
+        match self.panes.each_ref().map(ChildPod::holds_live_focus) {
+            [true, false] => PaneChoice::First,
+            [false, true] => PaneChoice::Second,
+            _ => self.config.single,
+        }
+    }
+
+    /// End the gesture of every pane hidden while it held one, shown again or
+    /// not. Its own pointer's pass does, and so does any `Cancel` from above: an
+    /// ancestor switching content sends one outside a pointer's pass, under the
+    /// mouse's id. Another finger's event does not, since a widget tracking
+    /// contacts takes a `Cancel` from another pointer for that other one's.
+    fn end_stale_gestures(&mut self, ctx: &mut EventCtx, event: &InputEvent) {
+        let holder = ctx.pointer_id() == self.holder;
+        let cancelled = matches!(event, InputEvent::Pointer(p) if p.phase == PointerPhase::Cancel);
         let cancel = InputEvent::Pointer(PointerEvent {
             phase: PointerPhase::Cancel,
             position: Point::ZERO,
             button: PointerButton::Primary,
         });
         for (pod, stale) in self.panes.iter_mut().zip(&mut self.stale) {
-            if std::mem::take(stale) && pod.is_active() {
+            *stale &= pod.is_active();
+            if !*stale {
+                continue;
+            }
+            if holder {
                 pod.event_child(ctx, &cancel);
                 ctx.release_captured_child(pod);
-                ctx.request_redraw();
+            } else if cancelled {
+                // Refused while another finger's own `Cancel` is delivered: the
+                // holder's gesture is still live and its next event ends it.
+                pod.set_active(false);
+                if pod.is_active() {
+                    continue;
+                }
+                pod.event_child(ctx, &cancel);
+            } else {
+                continue;
             }
+            *stale = pod.is_active();
+            ctx.request_redraw();
         }
     }
 
@@ -322,6 +377,8 @@ impl<State: 'static, A: View<State>, B: View<State>> View<State> for TwoPane<A, 
             holder: PointerId::MOUSE,
             layout_origin: Point::ZERO,
             painted_origin: None,
+            painted_single: self.config.single,
+            kept_for_focus: false,
             host,
             reach,
             reach_changed: false,
@@ -376,9 +433,12 @@ impl Widget for TwoPaneWidget {
             bounded(max.height, window.height),
         ));
         self.layout_origin = self.painted_origin.unwrap_or(Point::ZERO);
-        let rects = self
-            .config
-            .arrange(self.layout_origin, size, &ctx.window_insets());
+        let single = self.single_pane();
+        let config = Config {
+            single,
+            ..self.config
+        };
+        let rects = config.arrange(self.layout_origin, size, &ctx.window_insets());
         for (i, rect) in rects.into_iter().enumerate() {
             let pod = &mut self.panes[i];
             if let Some(rect) = rect {
@@ -390,6 +450,7 @@ impl Widget for TwoPaneWidget {
             }
         }
         let shown = rects.map(|rect| rect.is_some());
+        self.kept_for_focus = shown != [true; 2] && single != self.config.single;
         if self.shown != shown {
             self.shown = shown;
             self.reach_changed = true;
@@ -401,7 +462,15 @@ impl Widget for TwoPaneWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let origin = ctx.origin();
         self.painted_origin = Some(origin);
-        if origin != self.layout_origin && self.config.active_fold(&ctx.window_insets()).is_some() {
+        self.painted_single = self.config.single;
+        if self.config.active_fold(&ctx.window_insets()).is_some() {
+            // A retained page replayed elsewhere would hide the move from us.
+            ctx.note_live_paint();
+            if origin != self.layout_origin {
+                ctx.request_layout();
+            }
+        }
+        if self.kept_for_focus && !self.shown_panes().any(ChildPod::holds_live_focus) {
             ctx.request_layout();
         }
         // Navigators nested deeper copy their host's reach when they rebuild.
@@ -420,7 +489,7 @@ impl Widget for TwoPaneWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        self.end_stale_gestures(ctx);
+        self.end_stale_gestures(ctx, event);
         // An overlay event may stand in for a pointer's (a floated surface's
         // press, or core walking another finger down the active path).
         if matches!(event, InputEvent::Pointer(_) | InputEvent::Overlay(_)) {

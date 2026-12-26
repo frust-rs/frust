@@ -7,10 +7,13 @@ use std::rc::Rc;
 
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, DiscardScene, DisplayFeature, DisplayFeatureKind,
-    DisplayFeatures, FrameTime, LayoutCtx, PaintCtx, PaintOutcome, PaintScene, RenderRoot, View,
-    Widget, WindowEdgeInsets, WindowInsets,
+    DisplayFeatures, EventCtx, EventResult, FrameTime, InputEvent, LayoutCtx, PaintCtx,
+    PaintOutcome, PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot,
+    RetainedLedger, ShortcutId, View, Widget, WindowEdgeInsets, WindowInsets,
 };
-use frust_widgets::{EdgeInsets, Padding, PaneChoice, TwoPane, two_pane};
+use frust_widgets::{
+    EdgeInsets, Padding, PaneChoice, RepaintBoundaryView, TwoPane, repaint_boundary, two_pane,
+};
 use kurbo::{Point, Rect, Size};
 
 /// Every pane painted since the last [`Rig::frame`], with its window rect.
@@ -360,4 +363,205 @@ fn an_unbounded_axis_takes_the_windows_length() {
     root.paint(&mut DiscardScene, FrameTime::from_nanos(0));
     assert_eq!(*painted.borrow(), first_only(400.0));
     assert_eq!(painted.borrow()[0].1.origin(), Point::ZERO);
+}
+
+// -- Hidden panes and their events ----------------------------------------------
+
+type Heard = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
+
+/// A pane logging the broadcasts it hears; a press focuses it.
+struct Listener(&'static str, Heard);
+
+impl View<()> for Listener {
+    type Element = Listener;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> Listener {
+        Listener(self.0, Rc::clone(&self.1))
+    }
+    fn rebuild(&self, _prev: &Self, _el: &mut Listener, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+impl Widget for Listener {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.max()
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        self.1.borrow_mut().push((self.0, "paint"));
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        match event {
+            InputEvent::Housekeeping => self.1.borrow_mut().push((self.0, "housekeeping")),
+            InputEvent::Shortcut(_) => self.1.borrow_mut().push((self.0, "shortcut")),
+            InputEvent::Pointer(p) if p.phase == PointerPhase::Down => {
+                ctx.request_focus();
+                return EventResult::Handled;
+            }
+            _ => {}
+        }
+        EventResult::Ignored
+    }
+}
+
+#[test]
+fn a_hidden_pane_hears_broadcasts_but_no_shortcut() {
+    let heard = Heard::default();
+    let mut root = RenderRoot::new();
+    let mut build = |_: &mut ()| {
+        let pane = |name| Listener(name, Rc::clone(&heard));
+        two_pane(pane("first"), pane("second"))
+    };
+    root.rebuild(&mut build, &mut ());
+    root.layout(Size::new(400.0, 600.0));
+    let mut heard_from = |event: InputEvent| {
+        heard.borrow_mut().clear();
+        root.event(&mut (), &event);
+        heard.borrow().clone()
+    };
+    assert_eq!(
+        heard_from(InputEvent::Housekeeping),
+        [("first", "housekeeping"), ("second", "housekeeping")]
+    );
+    assert_eq!(
+        heard_from(InputEvent::Shortcut(ShortcutId::next())),
+        [("first", "shortcut")]
+    );
+}
+
+/// The app's new choice holds until a paint has released the other pane's focus, however many
+/// layouts run before it.
+#[test]
+fn a_new_choice_survives_a_second_layout_before_the_paint() {
+    let heard = Heard::default();
+    let mut root = RenderRoot::new();
+    let build = |single: &mut PaneChoice, heard: &Heard| {
+        let pane = |name| Listener(name, Rc::clone(heard));
+        two_pane(pane("first"), pane("second")).single(*single)
+    };
+    let rebuild = |root: &mut RenderRoot<(), TwoPane<Listener, Listener>>, mut single| {
+        root.rebuild(&mut |_: &mut ()| build(&mut single, &heard), &mut ());
+    };
+    let time = FrameTime::from_nanos(0);
+    rebuild(&mut root, PaneChoice::Second);
+    root.layout(Size::new(400.0, 600.0));
+    root.paint(&mut DiscardScene, time);
+    let down = PointerEvent {
+        phase: PointerPhase::Down,
+        position: Point::new(100.0, 100.0),
+        button: PointerButton::Primary,
+    };
+    root.event(&mut (), &InputEvent::Pointer(down));
+    assert!(root.is_focus_active());
+
+    rebuild(&mut root, PaneChoice::First);
+    root.layout(Size::new(400.0, 600.0));
+    root.layout(Size::new(390.0, 600.0));
+    heard.borrow_mut().clear();
+    root.paint(&mut DiscardScene, time);
+    assert_eq!(*heard.borrow(), [("first", "paint")]);
+    assert!(!root.is_focus_active());
+}
+
+// -- Behind a retained boundary ---------------------------------------------------
+
+/// Records the key of the retained page a boundary opens.
+#[derive(Default)]
+struct KeyScene(Option<u64>);
+
+impl PaintScene for KeyScene {
+    fn fill_rect(&mut self, _origin: Point, _size: Size, _color: peniko::Color) {}
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+    fn push_retained(&mut self, key: u64, _origin: Point, _size: Size, _alpha: f32, _scale: f64) {
+        self.0 = Some(key);
+    }
+}
+
+type Bounded = frust_widgets::PaddingView<()>;
+
+/// A 600 x 600 `two_pane` in a repaint boundary, `left` px into a 700 px window.
+fn bounded_frame(
+    root: &mut RenderRoot<(), Bounded>,
+    painted: &Painted,
+    left: f64,
+    configure: fn(Panes) -> Panes,
+) -> (PaintOutcome, Option<u64>) {
+    painted.borrow_mut().clear();
+    let pad = EdgeInsets {
+        left,
+        top: 0.0,
+        right: 100.0 - left,
+        bottom: 0.0,
+    };
+    let mut build = |_: &mut ()| {
+        let pane = |name| Pane(name, Rc::clone(painted));
+        let child: RepaintBoundaryView<Panes> =
+            repaint_boundary(configure(two_pane(pane("first"), pane("second"))));
+        Padding(pad, child)
+    };
+    root.rebuild(&mut build, &mut ());
+    root.layout(Size::new(700.0, 600.0));
+    let mut scene = KeyScene::default();
+    let outcome = root.paint(&mut scene, FrameTime::from_nanos(0));
+    (outcome, scene.0)
+}
+
+/// Record the boundary's page and tell the root the renderer holds it. The first paint asks for a
+/// frame and the next lands it, so the third is the first a page can stand in for.
+fn recorded(
+    fold: Option<DisplayFeature>,
+    configure: fn(Panes) -> Panes,
+) -> (RenderRoot<(), Bounded>, Painted) {
+    let (mut root, painted) = (RenderRoot::new(), Painted::default());
+    root.set_insets(insets(fold));
+    bounded_frame(&mut root, &painted, 0.0, configure);
+    bounded_frame(&mut root, &painted, 0.0, configure);
+    let (outcome, key) = bounded_frame(&mut root, &painted, 0.0, configure);
+    let page = (key.expect("the page is recorded"), (600, 600), 1.0);
+    root.set_retained_ledger(&RetainedLedger::from_entries(outcome.paint_serial, [page]));
+    (root, painted)
+}
+
+#[test]
+fn only_an_active_fold_keeps_a_retained_page_from_standing_in() {
+    let crossing = fold(290.0, 0.0, 310.0, 600.0);
+    let unaware: fn(Panes) -> Panes = |v| v.fold_aware(false);
+    let cases = [
+        ("no fold", None, plain as fn(Panes) -> Panes, false),
+        (
+            "a flat fold",
+            Some(crossing.with_active(false)),
+            plain,
+            false,
+        ),
+        ("a fold not followed", Some(crossing), unaware, false),
+        ("an active fold", Some(crossing), plain, true),
+        // It may cross once the widget moves.
+        (
+            "a fold elsewhere",
+            Some(fold(650.0, 0.0, 650.0, 600.0)),
+            plain,
+            true,
+        ),
+    ];
+    for (name, fold, configure, live) in cases {
+        let (mut root, painted) = recorded(fold, configure);
+        bounded_frame(&mut root, &painted, 0.0, configure);
+        assert_eq!(!painted.borrow().is_empty(), live, "{name}");
+    }
+}
+
+#[test]
+fn a_widget_moved_with_its_retained_page_finds_the_fold_again() {
+    let (mut root, painted) = recorded(Some(fold(290.0, 0.0, 310.0, 600.0)), plain);
+    let (moved, _) = bounded_frame(&mut root, &painted, 40.0, plain);
+    assert!(moved.needs_layout, "painted away from the assumed origin");
+    let (settled, _) = bounded_frame(&mut root, &painted, 40.0, plain);
+    assert!(!settled.needs_layout);
+    assert_eq!(
+        *painted.borrow(),
+        [
+            ("first", Rect::new(40.0, 0.0, 290.0, 600.0)),
+            ("second", Rect::new(310.0, 0.0, 640.0, 600.0)),
+        ]
+    );
 }
