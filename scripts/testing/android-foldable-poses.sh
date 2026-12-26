@@ -11,14 +11,15 @@
 #   scripts/testing/android-foldable-poses.sh --serial <emulator-serial>
 #       --package <application id> [--activity <component>] [--out <dir>]
 #       [--play-shots] [--shot-size <W>x<H>]... [--marker <text>]
-#       [--align-device-states]
+#       [--align-device-states] [--allow-unknown]
 #
 #   --serial SERIAL        Running emulator, e.g. emulator-5554. Required.
 #   --package ID           Application id of the installed app. Required.
 #   --activity COMPONENT   package/.Activity to launch. Defaults to the
 #                          package's launcher activity.
 #   --out DIR              Output directory (created if missing). Defaults to
-#                          ./foldable-poses-<UTC timestamp>.
+#                          build/foldable-poses-<UTC timestamp> in the repository
+#                          (git-ignored; it holds unfiltered device logs).
 #   --play-shots           Also save play-foldable-unfolded.png (open pose) and
 #                          play-foldable-folded-portrait.png (closed pose), and
 #                          check the Google Play aspect ratios.
@@ -31,7 +32,11 @@
 #   --align-device-states  Before the walk, shift the emulator's device-state
 #                          ids to the ones the system image maps (see "Device
 #                          states" below). Needs an image that allows
-#                          `adb root`, and restarts the Android framework.
+#                          `adb root`, and restarts the Android framework. If
+#                          adbd was not root before, `adb unroot` runs when the
+#                          script ends, also on failure, INT and TERM.
+#   --allow-unknown        Exit 0 instead of 3 when nothing failed but a step was
+#                          SKIP or UNKNOWN (for images that cannot do a step).
 #
 # Environment:
 #   FOLDABLE_SETTLE   Seconds to wait after each step (default: 5).
@@ -50,7 +55,7 @@
 # Device states: emulator 37 numbers closed, half-opened and opened 1, 2 and 3,
 # while the API 35 google_apis image maps 0, 1 and 2. Unaligned, the closed pose
 # keeps the full-size display and is reported to apps as half open, and the
-# half-opened pose is reported as flat. The closed step is then UNKNOWN; run
+# half-opened pose is reported as flat. The posture steps are then UNKNOWN; run
 # again with --align-device-states. The change lasts until the next cold boot.
 #
 # Steps: launch; posture opened, half-opened, closed, reopened; rotate and back;
@@ -60,11 +65,24 @@
 # the package, the marker (if given) is still on screen, and a screenshot
 # NN-<step>.png (plus NN-<step>.logcat) is saved. One line is printed per step:
 #   PASS|FAIL|SKIP|UNKNOWN <step> <detail>
-# UNKNOWN means a check could not be made (marker unreadable, app not in front);
-# it is never counted as a pass.
+# UNKNOWN means a check could not be made (marker unreadable, app not in front,
+# device state not read back as requested); it is never counted as a pass.
 #
-# Exit codes: 0 no FAIL line; 1 at least one FAIL line (step or Play ratio);
-# 2 usage error, refused serial, or a precondition that stopped the run.
+# A posture step passes only when the committed state (`cmd device_state state`)
+# is the requested one, the image reports that state to apps as the same pose,
+# and the display size fits: closed differs from the size recorded in the opened
+# step, half-opened and reopened equal it.
+#
+# With --play-shots, a WARN line names each saved shot with a side under 960 px
+# (Play Console's minimum); it does not change the exit status.
+#
+# The last line counts the PASS, FAIL, SKIP and UNKNOWN lines.
+#
+# Exit status:
+#   0  every step passed (or, with --allow-unknown, no step failed)
+#   1  at least one FAIL line (step or Play ratio)
+#   2  usage error, refused serial, or a precondition that stopped the run
+#   3  no FAIL line, but at least one step was SKIP or UNKNOWN
 
 set -euo pipefail
 
@@ -91,6 +109,7 @@ OUT=""
 MARKER=""
 PLAY=0
 ALIGN=0
+ALLOW_UNKNOWN=0
 SHOT_SIZES=()
 SETTLE="${FOLDABLE_SETTLE:-5}"
 
@@ -103,6 +122,7 @@ while [ $# -gt 0 ]; do
     --marker) [ $# -ge 2 ] || die "--marker needs a value"; MARKER="$2"; shift 2 ;;
     --play-shots) PLAY=1; shift ;;
     --align-device-states) ALIGN=1; shift ;;
+    --allow-unknown) ALLOW_UNKNOWN=1; shift ;;
     --shot-size)
       [ $# -ge 2 ] || die "--shot-size needs a value"
       [[ "$2" =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]] || die "--shot-size must be <W>x<H>, got '$2'"
@@ -152,7 +172,11 @@ if [ -z "$ACTIVITY" ]; then
     || die "no launcher activity found for '$PACKAGE'; pass --activity"
 fi
 
-[ -n "$OUT" ] || OUT="./foldable-poses-$(date -u +%Y%m%dT%H%M%SZ)"
+if [ -z "$OUT" ]; then
+  # Under the git-ignored /build/ directory, as android-smoke.sh does.
+  REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+  OUT="$REPO_ROOT/build/foldable-poses-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
 mkdir -p "$OUT"
 
 PKG_RE="${PACKAGE//./\\.}"
@@ -170,6 +194,7 @@ SPLIT=0
 SPLIT_TASK=""
 SPLIT_OTHER=""       # package in the other half of the split
 POSTURE_CHANGED=0    # set while the emulator may not be in the opened pose
+ROOTED=0             # set when this script, not the caller, rooted adbd
 
 restore_density() {
   if [ -n "$DENSITY_BEFORE" ]; then
@@ -222,6 +247,18 @@ leave_split() {
   SPLIT=0
 }
 
+# `adb unroot` restarts adbd, so the shell user is read back until it is there.
+unroot() {
+  local try uid
+  adb_ unroot >/dev/null 2>&1 || return 1
+  for try in $(seq 1 30); do
+    sleep 1
+    uid="$(dsh id -u)"
+    [ -z "$uid" ] || [ "$uid" = 0 ] || return 0
+  done
+  return 1
+}
+
 cleanup() {
   local status=$?
   set +e
@@ -234,6 +271,8 @@ cleanup() {
     set_posture 3 || note "could not return the emulator to the opened pose"
   fi
   adb_ shell rm -f "$REMOTE_DUMP" >/dev/null 2>&1
+  # Last: the restores above run with the same rights as the steps did.
+  [ "$ROOTED" -eq 0 ] || unroot || note "could not run 'adb unroot'; adbd may still be root"
   exit "$status"
 }
 
@@ -263,6 +302,44 @@ set_posture() {
   return 1
 }
 
+# "<id> <name>" of the committed device state, nothing if it cannot be read.
+committed_state() {
+  dsh cmd device_state state \
+    | sed -nE "s/^Committed state: .*identifier=([0-9]+), name='([^']*)'.*/\1 \2/p" \
+    | sed -n '1p'
+}
+
+# confirm_posture ID — sets UNSURE unless the committed state is the requested
+# pose and the image's "<state>:<posture>" table, which is what apps are told,
+# says the same.
+confirm_posture() {
+  local id="$1" want state number name map posture
+  case "$id" in
+    1) want=CLOSED ;;
+    2) want=HALF_OPENED ;;
+    *) want=OPENED ;;
+  esac
+  state="$(committed_state)"
+  if [ -z "$state" ]; then
+    UNSURE="; cannot read the committed device state"
+    return 0
+  fi
+  number="${state%% *}"
+  name="${state#* }"
+  DETAIL="$DETAIL; state $name ($number)"
+  if [ "$name" != "$want" ]; then
+    UNSURE="; committed device state is $name, not $want"
+    return 0
+  fi
+  map="$(dsh cmd overlay lookup android android:array/config_device_state_postures)"
+  posture="$(awk -F: -v state="$number" '$1 == state { print $2; exit }' <<<"$map")"
+  if [ -z "$posture" ]; then
+    UNSURE="; cannot read what the image reports to apps for device state $number"
+  elif [ "$posture" != "$id" ]; then
+    UNSURE="; the image reports device state $number to apps as another pose (see --align-device-states)"
+  fi
+}
+
 # Size of the first display as WxH, any override and rotation applied.
 display_size() {
   dsh dumpsys window displays | grep -Eo 'cur=[0-9]+x[0-9]+' | sed -n '1s/cur=//p' || true
@@ -273,14 +350,20 @@ display_size() {
 # at start. The restart also drops the folded area, so it is put back.
 align_device_states() {
   local file=/data/system/devicestate/device_state_configuration.xml
-  local ids config area try
-  ids="$(dsh cmd device_state print-states | grep -Eo 'identifier=[0-9]+' | cut -d= -f2)"
+  local ids config area try uid
+  ids="$(dsh cmd device_state print-states | grep -Eo 'identifier=[0-9]+' | cut -d= -f2 || true)"
+  [ -n "$ids" ] \
+    || die "--align-device-states: no device-state id in 'cmd device_state print-states'"
   if grep -qx 0 <<<"$ids" || ! grep -qx 1 <<<"$ids" \
     || ! grep -q '^0:' <<<"$(dsh cmd overlay lookup android android:array/config_device_state_postures)"; then
     note "device-state ids already match the image"
     return 0
   fi
   area="$(dsh wm folded-area | grep -Eo '[0-9]+,[0-9]+,[0-9]+,[0-9]+' || true)"
+  uid="$(dsh id -u)"
+  [[ "$uid" =~ ^[0-9]+$ ]] || die "cannot read the adb shell user"
+  # Flagged before the call, so that an interrupt cannot leave adbd rooted.
+  [ "$uid" -eq 0 ] || ROOTED=1
   adb_ root >/dev/null 2>&1 || true
   sleep 2
   adb_ wait-for-device
@@ -430,7 +513,10 @@ check_marker() {
 # --- Steps --------------------------------------------------------------------
 
 STEP=0
+PASSES=0
 FAILS=0
+SKIPS=0
+UNKNOWNS=0
 PREV_PID=""
 STEP_NAME=""
 LOG_CLEARED=1
@@ -489,11 +575,11 @@ finish() {
   if [ -n "$fails" ]; then
     status=FAIL; detail="$fails$unsure"; FAILS=$((FAILS + 1))
   elif [ -n "$SKIP_WHY" ]; then
-    status=SKIP; detail="; $SKIP_WHY"
+    status=SKIP; detail="; $SKIP_WHY"; SKIPS=$((SKIPS + 1))
   elif [ -n "$unsure" ]; then
-    status=UNKNOWN; detail="$unsure"
+    status=UNKNOWN; detail="$unsure"; UNKNOWNS=$((UNKNOWNS + 1))
   else
-    status=PASS; detail="; pid $pid, no relaunch"
+    status=PASS; detail="; pid $pid, no relaunch"; PASSES=$((PASSES + 1))
   fi
   detail="$detail$DETAIL"
   echo "$status $STEP_NAME ${detail#; }"
@@ -516,7 +602,7 @@ keep_play() {
   PLAY_KINDS+=("$kind")
 }
 
-OPEN_SIZE=""         # display size in the last opened pose
+OPEN_SIZE=""         # display size in the confirmed opened step
 
 posture_step() {
   local name="$1" id="$2" size
@@ -529,11 +615,20 @@ posture_step() {
     sleep "$SETTLE"
     size="$(display_size)"
     DETAIL="$DETAIL; display ${size:-unknown}"
-    case "$id" in
-      3) OPEN_SIZE="$size" ;;
-      1) [ -n "$size" ] && [ "$size" != "$OPEN_SIZE" ] \
-           || UNSURE="; the display did not fold (see --align-device-states)" ;;
-    esac
+    confirm_posture "$id"
+    if [ -n "$UNSURE" ]; then
+      :
+    elif [ -z "$size" ]; then
+      UNSURE="; cannot read the display size"
+    elif [ "$name" = posture-opened ]; then
+      OPEN_SIZE="$size"
+    elif [ -z "$OPEN_SIZE" ]; then
+      UNSURE="; no recorded open size to compare with"
+    elif [ "$id" -eq 1 ] && [ "$size" = "$OPEN_SIZE" ]; then
+      UNSURE="; the display did not fold (see --align-device-states)"
+    elif [ "$id" -ne 1 ] && [ "$size" != "$OPEN_SIZE" ]; then
+      UNSURE="; display $size is not the open size $OPEN_SIZE"
+    fi
   else
     SKIP_WHY="$POSTURE_HOW"
   fi
@@ -546,7 +641,10 @@ shot_size_step() {
   SIZE_CHANGED=1
   if adb_ shell wm size "$size" >/dev/null 2>&1; then
     sleep "$SETTLE"
-    if app_in_front && capture "$OUT/$name"; then
+    if ! grep -qx "Override size: $size" <<<"$(dsh wm size)"; then
+      UNSURE="; wm size does not read back as $size, $name not captured"
+      rm -f "$OUT/$name"
+    elif app_in_front && capture "$OUT/$name"; then
       PLAY_FILES+=("$name")
       PLAY_KINDS+=(sized)
     else
@@ -628,7 +726,12 @@ if [ "$ROTATIONS" -eq 0 ]; then
 else
   restore_rotation || die "emu rotate failed while turning back"
   sleep "$SETTLE"
-  [ "$(orientation_signature)" = "$upright" ] || UNSURE="; display did not return to its first orientation"
+  returned="$(orientation_signature)"
+  if [ -z "$upright" ] || [ -z "$returned" ]; then
+    UNSURE="; could not read the display rotation"
+  elif [ "$returned" != "$upright" ]; then
+    UNSURE="; display did not return to its first orientation"
+  fi
 fi
 finish
 restore_autorotate || die "cannot restore accelerometer_rotation"
@@ -640,6 +743,8 @@ if [[ "$density_now" =~ ^[0-9]+$ ]]; then
   DENSITY_CHANGED=1
   if adb_ shell wm density "$density_other" >/dev/null 2>&1; then
     DETAIL="; $density_now -> $density_other"
+    grep -qx "Override density: $density_other" <<<"$(dsh wm density)" \
+      || UNSURE="; wm density does not read back as $density_other"
   else
     SKIP_WHY="wm density $density_other refused"
   fi
@@ -653,6 +758,11 @@ if [ "$DENSITY_CHANGED" -eq 0 ]; then
   SKIP_WHY="density was not changed"
 else
   restore_density || die "could not reset wm density"
+  density_report="$(dsh wm density)"
+  if ! grep -q '^Physical density: ' <<<"$density_report" \
+    || [ "$(sed -n 's/^Override density: //p' <<<"$density_report")" != "$DENSITY_BEFORE" ]; then
+    UNSURE="; wm density does not read back as before"
+  fi
 fi
 finish
 
@@ -729,7 +839,11 @@ if [ "$SPLIT" -eq 0 ]; then
 else
   leave_split
   sleep 2
-  ! app_in_multiwindow || UNSURE="; app is still in multi-window mode"
+  if ! grep -q ActivityRecord <<<"$(dsh dumpsys activity containers)"; then
+    UNSURE="; cannot read the window mode"
+  elif app_in_multiwindow; then
+    UNSURE="; app is still in multi-window mode"
+  fi
 fi
 finish
 
@@ -753,6 +867,7 @@ play_ratio() {
       read -r w h <<<"$(png_size "$OUT/${PLAY_FILES[$i]}") "
       if [ $((w * rh)) -eq $((h * rw)) ] && [ "$w" -ge "$min" ] && [ "$w" -le "$max" ]; then
         echo "PASS play-ratio-$label ${PLAY_FILES[$i]} ${w}x${h}"
+        PASSES=$((PASSES + 1))
         return 0
       fi
     done
@@ -767,6 +882,9 @@ if [ "$PLAY" -eq 1 ]; then
       read -r w h <<<"$(png_size "$OUT/$name") "
       d="$(gcd "$w" "$h")"
       echo "$name ${w}x${h} aspect $((w / d)):$((h / d))"
+      if [ "$w" -lt 960 ] || [ "$h" -lt 960 ]; then
+        echo "WARN $name has a side under 960 px, Play Console's minimum (${w}x${h})"
+      fi
     done
   fi
   play_ratio 1:1 1 1 320 3840 folded
@@ -775,4 +893,6 @@ if [ "$PLAY" -eq 1 ]; then
 fi
 
 echo "output: $OUT"
+echo "summary: PASS=$PASSES FAIL=$FAILS SKIP=$SKIPS UNKNOWN=$UNKNOWNS"
 [ "$FAILS" -eq 0 ] || exit 1
+[ "$((SKIPS + UNKNOWNS))" -eq 0 ] || [ "$ALLOW_UNKNOWN" -eq 1 ] || exit 3
