@@ -91,6 +91,20 @@ fn every_targeted_abi_is_kept() {
     let _ = fs::remove_dir_all(&project);
 }
 
+/// Only directories named as an Android ABI are removed, `x86` included;
+/// anything else in the staging directory stays.
+#[test]
+fn only_abi_named_directories_are_removed() {
+    let project = project("other-names");
+    for name in ["arm64-v8a", "x86", "x86_64", "notes", "x86_64-backup"] {
+        stage(&project, name);
+    }
+    let lines = retain(&project, &["arm64-v8a"]);
+    assert_eq!(staged(&project), ["arm64-v8a", "notes", "x86_64-backup"]);
+    assert!(lines[0].ends_with(": x86, x86_64"), "{lines:?}");
+    let _ = fs::remove_dir_all(&project);
+}
+
 /// The first build of a project has no staging directory yet; none is made.
 #[test]
 fn a_project_without_a_staging_directory_is_left_alone() {
@@ -101,7 +115,8 @@ fn a_project_without_a_staging_directory_is_left_alone() {
 }
 
 /// A symlinked ABI directory is unlinked without touching what it points at,
-/// and a staging directory linked out of the project is not touched.
+/// and a staging directory linked out of the project is not touched, which one
+/// line says.
 #[cfg(unix)]
 #[test]
 fn symlinks_are_never_followed_out_of_the_project() {
@@ -130,7 +145,13 @@ fn symlinks_are_never_followed_out_of_the_project() {
         linked_root.join(BuildLayout::android_jni_libs()),
     )
     .unwrap();
-    assert!(retain(&linked_root, &["arm64-v8a"]).is_empty());
+    let lines = retain(&linked_root, &["arm64-v8a"]);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let named = linked_root.join(BuildLayout::android_jni_libs());
+    assert!(
+        lines[0].contains(&named.display().to_string()) && lines[0].contains("were not removed"),
+        "{lines:?}"
+    );
     assert!(libraries.join("x86_64/libapp.so").is_file());
 
     for dir in [outside, linked_abi, linked_root] {

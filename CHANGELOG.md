@@ -190,9 +190,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust build` and `frust run` (Android): an APK no longer carries the app's own and declared native
   libraries for an ABI that only an earlier build targeted, so an arm64 release built after an
   emulator build does not also ship the x86_64 library. The directories in `build/android/jniLibs`
-  for other ABIs, files placed there by hand included, are removed before Gradle runs. Libraries
-  that come inside a Gradle dependency (CameraX, for example) are still packaged for every ABI it
-  has. A second Android build of the same project waits for the first one to finish.
+  named as an Android ABI the build does not target, files placed there by hand included, are
+  removed before Gradle runs; other directories are kept. When `build/android/jniLibs` resolves
+  outside the project (a symlinked `build/`), nothing is removed and a note says so. Libraries that
+  come inside a Gradle dependency (CameraX, for example) are still packaged for every ABI it has. A
+  second Android build or run of the same project waits for the first one to finish before it writes
+  anything Gradle reads.
 - `frust build` and `frust run` (Android): a `frust.embedding.dir` line in
   `android/gradle.properties` that already points at the embedding, such as a committed relative
   path, is left as written instead of being replaced with an absolute path of this machine.

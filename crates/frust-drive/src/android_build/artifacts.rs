@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
-use crate::android_build::AndroidArtifact;
+use crate::android_build::{AndroidArtifact, tasks};
 use crate::build_dirs::BuildLayout;
 use crate::build_info::BuildMode;
 
@@ -98,16 +98,32 @@ pub fn warn_if_legacy_jni_libs(project_dir: &Path, on_line: &mut dyn FnMut(&str)
     }
 }
 
+/// The one Android ABI beside [`tasks::ALL_ABIS`]. Frust builds nothing for
+/// it, but a library placed by hand would still be packaged.
+const UNTARGETED_ABI: &str = "x86";
+
+/// Whether `name` is an Android ABI, and so a directory Gradle packages.
+fn is_abi_name(name: &str) -> bool {
+    tasks::ALL_ABIS.contains(&name) || name == UNTARGETED_ABI
+}
+
 /// Removes every ABI directory under `project_dir`'s staged native libraries
 /// ([`BuildLayout::android_jni_libs`]) that `abis`, the ABIs this build
 /// targets, does not name, with one `on_line` note when it removed any.
 ///
 /// Gradle packages the whole directory and `cargo ndk -o` only writes the
 /// ABIs it builds, so a directory an earlier build left for another ABI would
-/// ship in this one's APK. A targeted ABI's directory and loose files are
-/// left alone. A symlinked entry is unlinked, never followed, and a staging
-/// directory that resolves outside the project is not touched at all. An
-/// empty `abis` removes nothing.
+/// ship in this one's APK. Only directories named as an Android ABI are
+/// removed; a targeted ABI's directory, any other directory and loose files
+/// are left alone. A symlinked entry is unlinked, never followed. A staging
+/// directory that resolves outside the project is not touched at all, which
+/// one `on_line` note says. An empty `abis` removes nothing.
+///
+/// The caller must hold the project's staging lock
+/// (`build/android/.staging.lock`), as both Android lanes do from before this
+/// call until the APK has been read or installed: without it, this deletes
+/// the libraries a concurrent build for another ABI has just staged and is
+/// about to package.
 pub fn retain_staged_abis(
     project_dir: &Path,
     abis: &[&str],
@@ -122,6 +138,11 @@ pub fn retain_staged_abis(
             .with_context(|| format!("resolving `{}`", path.display()))
     };
     if !resolve(&jni_libs)?.starts_with(resolve(project_dir)?) {
+        on_line(&format!(
+            "note: `{}` resolves outside the project, so libraries staged there for other ABIs \
+             were not removed and Gradle packages them too.",
+            jni_libs.display()
+        ));
         return Ok(());
     }
     let reading = || format!("reading `{}`", jni_libs.display());
@@ -130,7 +151,7 @@ pub fn retain_staged_abis(
         let entry = entry.with_context(reading)?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !path.is_dir() || abis.contains(&name.as_str()) {
+        if !is_abi_name(&name) || abis.contains(&name.as_str()) || !path.is_dir() {
             continue;
         }
         let result = if entry.file_type().with_context(reading)?.is_symlink() {
@@ -160,27 +181,66 @@ pub fn retain_staged_abis(
 /// How often [`lock_staging`] looks again while another build holds the lock.
 const STAGING_LOCK_POLL: Duration = Duration::from_millis(200);
 
-/// Held from staging until the built APK has been read or installed; dropping
-/// it (or the process ending) lets the next Android build of the project go.
+/// Held from before the first write of a file Gradle reads until the built APK
+/// has been read or installed; dropping it (or the process ending) lets the
+/// next Android build of the project go.
 #[derive(Debug)]
 pub(crate) struct StagingLock {
     _file: Option<File>,
+    #[cfg(test)]
+    signing_file: PathBuf,
 }
+
+/// Tests read the release order here: this runs just before `_file` closes,
+/// so it sees what the next build would find.
+#[cfg(test)]
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        let exists = self.signing_file.exists();
+        SIGNING_FILE_AT_RELEASE
+            .lock()
+            .unwrap()
+            .push((self.signing_file.clone(), exists));
+    }
+}
+
+/// Each staging lock released so far: its project's generated signing file,
+/// and whether that existed.
+#[cfg(test)]
+pub(crate) static SIGNING_FILE_AT_RELEASE: std::sync::Mutex<Vec<(PathBuf, bool)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Takes `project_dir`'s Android staging lock, waiting (with one `on_line`
 /// note) while another build, in this process or another, holds it.
 ///
-/// The staging directory and the APK path are shared by every session of a
-/// project, and [`retain_staged_abis`] deletes what this build does not
-/// target, so without the lock a phone session would delete the libraries an
-/// emulator session just staged. `None` when `cancelled` turned true while
-/// waiting. A file system without file locks yields an unheld lock rather
-/// than a failed build.
+/// `android/local.properties`, the generated signing file, the staging
+/// directory and the APK path are shared by every build of a project, and
+/// [`retain_staged_abis`] deletes what this build does not target. So take it
+/// before writing any of them, and declare it before the signing guard: locals
+/// drop in reverse, so the signing file is then gone before the next build
+/// starts. `None` when `cancelled` turned true while waiting. When the lock
+/// cannot be taken at all (a file system without file locks) the build goes on
+/// with an unheld one, and one `on_line` note says so.
 pub(crate) fn lock_staging(
     project_dir: &Path,
     cancelled: &dyn Fn() -> bool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<StagingLock>> {
+    lock_staging_with(project_dir, &File::try_lock, cancelled, on_line)
+}
+
+/// [`lock_staging`] with the locking call injected, for its failure case.
+fn lock_staging_with(
+    project_dir: &Path,
+    try_lock: &dyn Fn(&File) -> Result<(), TryLockError>,
+    cancelled: &dyn Fn() -> bool,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<StagingLock>> {
+    let held = |file| StagingLock {
+        _file: file,
+        #[cfg(test)]
+        signing_file: project_dir.join("android/.frust-signing.properties"),
+    };
     let path = project_dir.join(BuildLayout::android_staging_lock());
     let dir = project_dir.join(BuildLayout::android_root());
     std::fs::create_dir_all(&dir).with_context(|| format!("creating `{}`", dir.display()))?;
@@ -192,9 +252,16 @@ pub(crate) fn lock_staging(
         .with_context(|| format!("opening `{}`", path.display()))?;
     let mut noted = false;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(StagingLock { _file: Some(file) })),
-            Err(TryLockError::Error(_)) => return Ok(Some(StagingLock { _file: None })),
+        match try_lock(&file) {
+            Ok(()) => return Ok(Some(held(Some(file)))),
+            Err(TryLockError::Error(err)) => {
+                on_line(&format!(
+                    "note: could not lock `{}` ({err}), so builds of this project are not \
+                     serialised: do not run two Android builds of it at once.",
+                    path.display()
+                ));
+                return Ok(Some(held(None)));
+            }
             Err(TryLockError::WouldBlock) => {}
         }
         if !noted {
@@ -613,6 +680,26 @@ mod tests {
         .unwrap();
         assert!(second.is_some());
         assert_eq!(waits, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A lock that cannot be taken does not stop the build, and is reported.
+    #[test]
+    fn a_staging_lock_error_is_noted_and_the_build_goes_on() {
+        let dir = unique_temp_dir("staging-lock-error");
+        let mut lines = Vec::new();
+        let lock = lock_staging_with(
+            &dir,
+            &|_| Err(TryLockError::Error(std::io::Error::other("no locks here"))),
+            &|| false,
+            &mut |l| lines.push(l.to_string()),
+        )
+        .unwrap()
+        .expect("the build goes on");
+        assert!(lock._file.is_none());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("no locks here"), "{lines:?}");
+        assert!(lines[0].contains("not serialised"), "{lines:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

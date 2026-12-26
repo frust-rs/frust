@@ -1,6 +1,6 @@
-//! Android drive pipeline for `frust run`: preflight → declared native
-//! libraries staged for the device ABI ([`crate::native_libs::android`]) →
-//! gradle build → adb
+//! Android drive pipeline for `frust run`: preflight → the project's staging
+//! lock, held until the APK is installed → declared native libraries staged
+//! for the device ABI ([`crate::native_libs::android`]) → gradle build → adb
 //! install → launch (against the built APK's own badging-read identity, see
 //! [`badging`]) → pid-scoped logcat streaming.
 //! Device selection (this module's top level) is decoupled from clap/stdin
@@ -342,6 +342,23 @@ fn prepare_pipeline(
         }
     }
 
+    // Every file below that Gradle reads (`local.properties`, the signing
+    // file, the staged libraries and assets) and the APK path are shared by
+    // every build of the project, so a second session (another device, another
+    // ABI) waits here, before it has written any of them. Held until the APK
+    // is installed, and declared before the signing guard so that an early
+    // return releases it after the guard has deleted its file.
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    let Some(staging) =
+        crate::android_build::artifacts::lock_staging(&project.root, &cancelled, on_line)?
+    else {
+        return Ok(None);
+    };
+    // The other build may have finished just as the stop request came in.
+    if cancelled() {
+        return Ok(None);
+    }
+
     let manifest = crate::manifest::load_optional(&project.root)?;
     let native_libraries = crate::android_build::declared_native_libraries(
         runner,
@@ -442,18 +459,8 @@ fn prepare_pipeline(
         &feature_refs,
     ));
 
-    // Held until the APK is installed: the staging directory and the APK path
-    // are shared by every session of the project, so a second one (another
-    // device, another ABI) waits here. Then only this device's ABI is kept, or
-    // the APK would also carry what an earlier build staged for another.
-    let Some(staging) = crate::android_build::artifacts::lock_staging(
-        &project.root,
-        &|| cancel.load(Ordering::SeqCst),
-        on_line,
-    )?
-    else {
-        return Ok(None);
-    };
+    // Only this device's ABI is kept, or the APK would also carry what an
+    // earlier build staged for another.
     crate::android_build::retain_staged_abis(&project.root, &[abi.as_str()], on_line)?;
 
     on_line(&format!("Building `{}`…", project.app_id));
@@ -1602,6 +1609,123 @@ mod tests {
             assert!(err.to_string().contains("adb install"), "{err}");
 
             let _ = fs::remove_dir_all(&dir);
+        }
+
+        /// A release run over a project with signing material whose APK
+        /// install is scripted to fail, which stops the pipeline.
+        fn release_run_fixture(tag: &str) -> (PathBuf, FakeProcessRunner) {
+            let dir = unique_project_dir(tag);
+            write_release_signing(&dir.join("android"));
+            let out_dir = output_dir(&dir, BuildMode::Release, None);
+            fs::create_dir_all(&out_dir).unwrap();
+            let apk = out_dir.join("app-release.apk");
+            fs::write(&apk, b"fake").unwrap();
+            let task =
+                "assembleRelease -Pfrust.targetPlatforms=arm64-v8a -Pfrust.splitPerAbi=false";
+            let runner = stop_after_install(
+                preflight_ok_runner().with(gradlew_key(&dir, task), ok("BUILD SUCCESSFUL")),
+                &apk.to_string_lossy(),
+            );
+            (dir, runner)
+        }
+
+        /// A release run waits for the staging lock before it writes a file
+        /// Gradle reads, and deletes the signing file before it lets go,
+        /// whether the run reaches the install or Gradle cannot be run.
+        #[test]
+        fn the_staging_lock_covers_the_signing_file() {
+            use crate::android_build::lock_probe::{LockProbe, assert_lock_order};
+            for gradle_errs in [false, true] {
+                let (dir, runner) = release_run_fixture("lock-order");
+                let probe = LockProbe::new(runner, &dir, gradle_errs);
+                assert_lock_order(&dir, &probe, |on_line| {
+                    let err = prepare_session_with(
+                        &probe,
+                        &dir,
+                        &device(),
+                        &info(BuildMode::Release, None),
+                        NO_EXTRA,
+                        &fake_env(),
+                        on_line,
+                        &AtomicBool::new(false),
+                        NativeLib::Gradle,
+                        &mut None,
+                    )
+                    .err()
+                    .expect("Gradle or the install fails");
+                    assert_eq!(
+                        !err.to_string().contains("adb install"),
+                        gradle_errs,
+                        "{err}"
+                    );
+                });
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+
+        /// A run stopped while it waits for another build leaves that build's
+        /// files alone, whether the lock is still held or was let go in the
+        /// same moment.
+        #[test]
+        fn a_run_cancelled_while_waiting_touches_no_shared_file() {
+            use crate::android_build::lock_probe::{hold_lock, is_waiting, signing_file};
+            for (existing, released) in [
+                (None, false),
+                (Some("other=build\n"), false),
+                (Some("other=build\n"), true),
+            ] {
+                let (dir, runner) = release_run_fixture("cancel-waiting");
+                let shared = [signing_file(&dir), dir.join("android/local.properties")];
+                if let Some(text) = existing {
+                    for path in &shared {
+                        fs::write(path, text).unwrap();
+                    }
+                }
+                let mut other = Some(hold_lock(&dir));
+                let cancel = AtomicBool::new(false);
+                let out = std::thread::scope(|scope| {
+                    prepare_session_with(
+                        &runner,
+                        &dir,
+                        &device(),
+                        &info(BuildMode::Release, None),
+                        NO_EXTRA,
+                        &fake_env(),
+                        &mut |line| {
+                            if !is_waiting(line) {
+                                return;
+                            }
+                            if !released {
+                                cancel.store(true, Ordering::SeqCst);
+                                return;
+                            }
+                            // Lands between two looks at the lock, so the next
+                            // look finds it free and the run stopped.
+                            let (other, cancel) = (other.take(), &cancel);
+                            scope.spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                cancel.store(true, Ordering::SeqCst);
+                                drop(other);
+                            });
+                        },
+                        &cancel,
+                        NativeLib::Gradle,
+                        &mut None,
+                    )
+                })
+                .unwrap();
+                assert!(out.is_none());
+                assert!(cancel.load(Ordering::SeqCst), "the run waited");
+                for path in &shared {
+                    assert_eq!(
+                        fs::read_to_string(path).ok().as_deref(),
+                        existing,
+                        "{}",
+                        path.display()
+                    );
+                }
+                let _ = fs::remove_dir_all(&dir);
+            }
         }
 
         /// Legacy direction: a `--release` run against an app whose
