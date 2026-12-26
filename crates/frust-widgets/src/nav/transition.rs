@@ -279,6 +279,11 @@ pub enum PageTransition {
     /// it is consulted, and the drag keeps driving the crossfade's alpha.
     /// Under `reduce_motion` the supplied function is therefore not called
     /// on either path.
+    ///
+    /// **No iOS depth.** The [`PageTransition::IosPush`] layers no longer carry
+    /// a dim, and the navigator paints its scrim and edge shadow only for the
+    /// `IosPush` preset itself, so a custom function that reuses those layers
+    /// gets neither.
     Custom(fn(progress: f64, is_pop: bool, size: Size) -> (Layer, Layer)),
 }
 

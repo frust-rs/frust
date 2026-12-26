@@ -541,8 +541,7 @@ fn input_blocked_mid_transition_then_resumes() {
     assert!(!root.is_pointer_captured());
 }
 
-// --- The below page's secondary animation (iOS push parallax +
-//     dim). ---
+// --- The below page's secondary animation (iOS push parallax). ---
 
 #[test]
 fn ios_push_parallaxes_the_below_page_without_fading_it() {

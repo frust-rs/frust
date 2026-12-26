@@ -1496,7 +1496,7 @@ impl<State: 'static> NavigatorWidget<State> {
                     // so the page starts at rest rather than jumping by the
                     // slop (Flutter's `DragStartBehavior.start`).
                     self.edge.drag_origin_x = p.position.x;
-                    self.begin_interactive_pop(0.0);
+                    self.begin_interactive_pop();
                     self.edge.armed = false;
                     self.edge.active = true;
                     ctx.capture_pointer();
@@ -2424,7 +2424,11 @@ impl<State: 'static> NavigatorWidget<State> {
             t.hero_leaving = new_leaving;
         }
 
-        if adv.animating {
+        // A held swipe advances nothing, yet keeps requesting frames: the event
+        // pass has no clock and stamps each pointer sample with the last paint's
+        // input time. If painting stopped while the finger rested, the release
+        // would read the speed from before the rest.
+        if adv.animating || self.edge.active {
             ctx.request_frame();
         }
         if adv.done {

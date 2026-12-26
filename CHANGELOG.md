@@ -74,7 +74,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   faded during a push; instead a black scrim covers it and the top page casts a shadow at its start
   edge, both following progress, in a push, a pop and a held edge swipe (also the swipe of a page
   pushed without an animated transition). Neither is painted when the top page is not opaque or
-  under reduced motion. Update any screenshot tests that capture these frames.
+  under reduced motion. The `IosPush` layers no longer carry a dim, and the navigator paints the
+  scrim and shadow only for the `IosPush` preset itself, so a `PageTransition::Custom` that reuses
+  those layers gets neither. Update any screenshot tests that capture these frames.
 
 ### Added
 

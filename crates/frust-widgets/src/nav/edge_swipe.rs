@@ -132,7 +132,7 @@ impl<State: 'static> NavigatorWidget<State> {
     /// published here either: until the swipe is decided, `publish_state`
     /// keeps counting the dragged page, so depth, back interest and the route
     /// stack hold their pre-swipe values.
-    pub(super) fn begin_interactive_pop(&mut self, initial_progress: f64) {
+    pub(super) fn begin_interactive_pop(&mut self) {
         debug_assert!(self.pages.len() > 1, "steal requires a poppable stack");
         debug_assert!(
             self.transition.is_none(),
@@ -159,9 +159,8 @@ impl<State: 'static> NavigatorWidget<State> {
             PageTransition::IosPush
         };
         let (_driver, settle_spring) = make_driver(spec.timing);
-        let held = initial_progress.clamp(0.0, 1.0);
         self.transition = Some(ActiveTransition {
-            driver: TransitionDriver::Held { value: held },
+            driver: TransitionDriver::Held { value: 0.0 },
             preset,
             is_pop: true,
             stashed: Some(popped),
@@ -182,12 +181,13 @@ impl<State: 'static> NavigatorWidget<State> {
         // and its settle. Finalize clears the flag whichever way the swipe
         // resolves; on a cancel the restored page covers it again anyway.
         self.reveal_top();
-        // Publication point: an interactive pop starts at whatever progress the
-        // drag has already reached, and is flagged `interactive` until release.
+        // Publication point: an interactive pop always starts at progress 0 (the
+        // drag is measured from the steal), and is flagged `interactive` until
+        // release.
         // Unlike `start_transition` this runs in the EVENT pass, so a build-time
         // observer sees the edge on the next frame's build (the paint-time reader
         // still sees it this frame).
-        self.publish_transition_start(from_depth, held, true, true);
+        self.publish_transition_start(from_depth, 0.0, true, true);
         // Gate the queued IME clear on the popped page's own focus link
         // (`top_pod_focused`). **Pod-flag-only — the sanctioned fallback**: this
         // is the one producer built entirely in the EVENT pass (see this
@@ -258,6 +258,10 @@ impl<State: 'static> NavigatorWidget<State> {
                 EventResult::Handled
             }
             PointerPhase::Up => {
+                // The release is judged on the motion at the lift, so the lift
+                // is a sample too: recording it prunes what is older than the
+                // velocity window, and a finger that rested reads as still.
+                self.edge.tracker.record(t_ms, p.position.x);
                 // The spring drives *progress* and the flick threshold is in
                 // widths/s, so convert the px/s finger velocity by the drag
                 // axis length.

@@ -798,6 +798,13 @@ fn low_progress_high_velocity_release_completes() {
 /// steal is at x=25, so the progress is `(to_x - 25) / 100` and the velocity
 /// `(to_x - from_x) / 10`.
 fn release_moving(from_x: f64, to_x: f64) -> (f64, f64, usize) {
+    release_after_rest(from_x, to_x, 0)
+}
+
+/// [`release_moving`], with the finger then held at `to_x` for `rest_ms` of
+/// frames (no `Move` delivered) before the `Up`. The velocity returned is the
+/// one the drag had before the rest.
+fn release_after_rest(from_x: f64, to_x: f64, rest_ms: u64) -> (f64, f64, usize) {
     let (_controller, mut root, mut app, _) = swipe_rig(1);
     let mut scene = TransitionScene::default();
     root.event(&mut (), &down(5.0, 50.0));
@@ -810,6 +817,9 @@ fn release_moving(from_x: f64, to_x: f64) -> (f64, f64, usize) {
     root.event(&mut (), &move_to(to_x, 50.0));
     let progress = held_progress(&root);
     let velocity = nav_widget(&root).edge.tracker.velocity() / 100.0;
+    for t in (416..=400 + rest_ms).step_by(16) {
+        full_frame(&mut root, &mut app, &mut (), ft(t));
+    }
     root.event(&mut (), &up(to_x, 50.0));
     run_until_settled(&mut root, &mut app, &mut (), 500);
     assert!(nav_widget(&root).transition.is_none(), "finalized");
@@ -848,6 +858,49 @@ fn a_leftward_flick_past_half_cancels() {
 #[test]
 fn a_nearly_still_release_past_half_completes_the_pop() {
     assert_release(94.5, 95.0, 0.7, 0.05, 1);
+}
+
+// --- A finger that rests before lifting is no flick: the halfway point
+//     decides, not the speed it had before the rest. ---
+
+#[test]
+fn a_rightward_drag_held_still_below_half_cancels() {
+    let (held, v, pages) = release_after_rest(43.0, 55.0, 160);
+    assert!((held - 0.3).abs() < 1e-9, "released at {held}");
+    assert!(v >= 1.0, "the drag was at flick speed before the rest: {v}");
+    assert_eq!(pages, 2, "the rest ended the flick, so the pop cancels");
+}
+
+#[test]
+fn a_leftward_nudge_held_still_past_half_completes() {
+    let (held, v, pages) = release_after_rest(107.0, 95.0, 160);
+    assert!((held - 0.7).abs() < 1e-9, "released at {held}");
+    assert!(
+        v <= -1.0,
+        "the nudge was at flick speed before the rest: {v}"
+    );
+    assert_eq!(pages, 1, "the rest ended the flick, so the pop completes");
+}
+
+/// The input clock a release is timed on is the last paint's, so a held swipe
+/// has to keep frames coming.
+#[test]
+fn a_held_swipe_requests_frames_until_it_is_released_and_settled() {
+    let (_controller, mut root, mut app, _) = swipe_rig(1);
+    let (_, at_rest) = full_frame(&mut root, &mut app, &mut (), ft(16));
+    assert!(!at_rest, "a resting navigator requests no frame");
+
+    hold_swipe(&mut root, &mut app);
+    for t in [144, 160, 400, 2_000] {
+        let (_, needs_frame) = full_frame(&mut root, &mut app, &mut (), ft(t));
+        assert!(needs_frame, "the held swipe requested no frame at {t} ms");
+    }
+
+    root.event(&mut (), &up(40.0, 50.0));
+    run_until_settled(&mut root, &mut app, &mut (), 2_016);
+    assert!(nav_widget(&root).transition.is_none(), "finalized");
+    let (_, after) = full_frame(&mut root, &mut app, &mut (), ft(10_000));
+    assert!(!after, "the settled navigator requests no frame");
 }
 
 // --- A system Cancel mid-drag takes the cancel path (page restored). ---
