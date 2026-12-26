@@ -179,6 +179,9 @@ fn interactive_swipe_mid_drag_is_uncommitted_then_publishes_on_settle() {
     // Steal the gesture with a drag past slop, then hold mid-drag.
     root.event(&mut state, &down(5.0, 50.0));
     root.paint(&mut scene, ft(100));
+    // The stealing Move holds progress 0 (progress is measured from it, not
+    // from the Down), so a second Move is what drags the page.
+    root.event(&mut state, &move_to(25.0, 50.0)); // steal
     root.event(&mut state, &move_to(80.0, 50.0));
     root.paint(&mut scene, ft(116));
 
@@ -196,7 +199,8 @@ fn interactive_swipe_mid_drag_is_uncommitted_then_publishes_on_settle() {
         "mid-drag: the generation is untouched"
     );
 
-    // Release past the commit point (progress 0.75 > 0.5) -> completes.
+    // Release past the commit point (progress 0.55 > 0.5) -> completes. It is
+    // (80 - 25) / 100, measured from the steal rather than the Down.
     root.event(&mut state, &up(80.0, 50.0));
     run_until_settled(&mut root, &mut app, &mut state, 200);
 

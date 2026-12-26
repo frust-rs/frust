@@ -1993,7 +1993,9 @@ fn transition_state_tracks_the_interactive_edge_swipe() {
     assert!(held.is_pop);
     assert!(held.interactive, "a drag is holding the progress");
     assert_eq!((held.from_depth, held.to_depth), (2, 1));
-    assert!(held.progress > 0.0, "the drag carried initial progress");
+    // Progress is measured from the stealing Move, not from the Down, so the
+    // steal itself publishes 0; the next Move (to 70) then holds 0.25.
+    assert_eq!(held.progress, 0.0, "the page starts from rest at the steal");
 
     // Dragging further advances the published progress in place.
     root.event(&mut state, &move_to(70.0, 50.0));
