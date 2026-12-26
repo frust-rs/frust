@@ -155,6 +155,67 @@ mod warm_up {
     }
 }
 
+// The stylus editor rectangle: logical bounds to the physical px a touch position uses,
+// host-tested; only the (Android-only) accessibility module calls it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod editor_rect {
+    /// `[x0, y0, x1, y1]` in logical px as `[x, y, width, height]` in physical px.
+    /// `scale` is already sanitized. `None` when a value is not finite as an `f32`
+    /// or the rectangle has no area (what a pod with a non-finite transform reports).
+    pub(crate) fn physical_editor_rect(bounds: [f64; 4], scale: f64) -> Option<[f32; 4]> {
+        let [x0, y0, x1, y1] = bounds;
+        let rect = [x0, y0, x1 - x0, y1 - y0].map(|v| (v * scale) as f32);
+        let usable = rect.iter().all(|v| v.is_finite()) && rect[2] > 0.0 && rect[3] > 0.0;
+        usable.then_some(rect)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::physical_editor_rect;
+
+        #[test]
+        fn logical_bounds_become_physical_origin_and_size() {
+            assert_eq!(
+                physical_editor_rect([16.0, 24.0, 120.0, 72.0], 2.75),
+                Some([44.0, 66.0, 286.0, 132.0])
+            );
+        }
+
+        /// A field scrolled partly above the viewport keeps its negative origin.
+        #[test]
+        fn a_negative_origin_is_kept() {
+            assert_eq!(
+                physical_editor_rect([-8.0, -20.0, 92.0, 28.0], 2.0),
+                Some([-16.0, -40.0, 200.0, 96.0])
+            );
+        }
+
+        #[test]
+        fn non_finite_input_gives_none() {
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for slot in 0..4 {
+                    let mut bounds = [16.0, 24.0, 120.0, 72.0];
+                    bounds[slot] = bad;
+                    assert_eq!(physical_editor_rect(bounds, 2.0), None, "{bad} at {slot}");
+                }
+                assert_eq!(physical_editor_rect([0.0, 0.0, 1.0, 1.0], bad), None);
+            }
+        }
+
+        /// Finite in `f64`, infinite once narrowed to the `f32` the wire carries.
+        #[test]
+        fn a_value_past_f32_gives_none() {
+            assert_eq!(physical_editor_rect([0.0, 0.0, 1e300, 1.0], 2.0), None);
+        }
+
+        #[test]
+        fn a_rectangle_without_area_gives_none() {
+            assert_eq!(physical_editor_rect([5.0, 5.0, 5.0, 9.0], 2.0), None);
+            assert_eq!(physical_editor_rect([5.0, 9.0, 8.0, 5.0], 2.0), None);
+        }
+    }
+}
+
 // The logger level: the `debug.frust.log` property, else the build's default — the parser is
 // host-tested; the property read inside it is Android-only.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -198,7 +259,7 @@ pub mod __jni {
     // read/return a `java.lang.String` — see [`crate::jni_glue`].
     pub use jni::EnvUnowned;
     pub use jni::objects::{JClass, JFloatArray, JObject, JString};
-    pub use jni::sys::{jboolean, jfloat, jint, jlong, jobjectArray, jstring};
+    pub use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jobjectArray, jstring};
 }
 
 /// Bind a generated app's `State`/`build` to the fixed Android JNI exports
@@ -212,7 +273,9 @@ pub mod __jni {
 /// `nativeImeState`, `nativeImeAction`) carry the soft-keyboard
 /// state-sync contract: Kotlin pushes a whole editing state in
 /// (`nativeImeApply`), pulls the reconciled state back out (`nativeImeState`), and
-/// forwards an editor action (Enter) via `nativeImeAction`. `nativeSetAppearance`
+/// forwards an editor action (Enter) via `nativeImeAction`. Beside them,
+/// `nativeImeEditorRect` answers where the focused editor sits, for a stylus
+/// stroke that starts on it. `nativeSetAppearance`
 /// flips the app's theme brightness from the platform's dark-mode
 /// preference, and `nativeSetReduceMotion` does the same for the platform's
 /// reduced-motion accessibility preference (a different sensor over the same
@@ -507,6 +570,20 @@ macro_rules! android_app {
             handle: $crate::__jni::jlong,
         ) -> $crate::__jni::jstring {
             $crate::jni_glue::native_ime_state(env, handle)
+        }
+
+        /// JNI `nativeImeEditorRect`: the focused text editor's rectangle as
+        /// `[x, y, width, height]` in physical px, in the space of the view that is
+        /// the platform editor (this view, or the hosted surface's view the field
+        /// is in). Empty when there is no focused editable, the IME state is
+        /// inactive or the rectangle is not finite.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeImeEditorRect<'local>(
+            env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+        ) -> $crate::__jni::jfloatArray {
+            $crate::jni_glue::native_ime_editor_rect(env, handle)
         }
 
         /// JNI `nativeImeAction`: forward a soft-keyboard editor action

@@ -60,7 +60,9 @@ use jni::EnvUnowned;
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JFloatArray, JObject, JObjectArray, JString};
 use jni::refs::Global;
-use jni::sys::{JNI_VERSION_1_6, jboolean, jfloat, jint, jlong, jobjectArray, jstring};
+use jni::sys::{
+    JNI_VERSION_1_6, jboolean, jfloat, jfloatArray, jint, jlong, jobjectArray, jstring,
+};
 use jni::{Env, jni_sig, jni_str};
 use ndk::native_window::NativeWindow;
 
@@ -3165,6 +3167,26 @@ pub fn native_ime_state(mut env: EnvUnowned, handle: jlong) -> jstring {
             .resolve::<LogErrorAndDefault>()
             .into_raw()
     })
+}
+
+/// `nativeImeEditorRect`: the focused text editor's rectangle, `[x, y, width,
+/// height]` in physical px ([`AndroidAppHandle::ime_editor_rect`]), or an empty
+/// array when there is none to answer, a missing handle and a caught panic
+/// included. A null `jfloatArray` only when the array itself cannot be built.
+pub fn native_ime_editor_rect(mut env: EnvUnowned, handle: jlong) -> jfloatArray {
+    let rect = guard("nativeImeEditorRect", None, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        unsafe { handle_mut(handle) }.and_then(|app| app.ime_editor_rect())
+    });
+    let values = rect.as_ref().map_or(&[][..], |rect| &rect[..]);
+    // `with_env` catches a panic of its own, so nothing unwinds into the JVM.
+    env.with_env(|env| -> jni::errors::Result<JObject> {
+        let array = JFloatArray::new(env, values.len())?;
+        array.set_region(env, 0, values)?;
+        Ok(array.into())
+    })
+    .resolve::<LogErrorAndDefault>()
+    .into_raw()
 }
 
 /// `nativeOnSoftBackspace`: the soft keyboard's Backspace had nothing to delete

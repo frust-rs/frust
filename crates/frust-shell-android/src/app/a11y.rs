@@ -31,6 +31,7 @@ use frust_shell_common::{
 
 use super::AndroidAppHandle;
 use super::input::under_root_owner;
+use crate::editor_rect::physical_editor_rect;
 use crate::ffi_support::{BridgeKey, CustomActionInterner};
 
 /// Per-handle accessibility state: the injecting accesskit Android
@@ -432,6 +433,14 @@ fn tree_update_from_semantics(update: SemanticsUpdate, scale: f64) -> TreeUpdate
     tree_update_from_parts(nodes, update.root, focus, scale)
 }
 
+/// The focused node of `update` when it takes text: not one that publishes
+/// itself disabled or read-only.
+fn focused_editable(update: &SemanticsUpdate) -> Option<&Node> {
+    let focus = update.focus?;
+    let (_, node) = update.nodes.iter().find(|(id, _)| *id == focus)?;
+    (!node.is_disabled() && !node.is_read_only()).then_some(node)
+}
+
 /// The single node of a hosted tree whose subtree is not published (the
 /// surface is not drawable): an id the render root does not hand out in
 /// practice, so an action aimed at it finds no node.
@@ -592,6 +601,27 @@ impl AndroidAppHandle {
         performed
     }
 
+    /// The focused text editor's rectangle, `[x, y, width, height]` in physical
+    /// px (`nativeImeEditorRect`): the focused node's bounds times the density
+    /// every adapter's root carries. `None` while the IME state is inactive, and
+    /// for a focus that takes no text or publishes no usable bounds.
+    ///
+    /// Main-tree bounds are in this view's space. A field in a hosted surface has
+    /// surface-local bounds, so its rectangle is in that hosted view's space, the
+    /// one [`Self::ime_hosted_surface`] names.
+    pub(crate) fn ime_editor_rect(&mut self) -> Option<[f32; 4]> {
+        if !self.ime_state().is_some_and(|ime| ime.active) {
+            return None;
+        }
+        // Collects the whole tree: called once per stylus stroke, never per frame.
+        let update = self.app.semantics();
+        let bounds = focused_editable(&update)?.bounds()?;
+        physical_editor_rect(
+            [bounds.x0, bounds.y0, bounds.x1, bounds.y1],
+            sanitize_scale(self.scale),
+        )
+    }
+
     /// Publish the current accessibility tree to the adapters, if it
     /// changed since the last push. Must run **after** [`Self::frame`]'s layout
     /// so node bounds are valid.
@@ -665,8 +695,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        A11yBridge, EMPTY_HOSTED_ROOT, ForgeActionHandler, Probe, hosted_tree_update,
-        tree_update_from_semantics,
+        A11yBridge, EMPTY_HOSTED_ROOT, ForgeActionHandler, Probe, focused_editable,
+        hosted_tree_update, tree_update_from_semantics,
     };
     use frust_core::SemanticsUpdate;
     use frust_core::accesskit::{
@@ -968,6 +998,29 @@ mod tests {
             (queued.action, queued.target_node),
             (Action::Click, NodeId(9))
         );
+    }
+
+    #[test]
+    fn only_a_focused_node_that_takes_text_is_the_editor() {
+        let tree = |focus, node| SemanticsUpdate {
+            nodes: vec![(NodeId(1), Node::new(Role::Window)), (NodeId(5), node)],
+            root: NodeId(1),
+            focus,
+        };
+        let field = Node::new(Role::TextInput);
+        let mut read_only = field.clone();
+        read_only.set_read_only();
+        let mut disabled = field.clone();
+        disabled.set_disabled();
+        let focused = Some(NodeId(5));
+        assert_eq!(
+            focused_editable(&tree(focused, field.clone())),
+            Some(&field)
+        );
+        assert_eq!(focused_editable(&tree(None, field.clone())), None);
+        assert_eq!(focused_editable(&tree(Some(NodeId(9)), field)), None);
+        assert_eq!(focused_editable(&tree(focused, read_only)), None);
+        assert_eq!(focused_editable(&tree(focused, disabled)), None);
     }
 
     #[test]
