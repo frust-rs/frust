@@ -163,7 +163,7 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   ([guide](docs/core/app-lifecycle-and-window.md)).
 - `frust` / `frust-widgets`: `two_pane(first, second)` splits along an active fold, shows both panes
   side by side from 840 logical px, and otherwise shows the one chosen with `.single(PaneChoice)`
-  ([layout](docs/widgets/layout-and-overlays.md)). Not yet seen on a device.
+  ([layout](docs/widgets/layout-and-overlays.md)). The split at a fold was checked on a foldable emulator only.
 - Android: Ctrl + mouse wheel zooms content that handles `InputEvent::Scale`, such as `pan_zoom`.
   Checked on an emulator with a virtual mouse.
 - Android 14+: stylus handwriting in text fields. A stroke that starts on an editable field writes

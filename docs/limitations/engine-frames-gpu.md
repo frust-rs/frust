@@ -343,7 +343,7 @@ asynchronous rebuild that does not block the first frame).
 
 **Observed**: no API tells the app whether one pane or two are showing, so a detail page cannot decide from it whether to draw its own back button. When only one pane fits, the pane holding keyboard focus stays, and setting `single` to the value it already has does not dismiss it: only a changed `single`, or focus leaving, does. On a tabletop fold, dismissing the keyboard can show the other pane until the keyboard inset clears.
 
-**Applies to**: every `two_pane`. The split has not been seen on a device.
+**Applies to**: every `two_pane`. The split at a fold was checked on a foldable emulator only.
 
 **Workaround**: derive the answer from `WindowMetrics` (the width class and the active fold), and end the field's focus before switching panes.
 
