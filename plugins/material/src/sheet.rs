@@ -292,7 +292,7 @@ use frust::{
 };
 
 use super::press::presses;
-use crate::overlay::modal::{ModalDismiss, StagedPop, capped_width, finite_width};
+use crate::overlay::modal::{ModalDismiss, StagedPop, capped_width, usable_width_cap};
 use crate::overlay::{OverlayContainer, container, on_surface_variant, radius, scrim};
 use crate::tokens::MaterialSpring;
 
@@ -449,7 +449,7 @@ impl<State: 'static> BottomSheetView<State> {
     /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None`, a
     /// non-finite value or a value that is not positive spans the whole area.
     pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
-        self.max_width = finite_width(max_width.into());
+        self.max_width = usable_width_cap(max_width.into());
         self
     }
 

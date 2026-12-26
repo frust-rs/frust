@@ -760,6 +760,11 @@ mod tests {
     /// `insets`, all through one render root (so later frames are rebuilds of
     /// the first).
     fn frames(insets: &[WindowInsets]) -> Vec<Frame> {
+        frames_in(WINDOW, insets)
+    }
+
+    /// [`frames`] in a window of `window`'s size.
+    fn frames_in(window: Size, insets: &[WindowInsets]) -> Vec<Frame> {
         let _ = ReactiveRuntime::init(Arc::new(|| {}));
         let owner = Owner::new();
         owner.set();
@@ -775,11 +780,11 @@ mod tests {
         insets
             .iter()
             .map(|insets| {
-                provide_context(WindowMetrics::new(WINDOW, 1.0, *insets));
+                provide_context(WindowMetrics::new(window, 1.0, *insets));
                 root.set_insets(*insets);
                 root.rebuild(&mut build, &mut state);
                 let tcx: &mut dyn Any = &mut tcx;
-                root.layout_with_text(WINDOW, tcx);
+                root.layout_with_text(window, tcx);
                 let mut scene = RecordingScene::default();
                 root.paint(&mut scene, FrameTime::from_nanos(16_000_000));
                 let nodes = root.inspect();
@@ -1158,5 +1163,16 @@ mod tests {
         assert!(split.panes[0].1.y1 <= middle, "{:?}", split.panes);
         assert!(split.panes[1].1.y0 >= middle + 10.0, "{:?}", split.panes);
         assert_eq!(split.panes[0].1.x0, split.panes[1].1.x0);
+    }
+
+    #[test]
+    fn the_two_pane_demo_shows_only_the_first_pane_below_840_without_a_fold() {
+        // A window narrower than 840 px and no fold: the second pane is not
+        // published. Read from the second frame, as in the fold test above.
+        let narrow = Size::new(600.0, 700.0);
+        let plain = WindowInsets::default();
+        let split = frames_in(narrow, &[plain, plain]).remove(1);
+        let names: Vec<&str> = split.panes.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["pane: first"]);
     }
 }

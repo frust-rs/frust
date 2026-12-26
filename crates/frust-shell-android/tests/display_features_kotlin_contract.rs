@@ -13,6 +13,24 @@ const VIEW: &str = include_str!(
 const FEATURES: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustDisplayFeatures.kt"
 );
+/// `frust-core` is an Android-only dependency of this crate, so the host test reads the limit
+/// from its source.
+const CORE_INSETS: &str = include_str!("../../frust-core/src/insets.rs");
+
+/// `frust_core::DisplayFeatures::MAX`, read from the declaration in `frust-core`.
+fn rust_feature_limit() -> usize {
+    let (_, rest) = CORE_INSETS
+        .split_once("impl DisplayFeatures {")
+        .expect("frust-core no longer has an `impl DisplayFeatures` block");
+    let (_, rest) = rest
+        .split_once("pub const MAX: usize = ")
+        .expect("`DisplayFeatures::MAX` is no longer declared as a `usize` literal");
+    let (value, _) = rest.split_once(';').expect("unterminated constant");
+    value
+        .trim()
+        .parse()
+        .expect("`DisplayFeatures::MAX` is not a plain number")
+}
 
 fn squash<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines
@@ -153,7 +171,11 @@ fn the_pack_follows_the_rust_slot_order() {
     assert!(features.contains("private const val KIND_FOLD = 0f"));
     assert!(features.contains("private const val KIND_CUTOUT = 1f"));
     let pack = block(&features, "fun pack(");
-    assert!(pack.contains("folds: List<FoldRect>, cutouts: List<Rect>, max: Int = 5"));
+    // One above the Rust limit, so the Rust shell does the capping and logs what it drops.
+    let cap = rust_feature_limit() + 1;
+    assert!(pack.contains(&format!(
+        "folds: List<FoldRect>, cutouts: List<Rect>, max: Int = {cap}"
+    )));
     for write in [
         "out[at] = bounds.left.toFloat()",
         "out[at + 1] = bounds.top.toFloat()",

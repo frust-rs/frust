@@ -364,7 +364,7 @@ requirement.
 
 ### `native-library-android-build-flags` — the Android library build does not receive the app's defines or `--link-libcxx-shared`
 
-**Observed**: a `package` library is built by its own `cargo ndk` call with the library's profile and the NDK platform level. The app's `--define KEY=VALUE` constants and the `--link-libcxx-shared` choice do not reach it, and the library is built for the ABIs Gradle packages. Staging never deletes a file in `build/android/jniLibs`, so a library removed from `frust.toml` stays there until `frust clean`.
+**Observed**: a `package` library is built by its own `cargo ndk` call with the library's profile and the NDK platform level. The app's `--define KEY=VALUE` constants and the `--link-libcxx-shared` choice do not reach it, and the library is built for the ABIs Gradle packages. A build removes the `build/android/jniLibs` directories of ABIs it does not target, but deletes nothing inside a targeted ABI's directory, so a library removed from `frust.toml` stays there until `frust clean`.
 
 **Applies to**: Android builds of an app with a `package` native library.
 

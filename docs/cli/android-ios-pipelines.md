@@ -67,8 +67,12 @@ feature passthrough, `frust clean`, or the devtools client and metrics sampler.
 
 - Native libraries: `[[native-library]]` entries are staged before the platform tool, never by it.
   The Android lanes (`build apk|appbundle`, `run -d <android>`) run `native_libs::android::stage`
-  before Gradle, into `build/android/jniLibs/<abi>` for the ABIs Gradle packages; the iOS lanes run
-  `native_libs::ios::stage` before every `xcodebuild`, writing frameworks under
+  before Gradle, into `build/android/jniLibs/<abi>` for the ABIs Gradle packages, after removing the
+  directories of the ABIs the build does not target. They hold a per-project lock
+  (`build/android/.staging.lock`) from before they write the app identity, the version or the
+  signing file until the APK is read back or installed, so a second Android build or run of the same
+  project waits. The iOS lanes
+  run `native_libs::ios::stage` before every `xcodebuild`, writing frameworks under
   `build/ios/bundle/<sdk>/Frameworks` for the Runner target's `Embed Frust bundle` phase, which runs
   before Xcode signs the app. Only the iOS lanes (build ios and ipa, run on a
   simulator or device) run `project_wiring::ensure_ios_embed_phase`, adding that phase to an app
