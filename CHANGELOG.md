@@ -199,6 +199,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust build` and `frust run` (Android): a `frust.embedding.dir` line in
   `android/gradle.properties` that already points at the embedding, such as a committed relative
   path, is left as written instead of being replaced with an absolute path of this machine.
+- Android: a hardware key no longer reopens the soft keyboard after the focused text field has gone,
+  for example on a page without a field. The view now ends its input connection when no field is
+  focused, and gives the keyboard app none until one is.
 
 ## 0.6.10 — 2026-12-21
 
