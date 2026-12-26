@@ -23,9 +23,12 @@
 //! the app library into the same directory later. cargo-ndk (checked with
 //! 4.1.2) copies its own artifacts into `-o <dir>/<abi>/` and leaves every
 //! other file there alone, so a library staged here survives the app build.
-//! Staging never deletes anything either: a `lib<x>.so` in a jniLibs ABI
-//! directory that is neither the app library, `libc++_shared.so` nor a
-//! declared library is left where it is (it may be placed by hand).
+//! Staging itself never deletes anything either: a `lib<x>.so` in a targeted
+//! ABI's directory that is neither the app library, `libc++_shared.so` nor a
+//! declared library is left where it is (it may be placed by hand). Before it
+//! runs, though, both lanes remove the ABI directories the build does not
+//! target, hand-placed files included
+//! ([`crate::android_build::retain_staged_abis`]).
 
 use std::path::{Path, PathBuf};
 
