@@ -75,7 +75,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `ai` | 5 | `plugins` | 42 |
 | `architecture` | 2 | `releasing` | 1 |
 | `cli` | 17 | `render` | 21 |
-| `core` | 18 | `shells` | 24 |
+| `core` | 18 | `shells` | 25 |
 | `development` | 10 | `standards` | 14 |
 | `devtools` | 4 | `testing` | 11 |
 | `limitations` | 32 | `tui` | 7 |

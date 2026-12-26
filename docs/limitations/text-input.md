@@ -395,3 +395,26 @@ across the JNI boundary.
 
 **Evidence**: `FrustSurfaceView.kt` (`trackHandwriting`, `withholdStroke`, `strokeStartsInEditor`);
 `docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26*.
+
+### `textinput-scroll-drag-takes-focus` — a scroll drag that starts on an unfocused text field focuses it and opens the soft keyboard
+
+**Observed**: in a scrolling page with no field focused, put a finger on a text field and drag to
+scroll. The page scrolls, but the field keeps focus and the keyboard opens; on iOS the field was
+also seen to end below the shrunken page body until a key was typed. The cause is that a field takes
+focus on press, and the `Cancel` the scroll view sends when it claims the drag releases the field's
+pointer capture but keeps that focus.
+
+**Applies to**: text fields inside a scroll view, on touch; observed on Android and iOS.
+
+**Ruling owed** (by the maintainers): on `Cancel`, end the session if this touch press opened it
+(text field only; the keyboard may start to appear and then hide), or have touch focus on release
+while the mouse stays on press (a core change, with design for long-press, caret placement and
+stylus), or leave it.
+
+**Trigger for removal**: a scroll drag from an unfocused field leaves it unfocused and the keyboard
+down, or the behaviour is ruled to stay.
+
+**Evidence**: `crates/frust-widgets/src/textinput.rs` (the `PointerPhase::Down` and
+`PointerPhase::Cancel` arms); `crates/frust-widgets/src/scroll.rs` (the drag takeover);
+`docs/shells/gate-records.md`, the iOS re-run of 2026-11-12 and *Android: foldable emulator run
+2026-12-26*.

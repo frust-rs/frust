@@ -93,13 +93,15 @@ running foldable emulator:
 
 ```bash
 scripts/testing/android-foldable-poses.sh --serial emulator-5554 --package <application id> \
-  --shot-size 2106x2106 --shot-size 2688x2016 --shot-size 1260x2016
+  --shot-size 2106x2106 --shot-size 2688x2016 --shot-size 1260x2016 --align-device-states
 ```
 
 Each `--shot-size` overrides the display size for one capture and resets it, and implies
 `--play-shots`, which also saves the emulator's own unfolded and folded screens and prints a
-`play-ratio` line per ratio. Those lines check the capture guide's bounds, not the 960 px minimum.
-Emulator setup: [android-emulator-lab.md](../testing/android-emulator-lab.md).
+`play-ratio` line per ratio. Those lines check the capture guide's bounds; a `WARN` line separately
+names each saved shot with a side under 960 px, without changing the exit status.
+`--align-device-states` needs an image that allows `adb root`. Emulator setup:
+[android-emulator-lab.md](../testing/android-emulator-lab.md).
 
 ## Memory-pressure gates
 

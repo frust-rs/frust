@@ -440,12 +440,17 @@ handwriting were checked on emulated foldables and a tablet (Android 15, softwar
 foldable hardware, real pen or real camera was used, frame timing on that emulator means nothing,
 and the 1:1 and 4:3 profiles Google's Tier 3 test names were not available.
 
-**Open observation** (cause unknown, not a known platform limit): with the host CPU saturated, a
-fold or rotation on that emulator left the frust surface blank until the next input, in builds from
-before and after the foldables work.
+**Blank surface under load** (the cause is below frust): with software rendering and a heavily
+loaded host CPU, the frust surface was blank 9 s after 5 of 10 unfolds and 4 of 10 rotations (one
+began blank) and stayed so with no input; in none without load, and in 0 of 10 rotations on a
+OnePlus 9 under load. Frust had presented its newest frame at the new size by 30 s in 8 of those 9.
+Builds from before the foldables work did it too. Not checked on foldable hardware. To reproduce,
+run 30 busy processes on the host, then unfold or rotate the software-rendered emulator and look 9 s
+later.
 
 **Applies to**: Android foldables and tablets.
 
 **Trigger for removal**: a run on foldable hardware with a real pen.
 
-**Evidence**: `docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26*.
+**Evidence**: `docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26* and
+*Android: blank surface after a resize, 2026-12-26*.

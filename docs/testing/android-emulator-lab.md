@@ -79,7 +79,8 @@ adb -s emulator-5554 emu rotate      # a quarter turn
 Emulator 37 numbers the closed, half-open and open states 1, 2 and 3, while the android-35 image
 maps 0, 1 and 2. Unaligned, a closed device keeps its full-size display and looks half open to apps.
 The pose script's `--align-device-states` shifts the ids; it needs an image that allows `adb root`,
-restarts the Android framework, and lasts until the next cold boot.
+restarts the Android framework, and lasts until the next cold boot. If adbd was not root before,
+`adb unroot` runs when the script ends, also on failure, INT and TERM.
 
 `scripts/testing/android-foldable-poses.sh --serial <serial> --package <id>` walks the installed app
 through the poses, a rotation, a density change and split-screen. After each step it checks that the
@@ -88,6 +89,20 @@ that text on screen, and `--play-shots` and `--shot-size` take store screenshots
 ([manual-tests-android.md](../shells/manual-tests-android.md)). It accepts emulator serials only and
 never starts an emulator; `--help` lists every option. Results:
 [gate-records.md](../shells/gate-records.md).
+
+It writes to `build/foldable-poses-<UTC timestamp>` in the repository unless `--out` names another
+directory (git-ignored; it holds unfiltered device logs). A posture step passes only when the
+committed device state, the pose the image reports to apps for it, and the display size all agree. A
+check that could not be made is `UNKNOWN`, never a pass. Exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | Every step passed, or, with `--allow-unknown`, no step failed |
+| 1 | At least one `FAIL` line (step or Play ratio) |
+| 2 | Usage error, refused serial, or a precondition that stopped the run |
+| 3 | No `FAIL` line, but at least one step was `SKIP` or `UNKNOWN` |
+
+`--allow-unknown` is for images that cannot do a step.
 
 ### KVM and Permissions
 
