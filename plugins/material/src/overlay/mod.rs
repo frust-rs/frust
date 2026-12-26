@@ -84,11 +84,12 @@ pub use anchored::{
     OverlaySide, anchored_overlay, overlay_anchor, place_anchored,
 };
 pub use modal::{
-    ModalDismiss, OVERLAY_DIALOG_MAX_WIDTH, OVERLAY_DIALOG_MIN_WIDTH, OVERLAY_EDGE_FRACTION,
-    OVERLAY_FLING_VELOCITY, OVERLAY_HANDLE_RESERVE, OVERLAY_SHEET_MAX_HEIGHT_FRACTION,
-    OVERLAY_SIDE_SHEET_MAX_WIDTH, OverlayBorder, OverlayCorners, OverlayEntrance, OverlayExtent,
-    OverlayGeometry, OverlayLimit, OverlayModalConfig, OverlayModalContent, OverlayModalView,
-    OverlayModalWidget, OverlayRole, overlay_modal, show_overlay_modal,
+    BOTTOM_SHEET_MAX_WIDTH, ModalDismiss, OVERLAY_DIALOG_MAX_WIDTH, OVERLAY_DIALOG_MIN_WIDTH,
+    OVERLAY_EDGE_FRACTION, OVERLAY_FLING_VELOCITY, OVERLAY_HANDLE_RESERVE,
+    OVERLAY_SHEET_MAX_HEIGHT_FRACTION, OVERLAY_SIDE_SHEET_MAX_WIDTH, OverlayBorder, OverlayCorners,
+    OverlayEntrance, OverlayExtent, OverlayGeometry, OverlayLimit, OverlayModalConfig,
+    OverlayModalContent, OverlayModalView, OverlayModalWidget, OverlayRole, overlay_modal,
+    show_overlay_modal,
 };
 
 /// Scrim opacity behind a modal overlay — M3 spec: 32%, the value

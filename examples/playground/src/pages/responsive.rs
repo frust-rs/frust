@@ -75,14 +75,28 @@
 //! turns active or inactive; it repaints whenever the bounds change. The overlay portal is not used:
 //! the facade only anchors a floated surface to its owner's own bounds, never to
 //! a window rect. Any device on iOS 27.1 or later may report cutouts (an ordinary
-//! iPhone reports its status-area cutout); only a folding iPhone reports a fold;
-//! other platforms report no features and a bar edge of `none`.
+//! iPhone reports its status-area cutout); only a folding iPhone reports a fold.
+//! Android reports folds and cutouts too. The vertical-bar edge is iOS-only
+//! (`none` elsewhere), and desktop and web report no features.
 //!
 //! Below those lines the readout adds the window's size class (`size class:`),
 //! the fold posture (`posture:`, `none` without an active fold), the first fold
 //! whether active or not (`fold:`, or `fold: none`), and one `cutout:` row per
 //! cutout. Each cutout rect is also outlined with a thin stroke in the same
 //! overlay layer as the fold band, clipped to the page's own box.
+//!
+//! # Two pane demo
+//!
+//! Below the readout, a [`TWO_PANE_H`]-tall box holds `frust::two_pane` with its
+//! default settings: two tinted blocks labelled `pane: first` and `pane: second`.
+//! An active fold crossing the box splits it there; otherwise both panes show
+//! from 840 px of the box's own width, and `pane: first` alone below that.
+//!
+//! The shell scrolls every page, so the box has no stable window position, which
+//! `two_pane` is meant to have: the scroll offset decides whether a horizontal
+//! fold crosses the box at all, and while a fold is active the split follows a
+//! scroll one frame late. That is acceptable in a demo; an app gives `two_pane` a
+//! page-level place outside any scroll view.
 
 use frust::authoring::{
     BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
@@ -93,7 +107,7 @@ use frust::kurbo::{Point, Rect, Size};
 use frust::{
     Axis, Color, CrossAxisAlignment, DisplayFeature, DisplayFeatureKind, EdgeInsets, FlexView,
     FoldPosture, Orientation, Padding, SizedBox, Theme, VerticalBarEdge, View, WindowInsets,
-    WindowMetrics, column, inflexible, row, text, use_context, wrap,
+    WindowMetrics, column, container, inflexible, row, text, two_pane, use_context, wrap,
 };
 
 use crate::PlaygroundState;
@@ -300,7 +314,7 @@ const CUTOUT_STROKE_WIDTH: f64 = 1.0;
 /// The part of a window-space `bounds` (the fold's or a cutout's) that lies
 /// inside `area` (the wrapper's own window-space box), or `None` when they do
 /// not overlap.
-fn fold_band_rect(bounds: Rect, area: Rect) -> Option<Rect> {
+fn clip_to_area(bounds: Rect, area: Rect) -> Option<Rect> {
     let rect = bounds.intersect(area);
     (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
 }
@@ -397,7 +411,7 @@ impl Widget for FoldBandWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         self.child.paint_child(ctx, scene);
         let area = Rect::from_origin_size(ctx.origin(), ctx.size());
-        if let Some(rect) = self.bounds.and_then(|bounds| fold_band_rect(bounds, area)) {
+        if let Some(rect) = self.bounds.and_then(|bounds| clip_to_area(bounds, area)) {
             scene.fill_rect(
                 Point::new(rect.x0, rect.y0),
                 Size::new(rect.width(), rect.height()),
@@ -407,7 +421,7 @@ impl Widget for FoldBandWidget {
         for rect in self
             .cutouts
             .iter()
-            .filter_map(|cutout| fold_band_rect(*cutout, area))
+            .filter_map(|cutout| clip_to_area(*cutout, area))
         {
             outline_rect(scene, rect);
         }
@@ -515,6 +529,37 @@ fn wide_layout(muted: Color) -> impl View<PlaygroundState> {
     row().flex(1, master_pane()).flex(2, detail_pane(muted))
 }
 
+/// Height of the two-pane demo's box, in logical px: `two_pane` fills its
+/// constraints, so it needs a bounded height inside the shell's scroll view.
+const TWO_PANE_H: f64 = 240.0;
+
+/// One pane of the two-pane demo: a tinted block with its name at the top.
+fn pane(name: &'static str, tint: Color, ink: Color) -> impl View<PlaygroundState> {
+    container(Padding(
+        EdgeInsets::all(12.0),
+        text(format!("pane: {name}")).size(13.0).color(ink),
+    ))
+    .fill(tint)
+}
+
+/// The two-pane demo. See the module docs for what it shows, and why an app
+/// should not put a `two_pane` in a scroll view as this page does.
+fn two_pane_demo(theme: &Theme) -> impl View<PlaygroundState> + use<> {
+    let scheme = theme.scheme();
+    SizedBox::<PlaygroundState>(None, Some(TWO_PANE_H)).child(two_pane(
+        pane(
+            "first",
+            scheme.secondary_container,
+            scheme.on_secondary_container,
+        ),
+        pane(
+            "second",
+            scheme.tertiary_container,
+            scheme.on_tertiary_container,
+        ),
+    ))
+}
+
 /// Number of chips in the page's Wrap demo.
 const CHIP_COUNT: usize = 20;
 
@@ -601,6 +646,13 @@ pub fn page(_state: &PlaygroundState) -> impl View<PlaygroundState> + use<> {
                     .size(10.0)
                     .color(muted),
                 )
+                .cross_axis(CrossAxisAlignment::Start),
+        ))
+        .child(Padding(
+            EdgeInsets::symmetric(16.0, 8.0),
+            column()
+                .child(text("Two pane").size(13.0))
+                .child(two_pane_demo(&theme))
                 .cross_axis(CrossAxisAlignment::Start),
         ))
         .child(frust::either(
@@ -691,12 +743,17 @@ mod tests {
         /// Every `stroke_line` in the cutout outline's colour.
         cutout_strokes: Vec<(Point, Point)>,
         /// The page's layout: widget type and window-space bounds, in tree order,
-        /// without the band wrapper.
+        /// without the band wrapper or what is inside the two-pane demo, which
+        /// a fold does rearrange.
         layout: Vec<(&'static str, Rect)>,
-        /// The ids of the same nodes as `layout`, in the same order.
+        /// The ids of every node but the band wrapper, in tree order.
         ids: Vec<WidgetId>,
         /// The id of the band wrapper, the render root's widget.
         wrapper_id: WidgetId,
+        /// The two-pane demo's own box.
+        two_pane: Rect,
+        /// Each `pane:` label the frame publishes, with its bounds.
+        panes: Vec<(String, Rect)>,
     }
 
     /// Headless frames of the page in a `WINDOW` window, one per entry of
@@ -719,12 +776,21 @@ mod tests {
             .iter()
             .map(|insets| {
                 provide_context(WindowMetrics::new(WINDOW, 1.0, *insets));
+                root.set_insets(*insets);
                 root.rebuild(&mut build, &mut state);
                 let tcx: &mut dyn Any = &mut tcx;
                 root.layout_with_text(WINDOW, tcx);
                 let mut scene = RecordingScene::default();
                 root.paint(&mut scene, FrameTime::from_nanos(16_000_000));
                 let nodes = root.inspect();
+                let demo = nodes
+                    .iter()
+                    .position(|node| node.type_name.ends_with("::TwoPaneWidget"))
+                    .expect("the demo is in the tree");
+                let demo_end = nodes[demo + 1..]
+                    .iter()
+                    .position(|node| node.depth <= nodes[demo].depth)
+                    .map_or(nodes.len(), |after| demo + 1 + after);
                 Frame {
                     text: root
                         .semantics()
@@ -746,8 +812,23 @@ mod tests {
                         .collect(),
                     layout: nodes
                         .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !(demo + 1..demo_end).contains(i))
+                        .map(|(_, node)| node)
                         .filter(|node| !node.type_name.ends_with("::FoldBandWidget"))
                         .map(|node| (node.type_name, node.bounds))
+                        .collect(),
+                    two_pane: nodes[demo].bounds,
+                    panes: root
+                        .semantics()
+                        .nodes
+                        .iter()
+                        .filter(|(_, node)| node.value().is_some_and(|v| v.starts_with("pane: ")))
+                        .map(|(_, node)| {
+                            let b = node.bounds().expect("a laid-out label has bounds");
+                            let bounds = Rect::new(b.x0, b.y0, b.x1, b.y1);
+                            (node.value().unwrap_or_default().to_string(), bounds)
+                        })
                         .collect(),
                     ids: nodes
                         .iter()
@@ -802,15 +883,15 @@ mod tests {
     }
 
     #[test]
-    fn fold_band_rect_is_the_part_of_the_fold_inside_the_area() {
+    fn clip_to_area_is_the_part_of_the_fold_inside_the_area() {
         let bounds = Rect::new(455.5, 0.0, 495.5, 669.0);
         let area = Rect::new(0.0, 0.0, 900.0, 600.0);
         assert_eq!(
-            fold_band_rect(bounds, area),
+            clip_to_area(bounds, area),
             Some(Rect::new(455.5, 0.0, 495.5, 600.0))
         );
         assert_eq!(
-            fold_band_rect(bounds, Rect::new(0.0, 0.0, 400.0, 600.0)),
+            clip_to_area(bounds, Rect::new(0.0, 0.0, 400.0, 600.0)),
             None
         );
     }
@@ -1036,7 +1117,7 @@ mod tests {
             WindowInsets::default().with_display_features(DisplayFeatures::from_slice(&[cutout()]));
         let frame = frame(insets);
         let page_box = frame.layout[0].1;
-        let clipped = fold_band_rect(rect, page_box).expect("the cutout meets the page");
+        let clipped = clip_to_area(rect, page_box).expect("the cutout meets the page");
         assert_eq!(frame.cutout_strokes.len(), 4, "one stroke per edge");
         let on_clipped = |p: &Point| {
             p.x >= clipped.x0 && p.x <= clipped.x1 && p.y >= clipped.y0 && p.y <= clipped.y1
@@ -1052,5 +1133,30 @@ mod tests {
     fn no_cutout_outline_without_cutouts() {
         let frame = frame(with_fold(Rect::new(455.5, 0.0, 495.5, 100.0), true));
         assert!(frame.cutout_strokes.is_empty());
+    }
+
+    #[test]
+    fn the_two_pane_demo_splits_at_a_fold_crossing_it() {
+        // The split follows the box's window position one frame late, so each
+        // arrangement is read from its second frame.
+        let vertical = with_fold(Rect::new(300.0, 0.0, 320.0, 5000.0), true);
+        let split = frames(&[vertical, vertical]).remove(1);
+        let demo = split.two_pane;
+        assert_eq!(demo.height(), TWO_PANE_H);
+        let names = |frame: &Frame| {
+            let names: Vec<String> = frame.panes.iter().map(|(name, _)| name.clone()).collect();
+            names
+        };
+        assert_eq!(names(&split), ["pane: first", "pane: second"]);
+        assert!(split.panes[0].1.x1 <= 300.0, "{:?}", split.panes);
+        assert_eq!(split.panes[1].1.x0, 320.0 + 12.0, "at the fold's far edge");
+
+        let middle = demo.center().y;
+        let horizontal = with_fold(Rect::new(0.0, middle, 900.0, middle + 10.0), true);
+        let split = frames(&[horizontal, horizontal]).remove(1);
+        assert_eq!(names(&split), ["pane: first", "pane: second"]);
+        assert!(split.panes[0].1.y1 <= middle, "{:?}", split.panes);
+        assert!(split.panes[1].1.y0 >= middle + 10.0, "{:?}", split.panes);
+        assert_eq!(split.panes[0].1.x0, split.panes[1].1.x0);
     }
 }

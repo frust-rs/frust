@@ -23,9 +23,11 @@ internal object FrustDisplayFeatures {
 
     /**
      * Folds first, then cutouts, at most [max] in all. A fold is active only
-     * while half opened; a cutout always is.
+     * while half opened; a cutout always is. The default [max] is one more than
+     * the Rust limit (`DisplayFeatures::MAX`), so Rust does the capping and logs
+     * the drop.
      */
-    fun pack(folds: List<FoldRect>, cutouts: List<Rect>, max: Int = 4): FloatArray {
+    fun pack(folds: List<FoldRect>, cutouts: List<Rect>, max: Int = 5): FloatArray {
         val count = minOf(folds.size + cutouts.size, max)
         val out = FloatArray(count * STRIDE)
         for (i in 0 until count) {

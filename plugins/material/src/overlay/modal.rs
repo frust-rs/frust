@@ -323,7 +323,6 @@ use frust::{
 
 use super::{OverlayContainer, OverlayElevation, OverlaySide, finite_or_zero, reduce_motion};
 use crate::press::presses;
-use crate::sheet::BOTTOM_SHEET_MAX_WIDTH;
 use crate::tokens::{MaterialMotion, MaterialSpacing};
 
 /// Minimum dialog panel width, in logical px (M3 dialog spec; the same bound
@@ -339,6 +338,9 @@ const CENTERED_MARGIN: f64 = MaterialSpacing::LG;
 pub const OVERLAY_EDGE_FRACTION: f64 = 0.75;
 /// Maximum side-sheet width, in logical px (M3 side sheets span 256–400dp).
 pub const OVERLAY_SIDE_SHEET_MAX_WIDTH: f64 = 400.0;
+/// The widest a bottom sheet's panel gets by default, in logical px (the M3
+/// bottom-sheet maximum width).
+pub const BOTTOM_SHEET_MAX_WIDTH: f64 = 640.0;
 /// A bottom sheet's share of the viewport height, for a config that caps it.
 pub const OVERLAY_SHEET_MAX_HEIGHT_FRACTION: f64 = 0.8;
 
@@ -1075,8 +1077,8 @@ impl<State: 'static> OverlayModalView<State> {
     }
 
     /// Cap a bottom sheet's width, in logical px (default
-    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None` (or a
-    /// non-finite value) spans the whole area.
+    /// [`BOTTOM_SHEET_MAX_WIDTH`]); a narrower area still wins. `None`, a
+    /// non-finite value or a value that is not positive spans the whole area.
     ///
     /// Applies to a [`OverlaySide::Bottom`] edge panel only, and not to one
     /// filling the whole height ([`OverlayExtent::Fraction`] of `1.0` or more
@@ -2001,9 +2003,9 @@ impl<State: 'static> View<State> for OverlayModalView<State> {
     }
 }
 
-/// A width cap with the non-finite values read as "no cap".
+/// A width cap with the non-finite and non-positive values read as "no cap".
 pub(crate) fn finite_width(max_width: Option<f64>) -> Option<f64> {
-    max_width.filter(|w| w.is_finite())
+    max_width.filter(|w| w.is_finite() && *w > 0.0)
 }
 
 /// `width` under an optional cap, never negative.

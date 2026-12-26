@@ -135,4 +135,10 @@ fn a_changed_density_replays_platform_view_geometry() {
         "compare with the previous scale, then replay at the new one"
     );
     assert_eq!(resize.matches("replay_geometry(").count(), 1);
+    let replay = block(
+        resize,
+        "if rescaled && self.platform_view_state.replay_geometry()",
+    );
+    assert!(replay.contains("self.fold_overlay_commands();"));
+    assert!(replay.contains(".record(generation, self.executor.submitted_frame_id() + 1)"));
 }

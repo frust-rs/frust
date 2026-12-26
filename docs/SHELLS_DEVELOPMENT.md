@@ -98,6 +98,12 @@ Detail lives in topic files under `docs/shells/`; each opens with its purpose, o
 - [manual-tests-web.md](shells/manual-tests-web.md) — the browser checklist. Read when changing
   `frust-shell-web`.
 
+## Google Play adaptive quality (Android)
+
+- [manual-tests-android.md](shells/manual-tests-android.md) — the Tier 3 checklist per Google test
+  id, dates and screenshot sizes. Read before publishing an app or changing fold or resize handling.
+- [gate-records.md](shells/gate-records.md) — the foldable emulator run.
+
 ## Memory-pressure gates
 
 - [manual-tests-android.md](shells/manual-tests-android.md) — iOS Simulator, Android and macOS
@@ -113,6 +119,12 @@ file carries its own table.
   binding.
 - [version-pins-web.md](shells/version-pins-web.md) — `wasm-bindgen` family, `web-time`,
   `console_log`, `wasm-bindgen-test`. Read when bumping a browser-toolchain pin.
+
+The Android embedding's own Gradle pin:
+
+| Pin | Why | Tripwire |
+|---|---|---|
+| `androidx.window:window` and `androidx.window:window-java` 1.5.1 (move together) | Folds and hinges for display features. 1.5.1 is the newest stable release; the 1.6 line is alpha and deprecates the callback adapter used here (`WindowInfoTrackerCallbackAdapter`). `implementation`, not `api`: no `androidx.window` type is public. Size: the arm64 release APK grew 59,714 bytes over all four foldables phases, this dependency included (computed; [gate-records.md](shells/gate-records.md)) | `cargo test -p frust-shell-android --test display_features_kotlin_contract`, which pins both Gradle lines; then a Gradle build and `scripts/testing/android-foldable-poses.sh` on a foldable emulator |
 
 ## See Also
 

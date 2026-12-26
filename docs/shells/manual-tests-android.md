@@ -1,12 +1,12 @@
-# Android Manual Tests: Deep Links, Edge-to-Edge Migration, Memory Pressure
+# Android Manual Tests: Deep Links, Edge-to-Edge, Google Play Adaptive Quality, Memory Pressure
 
 Person-driven Android checks: the deep-link cold and warm start, migrating a scaffolded app to
-edge-to-edge, and the memory-pressure triggers.
+edge-to-edge, the Google Play adaptive quality checklist, and the memory-pressure triggers.
 
 Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-macos`
 
-Read when: checking a deep link on a device, migrating an old scaffold's manifest theme, or
-exercising the memory-pressure levels.
+Read when: checking a deep link on a device, migrating an old scaffold's manifest theme, preparing
+an app for Google Play's foldable requirements, or exercising the memory-pressure levels.
 
 ## Deep-link manual test (Android)
 
@@ -50,6 +50,56 @@ the Android logger's default; `adb shell setprop debug.frust.log <level>` moves 
 adb logcat -s frust               # frust-insets view_padding ... t=<nonzero> ... b=<nonzero> ...
 adb shell dumpsys window windows  # the app's window fl= carries DRAWS_SYSTEM_BAR_BACKGROUNDS
 ```
+
+## Google Play adaptive quality (Tier 3) checklist for a frust app
+
+Google Play sets these dates
+([announcement](https://developer.android.com/blog/posts/google-play-adaptive-quality-standards),
+[Tier 3 tests](https://developer.android.com/docs/quality-guidelines/adaptive-app-quality/tier-3)):
+
+- **April 2027:** new apps and updates must meet Tier 3 on foldables and include three foldable
+  screenshots. An app that is not updated stays downloadable.
+- **August 2027:** new apps and updates must target API 37 (`android-target-sdk-36` in
+  [LIMITATIONS.md](../LIMITATIONS.md)).
+- **Games:** Tier 3 from August 2027 under their own guidelines; the screenshots from April 2027.
+
+What frust does was checked on emulators only ([gate-records.md](gate-records.md), the foldable
+emulator run), so run each test on your own app.
+
+| Google test id | What frust does | What the app author does |
+|---|---|---|
+| T-Config_Orientation | Fills the window in every pose and orientation; the scaffold restricts neither orientation nor resizing | Add no such restriction. Check that no page overflows at any size. Google names its 1:1 and 4:3 foldable emulators for this test |
+| T-Config_State | Keeps the activity through rotation, folds, resizing and density changes, so state is not rebuilt | Have the full `android:configChanges` list ([android-shell.md](android-shell.md)). Keep scroll position, route and typed text above any layout branch, and check that media keeps playing |
+| T-Config_Combinations | The same, step after step | Run `scripts/testing/android-foldable-poses.sh` with a `--marker` text, then combine the changes by hand on each page |
+| T-Multi-Window_Functionality | Publishes the new size, insets and folds on every resize | Make each page usable at the `Compact` width; branch on `WindowMetrics::size_class()` |
+| T-Multi-Window_Focus | Keeps drawing while the other app has focus; the lifecycle reads `Inactive` | Do not stop playback, downloads or live content on `Inactive`; stop on `Paused` |
+| T-Multi-Window_Resources | `frust-camera` gets its camera back after another app used it (emulated camera) | Test your own camera and microphone use, and show a state for the time without them |
+| T-Camera_Preview | `frust-camera` keeps the preview upright in each pose (emulated camera) | Test on hardware; choose the lens again after a fold if the app needs the other one |
+| T-Media_Projection | Has no projection API | Nothing, unless the app adds its own; then test it in each pose |
+| T-Keyboard_Input | Takes hardware keys, and attaching or detaching a keyboard does not relaunch the app | Have the `keyboard`, `keyboardHidden` and `navigation` tokens; type into each field with both keyboards |
+| T-Mouse_Trackpad_Basic | Click, wheel scroll and Ctrl + wheel zoom (hover and drag selection in an earlier phone run) | Give custom widgets a click path and check every scrollable, horizontal ones too |
+| T-Stylus_Basic | Treats a stylus as touch | Test scrolling, pickers and custom gestures with a pen |
+| T-Stylus_Text_Input | Android 14+: writing in a text field enters text and the soft keyboard stays down; checked with a simulated pen only | Test with a real pen and keyboard app; limits are in `stylus-handwriting-android-scope` ([LIMITATIONS.md](../LIMITATIONS.md)) |
+
+### Foldable screenshots
+
+At least three (at most eight) are required beside the phone screenshots: one of a 1:1 inner screen,
+one landscape 4:3 inner screen and one portrait 10:16 outer screen. The ratios must be exact. Play
+Console's [help page](https://support.google.com/googleplay/android-developer/answer/9866151) wants
+each side between 960 and 3,840 px, as PNG or JPEG up to 8 MB. Google's [capture
+guide](https://developer.android.com/google/play/requirements/screenshots-android-cli) gives lower
+minimums and these usual sizes: 2106x2106, 2688x2016 and 1260x2016. With the app installed on a
+running foldable emulator:
+
+```bash
+scripts/testing/android-foldable-poses.sh --serial emulator-5554 --package <application id> \
+  --shot-size 2106x2106 --shot-size 2688x2016 --shot-size 1260x2016
+```
+
+Each `--shot-size` overrides the display size for one capture and resets it, and implies
+`--play-shots`, which also saves the emulator's own unfolded and folded screens and prints a
+`play-ratio` line per ratio. Those lines check the capture guide's bounds, not the 960 px minimum.
+Emulator setup: [android-emulator-lab.md](../testing/android-emulator-lab.md).
 
 ## Memory-pressure gates
 

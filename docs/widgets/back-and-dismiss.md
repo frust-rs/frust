@@ -48,7 +48,8 @@ Read when: changing back arbitration, `BackPolicy`, `overlay_host()`, edge-swipe
     check decides who may claim. A navigator whose hosting page is not in its host's
     `input_routed_pages()` reports `back_interest() == false`, so a press never pops an off-screen
     nested stack; a page under a *transparent* overlay is `PageVisibility::Visible` yet claims no
-    back. `IndexedStack` is the second reach installer; a top-level navigator is always reachable.
+    back. `IndexedStack` and `TwoPane` install reach too (for a hidden child or pane); a top-level
+    navigator is always reachable.
   - **`PageReach`:** the same reach, exposed to widget code (`frust::PageReach`).
     `PageReach::capture()` during `build`/`rebuild` returns the reach of the page being built, or
     `None` at the top level (always reachable); a signal-driven rebuild inside a page captures

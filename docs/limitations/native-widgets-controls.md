@@ -1,6 +1,6 @@
 # Limitations: Native widgets: controls and components
 
-Native controls, typeface publishing, component listeners and platform parity gaps.
+Native controls, typeface publishing, component listeners, density changes and platform parity gaps.
 
 ### `native-typeface-first-publish-latch` — a mid-process design-system-to-design-system face swap doesn't reach native controls until relaunch
 
@@ -255,3 +255,25 @@ accumulated transform.
 
 **Evidence**: `crates/frust-core/src/widget.rs`, the `ChildPod::set_transform` doc;
 `examples/native-widgets-demo/README.md`, the re-check of rows 1 and 4 (the switches track the pull).
+
+### `native-widgets-android-density-fixed-at-creation` — Android native controls and chrome bars keep the sizes of the density they were created at
+
+**Observed**: views built by the native-widgets plugin turn dp into pixels once, when they are
+created. A display-size change, or a move to a display of another density, no longer recreates the
+activity, so paddings, icons, bar metrics and corner radii keep the old pixel sizes while the slot
+around them is resized correctly. The themed corner radius goes further: the plugin caches the first
+density it reads for the whole process, so a control created after the change uses the old one too.
+
+**Applies to**: `frust-native-widgets` controls and `native_scaffold` chrome on Android, after a
+density change that does not recreate the activity.
+
+**Workaround**: for a control, remove it from the tree and add it again when `WindowMetrics::scale`
+changes; its corner radius is corrected only by a new process.
+
+**Why accepted**: not built; a density change used to recreate the activity, and the views with it.
+
+**Trigger for removal**: the plugin re-applies its sizes from `onConfigurationChanged`.
+
+**Evidence**: `plugins/native-widgets/src/android/theme.rs` (`DENSITY`, `dp_to_px`);
+`plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativeChrome.kt`
+(`dp`).

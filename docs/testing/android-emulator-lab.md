@@ -1,12 +1,13 @@
 # Android Emulator GPU Lab and the X Fallback
 
-The T5 emulator tier: AVD setup, start without X, build and capture, the smoke entry point, and the
-Xorg/Xvfb fallback.
+The T5 emulator tier: AVD setup, foldable and tablet AVDs, start without X, build and capture, the
+smoke and pose-walk entry points, and the Xorg/Xvfb fallback.
 
-Owning crates: `frust-shell-android`, `frust-drive`, `scripts/testing/android-smoke.sh`
+Owning crates: `frust-shell-android`, `frust-drive`, `scripts/testing/android-smoke.sh`,
+`scripts/testing/android-foldable-poses.sh`
 
-Read when: provisioning an emulator, running the Android smoke script, or debugging host-GPU
-emulator faults.
+Read when: provisioning an emulator, running the Android smoke script or the foldable pose walk, or
+debugging host-GPU emulator faults.
 
 ## Android Emulator GPU Lab
 
@@ -52,6 +53,41 @@ echo no | "$AVDMANAGER" create avd \
 
 Pin the resolved emulator and system-image package revisions after the first known-good run. Do not
 auto-update the rendering fleet immediately before a baseline run.
+
+### Foldable and Tablet AVDs
+
+The hardware profiles `7.6in Foldable`, `8in Foldable` and `pixel_tablet` work on an existing image;
+the recorded run used Android 15:
+
+```bash
+IMAGE="system-images;android-35;google_apis;x86_64"
+echo no | "$AVDMANAGER" create avd -n frust_fold76 -k "$IMAGE" -d '7.6in Foldable'
+echo no | "$AVDMANAGER" create avd -n frust_fold8 -k "$IMAGE" -d '8in Foldable'
+echo no | "$AVDMANAGER" create avd -n frust_tablet -k "$IMAGE" -d pixel_tablet
+```
+
+Start one as below. `-gpu host` needs a working host EGL; where there is none use `-gpu
+swiftshader`, as the recorded run did (its frame timing means nothing). Poses are console commands:
+
+```bash
+adb -s emulator-5554 emu posture 1   # closed (older consoles: emu fold)
+adb -s emulator-5554 emu posture 2   # half open (the 8in profile has no such pose)
+adb -s emulator-5554 emu posture 3   # open (older consoles: emu unfold)
+adb -s emulator-5554 emu rotate      # a quarter turn
+```
+
+Emulator 37 numbers the closed, half-open and open states 1, 2 and 3, while the android-35 image
+maps 0, 1 and 2. Unaligned, a closed device keeps its full-size display and looks half open to apps.
+The pose script's `--align-device-states` shifts the ids; it needs an image that allows `adb root`,
+restarts the Android framework, and lasts until the next cold boot.
+
+`scripts/testing/android-foldable-poses.sh --serial <serial> --package <id>` walks the installed app
+through the poses, a rotation, a density change and split-screen. After each step it checks that the
+process and activity were kept and saves a screenshot and a logcat; `--marker TEXT` also requires
+that text on screen, and `--play-shots` and `--shot-size` take store screenshots
+([manual-tests-android.md](../shells/manual-tests-android.md)). It accepts emulator serials only and
+never starts an emulator; `--help` lists every option. Results:
+[gate-records.md](../shells/gate-records.md).
 
 ### KVM and Permissions
 

@@ -11,9 +11,12 @@ use frust_core::event::{
 };
 use kurbo::Point;
 
-/// Zoom rate per wheel step, as `exp(rate * steps)`. Duplicates the private
-/// `WHEEL_SCALE_RATE_PER_LINE` in `frust-shell-desktop/src/app_handler.rs`; keep them equal.
-const WHEEL_SCALE_RATE_PER_STEP: f64 = 0.1;
+/// Zoom rate per wheel step, as `exp(rate * steps)` (~10% per notch). Both the desktop shell's
+/// ctrl/⌘+wheel zoom chord and the Android shell's Ctrl+wheel use it.
+///
+/// **Community-approximate**: there is no published wheel-zoom rate; this one is chosen to match
+/// the feel of ctrl+wheel zoom in mainstream browsers and image viewers.
+pub const WHEEL_SCALE_RATE_PER_STEP: f64 = 0.1;
 
 /// Decode the FFI button-phase code the mobile mouse entries share: `0` down,
 /// `1` up, `2` cancel (the platform took the press back). Any other code is

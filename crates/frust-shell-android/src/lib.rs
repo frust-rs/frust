@@ -288,7 +288,7 @@ pub mod __jni {
 /// `Configuration.uiMode` directly. `nativeOnDeepLink` delivers a cold-start/running
 /// platform deep link into the process-wide deep-link source.
 /// `nativeInitAccessibility` attaches the accesskit Android
-/// adapter to the host view. Two more exports:
+/// adapter to the host view. Further exports:
 /// `nativeOnInsetsChanged` delivers the platform window insets (SafeArea),
 /// `nativeOnDisplayFeatures` the display's folds and cutouts, and
 /// `nativeOnBackPress` routes a hardware/gesture back press through the framework
@@ -746,7 +746,8 @@ macro_rules! android_app {
         }
 
         /// JNI `nativeOnDisplayFeatures`: deliver the display's folds and
-        /// cutouts (device px).
+        /// cutouts, in physical px in the surface view's own coordinates (which
+        /// differ from window coordinates when native app chrome pads the root).
         ///
         /// `pack` holds ten floats per feature: `x, y, width, height`, four
         /// margins (left, top, right, bottom), `kind` (`0` fold, `1` cutout)

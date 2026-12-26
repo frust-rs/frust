@@ -139,8 +139,8 @@ pub const DISPLAY_FEATURE_STRIDE: usize = 10;
 /// logs nothing: the host pushes on every layout pass, so the caller reports
 /// the drop only when the merged result actually changes.
 ///
-/// This serves the iOS shell's composite insets and lives in this crate so the
-/// host test run covers it.
+/// This serves the Android and iOS shells' composite insets and lives in this
+/// crate so the host test run covers it.
 pub fn display_features_from_pack(values: &[f32]) -> (DisplayFeatures, usize) {
     let mut kept: Vec<DisplayFeature> = Vec::new();
     let mut valid = 0usize;
@@ -247,8 +247,10 @@ pub fn vertical_bar_edge_from_raw(raw: u8) -> VerticalBarEdge {
 /// through this function, which rebuilds from the fresh edges and would
 /// otherwise zero it.
 ///
-/// These functions serve the iOS shell's composite insets and live in this
-/// crate so the host test run covers them.
+/// These functions serve the shells' composite insets and live in this crate so
+/// the host test run covers them. The Android and iOS shells both call
+/// [`merge_inset_edges`] and [`merge_display_features`];
+/// [`merge_corner_insets`] and [`merge_vertical_bar_edge`] are iOS-only.
 pub fn merge_inset_edges(current: WindowInsets, edges: WindowInsets) -> Option<WindowInsets> {
     let merged = WindowInsets::new(edges.view_padding, edges.view_insets)
         .with_corner_insets(current.corner_insets)
@@ -259,7 +261,7 @@ pub fn merge_inset_edges(current: WindowInsets, edges: WindowInsets) -> Option<W
 
 /// Merge a fresh corner half into `current`, keeping every other half. `None`
 /// when unchanged. Each writer replaces only its own half. Serves the iOS
-/// shell's composite insets; lives here so the host test run covers it.
+/// shell's composite insets only; lives here so the host test run covers it.
 pub fn merge_corner_insets(current: WindowInsets, corners: CornerInsets) -> Option<WindowInsets> {
     let merged = current.with_corner_insets(corners);
     (merged != current).then_some(merged)
@@ -267,7 +269,8 @@ pub fn merge_corner_insets(current: WindowInsets, corners: CornerInsets) -> Opti
 
 /// Merge a fresh display-feature half into `current`, keeping every other
 /// half. `None` when unchanged. Each writer replaces only its own half. Serves
-/// the iOS shell's composite insets; lives here so the host test run covers it.
+/// the Android and iOS shells' composite insets; lives here so the host test
+/// run covers it.
 pub fn merge_display_features(
     current: WindowInsets,
     features: DisplayFeatures,
@@ -278,7 +281,7 @@ pub fn merge_display_features(
 
 /// Merge a fresh vertical-bar edge into `current`, keeping every other half.
 /// `None` when unchanged. Each writer replaces only its own half. Serves the
-/// iOS shell's composite insets; lives here so the host test run covers it.
+/// iOS shell's composite insets only; lives here so the host test run covers it.
 pub fn merge_vertical_bar_edge(
     current: WindowInsets,
     edge: VerticalBarEdge,

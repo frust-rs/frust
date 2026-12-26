@@ -1,12 +1,12 @@
 # Android Shell
 
-The Android JNI boundary and frame pipeline: pipeline-cache persistence, the ADPF hint session and
-the one-crossing-per-frame sync.
+The Android JNI boundary and frame pipeline: pipeline-cache persistence, the ADPF hint session,
+the one-crossing-per-frame sync, and how configuration and density changes are handled.
 
 Owning crates: `frust-shell-android`
 
-Read when: changing the JNI glue, the Android frame pipeline, pipeline-cache writes, ADPF or
-`FrameSyncLatch`.
+Read when: changing the JNI glue, the Android frame pipeline, pipeline-cache writes, ADPF,
+`FrameSyncLatch`, `android:configChanges` or the density path.
 
 ## Module Structure
 
@@ -18,6 +18,28 @@ Read when: changing the JNI glue, the Android frame pipeline, pipeline-cache wri
 | `frust-shell-android` frame sync (`ffi_support::FrameSyncLatch`) | One JNI crossing per `doFrame`, `nativeFrameSync(handle) -> Long`, answers which of Kotlin's polls have anything to report: bit 0 IME surface changed (or an IME-side input arrived), 1 clipboard write pending, 2 paste request pending, 3 system-UI generation advanced, 4 app brightness flipped; Kotlin then makes only the `nativeImeState`/`nativeTakeClipboardWrite`/`nativeTakePasteRequest`/`nativeSystemUiState`/`nativeAppIsDark` calls whose bit is set, while the platform-view command poll stays per frame by design (its peek acknowledges the last batch). The latch holds a drained clipboard value until the matching `nativeTake*` call and records the IME and brightness baselines Kotlin last read, including reads outside a sync (`native_ime_state`, `native_app_is_dark`); it is one latch per process, reset when a different handle syncs (a sync from a second `FrustSurfaceView` therefore drops a clipboard value the first held but had not yet taken: `android-frame-sync-latch-per-process` in LIMITATIONS.md). `FRUST_NO_FRAME_SYNC` (any non-`"0"` value) answers `FRAME_SYNC_ALL_BITS` (`0x1F`) without syncing, so every poll runs. A `perf-trace` build arms Kotlin's poll timers through the additive `nativePerfTrace` export and logs one `frust-perf jni ticks= sum_us= sync_us= polls_us= timer_overhead_ns=` line per 120 frames; `tests/frame_sync.rs` covers the latch |
 
 ## Data Flow
+
+### Configuration and density changes
+
+The scaffold's activity declares these `android:configChanges`, so a fold, a rotation, a resize, a
+display-size change or a keyboard being attached keeps the activity and the app's state:
+
+```text
+orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale
+```
+
+An existing project adds the list to its manifest by hand. A change outside it, such as the locale,
+relaunches the activity (`android-undeclared-config-change-relaunch` in
+[LIMITATIONS.md](../LIMITATIONS.md)).
+
+A density change need not come with a surface callback. `FrustSurfaceView.onConfigurationChanged`
+therefore compares the density with the last one it sent and, when it moved, calls
+`nativeOnSurfaceChanged` with the current surface size. It then sends the cached insets again (the
+native logical ones are still at the old scale), asks the system for fresh ones, and reports each
+hosted surface last sent at another density. In Rust, `AndroidAppHandle::resize_surface` rescales
+the display features, republishes the window metrics and replays the platform views' geometry
+([native-view-hosting.md](native-view-hosting.md)). An app's own native views with density-dependent
+sizes must handle the change themselves.
 
 ### A process started with no Activity
 
