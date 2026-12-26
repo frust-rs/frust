@@ -1,6 +1,6 @@
 # Limitations: Engine frames and GPU backends
 
-Frame refusal, scheduling, layers, wgpu backend quirks, external passes and window insets.
+Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout.
 
 ### `engine-invalid-geometry-refusal` — the engine refuses a frame with non-finite geometry rather than drawing it
 
@@ -325,17 +325,47 @@ asynchronous rebuild that does not block the first frame).
 
 **Evidence**: device gate PASSED 2026-10-01 on the iPad Pro 13-inch (M5) iOS 26.2 Simulator (Xcode 27.0; 12 legs — windowed readout TL 66x43 / TR 10x43, bar slot clear, full screen zeros, rotation, Stage Manager resize, automatic/unified/minimal styles, RTL, no-regression).
 
-### `display-features-ios-27-simulator-only` — display features and the vertical-bar edge are iOS 27.1+ only, drive no frust layout and are verified on the simulator alone
+### `display-features-platform-scope` — display features come from iOS 27.1+ and Android only, only `two_pane` lays out around a fold, and no real foldable was tested
 
-**Observed**: `WindowInsets::display_features` and `vertical_bar_edge` are non-empty only on iOS 27.1+, and only when the embedding package is compiled by an Xcode whose SDK has the symbols; Android, desktop and web report empty and `None`. `vertical_bar_edge` is a hint: frust-drawn bars stay horizontal. No widget is fold-aware (there is no two-pane widget), so an app places content around `display_features` itself. The camera plugin keeps the lens the app opened and does not re-select the facing camera when the device folds. App Store submissions need iPhone Duo screenshots from April 2027.
+**Observed**: `WindowInsets::display_features` is filled on iOS 27.1+ (when the embedding package is compiled by an Xcode whose SDK has the symbols) and on Android; desktop and web report none. `vertical_bar_edge` is iOS 27.1+ only and a hint: frust-drawn bars stay horizontal. On Android a flat fold is reported inactive even when a physical hinge covers content (a dual-screen device held flat), so nothing avoids it. `two_pane` is the only fold-aware widget: dialogs, sheets, menus and other overlays may sit across an active fold. The camera plugin keeps the lens the app opened and does not re-select the facing camera when the device folds. App Store submissions need iPhone Duo screenshots from April 2027.
 
-**Applies to**: iOS 27.1+ (iPhone Duo); the camera plugin on a folding device.
+**Applies to**: iOS 27.1+ (iPhone Duo) and Android foldables; the camera plugin on a folding device.
 
-**Why not fixed**: no other shell has a producer, and a fold-aware widget and bar orientation are design work no app has asked for.
+**Workaround**: read `display_features.fold()`, which includes an inactive fold, and place content or an overlay's anchor yourself.
 
-**Unmeasured**: verification is simulator-only; hardware refresh rate, real display scale, inner-camera occlusion, Split View on the inner display and Dynamic Island expansion were not measured.
+**Why not fixed**: the Android embedding maps only `FoldingFeature.state`, not `isSeparating` or `occlusionType`, and fold-aware overlays and bar orientation are design work no app has asked for.
 
-**Evidence**: iPhone Duo simulator run 2026-12-04 in [shells/gate-records.md](../shells/gate-records.md).
+**Unmeasured**: both platforms were checked on a simulator or emulator only (Android: `android-foldables-emulator-only`); on iOS, hardware refresh rate, real display scale, inner-camera occlusion, Split View on the inner display and Dynamic Island expansion were not measured.
+
+**Evidence**: the iPhone Duo simulator run 2026-12-04 and the Android foldable emulator run 2026-12-26 in [shells/gate-records.md](../shells/gate-records.md); `FrustDisplayFeatures.kt`.
+
+### `two-pane-app-cannot-read-panes` — the app cannot ask `two_pane` how many panes show, and a pane kept for focus can outlast the app's choice
+
+**Observed**: no API tells the app whether one pane or two are showing, so a detail page cannot decide from it whether to draw its own back button. When only one pane fits, the pane holding keyboard focus stays, and setting `single` to the value it already has does not dismiss it: only a changed `single`, or focus leaving, does. On a tabletop fold, dismissing the keyboard can show the other pane until the keyboard inset clears.
+
+**Applies to**: every `two_pane`. The split has not been seen on a device.
+
+**Workaround**: derive the answer from `WindowMetrics` (the width class and the active fold), and end the field's focus before switching panes.
+
+**Why accepted**: the arrangement is known only at layout, after `build` has run.
+
+**Evidence**: `crates/frust-widgets/src/two_pane.rs` (module docs and `TwoPaneWidget::single_pane`).
+
+### `no-adaptive-navigation-scaffold` — nothing switches a bottom bar to a rail by window width, and the catalogs keep their own cutoffs
+
+**Observed**: `frust_material` has a navigation bar and a navigation rail, but no scaffold picks one
+by `WindowSizeClass`. Catalog widgets keep width cutoffs of their own (640 for `glyph_two_pane`, 600
+for the Material search view and Glyph chat). `frust-cupertino` draws no hover state and enforces no
+minimum touch target (a small button is 28 px high); `frust-native-widgets` adds no hover styling
+and no such floor of its own.
+
+**Applies to**: apps on tablets, foldables and resizable windows.
+
+**Workaround**: branch on `WindowMetrics::size_class()` in the app's own shell.
+
+**Why accepted**: not built; navigation layout is a catalog's design decision.
+
+**Evidence**: `plugins/material/src/navigation_rail.rs`; `plugins/glyph/src/settings_scaffold.rs` (`DEFAULT_BREAKPOINT`); `plugins/cupertino/src/button.rs` (`SMALL_HEIGHT`).
 
 ### `engine-parallel-walk-power-unmeasured` — the parallel strip walk spawns helper threads per frame; its tails are measured, its power cost is not
 

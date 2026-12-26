@@ -41,9 +41,10 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
   renumbering a live slot — implemented independently by Android's `TouchSlotMap`
   (`frust-shell-android::ffi_support`), iOS `FrustView`'s `freeSlots` and the web `TouchTracker`'s
   `free_slots`. Entries: `nativeOnTouch`, `nativeOnMouseHover` / `nativeOnMouseButton` /
-  `nativeOnMouseScroll` / `nativeOnMouseLeft` (Android); `frust_dispatch_touch`,
-  `frust_mouse_hover` / `frust_mouse_button` / `frust_mouse_scroll` / `frust_mouse_left` (iOS);
-  web has no resampler. A mouse is not a touch contact: see Mouse and trackpad on mobile.
+  `nativeOnMouseScroll` / `nativeOnMouseZoom` / `nativeOnMouseLeft` (Android);
+  `frust_dispatch_touch`, `frust_mouse_hover` / `frust_mouse_button` / `frust_mouse_scroll` /
+  `frust_mouse_left` (iOS); web has no resampler. A mouse is not a touch contact: see Mouse and
+  trackpad on mobile.
 - **Mouse and trackpad on mobile (Android, iOS):** every event is a bare `InputEvent::Pointer` with
   the mouse identity (never a `PointerContact`), delivered directly, never resampled, through
   `mouse_pointer::MousePointer`; finger touches are unchanged. Coordinates are logical px.
@@ -64,6 +65,10 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
     negates `AXIS_VSCROLL` and scales by the platform scroll factors; iOS negates a pan
     recogniser's translation. Not delivered: momentum after the fingers lift (the recogniser
     ends at lift-off and the scroll event has no fling phase).
+  - **Zoom** (`nativeOnMouseZoom`, Android): a wheel turn with Ctrl held is sent as
+    `InputEvent::Scale` about the pointer instead of a scroll, with the desktop rate
+    (`WHEEL_SCALE_RATE_PER_STEP` per notch), so content that does not zoom does not scroll either.
+    Over an interactive native slot the event goes to that slot.
   - **Android accessibility:** `dispatchGenericMotionEvent` forwards a mouse hover to Rust and
     still passes it to `super`, so the accessibility hover listener and the view's hover state see
     it as before; finger and stylus hovers (touch exploration) are not forwarded. A hover exit
@@ -77,8 +82,19 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
     buttons. A Pencil hover is not the mouse and is skipped.
   - The statement that mobile never reads the cursor (see Cursor) still holds.
 
+- **Stylus on Android:** a stylus is delivered as touch, except for a stroke that becomes
+  handwriting (Android 14+). `FrustSurfaceView` arms a stroke that goes down in the focused editor's
+  rectangle, grown by 10 dp sideways and 40 dp up and down as `EditText` does; the same down may be
+  what focused the field. Its first move past the touch slop, before the long-press timeout, starts
+  the session: the frust tree gets one `Cancel` and none of the rest of the gesture, so writing
+  never scrolls, selects or drags a sheet. A second pointer disarms it, a stylus that lands after
+  another pointer is plain touch, and a double tap that selected text keeps its drag. The platform's
+  automatic handwriting is off on both frust views, since it would start anywhere on the surface.
+  Hosted surface views follow the same path. Keyboard rule and the rectangle query:
+  [appearance-and-text-input.md](appearance-and-text-input.md).
+
 - **Desktop scale gestures:** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) maps to
-  `InputEvent::Scale` at the cursor, `scale_delta = exp(WHEEL_SCALE_RATE_PER_LINE × lines)` (0.1,
+  `InputEvent::Scale` at the cursor, `scale_delta = exp(WHEEL_SCALE_RATE_PER_STEP × lines)` (0.1,
   ~10% per notch), so a widget never sees that chord as `Scroll`; a plain, Alt or Shift wheel stays
   `Scroll`. Winit's `PinchGesture` (macOS only at this pin) maps to the same stream with
   `scale_delta = 1.0 + delta`. Winit's `RotationGesture` (macOS only) maps to a `Scale` event at the

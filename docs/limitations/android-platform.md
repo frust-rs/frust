@@ -1,6 +1,6 @@
 # Limitations: Android shell and platform-layer limits
 
-Android thread-local budget, native overlays, texture-bus import and first-frame costs, plus Apple overlay limits.
+Android thread-local budget, native overlays, texture-bus import and first-frame costs, activity relaunches, windowing modes and foldables, plus Apple overlay limits.
 
 ### `android-thread-local-key-limit` — every Rust `thread_local!` takes one of the process's 128 pthread keys on Android, and running out aborts
 
@@ -382,3 +382,70 @@ TalkBack scroll gesture has nothing to act on, in a hosted sheet body or on the 
 **Evidence**: `crates/frust-core/src/app/semantics.rs` (`perform_accessibility_action_with_data`
 routes only what a node advertises); no scroll widget under `crates/frust-widgets/src` publishes
 `ScrollDown` or `ScrollUp`.
+
+### `android-undeclared-config-change-relaunch` — a configuration change the manifest does not declare relaunches the activity and loses app state
+
+**Observed**: the scaffold declares ten `android:configChanges` tokens, which cover folds, rotation,
+resizing, density, keyboards, dark mode and font scale. For any other change (the system locale, or
+an overlay or theme-resource change such as a new system colour palette) Android destroys and
+recreates the activity. The process lives on, but the component tree is built again from its first
+screen: frust saves no instance state.
+
+**Applies to**: every Android app; also an app whose manifest lacks the tokens (see
+[android-shell.md](../shells/android-shell.md)).
+
+**Workaround**: persist what must survive (route, drafts), for example with
+`frust-shared-preferences`, and restore it in the root component's `init`.
+
+**Why accepted**: a resource-overlay change cannot be declared, and a locale change without a
+relaunch would leave the platform's own strings stale.
+
+**Evidence**: `crates/frust-shell-android/src/lifecycle.rs` module docs; the scaffold's
+`AndroidManifest.xml.tmpl`.
+
+### `android-no-pip-multi-instance-projection` — no picture-in-picture, no second app window and no screen capture API
+
+**Observed**: the Android shell and the plugins have no API to enter picture-in-picture, to open a
+second instance of the app in its own window, or to run a `MediaProjection`. The shell keeps
+process-wide state for one `FrustSurfaceView`, so a second instance in the same process would share
+it.
+
+**Applies to**: Android. Google Play asks for picture-in-picture and multi-instance in its Tier 1
+guidelines; its Tier 3 projection test concerns only an app that records the screen.
+
+**Why accepted**: not built; an app can write its own Kotlin for a projection.
+
+**Evidence**: `crates/frust-shell-android/src` and `plugins/` contain no such call;
+[android-shell.md](../shells/android-shell.md) (the process-wide statics).
+
+### `android-target-sdk-36` — apps compile against and target API 36, not 37
+
+**Observed**: the scaffold and the embedding set `compileSdk` 36, and the scaffold sets `targetSdk`
+36. Google Play requires new apps and updates to target API 37 from August 2027. API 37 removes the
+opt-outs from resizing and orientation changes on large screens; the scaffold sets none.
+
+**Applies to**: every Android app built with frust.
+
+**Why accepted**: the move needs its own check of each API 37 behaviour change.
+
+**Trigger for removal**: both values at 37 with the device gates re-run.
+
+**Evidence**: `crates/frust-drive/templates/app/android.tmpl/app/build.gradle.kts.tmpl`;
+`crates/frust-shell-android/platform/android/frust-embedding/build.gradle.kts`.
+
+### `android-foldables-emulator-only` — everything foldable on Android was checked on an emulator only
+
+**Observed**: folds, postures, cutouts, split-screen, density changes, Ctrl + wheel zoom and stylus
+handwriting were checked on emulated foldables and a tablet (Android 15, software rendering). No
+foldable hardware, real pen or real camera was used, frame timing on that emulator means nothing,
+and the 1:1 and 4:3 profiles Google's Tier 3 test names were not available.
+
+**Open observation** (cause unknown, not a known platform limit): with the host CPU saturated, a
+fold or rotation on that emulator left the frust surface blank until the next input, in builds from
+before and after the foldables work.
+
+**Applies to**: Android foldables and tablets.
+
+**Trigger for removal**: a run on foldable hardware with a real pen.
+
+**Evidence**: `docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26*.

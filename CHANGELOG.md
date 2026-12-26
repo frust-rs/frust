@@ -46,6 +46,23 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   leaves the Frust logger in place. Install the app's logger before calling `run`, `run_with_setup`,
   `run_desktop_config` or `run_with_setup_and_config` (with `app!`, in `main` before
   `__frust_main`).
+- Android: the activity's `android:configChanges` must now be
+  `orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale`.
+  Without the three new tokens (`smallestScreenSize`, `screenLayout`, `density`) a fold, an unfold,
+  a split-screen resize or a display-size change relaunches the activity and the app restarts from
+  its first screen. New scaffolds have the list. In an existing project, edit
+  `android/app/src/main/AndroidManifest.xml` by hand, together with this frust version: `density`
+  relies on the updated Android embedding to deliver the new scale. An app with native views of its
+  own whose sizes depend on the density must now handle a density change itself, because the
+  activity is no longer recreated for it.
+- Android: Ctrl + mouse wheel now zooms (`InputEvent::Scale`, the desktop rate) instead of
+  scrolling, so content that does not zoom no longer scrolls while Ctrl is held. To keep a scroll on
+  that chord, handle `InputEvent::Scale` in a widget of your own.
+- `frust-material` and `frust-glyph`: bottom sheets are now at most 640 logical px wide
+  (`BOTTOM_SHEET_MAX_WIDTH`, `GLYPH_SHEET_MAX_WIDTH`) and centred in a wider window; the scrim still
+  covers the whole window. This covers `bottom_sheet`, a bottom-edge `overlay_modal` and
+  `glyph_sheet`; a full-height bottom panel is not capped. To restore the old behaviour, call
+  `.max_width(None)` on the sheet's view.
 
 ### Added
 
@@ -135,13 +152,28 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   framework. Begin a task while the app is visible; Android 15+ limits its time and Play requires a
   declaration for both service types. New iOS dependency: `objc2-background-tasks` 0.3.2. Checked
   on Android 15 and 13 and on iOS 27.3; iOS 26.x was not run.
-
-### Changed
-
-- `frust-material` and `frust-glyph`: bottom sheets are now at most 640 logical px wide and centred
-  in a wider window; the scrim still covers the whole window. This covers `bottom_sheet`, a
-  bottom-edge `overlay_modal` (not a full-height one) and `glyph_sheet`. `.max_width(..)` restores
-  the old behaviour: call `.max_width(None)` on the sheet's view.
+- Android: folds and cutouts are reported as `WindowInsets::display_features`, as on iOS 27.1+. A
+  fold is active only while the device is half open. The embedding has a new dependency,
+  `androidx.window` 1.5.1 (`window` and `window-java`). Checked on foldable emulators only.
+- `frust` / `frust-core`: `DisplayFeatures::posture()` (a `FoldPosture`, `Tabletop` or `Book`),
+  `fold()` and `cutouts()`, and `DisplayFeature::is_horizontal()`.
+- `frust` / `frust-core`: `WindowMetrics::size_class()` returns a `WindowSizeClass`
+  (`WidthSizeClass`, `HeightSizeClass`) at Android's breakpoints, on every platform; the breakpoints
+  are the `WIDTH_CLASS_*_MIN` and `HEIGHT_CLASS_*_MIN` constants
+  ([guide](docs/core/app-lifecycle-and-window.md)).
+- `frust` / `frust-widgets`: `two_pane(first, second)` splits along an active fold, shows both panes
+  side by side from 840 logical px, and otherwise shows the one chosen with `.single(PaneChoice)`
+  ([layout](docs/widgets/layout-and-overlays.md)). Not yet seen on a device.
+- Android: Ctrl + mouse wheel zooms content that handles `InputEvent::Scale`, such as `pan_zoom`.
+  Checked on an emulator with a virtual mouse.
+- Android 14+: stylus handwriting in text fields. A stroke that starts on an editable field writes
+  into it, the soft keyboard stays down for the pen, and a pen tap on a field that already has focus
+  shows the keyboard. Password, read-only and disabled fields are excluded. Checked with a simulated
+  pen on an emulator only, not a real one. Handwriting gestures (scratch out, select, insert, join)
+  are not supported.
+- `scripts/testing/android-foldable-poses.sh`: walks a running Android emulator through fold,
+  rotation, density and split-screen steps, checks that the app was not relaunched, and takes the
+  foldable screenshots Google Play asks for ([guide](docs/testing/android-emulator-lab.md)).
 
 ### Fixed
 

@@ -27,7 +27,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [motion.md](widgets/motion.md) — `motion`. Read when changing implicit animation, `presence` or `detent`.
 - [canvas-and-surfaces.md](widgets/canvas-and-surfaces.md) — `canvas`, `repaint_boundary`, `glass_surface`. Read when changing custom painting or retained layers.
 - [gestures.md](widgets/gestures.md) — `pinch`, `pan_zoom`, `drag`. Read when changing drag-and-drop, pinch or pan-zoom.
-- [layout-and-overlays.md](widgets/layout-and-overlays.md) — `overlay`. Read when changing anchored overlay placement.
+- [layout-and-overlays.md](widgets/layout-and-overlays.md) — `overlay`, `two_pane`. Read when changing anchored overlay placement or the fold-aware split.
 
 ## Layer Dependencies
 

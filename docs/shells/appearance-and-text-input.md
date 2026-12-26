@@ -53,9 +53,9 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
 - **OS text scale** follows that shape. Android pushes the effective scale at body size (16sp
   through `displayMetrics` / 16dp, so Android 14+ nonlinear curves count) after `nativeInit`, in
   `onResume` and `onConfigurationChanged` (`fontScale` in `android:configChanges` keeps the
-  activity; the scaffold also lists `keyboard` and `navigation`, so attaching a hardware keyboard
-  does not recreate it either). iOS pushes the `UIFontMetrics` body ratio (`scaledValue(for:
-  17)/17`) at the surface seed, on `appDidBecomeActive` and
+  activity, as the list's other tokens do for a fold, a resize, a density change or a keyboard being
+  attached: [android-shell.md](android-shell.md)). iOS pushes the `UIFontMetrics` body ratio
+  (`scaledValue(for: 17)/17`) at the surface seed, on `appDidBecomeActive` and
   `UIContentSizeCategory.didChangeNotification`. Desktop and web report none (1.0). Both mobile
   shells compose `Theme::with_text_scale` over `Theme::authored_type_scale`, dedupe on their stored,
   clamped `os_text_scale`, and re-apply it on every whole-theme install beside the reduce-motion
@@ -116,6 +116,15 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   the system auto-show the soft keyboard on every window-focus gain (cold launch, return from Home)
   in an `adjustResize` window. A field still focused when the app returns gets the keyboard back
   from the system, as a native field does.
+- **Android stylus and the keyboard (Android 14+):** a field a stylus activates takes its text by
+  handwriting, so the soft keyboard stays down for it, but only when writing is really possible: the
+  keyboard app offers handwriting, the field is editable and not secret, and `nativeImeEditorRect`
+  returns a rectangle. A stylus tap on a field that already had focus shows the keyboard, as does
+  focus moved by a finger, a key or an accessibility action. `nativeImeEditorRect` answers the
+  focused editor's bounds in physical px, in the space of the view that edits it (a hosted surface's
+  own view for a field inside one); it collects the semantics tree, so the host asks once per
+  contact, never per frame. How a stroke becomes handwriting is in
+  [input-and-pointer.md](input-and-pointer.md).
 - **IME keyboard type:** the `KeyboardType` layout hint crosses beside the hint flags (a
   `keyboardType` JSON key on both mobile shells, after the hint flags) and never filters input.
 

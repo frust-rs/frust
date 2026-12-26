@@ -1,7 +1,7 @@
 # Limitations: Text input and keyboard
 
 IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar,
-shortcuts and text scale.
+shortcuts, text scale, undo and stylus handwriting.
 
 ### `ime-ios-sibling-control-focus-retake` — on iOS, a touch elsewhere on the frust surface makes the IME reconciler try to take first responder back from a hosted sibling control
 
@@ -356,3 +356,42 @@ manager offers and saves it normally.
 **Evidence**: `crates/frust-shell-ios/platform/ios/FrustEmbedding/Sources/FrustEmbedding/FrustViewController.swift`
 `applyImeHints`, pinned by `crates/frust-shell-ios/tests/swift_contract.rs`; row 3 of the
 Frust parts iPhone re-check in `examples/native-widgets-demo/README.md`.
+
+### `textinput-no-undo-no-context-menu` — a text field has no undo or redo, and the baseline widget set has no context menu
+
+**Observed**: `TextInput` keeps no edit history, so Ctrl+Z and Ctrl+Shift+Z do nothing and an edit
+made by handwriting or autocorrect cannot be undone. `frust-widgets` has no context-menu widget: a
+secondary click on a field opens the selection toolbar, and other content gets a menu only from a
+catalog that has one (`context_menu` in `frust-shadcn` and `frust-beui`).
+
+**Applies to**: every platform; most visible with a hardware keyboard and mouse.
+
+**Workaround**: keep the previous values in app state and bind the chord with `shortcuts(..)`.
+
+**Why accepted**: not built.
+
+**Evidence**: `crates/frust-widgets/src/textinput.rs`; `docs/standards/interaction-events.md`;
+`plugins/shadcn/src/components/context_menu.rs`, `plugins/beui/src/components/context_menu.rs`.
+
+### `stylus-handwriting-android-scope` — stylus handwriting is Android 14+ only, has no gestures, and was tested with a simulated pen
+
+**Observed**: on Android 14+ a stylus stroke that starts on an editable field writes into it. Not
+supported: handwriting gestures (scratch out, select, insert, join), because the host cannot map a
+point to a text offset; a hover icon; and cursor or bounds data for the keyboard app. The writing
+area is the field's layout rectangle grown by 10 dp sideways and 40 dp up and down, as `EditText`'s
+is. It is not clipped to a scroll viewport or to content drawn over the field, so a stroke that
+starts on a bar covering the focused field can write into it. A stylus that lands after a palm or
+finger is treated as touch. Password, read-only and disabled fields take no handwriting. If the
+keyboard app starts no session after saying it can, the stroke is lost.
+
+**Applies to**: Android 14+; on older Android and every other platform a stylus is touch input.
+
+**Unmeasured**: a real pen. With a simulated pen, handwriting reached fields with and without focus;
+afterwards finger keys typed nothing, in other apps too, until the keyboard app's data was cleared,
+so a real-pen check is owed.
+
+**Why accepted**: writing plain text covers the common use; gestures need a point-to-offset query
+across the JNI boundary.
+
+**Evidence**: `FrustSurfaceView.kt` (`trackHandwriting`, `withholdStroke`, `strokeStartsInEditor`);
+`docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26*.

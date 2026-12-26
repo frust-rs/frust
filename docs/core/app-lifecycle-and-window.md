@@ -1,7 +1,7 @@
 # App Lifecycle, Window Metrics and Context Delivery
 
-The app-lifecycle state machine, memory pressure, `WindowMetrics`, window commands and how contexts
-reach build and event passes.
+The app-lifecycle state machine, memory pressure, `WindowMetrics` and its size classes, window
+commands and how contexts reach build and event passes.
 
 Owning crates: `frust-reactive`, `frust-core`
 
@@ -45,8 +45,46 @@ window-control corners too; a corner change republishes both `WindowInsets` and 
 through the same guarded path. It also carries `display_features` (at most four `DisplayFeature`s,
 each a fold or cutout rectangle in window logical px, with an `active` flag) and `vertical_bar_edge`
 (`VerticalBarEdge`: the physical side of the platform's vertical bars, a hint only). Both are
-window-global, reported by iOS 27.1+ only (empty / `None` elsewhere), and never consumed by
-`SafeArea`: an app places content around them itself.
+window-global and never consumed by `SafeArea`. Display features come from iOS 27.1+ and Android,
+the bar edge from iOS 27.1+ only; elsewhere they are empty and `None`. `two_pane` is the one widget
+that lays out around a fold; other content is the app's to place.
+
+**Posture.** `display_features.posture()` is `Some(FoldPosture::Tabletop)` while a horizontal fold
+is active, `Some(FoldPosture::Book)` for a vertical one, and `None` with no active fold (a fold is
+active only while the device is half open). `active_fold()` is the fold to lay out around, `fold()`
+the first one whether active or not, and `cutouts()` iterates the cutouts.
+`DisplayFeature::is_horizontal()` gives a fold's direction, zero-thick folds included.
+
+**Size classes.** `WindowMetrics::size_class()` returns a `WindowSizeClass` with a `WidthSizeClass`
+and a `HeightSizeClass`: Android's breakpoints applied to logical px on every platform. They
+describe the window, not the device, so a fold or a split-screen resize changes them. Each lower
+bound is inclusive and has a constant (`WIDTH_CLASS_MEDIUM_MIN` and so on), and the classes are
+ordered, so `>=` works.
+
+| Class | Width from | Height from |
+|-------|-----------:|------------:|
+| `Compact` | 0 | 0 |
+| `Medium` | 600 | 480 |
+| `Expanded` | 840 | 900 |
+| `Large` | 1200 | – |
+| `ExtraLarge` | 1600 | – |
+
+**Adapting a page to the window.** Read the metrics in `build` and branch on the width class; a
+resize or fold drives the rebuild. For a list with a detail, let `two_pane` choose the arrangement
+and say only which pane shows when one fits:
+
+```rust
+let width = use_context::<WindowMetrics>().map(|m| m.size_class().width);
+let columns = if width >= Some(WidthSizeClass::Medium) { 3 } else { 2 };
+
+two_pane(list, detail)
+    .first_fraction(0.35)
+    .single(if item_open { PaneChoice::Second } else { PaneChoice::First })
+```
+
+Keep state that must survive a class change (scroll position, route, typed text) above the branch: a
+subtree the app replaces at a breakpoint loses its own. `two_pane` keeps both panes mounted; its
+rules are in [layout-and-overlays.md](../widgets/layout-and-overlays.md).
 
 **Window commands and `WindowState`.** An app-drawn title bar asks for window actions through a
 process-global queue (`push_window_command` of a `WindowCommand`; bounded at 32, FIFO, overflow
@@ -87,3 +125,5 @@ affordable only because builds are cheap by construction.
 | Type | Purpose |
 |------|---------|
 | `WindowMetrics` / `Orientation` | Window shape delivered as a plain `provide_context` value (not a signal) — see "Window Metrics and Context Delivery" |
+| `WindowSizeClass` (`WidthSizeClass`, `HeightSizeClass`) | The window's breakpoint classes, from `WindowMetrics::size_class()` |
+| `DisplayFeatures` / `DisplayFeature` / `FoldPosture` | Folds and cutouts in `WindowInsets`, and the posture an active fold gives |

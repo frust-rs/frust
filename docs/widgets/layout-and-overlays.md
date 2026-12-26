@@ -1,17 +1,19 @@
-# Safe Area, Scaffold and Overlay Placement
+# Safe Area, Scaffold, Two Panes and Overlay Placement
 
-Window-inset consumption, the four-slot scaffold and framework-owned anchored overlay placement.
+Window-inset consumption, the four-slot scaffold, the fold-aware two-pane split and framework-owned
+anchored overlay placement.
 
 Owning crates: `frust-widgets`, `frust-core` (overlay portal)
 
 Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `place`/`OverlaySlot`,
-or `overlay_portal`.
+`overlay_portal` or `two_pane`.
 
 ## Module Structure
 
 | Module | Responsibility |
 |--------|-----------------|
 | `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`place_with_side`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
+| `frust-widgets::two_pane` | `two_pane(first, second)`: two panes split along an active fold, side by side when wide, one at a time otherwise (see Two-pane flow) |
 
 ## Data Flow
 
@@ -41,6 +43,21 @@ or `overlay_portal`.
   window's top edge (layout cannot see a bar's window-space position), so a bar hosted in a pane,
   sheet or dialog opts out with `corner_shift(false)`. Other catalogs' top bars do not yet apply
   the rule; see `corner-insets-ios-26-only` in [LIMITATIONS.md](../LIMITATIONS.md).
+
+- Two-pane flow: each layout of `two_pane(first, second)` takes the first rule that applies. (1) An
+  active fold crossing the widget splits it there, left and right of a vertical fold, above and
+  below a horizontal one; the fold's bounds and margins get no pane, and a fold leaving a side under
+  48 px is ignored. `.fold_aware(false)` turns this off. (2) From `.breakpoint(width)` of the
+  widget's own width (default 840) both show side by side, shared by `.first_fraction` (default 0.5)
+  around `.gap`. (3) Otherwise only the `.single(PaneChoice)` pane shows, except that a resize never
+  hides the pane holding keyboard focus: it stays until focus leaves or a rebuild changes `single`.
+  The hidden pane stays mounted and is rebuilt, so its state survives, but it is not laid out,
+  painted, hit-tested or published to semantics; it is no Tab stop, takes no key or shortcut, and a
+  navigator in it claims no back press. A gesture it held gets a `Cancel`, and focus inside it is
+  released.
+  Folds are in window coordinates and layout does not know the widget's window position, so it uses
+  the last paint's: the split is wrong for the one frame in which the widget appeared or moved under
+  an active fold. Use it at a stable, page-level place, not inside scrolling or animating content.
 
 - Overlay flow: anchored placement is framework-owned — `place(anchor, content, area, placement)`
   (`place_with_side` returns the same rect plus the side a flip landed on) and `OverlaySlot` resolve
@@ -124,3 +141,4 @@ or `overlay_portal`.
 | Type | Purpose |
 |------|---------|
 | `scaffold()` / `ScaffoldView` | Four-slot screen layout (`app_bar`/`body`/`bottom_bar`/`fab`), self-sizing inset consumption (R-B4-inset) |
+| `two_pane()` / `TwoPane` / `PaneChoice` | Fold-aware two-pane layout and the pane shown when only one fits |

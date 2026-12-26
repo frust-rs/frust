@@ -19,7 +19,7 @@ Read when: changing `push_app_lifecycle`, `push_memory_pressure`, `request_app_e
 
   | Shell | Push site | Mapping |
   |---|---|---|
-  | Android | `lifecycle.rs` `LifecycleFlags::target`, driven by `jni_glue` `native_on_start/stop/resume/pause/window_focus_changed` | `native_on_destroy`→Detached; !started→Paused; started+resumed+focused→Resumed; else Inactive. Memory: `FrustActivity.onTrimMemory`/`onLowMemory`→`native_on_trim_memory`→`trim_level_to_pressure`: RUNNING_MODERATE, RUNNING_LOW, BACKGROUND, MODERATE→Moderate; RUNNING_CRITICAL, COMPLETE+→Critical (pushes the event, then trims the render caches; iOS trims first); UI_HIDDEN/unknown→none. The OS refuses COMPLETE for a foreground process, and API 34+ itself sends only UI_HIDDEN and BACKGROUND |
+  | Android | `lifecycle.rs` `LifecycleFlags::target`, driven by `jni_glue` `native_on_start/stop/resume/pause/window_focus_changed` | `native_on_destroy`→Detached; !started→Paused; started+resumed+focused→Resumed; else Inactive (the unfocused half of split-screen stays resumed on Android 10+, so it reads Inactive and keeps drawing). Memory: `FrustActivity.onTrimMemory`/`onLowMemory`→`native_on_trim_memory`→`trim_level_to_pressure`: RUNNING_MODERATE, RUNNING_LOW, BACKGROUND, MODERATE→Moderate; RUNNING_CRITICAL, COMPLETE+→Critical (pushes the event, then trims the render caches; iOS trims first); UI_HIDDEN/unknown→none. The OS refuses COMPLETE for a foreground process, and API 34+ itself sends only UI_HIDDEN and BACKGROUND |
   | iOS | `ffi_glue` pause/resume plus `frust_did_enter_background`/`frust_will_enter_foreground` | willResignActive→Inactive; didEnterBackground→Paused; willEnterForeground→Inactive; didBecomeActive→Resumed; never Detached; `didReceiveMemoryWarning`→`frust_memory_warning`→`TrimMemory` (render caches, any phase), then pushes Critical (iOS has one warning level) |
   | Desktop | `app_handler.rs` `sync_app_lifecycle` | `suspended`→Hidden; else window focused→Resumed; else occluded or minimized→Hidden; else Inactive; never Paused/Detached. Memory (macOS only, `frust-shell-macos`): a libdispatch memory-pressure source installed in `on_window_created` (WARN→Moderate, CRITICAL→Critical) merges into an atomic slot drained in `pump`; reports only, trims no render caches. Windows, Linux and web report none |
   | Web | `frust-shell-web` `app_handler.rs` | document hidden→Hidden; window focused→Resumed; else Inactive. Hidden tabs throttle timers (`frust-shell-web` `pacing.rs`) |
@@ -28,23 +28,32 @@ Read when: changing `push_app_lifecycle`, `push_memory_pressure`, `request_app_e
   `resolve_close_action` yields `CloseAction::Exit`; macOS app-menu Quit is the frust item
   `frust.app.quit` (`QUIT_ID`); Windows menu Quit posts `WM_CLOSE`. Not asked: macOS Dock Quit,
   logout/shutdown, force quit, Android, iOS, web.
-- **Window metrics** (logical size, scale, derived orientation, insets snapshot) are published
-  where the window's shape changes, guarded by `WindowMetricsPublisher` (see
-  [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)); desktop seeds default insets (winit 0.30 has
-  no cross-platform safe-area accessor). On iOS 26+, `FrustViewController` also pushes four
+- **Window metrics** (logical size, scale, derived orientation, insets snapshot) are published where
+  the window's shape changes, guarded by `WindowMetricsPublisher` (see
+  [CORE_ARCHITECTURE.md](../CORE_ARCHITECTURE.md)); desktop seeds default insets (winit 0.30 has no
+  cross-platform safe-area accessor). On iOS 26+, `FrustViewController` also pushes four
   **physical** window-control corner sizes through `frust_set_corner_insets` (beside
   `frust_set_insets`). On iOS 27.1+ it also pushes the view's reserved regions
-  (`frust_set_display_features`) and the system's vertical-bar edge
-  (`frust_set_vertical_bar_edge`). The regions are read inside `updateConstraints()`, UIKit's only
-  signal for a fold going active or inactive, and again from `viewDidLayoutSubviews`; a pose
-  change can push transitional lists before the final one. The four calls are independently pushed
-  halves of one `WindowInsets`: the merge functions in `frust-shell-common`'s `ffi_support.rs` let
-  each writer replace only its own half (zero / empty / `None` below its OS version and on
-  Android, desktop and web). The Swift reads sit behind a compile-time `#if compiler(>=6.4.2)`
-  guard, so a package built by an older Xcode pushes nothing. An app's `FrustSceneDelegate`
-  subclass owns `preferredWindowingControlStyle(for:)` and `windowScene.sizeRestrictions`; it
-  stores the surface as `frustViewController` and roots the window at
-  `makeWindowRootViewController(hosting:)` (default: that controller; a plugin may re-root).
+  (`frust_set_display_features`) and the system's vertical-bar edge (`frust_set_vertical_bar_edge`).
+  The regions are read inside `updateConstraints()`, UIKit's only signal for a fold going active or
+  inactive, and again from `viewDidLayoutSubviews`; a pose change can push transitional lists before
+  the final one. The four calls are independently pushed halves of one `WindowInsets`: the merge
+  functions in `frust-shell-common`'s `ffi_support.rs` let each writer replace only its own half.
+  Android pushes edges and display features (below); a half no shell call fills stays zero, empty or
+  `None`. The Swift reads sit behind a compile-time `#if compiler(>=6.4.2)` guard, so a package
+  built by an older Xcode pushes nothing. An app's `FrustSceneDelegate` subclass owns
+  `preferredWindowingControlStyle(for:)` and `windowScene.sizeRestrictions`; it stores the surface
+  as `frustViewController` and roots the window at `makeWindowRootViewController(hosting:)`
+  (default: that controller; a plugin may re-root).
+- **Android display features:** `FrustActivity` listens to Jetpack WindowManager from `onStart` to
+  `onStop` and hands the folds to `FrustSurfaceView`; cutouts are the window insets' cutout
+  rectangles, which also stay in `view_padding`. The view moves both from window coordinates into
+  its own (they differ when native app chrome pads the root) and calls `nativeOnDisplayFeatures`
+  when the pack differs from the last one sent: after new insets, new folds, a layout that moved the
+  view, or surface creation. A feature is ten floats in physical px (rectangle, margins, kind,
+  active); Android margins are always zero. A fold is active only while the device is half open: a
+  flat one is reported inactive and may be zero-thick. Folds come first. Kotlin sends at most five
+  features and Rust keeps four (`DisplayFeatures::MAX`), logging the drop.
 - **Android edge-to-edge:** `FrustActivity`, not the manifest theme, owns edge-to-edge — `onCreate`
   calls androidx `enableEdgeToEdge` with transparent `SystemBarStyle`s, then on API < 35 adds
   `FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS` and (API 29+) clears the bar contrast scrim, so transparent

@@ -22,14 +22,15 @@ hosted surface or Mode A/B behaviour.
 
 Paint-time view frames feed the `platform_view` differ, an idempotent create/update/dispose backlog
 (plus overlay commands, below). The two mobile shells **poll** it across their FFI boundary and
-apply it frame-paired against present, converting each rect to physical px. Desktop has neither
-boundary nor poller: ingest after paint, then **push** the batch to
+apply it frame-paired against present, converting each rect to physical px. Desktop has neither:
+it ingests after paint, then **pushes** the batch to
 `DesktopExtensions::on_platform_view_commands` after the frame is submitted, acknowledged as the
 hook returns, rects in **logical points** (plus the scale factor). A hosted view can lead its
 surroundings by **at most one frame** (`desktop-platform-view-frame-lead` in
 [LIMITATIONS.md](../LIMITATIONS.md)); pairing would need a presented-frame id the desktop executor
 does not publish. A suspend removes every hosted view; every surface bring-up replays `Create` +
-`Update` per live slot.
+`Update` per live slot. An Android density change replays the geometry alone, slots and overlays
+(`PlatformViewState::replay_geometry`), paired with the first frame at the new scale.
 
 Mode A is an opaque frust surface with hosted views above it (frust content cannot paint over a
 view); Mode B is a translucent surface with the views below, hole-punched.
@@ -97,7 +98,6 @@ directly above its own slot's view, so interleaved content stays under a later n
   2x/1x moves. The main layer is a sublayer of winit's view, so hosted views and overlays sit above
   it.
 
-
 ### Hosted surfaces
 
 A hosted surface (`frust_core::hosted_surface`, see [overlay-portal.md](../core/overlay-portal.md))
@@ -118,14 +118,14 @@ Android and iOS shells implement it** (hosts below); the macOS shell ignores bot
   ordering rule: a newer direct report goes through `HostedSurfaceReports::report_now`, which drops
   an older parked one for the id, so a later `forward` never reapplies stale data. A host MUST
   report again when it receives `ViewCommand::HostedSurface` with size `None` and drawable false for
-  an id it already holds: a report lives on the marker, and that command is sent again whenever the
-  marker instance (`HostedSurfaceFrame::marker_instance`) for an id changes, so a marker replaced
-  under the same id always asks the host again. Core tracks one hosted gesture (a single contact)
-  for any capture the subtree takes on a forwarded event (a `Down`, a `Move`, a scroll or a scale
-  event). A report that changes size or readiness interrupts it: the gesture's own `Up` or `Cancel`
-  is still delivered while the surface is not drawable, and otherwise the subtree receives exactly
-  one synthesized `Cancel` before the next positional event, delivered lazily with that event. A
-  shell must still deliver `Cancel` for a gesture it abandons without such a report.
+  an id it already holds: a report lives on the marker, and the command is sent again whenever the
+  id's marker instance (`HostedSurfaceFrame::marker_instance`) changes. Core tracks one hosted
+  gesture (a single contact) for any capture the subtree takes on a forwarded event (a `Down`, a
+  `Move`, a scroll or a scale event). A report that changes size or readiness interrupts it: the
+  gesture's own `Up` or `Cancel` is still delivered while the surface is not drawable, and otherwise
+  the subtree receives exactly one synthesized `Cancel` before the next positional event, delivered
+  lazily with that event. A shell must still deliver `Cancel` for a gesture it abandons without such
+  a report.
 - **Draw.** `hosted_draws` copies a frame's drawable scenes for the render thread, where
   `assemble_hosted_draws` pairs them with the live surfaces, ascending by id. A draw with no live
   surface is dropped and a record without a scene draws nothing: neither falls back to the main
@@ -174,10 +174,9 @@ Android and iOS shells implement it** (hosts below); the macOS shell ignores bot
   `frust_hosted_init_accessibility`, `frust_hosted_drop_accessibility`); the size and withdraw
   exports never touch the handle, and a layer returns through `frust_hosted_take_released`
   once its surface is dropped; a view disposed after that goes at once.
-  - *Draw.* Never on the main surface (a draw with no live surface is dropped). Under present-sync
-    the hosted presents are parked with the main frame and presented together inside the tick's
-    `CATransaction`, so the body moves with the sheet's detent drag; otherwise the render thread
-    presents them after the main frame.
+  - *Draw.* Under present-sync the hosted presents are parked with the main frame and presented
+    together inside the tick's `CATransaction`, so the body moves with the sheet's detent drag;
+    otherwise the render thread presents them after the main frame.
   - *Size.* The subtree is laid out to the view's bounds, reported from layout and on every
     window change, less the keyboard's overlap with the view (there is no inset channel). Leaving
     the window withdraws the surface at the end of the main-queue turn unless it is back by then.
