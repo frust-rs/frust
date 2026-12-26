@@ -115,9 +115,8 @@ runs with `--align-device-states`. Screenshots stay on the test host.
 
 - Relaunch: pass. Before, closing, reopening, density and split-screen relaunched the activity;
   after, all 12 steps keep one process with no relaunch.
-- State: **fails in the playground.** Typed text survives every step; scroll position and a pushed
-  route are lost when the window crosses 600 dp, because the playground swaps its whole shell there.
-  material3-demo keeps both.
+- State: pass at `86019f309`: list offset, text and pushed route survive every step (split resize
+  with text: read by eye). The first run lost offset and route.
 - Fill: pass, every pose and both orientations, tablet included; no bars.
 - Display features: pass. Open: fold inactive. Half open: active, `book` in portrait (336.8,0
   0.4x841.1), `tabletop` in landscape. Closed: no fold, width Medium to Compact. Emulated cutouts
@@ -127,7 +126,8 @@ runs with `--align-device-states`. Screenshots stay on the test host.
 - Keyboard and mouse: pass for typing, click, wheel, Ctrl+wheel zoom, attach and detach (virtual
   devices).
 - Density with a native view on screen: pass, stays aligned.
-- Two pane: **not run**, no example has a `two_pane` page.
+- Two pane: pass at `86019f309`. Book splits at the fold, tabletop once scrolled onto it; else only
+  `first` shows (box under 840 dp; side by side not seen).
 - Size: arm64 release APK 36,277,573 to 36,337,287 bytes (+59,714, all four phases). Computed by
   subtracting stale x86_64 libraries; a clean build after measured 36,330,026.
 - Store shots: pass; `--shot-size` gives exact 2106x2106, 2688x2016 and 1260x2016 captures, app
@@ -136,10 +136,10 @@ runs with `--align-device-states`. Screenshots stay on the test host.
   field. Afterwards finger keys typed nothing, in other apps too, until the keyboard app's data
   was cleared.
 
-Open defects, all but the last also in the older build: with the host CPU saturated, a fold or
+Open defects, also in the older build: with the host CPU saturated, a fold or
 rotation leaves the frust surface blank until the next input; a hardware key reopens the keyboard
-after leaving a page whose field had focus; a scroll drag starting on a field focuses it; the state
-loss above. Not covered: foldable hardware, a real pen or camera.
+after leaving a page whose field had focus; a scroll drag starting on a field focuses it. Not
+covered: foldable hardware, a real pen or camera.
 
 ## Hardware keyboard manual test (Android and iOS)
 
