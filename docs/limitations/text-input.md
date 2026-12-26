@@ -399,10 +399,11 @@ across the JNI boundary.
 ### `textinput-scroll-drag-takes-focus` — a scroll drag that starts on an unfocused text field focuses it and opens the soft keyboard
 
 **Observed**: in a scrolling page with no field focused, put a finger on a text field and drag to
-scroll. The page scrolls, but the field keeps focus and the keyboard opens; on iOS the field was
-also seen to end below the shrunken page body until a key was typed. The cause is that a field takes
-focus on press, and the `Cancel` the scroll view sends when it claims the drag releases the field's
-pointer capture but keeps that focus.
+scroll. The page scrolls, but the field keeps focus and the keyboard opens (a downward drag in a
+scroll view with `dismiss_keyboard_on_drag` blurs it again); on iOS the field was also seen to end
+below the shrunken page body until a key was typed. The cause is that a field takes focus on press,
+and the `Cancel` the scroll view sends when it claims the drag releases the field's pointer capture
+but keeps that focus.
 
 **Applies to**: text fields inside a scroll view, on touch; observed on Android and iOS.
 
