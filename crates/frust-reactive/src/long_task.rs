@@ -12,7 +12,7 @@
 //! has run). The other methods, and dropping the task, work on any thread.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::ReactiveRuntime;
 use crate::executor::is_ui_thread;
@@ -85,6 +85,18 @@ impl LongTaskStop {
     }
 }
 
+/// What changed on a live [`LongTask`], as told to [`LongTask::on_change`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongTaskChange {
+    /// The task now has this protection.
+    Grant(LongTaskGrant),
+    /// The app was asked to stop: stop the work and finish the task as failed.
+    Stop(LongTaskStop),
+}
+
+type ChangeFn = dyn Fn(LongTaskChange) + Send + Sync;
+
 /// What a [`LongTask`] is, as told to the platform.
 #[derive(Debug, Clone)]
 pub struct LongTaskRequest {
@@ -130,6 +142,10 @@ pub struct LongTaskState {
     grant: AtomicU8,
     stop: AtomicU8,
     ended: AtomicBool,
+    /// The [`LongTask::on_change`] callback, gone once the task ended. Changes are made
+    /// under this lock, so each one meets the callback or its registration, never neither
+    /// or both. The callback is called and dropped only after the lock is released.
+    on_change: Mutex<Option<Arc<ChangeFn>>>,
 }
 
 impl LongTaskState {
@@ -138,25 +154,67 @@ impl LongTaskState {
             grant: AtomicU8::new(grant.code()),
             stop: AtomicU8::new(0),
             ended: AtomicBool::new(false),
+            on_change: Mutex::new(Option::None),
         }
     }
 
-    /// Record the protection this task really has.
-    pub fn set_grant(&self, grant: LongTaskGrant) {
-        self.grant.store(grant.code(), Ordering::SeqCst);
+    fn on_change_slot(&self) -> MutexGuard<'_, Option<Arc<ChangeFn>>> {
+        self.on_change.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Ask the app to stop. The first value wins.
+    /// Record the protection this task really has. A new value runs the app's
+    /// [`on_change`](LongTask::on_change) callback on this thread before returning.
+    pub fn set_grant(&self, grant: LongTaskGrant) {
+        let callback = {
+            let slot = self.on_change_slot();
+            let changed = self.grant.swap(grant.code(), Ordering::SeqCst) != grant.code();
+            slot.clone().filter(|_| changed)
+        };
+        if let Some(callback) = callback {
+            callback(LongTaskChange::Grant(grant));
+        }
+    }
+
+    /// Ask the app to stop. The first value wins, and runs the app's
+    /// [`on_change`](LongTask::on_change) callback on this thread before returning.
     pub fn request_stop(&self, stop: LongTaskStop) {
-        let _ = self
-            .stop
-            .compare_exchange(0, stop.code(), Ordering::SeqCst, Ordering::SeqCst);
+        let callback = {
+            let slot = self.on_change_slot();
+            let won = self
+                .stop
+                .compare_exchange(0, stop.code(), Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            slot.clone().filter(|_| won)
+        };
+        if let Some(callback) = callback {
+            callback(LongTaskChange::Stop(stop));
+        }
     }
 
     /// Claim the single right to end the platform task. Returns `true` for the first
-    /// caller only; whoever gets `true` must perform the platform end.
+    /// caller only; whoever gets `true` must perform the platform end. Later changes are
+    /// recorded but no longer reported, so request a stop before claiming the end.
     pub fn mark_ended(&self) -> bool {
-        !self.ended.swap(true, Ordering::SeqCst)
+        let (first, _callback) = {
+            let mut slot = self.on_change_slot();
+            (!self.ended.swap(true, Ordering::SeqCst), slot.take())
+        };
+        first
+    }
+
+    fn set_on_change(&self, callback: Arc<ChangeFn>) {
+        let (stop, _replaced) = {
+            let mut slot = self.on_change_slot();
+            let replaced = if self.ended() {
+                Option::None
+            } else {
+                slot.replace(callback.clone())
+            };
+            (self.stop(), replaced)
+        };
+        if let Some(stop) = stop {
+            callback(LongTaskChange::Stop(stop));
+        }
     }
 
     fn grant(&self) -> LongTaskGrant {
@@ -371,6 +429,22 @@ impl LongTask {
         self.state.stop()
     }
 
+    /// Call `f` once when the task is asked to stop, and each time its grant changes, until
+    /// it ends. A second call replaces `f`. If a stop was already requested, `f` runs with
+    /// it before this returns; for an earlier grant change, read [`grant`](Self::grant).
+    ///
+    /// `f` runs on the thread that made the change: any thread, possibly while the app is
+    /// in the background. Never write a signal in it: send through a
+    /// [`ui_queue`](crate::ui_queue()) made earlier on the UI thread.
+    ///
+    /// Signal the work and return, without panicking: platform code is waiting. `f` may
+    /// read the task, but must not report progress or text, finish or drop it, or wait for
+    /// a thread that does: the backend may hold a lock those need. A change made on another
+    /// thread just as the task ends may still be reported.
+    pub fn on_change(&self, f: impl Fn(LongTaskChange) + Send + Sync + 'static) {
+        self.state.set_on_change(Arc::new(f));
+    }
+
     /// End the task, telling the platform whether the work succeeded.
     pub fn finish(self, success: bool) {
         self.end(success);
@@ -398,7 +472,6 @@ impl Drop for LongTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::MutexGuard;
 
     fn setup() -> MutexGuard<'static, ()> {
         let g = crate::WAKER_TEST_LOCK
@@ -590,6 +663,150 @@ mod tests {
         assert_eq!(t.grant(), LongTaskGrant::None);
         f.state().set_grant(LongTaskGrant::ShortGrace);
         assert_eq!(t.grant(), LongTaskGrant::ShortGrace);
+    }
+
+    /// Registers a callback on `t` that records what it is told.
+    fn record_changes(t: &LongTask) -> Arc<Mutex<Vec<LongTaskChange>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| write.lock().unwrap().push(change));
+        seen
+    }
+
+    fn begin_with_fake() -> (LongTask, Arc<LongTaskState>) {
+        let f = Fake::arc();
+        set_long_task_backend(f.clone());
+        let t = LongTask::begin(&request());
+        (t, f.state())
+    }
+
+    #[test]
+    fn on_change_reports_the_first_stop_once_on_the_requesting_thread() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| {
+            let on = std::thread::current().id();
+            write.lock().unwrap().push((change, on));
+        });
+        let requester = std::thread::spawn(move || {
+            state.request_stop(LongTaskStop::UserCancelled);
+            state.request_stop(LongTaskStop::Expired);
+        });
+        let on = requester.thread().id();
+        requester.join().unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(LongTaskChange::Stop(LongTaskStop::UserCancelled), on)]
+        );
+    }
+
+    #[test]
+    fn on_change_reports_a_grant_only_when_it_differs() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = record_changes(&t);
+        state.set_grant(LongTaskGrant::Long);
+        assert!(seen.lock().unwrap().is_empty());
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.set_grant(LongTaskGrant::Long);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                LongTaskChange::Grant(LongTaskGrant::ShortGrace),
+                LongTaskChange::Grant(LongTaskGrant::Long),
+            ]
+        );
+    }
+
+    #[test]
+    fn on_change_registered_after_a_stop_is_called_at_once() {
+        let _g = setup();
+        // The second task was also ended by the platform, as an expiry does.
+        for platform_ended in [false, true] {
+            let (t, state) = begin_with_fake();
+            state.request_stop(LongTaskStop::Expired);
+            if platform_ended {
+                state.mark_ended();
+            }
+            let seen = record_changes(&t);
+            let expired = [LongTaskChange::Stop(LongTaskStop::Expired)];
+            assert_eq!(*seen.lock().unwrap(), expired);
+            state.request_stop(LongTaskStop::UserCancelled);
+            assert_eq!(*seen.lock().unwrap(), expired);
+        }
+    }
+
+    #[test]
+    fn a_stop_that_races_the_registration_is_reported_exactly_once() {
+        let _g = setup();
+        for _ in 0..200 {
+            let (t, state) = begin_with_fake();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let ready = start.clone();
+            let requester = std::thread::spawn(move || {
+                ready.wait();
+                state.request_stop(LongTaskStop::Expired);
+            });
+            start.wait();
+            let seen = record_changes(&t);
+            requester.join().unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_second_on_change_replaces_and_drops_the_first() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let old = record_changes(&t);
+        let new = record_changes(&t);
+        assert_eq!(Arc::strong_count(&old), 1);
+        state.set_grant(LongTaskGrant::None);
+        state.request_stop(LongTaskStop::Expired);
+        assert!(old.lock().unwrap().is_empty());
+        assert_eq!(new.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_on_change_callback_may_call_back_into_the_task() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let t = Arc::new(t);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (task, write) = (Arc::downgrade(&t), seen.clone());
+        t.on_change(move |_| {
+            let task = task.upgrade().expect("the test holds the task");
+            let now = (task.stop_requested(), task.grant());
+            write.lock().unwrap().push(now);
+            if now.0.is_some() {
+                // Takes the callback lock, so this hangs if the caller still holds it.
+                task.on_change(|_| {});
+            }
+        });
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.request_stop(LongTaskStop::Expired);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (Option::None, LongTaskGrant::ShortGrace),
+                (Some(LongTaskStop::Expired), LongTaskGrant::ShortGrace),
+            ]
+        );
+    }
+
+    #[test]
+    fn on_change_is_not_called_after_finish_and_is_dropped() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = record_changes(&t);
+        t.finish(true);
+        assert_eq!(Arc::strong_count(&seen), 1);
+        state.set_grant(LongTaskGrant::None);
+        state.request_stop(LongTaskStop::Expired);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]

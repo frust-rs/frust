@@ -174,12 +174,13 @@ the service is never started.
 
 ### Use it
 
-`LongTask` comes from `frust`. Begin it on the UI thread and move it to the work:
+`LongTask` comes from `frust`. Begin it on the UI thread and move it to the work. The
+thread that does the work owns the task and finishes it:
 
 ```rust
 use frust::{
     Component, Get, LongTask, LongTaskRequest, RwSignal, Set, View, button, column, spawn_blocking,
-    spawn_local_scoped, text,
+    text, ui_queue,
 };
 
 #[derive(Default)]
@@ -212,11 +213,11 @@ impl Export {
         let request = LongTaskRequest::new("export", "Exporting").subtitle("100 parts");
         let task = LongTask::begin(&request);
         status.set(format!("Exporting, grant {:?}", task.grant()));
-        spawn_local_scoped(async move {
-            if let Ok(done) = spawn_blocking(move || Self::export(task)).await {
-                let end = if done { "Exported" } else { "Stopped" };
-                status.set(end.to_string());
-            }
+        // Only shows the result. In the background it waits; the job does not.
+        let results = ui_queue(move |end: &str| status.set(end.to_string()));
+        spawn_blocking(move || {
+            let done = Self::export(task);
+            results.send(if done { "Exported" } else { "Stopped" });
         });
     }
 
@@ -244,10 +245,57 @@ as do `finish` and dropping the task. Dropping an unfinished task reports failur
 `set_progress` and `set_text` are ignored once the task has ended. On Android the
 notification is updated at most twice a second.
 
+### What runs in the background
+
+While a phone app is in the background, nothing services the UI thread's local
+queue, whatever the grant. `spawn_local` and `spawn_local_scoped` futures, timers,
+signal-driven effects and `ui_queue` updates do not advance until the app returns.
+
+So everything the job needs under a `Long` grant must run off the UI thread, in
+`spawn_blocking` or `spawn`: each step, starting the next job, and `finish`. If the
+work waits on a `spawn_local` future, it stops when the user leaves; if only such a
+future calls `finish`, the task stays open after the work is done. Run a queue of
+jobs under one `LongTask`, because `LongTask::begin` works only on the UI thread.
+
+### Learn of a stop at once
+
+A loop can check `stop_requested()` between steps. Work that waits, such as a
+download, can register `on_change` instead of polling. This example uses
+`CancellationToken` from `tokio-util`:
+
+```rust
+let cancel = CancellationToken::new();
+let on_stop = cancel.clone();
+task.on_change(move |change| {
+    if let LongTaskChange::Stop(_) = change {
+        on_stop.cancel();
+    }
+});
+spawn(async move {
+    let done = tokio::select! {
+        () = cancel.cancelled() => false,
+        done = download() => done,
+    };
+    task.finish(done);
+});
+```
+
+- `Stop` arrives once, with the first reason. If a stop was already requested, the
+  callback runs during registration. `Grant` arrives when the grant changes; read
+  `task.grant()` for a change made before you registered.
+- A task has one callback: a second `on_change` replaces the first. Changes after the
+  task ended are not reported.
+- The callback runs on the thread that made the change. It may be any thread, and the
+  app may be in the background. Write signals only from the UI thread: make a
+  `ui_queue` there first and send to it from the callback.
+- Signal the work and return. The callback may read `grant()` and `stop_requested()`,
+  but must not call `set_progress`, `set_text` or `finish`, drop the task, or wait for
+  a thread that does: on iOS that can deadlock.
+
 ### Grants
 
 `task.grant()` says how much protection the task has. It can change after
-`begin`, so read it again when it matters.
+`begin`: read it again when it matters, or register `on_change`.
 
 | Grant | When |
 |---|---|
@@ -283,8 +331,9 @@ Center that the app cannot remove.
 - Begin from a user action, while the app is visible.
 - One long task per process.
 - Report progress regularly.
-- When `stop_requested()` returns a value, stop the work and call
-  `finish(false)`.
+- Do the work, and call `finish`, off the UI thread.
+- When `stop_requested()` returns a value or `on_change` reports `Stop`, stop the
+  work and call `finish(false)`.
 
 | `stop_requested()` | Reported on |
 |---|---|

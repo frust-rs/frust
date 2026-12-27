@@ -60,8 +60,8 @@ pub use background_task::{
 };
 pub use deep_link::{DeepLink, DeepLinks, deep_links, push_deep_link};
 pub use long_task::{
-    LongTask, LongTaskBackend, LongTaskGrant, LongTaskRequest, LongTaskState, LongTaskStop,
-    install_long_task_backend, set_long_task_backend,
+    LongTask, LongTaskBackend, LongTaskChange, LongTaskGrant, LongTaskRequest, LongTaskState,
+    LongTaskStop, install_long_task_backend, set_long_task_backend,
 };
 pub use menu::{MenuEvent, MenuEvents, menu_events, push_menu_event};
 pub use owner_id::OwnerId;

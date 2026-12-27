@@ -2473,7 +2473,8 @@ pub use frust_reactive::{
 /// `LongTask::begin(&LongTaskRequest::new("export", "Exporting"))` on the UI thread, move
 /// the task to the work, check [`LongTask::stop_requested`] as it goes (every
 /// [`LongTaskStop`] means stop and `finish(false)`), and end with `finish(success)`.
-pub use frust_reactive::{LongTask, LongTaskGrant, LongTaskRequest, LongTaskStop};
+/// [`LongTask::on_change`] reports a stop or a new grant at once, as a [`LongTaskChange`].
+pub use frust_reactive::{LongTask, LongTaskChange, LongTaskGrant, LongTaskRequest, LongTaskStop};
 
 /// The Android back-press source (`frust-reactive`'s
 /// process-wide back source — see its `back` module docs). A mobile shell
