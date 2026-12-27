@@ -84,7 +84,12 @@
 //! least `44px` tall where the bar has the room and never changes the bar's
 //! layout. It covers whichever title the bar shows, so the large variant's big
 //! title takes the press there; the selection face shows a count instead of a
-//! title, and the title button, its mark and its label are absent from it.
+//! title, and the title button, its mark and its label are absent from it. A
+//! mouse press on the target also takes keyboard focus; a touch press does not.
+//!
+//! The bar does not mirror for a right-to-left title: title and subtitle start
+//! at the same left edge as a left-to-right one (or are centred), and the mark
+//! stays on the right of the text. The target covers the text where it paints.
 //!
 //! # Selection mode
 //!
@@ -135,8 +140,8 @@ use frust::authoring::text::{
 };
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
-    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
-    ViewSeq, Widget, erase_callback,
+    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerEvent, PointerPhase,
+    PointerSource, SemanticsCtx, View, ViewSeq, Widget, erase_callback,
 };
 use frust::{Curve, FrameTime, IconData};
 use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Size};
@@ -577,6 +582,24 @@ impl ShapedRun {
         size
     }
 
+    /// [`layout_with`](Self::layout_with), aligned to the run's own width: its
+    /// text then spans `size().width` from the paint origin in either paragraph
+    /// direction. A bounded right-to-left run would start past the room it
+    /// leaves over.
+    fn layout_hugged(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        ellipsize: bool,
+    ) -> Size {
+        let size = self.layout_with(ctx, style, max_width, ellipsize);
+        if let Some(laid) = &mut self.layout {
+            *laid = laid.aligned_to(size.width as f32);
+        }
+        size
+    }
+
     fn size(&self) -> Size {
         self.layout.as_ref().map(|l| l.size()).unwrap_or(Size::ZERO)
     }
@@ -631,6 +654,12 @@ fn title_target(content: Rect, free: Rect) -> Rect {
     let x0 = (content.x0 - TITLE_HIT_PAD).max(free.x0);
     let x1 = (content.x1 + TITLE_HIT_PAD).min(free.x1).max(x0);
     Rect::new(x0, y0, x1, y0 + h)
+}
+
+/// Whether `p` is another button going down or up during a held press: neither
+/// that press's release nor a new one.
+fn other_button(p: &PointerEvent) -> bool {
+    matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p)
 }
 
 /// A staged title crossfade: the outgoing run plus its progress driver.
@@ -853,8 +882,9 @@ impl<State: 'static> AppBarView<State> {
     /// trailing mark (see [`title_trailing`](Self::title_trailing)) and the
     /// subtitle are one target: a primary press released inside it, Enter or
     /// Space while it holds keyboard focus, and an accessibility Click each
-    /// fire once. The target is at least 44 px tall where the bar's height
-    /// allows and never moves the bar's content.
+    /// fire once. A mouse press also takes keyboard focus; a touch press does
+    /// not. The target is at least 44 px tall where the bar's height allows and
+    /// never moves the bar's content.
     ///
     /// With [`large`](Self::large) the big title takes the press. Inert in
     /// [selection mode](Self::selection), whose face shows a count, not the
@@ -878,12 +908,13 @@ impl<State: 'static> AppBarView<State> {
     }
 
     /// Draw a small mark (a chevron, say) after the title text, in the title's
-    /// ink. It is part of the title: [`title_position`](Self::title_position)
-    /// places text and mark as one group, and a press on it is a press on the
-    /// title (see [`on_title_press`](Self::on_title_press)). Its width comes
-    /// out of the title's, which is then one line cut with an ellipsis, so both
-    /// fit between the leading and action slots; a bar with no room for the
-    /// mark leaves it out.
+    /// ink: on the right of the text, for a right-to-left title too. It is part
+    /// of the title: [`title_position`](Self::title_position) places text and
+    /// mark as one group, and a press on it is a press on the title (see
+    /// [`on_title_press`](Self::on_title_press)). Its width comes out of the
+    /// title's, which is then one line cut with an ellipsis, so both fit
+    /// between the leading and action slots; a bar with no room for the mark
+    /// leaves it out.
     ///
     /// With [`large`](Self::large) the mark follows the big title and scales
     /// with it. Not drawn in [selection mode](Self::selection).
@@ -1674,17 +1705,17 @@ impl AppBarWidget {
         let ellipsize = self.title_mark.is_some();
         let title_size = self
             .title
-            .layout_with(ctx, &title_style, title_max, ellipsize);
+            .layout_hugged(ctx, &title_style, title_max, ellipsize);
         if let Some(stage) = &mut self.title_stage {
             stage
                 .old
-                .layout_with(ctx, &title_style, title_max, ellipsize);
+                .layout_hugged(ctx, &title_style, title_max, ellipsize);
         }
         let subtitle_style = subtitle_style(&families.subtitle, colors.subtitle_ink);
         let subtitle_size = self
             .subtitle
             .as_mut()
-            .map(|s| s.layout(ctx, &subtitle_style, Some(zone_w as f32)));
+            .map(|s| s.layout_hugged(ctx, &subtitle_style, Some(zone_w as f32), false));
         self.count.layout(
             ctx,
             &count_style(&families.count, colors.accent),
@@ -1805,7 +1836,7 @@ impl AppBarWidget {
         let (side_l, side_r) = self.side_insets;
         let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X - side_l - side_r).max(0.0);
         let mark_w = self.reserve_title_mark(size_px, bt_max_w);
-        let bt_size = self.big_title.layout_with(
+        let bt_size = self.big_title.layout_hugged(
             ctx,
             &big_title_style(&families.big_title, size_px, colors.title_ink),
             Some((bt_max_w - mark_w) as f32),
@@ -2140,6 +2171,9 @@ impl AppBarWidget {
             && let InputEvent::Pointer(p) = event
         {
             if self.banner_action_captured {
+                if other_button(p) {
+                    return EventResult::Ignored;
+                }
                 match p.phase {
                     PointerPhase::Move => {
                         self.banner_action_pressed = self.banner_action_rect.contains(p.position);
@@ -2182,6 +2216,9 @@ impl AppBarWidget {
             && let InputEvent::Pointer(p) = event
         {
             if self.close_captured {
+                if other_button(p) {
+                    return EventResult::Ignored;
+                }
                 match p.phase {
                     PointerPhase::Move => {
                         self.close_pressed = self.close_rect.contains(p.position);
@@ -2222,8 +2259,11 @@ impl AppBarWidget {
         // A press the title holds: every phase is its own until the release.
         if self.title_captured
             && let InputEvent::Pointer(p) = event
-            && p.phase != PointerPhase::Down
+            && (p.phase != PointerPhase::Down || other_button(p))
         {
+            if other_button(p) {
+                return EventResult::Ignored;
+            }
             let inside = self.title_rect.contains(p.position);
             match p.phase {
                 PointerPhase::Up => {
@@ -2266,6 +2306,11 @@ impl AppBarWidget {
                     && presses(p)
                     && self.title_rect.contains(p.position) =>
             {
+                // A mouse press takes focus; a touch tap leaves a focused field
+                // its session.
+                if ctx.pointer_id().source == PointerSource::Mouse {
+                    ctx.request_focus();
+                }
                 self.title_pressed = true;
                 self.title_captured = true;
                 ctx.capture_pointer();
@@ -2403,8 +2448,9 @@ impl AppBarWidget {
         }
     }
 
-    /// Paint a title `run` at `at` with the trailing mark after it, centred on
-    /// the run's height.
+    /// Paint a title `run` at `at` with the trailing mark on its right, centred
+    /// on the run's height. The run is laid out hugged, so its text ends at its
+    /// width in either direction.
     fn paint_marked_run(&self, run: &ShapedRun, at: Point, ink: Color, scene: &mut dyn PaintScene) {
         run.paint(at, scene);
         if let Some(mark) = &self.title_mark
@@ -4365,6 +4411,227 @@ mod tests {
                 "named by the big title"
             );
         }
+    }
+
+    // ---- Right-to-left titles ----------------------------------------------
+
+    const RTL_TITLE: &str = "שלום עולם";
+    const LONG_RTL: &str = "שלום עולם זהו טקסט ארוך מאוד שלא נכנס בשורה אחת של הסרגל הזה";
+
+    /// Where the bar's glyphs and marks (vector fills) land.
+    #[derive(Default)]
+    struct TitleInk {
+        glyphs: Vec<Point>,
+        marks: Vec<Point>,
+    }
+    impl PaintScene for TitleInk {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            for g in &run.glyphs {
+                let at = Point::new(f64::from(g.x), f64::from(g.y));
+                self.glyphs.push(run.transform * at);
+            }
+        }
+        fn fill_path(&mut self, o: Point, _p: &BezPath, _b: &Brush) {
+            self.marks.push(o);
+        }
+    }
+    impl TitleInk {
+        /// The first and last glyph origins across the bar.
+        fn span(&self) -> (f64, f64) {
+            assert!(!self.glyphs.is_empty(), "the title painted");
+            self.glyphs
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), g| {
+                    (a.min(g.x), b.max(g.x))
+                })
+        }
+    }
+
+    /// A pressable, marked `title` with no slots, compact or large.
+    fn wide_title(title: &'static str, large: bool) -> AppBarView<TitlePresses> {
+        let view = app_bar(title)
+            .title_trailing(frust::icons::CHEVRON_RIGHT)
+            .on_title_press(|s: &mut TitlePresses| s.title += 1);
+        if large {
+            view.large(large_config(
+                title,
+                frust::SizedBox::<TitlePresses>(Some(120.0), Some(12.0)),
+            ))
+        } else {
+            view
+        }
+    }
+
+    fn title_ink(root: &mut TitleRoot) -> TitleInk {
+        let mut ink = TitleInk::default();
+        root.paint(&mut ink, FrameTime::ZERO);
+        ink
+    }
+
+    #[test]
+    fn a_right_to_left_title_is_pressed_where_it_paints() {
+        for large in [false, true] {
+            let (mut root, mut state) = title_root(move |_| wide_title(RTL_TITLE, large));
+            let ink = title_ink(&mut root);
+            let (first, last) = ink.span();
+            let bar = root_title(&root);
+            let rect = bar.title_rect;
+            let (run, at) = if large {
+                (&bar.big_title, bar.big_title_pos)
+            } else {
+                (&bar.title, bar.title_pos)
+            };
+            let end = at.x + run.size().width;
+            assert!(rect.width() < 200.0, "a short title in a wide zone");
+            assert!(
+                (first - at.x).abs() < 0.01,
+                "large {large}: {first} at {}",
+                at.x
+            );
+            assert!(last < end && rect.x0 <= first && end <= rect.x1);
+
+            // The mark follows the painted text.
+            let [mark] = ink.marks[..] else {
+                panic!("one mark: {:?}", ink.marks)
+            };
+            assert!((mark.x - (end + TITLE_MARK_GAP)).abs() < 0.01);
+            assert!(mark.x + bar.title_mark_edge <= rect.x1);
+
+            let update = root.semantics();
+            let bounds = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button)
+                .and_then(|(_, n)| n.bounds())
+                .expect("the title button has bounds");
+            assert!(bounds.x0 <= first && end <= bounds.x1);
+
+            let on_text = Point::new((first + last) / 2.0, rect.center().y);
+            send(&mut root, &mut state, PointerPhase::Down, on_text);
+            send(&mut root, &mut state, PointerPhase::Up, on_text);
+            assert_eq!(state.title, 1, "large {large}: the visible title");
+            let empty = Point::new(320.0, rect.center().y);
+            send(&mut root, &mut state, PointerPhase::Down, empty);
+            send(&mut root, &mut state, PointerPhase::Up, empty);
+            assert_eq!(state.title, 1, "large {large}: the empty side");
+        }
+    }
+
+    /// Cut, on two lines, centred, and in the subtitle. The two lines come from
+    /// a newline: a soft wrap hangs its invisible space off the line's edge,
+    /// which the probe would count as ink.
+    #[test]
+    fn every_right_to_left_title_row_paints_inside_the_target() {
+        let unmarked = |title| app_bar(title).on_title_press(|s: &mut TitlePresses| s.title += 1);
+        let views: [&dyn Fn() -> AppBarView<TitlePresses>; 5] = [
+            &|| wide_title(LONG_RTL, false),
+            &|| wide_title(LONG_RTL, true),
+            &|| unmarked("שלום\nשלום עולם"),
+            &|| wide_title(RTL_TITLE, false).title_position(TitlePosition::Center),
+            &|| unmarked("edge-1").subtitle(RTL_TITLE),
+        ];
+        for (i, view) in views.into_iter().enumerate() {
+            let (mut root, _) = title_root(|_| view());
+            let (first, last) = title_ink(&mut root).span();
+            let rect = root_title(&root).title_rect;
+            assert!(
+                rect.x0 <= first && last <= rect.x1,
+                "view {i}: {first}..{last} in {rect:?}"
+            );
+        }
+    }
+
+    // ---- Buttons and focus on the title ------------------------------------
+
+    fn secondary_at(phase: PointerPhase, position: Point) -> InputEvent {
+        InputEvent::Pointer(PointerEvent {
+            phase,
+            position,
+            button: PointerButton::Secondary,
+        })
+    }
+
+    #[test]
+    fn a_secondary_release_does_not_complete_a_held_title_press() {
+        let (mut root, mut state) = title_root(title_bar);
+        let at = root_title(&root).title_rect.center();
+        send(&mut root, &mut state, PointerPhase::Down, at);
+        root.event(&mut state, &secondary_at(PointerPhase::Down, at));
+        root.event(&mut state, &secondary_at(PointerPhase::Up, at));
+        assert_eq!(state.title, 0);
+        assert!(root_title(&root).title_pressed, "the press is still held");
+        send(&mut root, &mut state, PointerPhase::Up, at);
+        assert_eq!(state.title, 1, "its own release completes it");
+    }
+
+    #[test]
+    fn a_secondary_release_does_not_complete_a_held_banner_action_or_close() {
+        let hits = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
+        let banner = banner_bar("connection lost").banner_action("Retry", move |_: &mut ()| {
+            h.set(h.get() + 1);
+        });
+        let h = hits.clone();
+        let selecting = app_bar::<()>("t").selection(Some(selection_bar(1, move |_: &mut ()| {
+            h.set(h.get() + 1);
+        })));
+        for (view, close) in [(banner, false), (selecting, true)] {
+            hits.set(0);
+            let mut w = build(&view);
+            w.banner_progress = 1.0;
+            layout(&mut w, Size::new(360.0, 200.0), None);
+            let at = if close {
+                w.close_rect.center()
+            } else {
+                w.banner_action_rect.center()
+            };
+            deliver_banner(
+                &mut w,
+                &[
+                    pointer(PointerPhase::Down, at),
+                    secondary_at(PointerPhase::Down, at),
+                    secondary_at(PointerPhase::Up, at),
+                ],
+            );
+            assert_eq!(hits.get(), 0, "close {close}");
+            deliver_banner(&mut w, &[pointer(PointerPhase::Up, at)]);
+            assert_eq!(hits.get(), 1, "close {close}");
+        }
+    }
+
+    #[test]
+    fn a_mouse_press_on_the_title_takes_focus_and_a_touch_press_does_not() {
+        use frust::authoring::NamedKey;
+        let (mut root, mut state) = title_root(title_bar);
+        let at = root_title(&root).title_rect.center();
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let InputEvent::Pointer(event) = pointer(phase, at) else {
+                unreachable!()
+            };
+            root.event(
+                &mut state,
+                &InputEvent::PointerContact {
+                    pointer_id: frust::authoring::PointerId::touch(0),
+                    event,
+                },
+            );
+        }
+        assert_eq!(state.title, 1);
+        assert!(!root.is_focus_active(), "a touch press takes no focus");
+        root.event(&mut state, &named_key(NamedKey::Enter));
+        assert_eq!(state.title, 1);
+
+        // From a focused child, so the title has to win the focus over.
+        root.event(&mut state, &named_key(NamedKey::Tab));
+        root.event(&mut state, &named_key(NamedKey::Tab));
+        send(&mut root, &mut state, PointerPhase::Down, at);
+        send(&mut root, &mut state, PointerPhase::Up, at);
+        assert_eq!(state.title, 2);
+        assert!(root.is_focus_active(), "a mouse press takes focus");
+        root.event(&mut state, &named_key(NamedKey::Enter));
+        assert_eq!((state.title, state.leading), (3, 0));
     }
 
     #[test]
