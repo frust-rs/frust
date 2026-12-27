@@ -10,10 +10,10 @@
 //!
 //! [`show_glyph_popover`] pushes a [`GlyphPopoverView`] as a **transparent
 //! navigator page** with [`TransitionSpec::NONE`]: the page below stays
-//! visible (nothing is painted for the scrim, unlike a dialog's dimmed
-//! barrier), and only the event pass treats "outside the panel" as a dismiss
-//! gesture. Input reaches only the top page, so the popover is modal: a press
-//! outside the panel never reaches the page below. The page is marked with a
+//! visible (undimmed unless the view asks for a [scrim](#scrim)), and the
+//! event pass treats "outside the panel" as a dismiss gesture. Input reaches
+//! only the top page, so the popover is modal: a press outside the panel never
+//! reaches the page below. The page is marked with a
 //! [`PageToken`] and removed with [`NavigatorController::pop_page`] when the
 //! exit lands, so a page the app pushed above the popover while it was exiting
 //! stays.
@@ -51,6 +51,19 @@
 //! (`frust::OverlaySide`, `frust::OverlayAlign`), re-exported from this module
 //! so a Glyph-only app can name them as `frust_glyph::OverlaySide`.
 //!
+//! # Scrim
+//!
+//! [`scrim(true)`](GlyphPopoverView::scrim) dims what is behind the popover: a
+//! fill of the whole window, painted beneath the panel in the theme's `scrim`
+//! role at the command palette's 0.55 alpha. It is off by default. The scrim
+//! fades in with the enter and out with the exit, following the panel's own
+//! progress, and is never scaled or slid.
+//!
+//! The scrim is paint only. An outside press is consumed by the popover and
+//! never reaches the content underneath whether or not a scrim is painted, and
+//! whether it closes the popover still follows
+//! [`dismissable`](GlyphPopoverView::dismissable).
+//!
 //! # Enter/exit staging
 //!
 //! The panel stages its own motion from `PaintCtx::frame_time`, with the
@@ -58,7 +71,8 @@
 //! faces the anchor while sliding 8 px in from the anchor's direction, over
 //! the theme's `fast` duration and spatial curve (200 ms unthemed); the exit
 //! reverses over the `instant` duration and exit curve (120 ms unthemed).
-//! Only geometry animates; the fill, border and shadow are never faded. A
+//! Only the panel's geometry animates; its fill, border and shadow are never
+//! faded (the [scrim](#scrim) is what fades). A
 //! close mid-enter ramps down from the enter's current progress rather than
 //! from full size, and a close before the first frame paints removes the
 //! popover with no animation at all (still calling `on_close` once).
@@ -157,6 +171,10 @@ const BORDER: Color = Color::from_rgb8(0x3e, 0x3f, 0x44);
 /// Panel corner radius, unthemed (`--radius-md`, 10 px).
 const RADIUS: f64 = 10.0;
 const BORDER_WIDTH: f64 = 1.0;
+/// Unthemed-fallback scrim base color (the command palette's).
+const SCRIM: Color = Color::from_rgb8(0x00, 0x00, 0x00);
+/// Scrim opacity at full enter (the command palette's).
+const SCRIM_ALPHA: f32 = 0.55;
 /// Corner-rounding tolerance for the border stroke.
 const PATH_TOLERANCE: f64 = 0.1;
 
@@ -215,6 +233,13 @@ fn resolve_border(theme: Option<&Theme>) -> Color {
     }
 }
 
+fn resolve_scrim(theme: Option<&Theme>) -> Color {
+    match theme {
+        Some(t) => t.scheme().scrim,
+        None => SCRIM,
+    }
+}
+
 fn resolve_radius(theme: Option<&Theme>) -> f64 {
     match theme {
         Some(t) => t.shape.medium,
@@ -256,6 +281,7 @@ pub struct GlyphPopoverView<State: 'static> {
     offset: f64,
     max_width: f64,
     dismissable: bool,
+    scrim: bool,
     on_close: Option<OnClose>,
     semantics_label: Option<String>,
     /// The shared close-signal cell (back press and handle) — wired
@@ -282,6 +308,7 @@ pub fn glyph_popover<State: 'static>(
         offset: DEFAULT_OFFSET,
         max_width: DEFAULT_MAX_WIDTH,
         dismissable: true,
+        scrim: false,
         on_close: None,
         semantics_label: None,
         dismiss_signal: None,
@@ -333,6 +360,18 @@ impl<State: 'static> GlyphPopoverView<State> {
     /// all three; [`GlyphPopoverHandle::close`] still closes it.
     pub fn dismissable(mut self, dismissable: bool) -> Self {
         self.dismissable = dismissable;
+        self
+    }
+
+    /// Whether to dim what is behind the popover with a full-window scrim in
+    /// the theme's `scrim` role (default `false`). The scrim fades with the
+    /// popover's enter and exit.
+    ///
+    /// It does not change dismissal: an outside press still follows
+    /// [`dismissable`](Self::dismissable), and it is consumed by the popover,
+    /// never reaching the content underneath. That holds without a scrim too.
+    pub fn scrim(mut self, scrim: bool) -> Self {
+        self.scrim = scrim;
         self
     }
 
@@ -479,6 +518,8 @@ pub struct GlyphPopoverWidget {
     max_width: f64,
     content: ChildPod,
     dismissable: bool,
+    /// Whether the full-window scrim is painted behind the panel.
+    scrim: bool,
     on_close: Option<OnClose>,
     semantics_label: Option<String>,
     dismiss_signal: Option<Rc<Cell<u64>>>,
@@ -611,6 +652,7 @@ impl<State: 'static> View<State> for GlyphPopoverView<State> {
             max_width: self.max_width,
             content: frust::authoring::build_child(&self.content, ctx),
             dismissable: self.dismissable,
+            scrim: self.scrim,
             on_close: self.on_close.clone(),
             semantics_label: self.semantics_label.clone(),
             dismiss_signal: self.dismiss_signal.clone(),
@@ -655,6 +697,10 @@ impl<State: 'static> View<State> for GlyphPopoverView<State> {
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         element.dismissable = self.dismissable;
+        if element.scrim != self.scrim {
+            element.scrim = self.scrim;
+            flags |= ChangeFlags::PAINT;
+        }
         // Closures aren't comparable; reinstall the close adapter.
         element.on_close = self.on_close.clone();
         element.semantics_label = self.semantics_label.clone();
@@ -729,6 +775,17 @@ impl Widget for GlyphPopoverWidget {
         }
         let theme = Theme::from_paint_ctx(ctx);
         let reduced = reduce_motion(theme);
+
+        // Beneath the panel and outside its layer and transform: the scrim
+        // fades on the progress alone and always covers the window.
+        if self.scrim {
+            let alpha = SCRIM_ALPHA * progress.clamp(0.0, 1.0) as f32;
+            scene.fill_rect(
+                ctx.origin(),
+                ctx.size(),
+                with_alpha(resolve_scrim(theme), alpha),
+            );
+        }
 
         let origin = ctx.origin().to_vec2();
         let panel = self.panel + origin;
@@ -952,9 +1009,16 @@ mod tests {
         layers: Vec<f32>,
         clips: Vec<(Point, Size)>,
         rrects: Vec<(Point, Size)>,
+        /// Plain rect fills, each with whether anything of the panel (its
+        /// fill, layer or transform) had been recorded before it.
+        rects: Vec<(Point, Size, Color, bool)>,
     }
     impl PaintScene for Recorder {
-        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            let after_panel =
+                !(self.rrects.is_empty() && self.layers.is_empty() && self.transforms.is_empty());
+            self.rects.push((o, s, c, after_panel));
+        }
         fn draw_text(&mut self, _o: Point, _t: &str) {}
         fn fill_rounded_rect(&mut self, o: Point, s: Size, _r: f64, _c: Color) {
             self.rrects.push((o, s));
@@ -1188,6 +1252,89 @@ mod tests {
         assert!((first_exit - last_enter).abs() < 1e-6);
         let later = paint_at(&mut w, 120.0, Some(&theme)).layers[0];
         assert!(later < first_exit);
+    }
+
+    // -- Scrim ---------------------------------------------------------------------
+
+    /// The one scrim fill of a frame: the whole window, beneath the panel.
+    fn scrim_of(rec: &Recorder) -> Color {
+        assert_eq!(rec.rects.len(), 1, "one scrim fill");
+        let (origin, size, color, after_panel) = rec.rects[0];
+        assert_eq!((origin, size), (Point::ZERO, AREA), "covers the window");
+        assert!(!after_panel, "painted before the panel");
+        assert!(!rec.rrects.is_empty(), "the panel follows it");
+        color
+    }
+
+    #[test]
+    fn no_scrim_is_painted_by_default() {
+        let theme = crate::baseline();
+        for theme in [None, Some(&theme)] {
+            let mut w = laid(glyph_popover(ANCHOR, content(120.0, 40.0)));
+            for ms in [0.0, 50.0, 500.0, 516.0] {
+                assert!(paint_at(&mut w, ms, theme).rects.is_empty(), "at {ms} ms");
+            }
+            w.begin_exit();
+            for ms in [532.0, 570.0, 900.0] {
+                assert!(paint_at(&mut w, ms, theme).rects.is_empty(), "at {ms} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scrim_covers_the_window_in_the_themes_scrim_role() {
+        let dark = crate::baseline();
+        let light = dark.clone().with_brightness(frust::Brightness::Light);
+        // Not the baseline: a scrim role no built-in fallback could produce.
+        let mut custom = crate::baseline();
+        let sentinel = Color::from_rgb8(0xa0, 0x11, 0x5a);
+        custom.light.scrim = sentinel;
+        custom.dark.scrim = sentinel;
+
+        for theme in [None, Some(&dark), Some(&light), Some(&custom)] {
+            let mut w = laid(glyph_popover(ANCHOR, content(120.0, 40.0)).scrim(true));
+            paint_at(&mut w, 0.0, theme);
+            paint_at(&mut w, 500.0, theme);
+            assert_eq!(w.phase, Phase::Shown);
+            let color = scrim_of(&paint_at(&mut w, 516.0, theme));
+            assert_eq!(color, with_alpha(resolve_scrim(theme), SCRIM_ALPHA));
+        }
+        assert_eq!(resolve_scrim(Some(&custom)), sentinel);
+    }
+
+    #[test]
+    fn the_scrim_fades_with_the_enter_and_exit() {
+        let mut reduced = crate::baseline();
+        reduced.motion.reduce_motion = true;
+        for theme in [&crate::baseline(), &reduced] {
+            let mut w = laid(glyph_popover(ANCHOR, content(120.0, 40.0)).scrim(true));
+            let alpha = |rec: &Recorder| scrim_of(rec).components[3];
+            assert_eq!(alpha(&paint_at(&mut w, 0.0, Some(theme))), 0.0);
+            let entering = alpha(&paint_at(&mut w, 40.0, Some(theme)));
+            assert!(entering > 0.0 && entering < SCRIM_ALPHA, "{entering}");
+            paint_at(&mut w, 500.0, Some(theme));
+            assert_eq!(alpha(&paint_at(&mut w, 516.0, Some(theme))), SCRIM_ALPHA);
+
+            w.begin_exit();
+            paint_at(&mut w, 532.0, Some(theme));
+            let leaving = alpha(&paint_at(&mut w, 572.0, Some(theme)));
+            assert!(leaving > 0.0 && leaving < SCRIM_ALPHA, "{leaving}");
+        }
+    }
+
+    #[test]
+    fn turning_the_scrim_on_or_off_asks_for_a_repaint() {
+        let off = glyph_popover(ANCHOR, content(120.0, 40.0));
+        let on = glyph_popover(ANCHOR, content(120.0, 40.0)).scrim(true);
+        let mut w = widget(&off);
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        let flags = View::<()>::rebuild(&on, &off, &mut w, &mut ctx);
+        assert!(w.scrim);
+        assert!(flags.contains(ChangeFlags::PAINT));
+        let flags = View::<()>::rebuild(&off, &on, &mut w, &mut ctx);
+        assert!(!w.scrim);
+        assert!(flags.contains(ChangeFlags::PAINT));
     }
 
     // -- Semantics ---------------------------------------------------------------
@@ -1597,6 +1744,46 @@ mod tests {
             "the dismissing press was swallowed"
         );
         rig.assert_closed_once();
+    }
+
+    #[test]
+    fn an_outside_press_on_a_scrim_closes_or_stays_but_never_reaches_below() {
+        for dismissable in [true, false] {
+            let mut rig = Rig::new();
+            let closes = rig.closes.clone();
+            show_glyph_popover(
+                &rig.controller,
+                move || {
+                    let closes = closes.clone();
+                    glyph_popover(
+                        ANCHOR,
+                        core_any::<NavState, _>(tap(120.0, 40.0, |s| s.inside_taps += 1)),
+                    )
+                    .scrim(true)
+                    .dismissable(dismissable)
+                    .on_close(move || closes.set(closes.get() + 1))
+                },
+                |state: &mut NavState, _result: PopResult| state.results += 1,
+            );
+            rig.settle();
+            let mut rec = Recorder::default();
+            rig.root.paint(&mut rec, ft_ms(rig.clock_ms));
+            assert!(
+                rec.rects
+                    .iter()
+                    .any(|&(o, s, _, _)| (o, s) == (Point::ZERO, AREA)),
+                "the scrim is up"
+            );
+
+            rig.tap_at(OUTSIDE);
+            assert_eq!(rig.state.below_taps, 0, "not delivered beneath");
+            if dismissable {
+                rig.assert_closed_once();
+            } else {
+                assert_eq!(rig.controller.depth(), 2, "still open");
+                assert_eq!(rig.closes.get(), 0);
+            }
+        }
     }
 
     #[test]
