@@ -31,9 +31,10 @@ The layout is shared with the window, but the pixels are not promised to match o
 `baseline`, `clipped`, `approximate_bounds` and `skipped_glyphs` are the same on every CPU, so a
 caller can align by them. A colour channel may differ by one level, so compare the pixels of
 different machines with a tolerance. `vello_cpu` draws with the best SIMD level the CPU has, and
-those levels round differently; arm64 cannot be held at one fixed level. For an `hvgl` face, sizes
-and positions come from the system's outlines: the same on every CPU with one OS version, but an OS
-update that changes the font may change them.
+those levels round differently. A fixed level is not an option: `fearless_simd` has no scalar level
+on arm64 unless a cargo feature of its own is on. For an `hvgl` face, sizes and positions come from
+the system's outlines: the same on every CPU with one OS version, but an OS update that changes the
+font may change them.
 
 ## Key Types
 
