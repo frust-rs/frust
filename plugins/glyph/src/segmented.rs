@@ -30,6 +30,18 @@
 //!
 //! The incoming constraints still bound the final size.
 //!
+//! # Tone and disabled state
+//!
+//! - [`SegmentedControlView::selection_tone`] picks the active label's colour
+//!   role: `primary` ([`SelectionTone::Accent`], the default) or `on_surface`
+//!   ([`SelectionTone::Neutral`]). Fills, border, inactive labels and count
+//!   pills are the same under both.
+//! - [`SegmentedControlView::active_label_color`] replaces the active label's
+//!   colour outright, whatever the tone.
+//! - [`SegmentedControlView::disabled`] paints the whole control, the selected
+//!   segment included, at 0.38 of its alpha. It ignores input and reports every
+//!   segment as disabled to assistive technology.
+//!
 //! # Per-brightness active treatment (the source's dark/light split)
 //!
 //! The source deliberately treats the active segment differently per
@@ -63,6 +75,7 @@
 //! Glyph's IBM Plex Mono stack unthemed, so a theme swap reshapes the labels
 //! (see [`crate::badge`]'s Typeface section).
 
+use crate::SelectionTone;
 use crate::badge::{BadgeVariant, LayoutGuard};
 use crate::pill::{PillLayout, measure_count_pill, paint_count_pill};
 use std::rc::Rc;
@@ -115,12 +128,30 @@ const SEG_CONTAINER_BORDER: Color = Color::from_rgb8(0x3e, 0x3f, 0x44); // borde
 const SEG_ACTIVE_FILL_DARK: Color = Color::from_rgb8(0x27, 0x2d, 0x3d); // bg-overlay
 const SEG_ACTIVE_TEXT: Color = Color::from_rgb8(0xff, 0xb6, 0x27); // amber
 const SEG_INACTIVE_TEXT: Color = Color::from_rgb8(0x6b, 0x65, 0x56); // fg-dim
+const SEG_NEUTRAL_ACTIVE_TEXT: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // fg
+
+/// Alpha multiplier for every colour of a disabled control, the same as the
+/// baseline button's.
+const SEG_DISABLED_ALPHA: f32 = 0.38;
 
 /// Return `color` with its alpha channel replaced (mirrors the same helper in
 /// the sibling Glyph widgets).
 fn with_alpha(color: Color, alpha: f32) -> Color {
     let c = color.components;
     Color::new([c[0], c[1], c[2], alpha])
+}
+
+/// Return `color` with its alpha channel multiplied by [`SEG_DISABLED_ALPHA`].
+fn disabled_alpha(color: Color) -> Color {
+    with_alpha(color, color.components[3] * SEG_DISABLED_ALPHA)
+}
+
+/// The per-control settings that decide the palette.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SegStyle {
+    tone: SelectionTone,
+    active_label: Option<Color>,
+    disabled: bool,
 }
 
 /// The resolved segmented-control palette.
@@ -135,9 +166,9 @@ struct SegColors {
 }
 
 /// Resolve the full palette — see the module docs for the per-brightness
-/// active-segment split.
-fn resolve_seg_colors(theme: Option<&Theme>) -> SegColors {
-    match theme {
+/// active-segment split, the tone and the disabled dimming.
+fn resolve_seg_colors(theme: Option<&Theme>, style: SegStyle) -> SegColors {
+    let mut colors = match theme {
         Some(theme) => {
             let scheme = theme.scheme();
             let (active_fill, active_shadow) = match theme.brightness {
@@ -151,7 +182,10 @@ fn resolve_seg_colors(theme: Option<&Theme>) -> SegColors {
                 container_bg: scheme.surface_container_high,
                 container_border: scheme.outline,
                 active_fill,
-                active_text: scheme.primary,
+                active_text: match style.tone {
+                    SelectionTone::Accent => scheme.primary,
+                    SelectionTone::Neutral => scheme.on_surface,
+                },
                 inactive_text: scheme.on_surface_variant,
                 active_shadow,
             }
@@ -160,11 +194,26 @@ fn resolve_seg_colors(theme: Option<&Theme>) -> SegColors {
             container_bg: SEG_CONTAINER_BG,
             container_border: SEG_CONTAINER_BORDER,
             active_fill: SEG_ACTIVE_FILL_DARK,
-            active_text: SEG_ACTIVE_TEXT,
+            active_text: match style.tone {
+                SelectionTone::Accent => SEG_ACTIVE_TEXT,
+                SelectionTone::Neutral => SEG_NEUTRAL_ACTIVE_TEXT,
+            },
             inactive_text: SEG_INACTIVE_TEXT,
             active_shadow: None,
         },
+    };
+    if let Some(color) = style.active_label {
+        colors.active_text = color;
     }
+    if style.disabled {
+        colors.container_bg = disabled_alpha(colors.container_bg);
+        colors.container_border = disabled_alpha(colors.container_border);
+        colors.active_fill = disabled_alpha(colors.active_fill);
+        colors.active_text = disabled_alpha(colors.active_text);
+        colors.inactive_text = disabled_alpha(colors.inactive_text);
+        colors.active_shadow = colors.active_shadow.map(disabled_alpha);
+    }
+    colors
 }
 
 /// Container radius (`--radius-sm`, 6px) — the per-control override, else
@@ -199,6 +248,7 @@ pub struct SegmentedControlView<State: 'static> {
     segment_radius: Option<f64>,
     height: Option<f64>,
     stretch: bool,
+    style: SegStyle,
 }
 
 /// Create a segmented control over `labels`, with `selected` the current
@@ -218,6 +268,7 @@ pub fn segmented_control<State: 'static, F: Fn(&mut State, usize) + 'static>(
         segment_radius: None,
         height: None,
         stretch: false,
+        style: SegStyle::default(),
     }
 }
 
@@ -257,6 +308,30 @@ impl<State: 'static> SegmentedControlView<State> {
     /// segments. Default: `false`.
     pub fn stretch(mut self, stretch: bool) -> Self {
         self.stretch = stretch;
+        self
+    }
+
+    /// The colour role of the active segment's label:
+    /// [`SelectionTone::Neutral`] uses `on_surface` instead of `primary`.
+    /// Nothing else changes. Default: [`SelectionTone::Accent`].
+    pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
+        self.style.tone = tone;
+        self
+    }
+
+    /// Colour the active segment's label with `color`, overriding
+    /// [`selection_tone`](Self::selection_tone). A disabled control still dims
+    /// it. Default: `None`, the tone's role.
+    pub fn active_label_color(mut self, color: impl Into<Option<Color>>) -> Self {
+        self.style.active_label = color.into();
+        self
+    }
+
+    /// Make the control inert while `disabled` is `true`: dimmed, no selection,
+    /// and every segment reported as disabled. The selected segment stays
+    /// shown. Default: `false`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.style.disabled = disabled;
         self
     }
 
@@ -366,6 +441,7 @@ pub struct SegmentedControlWidget {
     /// The requested height, before the content clamp.
     fixed_height: Option<f64>,
     stretch: bool,
+    style: SegStyle,
     pressed: Option<usize>,
     captured: Option<usize>,
 }
@@ -386,6 +462,7 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
             segment_radius: self.segment_radius,
             fixed_height: self.height,
             stretch: self.stretch,
+            style: self.style,
             pressed: None,
             captured: None,
         }
@@ -439,6 +516,15 @@ impl<State: 'static> View<State> for SegmentedControlView<State> {
             element.stretch = self.stretch;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if element.style != self.style {
+            element.style = self.style;
+            if self.style.disabled {
+                element.pressed = None;
+                element.captured = None;
+            }
+            // Label and pill colours are baked at layout.
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         flags
     }
 }
@@ -458,7 +544,7 @@ impl Widget for SegmentedControlWidget {
         // Resolve both styles up front so the immutable theme borrow ends
         // before the `&mut ctx` shaping calls below.
         let theme = Theme::from_layout_ctx(ctx);
-        let colors = resolve_seg_colors(theme);
+        let colors = resolve_seg_colors(theme, self.style);
         let active_style = seg_style(theme, colors.active_text);
         let inactive_style = seg_style(theme, colors.inactive_text);
         // The pill needs the theme and the text context at once, so keep an
@@ -533,7 +619,7 @@ impl Widget for SegmentedControlWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let colors = resolve_seg_colors(theme);
+        let colors = resolve_seg_colors(theme, self.style);
         let origin = ctx.origin();
         let size = ctx.size();
 
@@ -578,12 +664,24 @@ impl Widget for SegmentedControlWidget {
             if let Some(pill) = &seg.pill {
                 let pill_x = label_x + seg.label_size.width + SEG_COUNT_GAP;
                 let pill_y = origin.y + (size.height - pill.size.height) / 2.0;
-                paint_count_pill(scene, Point::new(pill_x, pill_y), pill);
+                let at = Point::new(pill_x, pill_y);
+                // A measured pill carries its own colours, so it is dimmed
+                // as a layer.
+                if self.style.disabled {
+                    scene.push_layer(at, pill.size, SEG_DISABLED_ALPHA);
+                    paint_count_pill(scene, at, pill);
+                    scene.pop_layer();
+                } else {
+                    paint_count_pill(scene, at, pill);
+                }
             }
         }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if self.style.disabled {
+            return EventResult::Ignored;
+        }
         let InputEvent::Pointer(p) = event else {
             return EventResult::Ignored;
         };
@@ -643,6 +741,9 @@ impl Widget for SegmentedControlWidget {
                             None => node.set_label(seg.text.as_str()),
                         }
                         node.set_selected(i == self.selected);
+                        if self.style.disabled {
+                            node.set_disabled();
+                        }
                     });
                 }
             },
@@ -662,6 +763,7 @@ mod tests {
         shadows: Vec<(Point, Size, f64, f64, Color)>,
         strokes: Vec<Color>,
         glyph_colors: Vec<Color>,
+        layers: Vec<f32>,
     }
 
     impl PaintScene for Recorder {
@@ -677,6 +779,9 @@ mod tests {
             if let peniko::Brush::Solid(c) = brush {
                 self.strokes.push(*c);
             }
+        }
+        fn push_layer(&mut self, _o: Point, _s: Size, alpha: f32) {
+            self.layers.push(alpha);
         }
         fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
             if let peniko::Brush::Solid(c) = run.brush {
@@ -1175,6 +1280,191 @@ mod tests {
                 assert_eq!(w.segment_radius, new.segment_radius);
                 assert_eq!(w.fixed_height, new.height);
                 assert_eq!(w.stretch, new.stretch);
+            }
+        }
+    }
+
+    // ---- Tone and disabled state -------------------------------------------
+
+    /// The Glyph theme with foreground and accent roles no baseline carries.
+    fn recoloured() -> Theme {
+        let mut theme = crate::baseline();
+        theme.dark.on_surface = Color::from_rgb8(0x01, 0xfe, 0x02);
+        theme.dark.primary = Color::from_rgb8(0x03, 0xfd, 0x04);
+        theme
+    }
+
+    fn painted(view: &SegmentedControlView<Vec<usize>>, theme: Option<&Theme>) -> Recorder {
+        let mut w = build(view);
+        let size = layout(&mut w, theme);
+        paint(&mut w, size, theme)
+    }
+
+    /// Press and release on the middle of segment `i`.
+    fn tap_segment(w: &mut SegmentedControlWidget, size: Size, i: usize) -> Vec<usize> {
+        let x = w.segments[i].x + w.segments[i].width / 2.0;
+        tap(w, size, x, size.height / 2.0)
+    }
+
+    #[test]
+    fn a_neutral_tone_recolours_only_the_active_label() {
+        let theme = recoloured();
+        let accent = painted(&even(), Some(&theme));
+        let neutral = painted(&even().selection_tone(SelectionTone::Neutral), Some(&theme));
+        assert_eq!(accent.glyph_colors[0], theme.scheme().primary);
+        assert_eq!(neutral.glyph_colors[0], theme.scheme().on_surface);
+        assert_eq!(neutral.glyph_colors[1..], accent.glyph_colors[1..]);
+        assert_eq!(neutral.rrects, accent.rrects);
+        assert_eq!(neutral.strokes, accent.strokes);
+
+        let unthemed = painted(&even().selection_tone(SelectionTone::Neutral), None);
+        assert_eq!(unthemed.glyph_colors[0], SEG_NEUTRAL_ACTIVE_TEXT);
+    }
+
+    #[test]
+    fn an_active_label_color_wins_over_the_tone() {
+        let theme = recoloured();
+        let own = Color::from_rgb8(0x05, 0xfc, 0x06);
+        for tone in [SelectionTone::Accent, SelectionTone::Neutral] {
+            let view = even().selection_tone(tone).active_label_color(own);
+            for theme in [Some(&theme), None] {
+                let rec = painted(&view, theme);
+                assert_eq!(rec.glyph_colors[0], own);
+                assert_ne!(rec.glyph_colors[1], own);
+            }
+        }
+        let cleared = even().active_label_color(own).active_label_color(None);
+        let rec = painted(&cleared, Some(&theme));
+        assert_eq!(rec.glyph_colors[0], theme.scheme().primary);
+    }
+
+    #[test]
+    fn a_disabled_control_dims_every_colour_and_keeps_the_selection() {
+        let light = crate::baseline().with_brightness(Brightness::Light);
+        for theme in [Some(&light), None] {
+            let on = painted(&even(), theme);
+            let off = painted(&even().disabled(true), theme);
+            assert_eq!(off.rrects.len(), on.rrects.len());
+            for (a, b) in on.rrects.iter().zip(&off.rrects) {
+                assert_eq!((b.0, b.1, b.2), (a.0, a.1, a.2));
+                assert_eq!(b.3, disabled_alpha(a.3));
+            }
+            assert_eq!(off.shadows.len(), on.shadows.len());
+            for (a, b) in on.shadows.iter().zip(&off.shadows) {
+                assert_eq!(b.4, disabled_alpha(a.4));
+            }
+            assert_eq!(off.strokes, [disabled_alpha(on.strokes[0])]);
+            let dimmed: Vec<Color> = on
+                .glyph_colors
+                .iter()
+                .copied()
+                .map(disabled_alpha)
+                .collect();
+            assert_eq!(off.glyph_colors, dimmed);
+        }
+    }
+
+    #[test]
+    fn a_disabled_control_dims_its_count_pills() {
+        let view = counted(vec![Some(3), None, Some(4)]);
+        assert!(painted(&view, None).layers.is_empty());
+        let rec = painted(&view.disabled(true), None);
+        assert_eq!(rec.layers, [SEG_DISABLED_ALPHA; 2]);
+    }
+
+    #[test]
+    fn a_disabled_control_ignores_presses_until_re_enabled() {
+        let on = even();
+        let off = even().disabled(true);
+        let mut w = build(&off);
+        let size = layout(&mut w, None);
+        assert!(tap_segment(&mut w, size, 2).is_empty());
+        assert_eq!((w.pressed, w.captured), (None, None));
+
+        let mut counter = 0u64;
+        let mut cx = BuildCtx::new(&mut counter);
+        View::<Vec<usize>>::rebuild(&on, &off, &mut w, &mut cx);
+        assert_eq!(tap_segment(&mut w, size, 2), vec![2]);
+    }
+
+    #[test]
+    fn disabling_during_a_press_drops_it() {
+        let on = even();
+        let off = even().disabled(true);
+        let mut w = build(&on);
+        let size = layout(&mut w, None);
+        let x = w.segments[1].x + w.segments[1].width / 2.0;
+        let mut log: Vec<usize> = Vec::new();
+        {
+            let state: &mut dyn Any = &mut log;
+            let mut ctx = EventCtx::new(state, Point::ZERO, size);
+            w.event(&mut ctx, &ev(PointerPhase::Down, x, size.height / 2.0));
+        }
+        let mut counter = 0u64;
+        let mut cx = BuildCtx::new(&mut counter);
+        View::<Vec<usize>>::rebuild(&off, &on, &mut w, &mut cx);
+        assert_eq!((w.pressed, w.captured), (None, None));
+        // Re-enabled before the release: the dropped press does not fire.
+        View::<Vec<usize>>::rebuild(&on, &off, &mut w, &mut cx);
+        let state: &mut dyn Any = &mut log;
+        let mut ctx = EventCtx::new(state, Point::ZERO, size);
+        w.event(&mut ctx, &ev(PointerPhase::Up, x, size.height / 2.0));
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn a_disabled_control_reports_disabled_tabs_without_a_click() {
+        fn logic(_s: &mut ()) -> SegmentedControlView<()> {
+            segmented_control(vec!["grid".into(), "stack".into()], 1, |_s: &mut (), _i| {})
+                .disabled(true)
+        }
+        let mut root: frust_core::RenderRoot<(), SegmentedControlView<()>> =
+            frust_core::RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 60.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let tabs: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Tab)
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        for tab in &tabs {
+            assert!(tab.is_disabled());
+            assert!(!tab.supports_action(frust::authoring::Action::Click));
+        }
+        assert_eq!(
+            tabs.iter()
+                .filter(|t| t.is_selected() == Some(true))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rebuild_reacts_to_tone_colour_and_disabled() {
+        let own = Color::from_rgb8(0x05, 0xfc, 0x06);
+        let cases = [
+            even().selection_tone(SelectionTone::Neutral),
+            even().active_label_color(own),
+            even().disabled(true),
+        ];
+        let mut counter = 0u64;
+        let mut cx = BuildCtx::new(&mut counter);
+        for next in cases {
+            let base = even();
+            let mut w = build(&base);
+            for (new, old, want) in [
+                (&next, &base, ChangeFlags::LAYOUT | ChangeFlags::PAINT),
+                (&next, &next, ChangeFlags::NONE),
+                (&base, &next, ChangeFlags::LAYOUT | ChangeFlags::PAINT),
+            ] {
+                let flags = View::<Vec<usize>>::rebuild(new, old, &mut w, &mut cx);
+                assert_eq!(flags, want);
+                assert!(w.style == new.style);
             }
         }
     }
