@@ -1,0 +1,40 @@
+[package]
+name = "frust-coretext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "CoreText glyph outlines for Apple fonts whose outlines the Rust font stack cannot read, for Frust."
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+kurbo.workspace = true
+peniko.workspace = true
+
+# Direct `version` rows with minimal features: Cargo refuses `default-features = false` on a
+# workspace-inherited objc2* row (same pins as frust-engine and plugins/native-widgets).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGPath",
+] }
+# `CTFontDescriptor` gates `CTFontOrientation` (the bounding-box read); `objc2-core-graphics` gates
+# `CTFontCreatePathForGlyph`.
+objc2-core-text = { version = "0.3", default-features = false, features = [
+    "std",
+    "CTFont",
+    "CTFontDescriptor",
+    "objc2-core-graphics",
+] }
