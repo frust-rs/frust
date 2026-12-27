@@ -447,10 +447,10 @@ jobs:
         run: cargo test -p frust-text-raster --locked --test apple_system_han -- --nocapture
       - name: frust-engine hvgl provider
         if: steps.scope.outputs.run == 'true'
-        run: cargo test -p frust-engine --test hvgl_provider --locked
+        run: cargo test -p frust-engine --test hvgl_provider --locked -- --nocapture
       - name: frust-engine hvgl unit tests
         if: steps.scope.outputs.run == 'true'
-        run: cargo test -p frust-engine --lib --locked hvgl
+        run: cargo test -p frust-engine --lib --locked hvgl -- --nocapture
       - name: Report a skipped leg
         if: steps.scope.outputs.run != 'true'
         env:
@@ -480,7 +480,7 @@ jobs:
           # aarch64-apple-ios-sim -e normal,dev`, default features, which is what the
           # clippy step builds): the lockfile, the manifests, the toolchain pin, those
           # crates, and this workflow.
-          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-core crates/frust-engine crates/frust-gpu crates/frust-paths crates/frust-reactive crates/frust-render crates/frust-scene crates/frust-shell-common crates/frust-shell-ios crates/frust-text crates/frust-theme crates/frust-widgets .github/workflows/ci.yml)
+          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-core crates/frust-coretext crates/frust-engine crates/frust-gpu crates/frust-paths crates/frust-reactive crates/frust-render crates/frust-scene crates/frust-shell-common crates/frust-shell-ios crates/frust-text crates/frust-theme crates/frust-widgets .github/workflows/ci.yml)
           # An unusable base (a new branch's all-zero `before`) runs the leg.
           if changed="$(git diff --name-only "$BASE" HEAD -- "${paths[@]}" 2>/dev/null)" && [ -z "$changed" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -528,7 +528,7 @@ jobs:
           # The oracle's own code plus what it builds against: the lockfile, the
           # manifests, the toolchain pin, the crates it links, the test fonts, and
           # this workflow.
-          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
+          paths=(Cargo.lock Cargo.toml rust-toolchain.toml crates/frust-text crates/frust-coretext crates/frust-engine crates/frust-scene crates/frust-paths crates/frust-gpu testing/fonts crates/frust-text/tests/fonts .github/workflows/ci.yml)
           # An unusable base (a new branch's all-zero `before`) runs the leg.
           if changed="$(git diff --name-only "$BASE" HEAD -- "${paths[@]}" 2>/dev/null)" && [ -z "$changed" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
