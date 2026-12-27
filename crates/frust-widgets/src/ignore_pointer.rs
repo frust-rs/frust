@@ -34,6 +34,8 @@ use kurbo::{Point, Size};
 ///         ignore_pointer(animated_opacity(
 ///             opacity,
 ///             semantics(button("Send", |state: &mut FormState| state.sending = true))
+///                 .button()
+///                 .label("Send")
 ///                 .disabled(state.sending),
 ///         ))
 ///         .ignoring(state.sending)
@@ -55,10 +57,20 @@ use kurbo::{Point, Size};
 ///
 /// # What it does not block
 ///
-/// **Keyboard focus and accessibility actions still reach the child**, and its semantics are
-/// unchanged. An app making a control inert should also mark it disabled for assistive technology,
-/// with [`semantics`](crate::semantics)`(..).disabled(true)`, and may dim it with
-/// [`animated_opacity`](crate::motion::animated_opacity), as above.
+/// **Keyboard input and the accessibility actions a widget answers itself still reach the child**
+/// (a step on a slider, a Click on a [`button`](crate::button)), and its semantics are unchanged.
+///
+/// An accessibility Focus, and a Click the widget does not answer itself, are delivered as a press
+/// at the control's centre (for Focus, a press cancelled at once). That is pointer input, so it is
+/// withheld like any other: it falls to what is painted beneath, unless
+/// [`absorb`](IgnorePointerView::absorb) is set.
+///
+/// An app making a control inert should therefore also mark it disabled for assistive technology,
+/// with [`semantics`](crate::semantics)`(..).disabled(true)`: that, not this wrapper, stops a
+/// screen reader offering the action. It covers the semantics wrapper's own node, so publish the
+/// control as that one node, with `.button().label(..)` as above; otherwise a control inside keeps
+/// its own node and still offers its action. The control may also be dimmed with
+/// [`animated_opacity`](crate::motion::animated_opacity).
 pub fn ignore_pointer<State: 'static, V: View<State>>(child: V) -> IgnorePointerView<State> {
     IgnorePointerView {
         scope: PointerScope { child: any(child) },
@@ -88,7 +100,8 @@ impl<State: 'static> IgnorePointerView<State> {
     ///
     /// With `false` its area is transparent to the pointer. With `true` nothing beneath receives
     /// input over its bounds either; that includes the scroll wheel, so a scroll view around the
-    /// wrapper does not scroll while the pointer is over it. No effect while not ignoring.
+    /// wrapper does not scroll while the pointer is over it. An accessibility Focus or Click that
+    /// is delivered as a press counts as pointer input here too. No effect while not ignoring.
     #[must_use]
     pub fn absorb(mut self, absorb: bool) -> Self {
         self.absorb = absorb;

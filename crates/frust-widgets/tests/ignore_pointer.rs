@@ -475,6 +475,113 @@ fn an_accessibility_action_reaches_the_child() {
     assert_eq!(h.app.presses, 1);
 }
 
+/// The id of the one published node labelled `label`.
+fn labelled<F: FnMut(&mut App) -> AnyView<App>>(h: &Harness<F>, label: &str) -> NodeId {
+    let found: Vec<_> = nodes(h)
+        .iter()
+        .filter(|(_, n)| n.label() == Some(label))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(found.len(), 1, "nodes labelled {label:?}");
+    found[0]
+}
+
+/// Perform `action` on a wrapped control that offers Click but has no handler for it, stacked on a
+/// bare [`Leaf`]. Returns whether it was handled, then what the control and the leaf beneath saw.
+fn act_on_tap_fallback(app: App, action: Action) -> (bool, Rc<Seen>, Rc<Seen>) {
+    let (top, under) = (Rc::new(Seen::default()), Rc::new(Seen::default()));
+    let (top_leaf, under_leaf) = (Rc::clone(&top), Rc::clone(&under));
+    let mut h = Harness::new(app, move |app: &mut App| {
+        any(stack().child(Leaf(Rc::clone(&under_leaf))).child(wrapped(
+            app,
+            semantics(Leaf(Rc::clone(&top_leaf))).button().label("top"),
+        )))
+    });
+    let id = labelled(&h, "top");
+    let outcome = h.root.perform_accessibility_action(&mut h.app, id, action);
+    h.frame();
+    (outcome.handled, top, under)
+}
+
+#[test]
+fn an_accessibility_click_delivered_as_a_tap_fires_the_control_while_not_ignoring() {
+    let (handled, top, under) = act_on_tap_fallback(App::default(), Action::Click);
+    assert!(handled);
+    assert_eq!((top.fired.get(), under.fired.get()), (1, 0));
+}
+
+#[test]
+fn an_accessibility_click_delivered_as_a_tap_fires_the_control_beneath_instead() {
+    let (handled, top, under) = act_on_tap_fallback(ignoring(false), Action::Click);
+    assert!(handled);
+    assert_eq!(top.take(), Vec::<&str>::new());
+    assert_eq!(under.take(), vec!["down", "up"]);
+    assert_eq!((top.fired.get(), under.fired.get()), (0, 1));
+}
+
+#[test]
+fn an_absorbed_accessibility_click_fires_nothing() {
+    let (_, top, under) = act_on_tap_fallback(ignoring(true), Action::Click);
+    assert_eq!(top.take(), Vec::<&str>::new());
+    assert_eq!(under.take(), Vec::<&str>::new());
+}
+
+#[test]
+fn an_accessibility_focus_goes_beneath_unless_absorbed() {
+    let (_, top, under) = act_on_tap_fallback(App::default(), Action::Focus);
+    assert!(top.focused.get() && !under.focused.get());
+
+    let (_, top, under) = act_on_tap_fallback(ignoring(false), Action::Focus);
+    assert_eq!(top.take(), Vec::<&str>::new());
+    assert_eq!(under.take(), vec!["down", "cancel"]);
+    assert!(!top.focused.get() && under.focused.get());
+
+    let (_, top, under) = act_on_tap_fallback(ignoring(true), Action::Focus);
+    assert_eq!(top.take(), Vec::<&str>::new());
+    assert_eq!(under.take(), Vec::<&str>::new());
+    assert!(!top.focused.get() && !under.focused.get());
+}
+
+#[test]
+fn a_button_answers_an_accessibility_click_even_inside_an_unmerged_disabled_wrapper() {
+    for disabled in [false, true] {
+        let mut h = Harness::new(ignoring(true), move |app: &mut App| {
+            any(row().child(wrapped(
+                app,
+                semantics(button("Send", |app: &mut App| app.presses += 1)).disabled(disabled),
+            )))
+        });
+        let id = labelled(&h, "Send");
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.app, id, Action::Click);
+        assert!(outcome.handled);
+        assert_eq!(h.app.presses, 1, "disabled({disabled})");
+    }
+}
+
+#[test]
+fn a_button_published_as_one_disabled_node_offers_no_click_and_does_not_fire() {
+    let mut h = Harness::new(ignoring(true), |app: &mut App| {
+        any(row().child(wrapped(
+            app,
+            semantics(button("Send", |app: &mut App| app.presses += 1))
+                .button()
+                .label("Send")
+                .disabled(true),
+        )))
+    });
+    assert!(
+        nodes(&h)
+            .iter()
+            .all(|(_, n)| !n.supports_action(Action::Click))
+    );
+    let id = labelled(&h, "Send");
+    h.root
+        .perform_accessibility_action(&mut h.app, id, Action::Click);
+    assert_eq!(h.app.presses, 0);
+}
+
 #[test]
 fn a_surface_the_child_floats_still_takes_a_whole_press() {
     let seen = Rc::new(Seen::default());
