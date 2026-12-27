@@ -5,7 +5,8 @@
 //! replay button), and a `tooltip` that opens on a mouse hover as well as a
 //! long press. A few shape options follow the picker rows: transparent
 //! rounded list rows, a stretched segmented control, and a custom card radius
-//! and table frame.
+//! and table frame. Pressable stat cards, a tighter card, list rows with matched
+//! text and a larger section header sit beside the plain ones.
 //!
 //! Every demo below is purely local interactivity (which row was last
 //! pressed, which accordion panel is open, the term block's replay epoch) —
@@ -26,7 +27,7 @@ use frust::{
 use frust_glyph::{
     BadgeVariant, GlyphRowFill, GlyphRowSelected, StatDelta, TableSort, TableWidth, TermLine,
     accordion, badge, count_pill_n, empty_state, glyph_card, glyph_list, glyph_list_item,
-    glyph_list_row, glyph_table, glyph_two_pane, menu_header, menu_item, pane_section,
+    glyph_list_row, glyph_table, glyph_two_pane, menu_header, menu_item, pane_section, progress,
     section_header, segmented_control, show_glyph_menu, stat_card, status_dot, table_column,
     table_text, table_view, tag, term_block, tooltip,
 };
@@ -124,6 +125,8 @@ struct ContentDemoState {
     header_presses: u32,
     /// The stretched segmented control's selected segment.
     range: usize,
+    /// How many times the pressable stat card was pressed.
+    stat_presses: u32,
 }
 
 /// The content page's own [`Component`] (see the [module docs](self)).
@@ -148,6 +151,7 @@ impl Component for ContentDemo {
             pane: Some(0),
             header_presses: 0,
             range: 0,
+            stat_presses: 0,
         }
     }
 
@@ -156,6 +160,37 @@ impl Component for ContentDemo {
             .child(section("Card", card_demo()))
             .child(section("Stat cards", stat_card_grid()))
             .child(section("Compact stat cards", compact_stat_cards()))
+            .child(section(
+                "Stat cards (detail and press)",
+                column()
+                    .child(
+                        row()
+                            .flex(
+                                1,
+                                stat_card("Storage", "62%")
+                                    .sub("124 of 200 GB")
+                                    .trailing(SizedBox(Some(48.0), None).child(progress(0.62))),
+                            )
+                            .child(SizedBox(Some(STAT_GAP), None))
+                            .flex(
+                                1,
+                                stat_card("Runners", "5")
+                                    .sub("2 busy")
+                                    .chevron(true)
+                                    .on_press(|state: &mut ContentDemoState| {
+                                        state.stat_presses += 1
+                                    }),
+                            ),
+                    )
+                    .child(SizedBox(None, Some(6.0)))
+                    .child(
+                        text(format!(
+                            "Runners card pressed {} times.",
+                            state.stat_presses
+                        ))
+                        .size(11.0),
+                    ),
+            ))
             .child(section("List", list_demo(state)))
             .child(section(
                 "List rows (picker)",
@@ -163,12 +198,48 @@ impl Component for ContentDemo {
             ))
             .child(section("List rows (transparent)", transparent_rows_demo()))
             .child(section(
+                "List rows (matched text)",
+                column()
+                    .child(
+                        text("Parts of a title that match a search for \u{201c}log\u{201d}")
+                            .size(11.0),
+                    )
+                    .child(SizedBox(None, Some(6.0)))
+                    .child(
+                        glyph_list_row("log-catalog.rs")
+                            .matches([0..3, 8..11])
+                            .sub("src"),
+                    )
+                    .child(glyph_list_row("login log").matches([0..3, 6..9]).sub("var")),
+            ))
+            .child(section(
                 "Segmented control (stretched)",
                 stretched_segmented_demo(state),
             ))
             .child(section("Card radius", rounded_card_demo()))
+            .child(section(
+                "Card spacing",
+                glyph_card()
+                    .padding(14.0)
+                    .slot_gap(4.0)
+                    .title(text("Tighter card"))
+                    .desc(text("14 px of padding and 4 px between the slots."))
+                    .footer(tag("compact")),
+            ))
             .child(section("Table frame", framed_table_demo()))
             .child(section("Section headers", section_header_demo(state)))
+            .child(section(
+                "Section header (size and colour)",
+                column()
+                    .child(
+                        section_header("Pinned")
+                            .count("1")
+                            .caption_size(14.0)
+                            .color(section_accent())
+                            .min_height(24.0),
+                    )
+                    .child(glyph_list_row("Workstation").sub("Linux")),
+            ))
             .child(section("Data table", table_demo(state)))
             .child(section("Two-pane settings", two_pane_demo(state)))
             .child(section("Accordion", accordion_demo(state)))
