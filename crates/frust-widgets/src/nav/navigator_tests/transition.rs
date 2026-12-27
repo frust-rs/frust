@@ -10,6 +10,7 @@ use frust_core::Curve;
 use frust_core::{FrameTime, RenderRoot, any};
 use frust_theme::{MotionSpring, Theme};
 use kurbo::{Affine, Rect};
+use peniko::{Brush, GradientKind};
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -39,8 +40,13 @@ struct PageScene {
     draws: Vec<(u64, Point, Size, f32, f64)>,
 }
 impl PaintScene for PageScene {
-    fn fill_rect(&mut self, origin: Point, size: Size, _color: peniko::Color) {
-        self.rects.push((origin, size));
+    /// Keeps opaque fills only, which are the page bodies: the iOS preset's
+    /// scrim and shadow fills are translucent and are checked through
+    /// `DepthScene` below.
+    fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
+        if color.components[3] == 1.0 {
+            self.rects.push((origin, size));
+        }
     }
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
     fn push_layer(&mut self, origin: Point, size: Size, alpha: f32) {
@@ -535,11 +541,10 @@ fn input_blocked_mid_transition_then_resumes() {
     assert!(!root.is_pointer_captured());
 }
 
-// --- The below page's secondary animation (iOS push parallax +
-//     dim). ---
+// --- The below page's secondary animation (iOS push parallax). ---
 
 #[test]
-fn ios_push_parallaxes_and_dims_below_page() {
+fn ios_push_parallaxes_the_below_page_without_fading_it() {
     let controller: NavigatorController<()> = NavigatorController::new();
     let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
     let mut app = {
@@ -566,11 +571,12 @@ fn ios_push_parallaxes_and_dims_below_page() {
         "B enters a full width to the right"
     );
 
-    // Halfway (175ms → 0.5): A (below) has parallaxed left and dimmed.
+    // Halfway (175ms → 0.5): A (below) has parallaxed left. It stays opaque:
+    // the preset dims it with a scrim fill, not with page opacity.
     let (f1, _) = full_frame(&mut root, &mut app, &mut state, ft(175));
     let a = fill_h(&f1, 100.0);
     assert!(a.0.x < 0.0, "below page parallaxes left (was {})", a.0.x);
-    assert!(a.2 < 1.0, "below page is dimmed (alpha {})", a.2);
+    assert_eq!(a.2, 1.0, "below page is not faded");
 }
 
 // --- A spatial spring overshoots position, never opacity. ---
@@ -726,9 +732,9 @@ fn pop_stashed_page_paints_through_its_own_boundary() {
     root.layout(Size::new(100.0, 100.0));
 
     // Push B instantly, then animate the pop with IosPush, whose entering AND
-    // leaving alpha are always exactly 1.0 (parallax + dim, never reaching
-    // 0) — both pages stay retained-eligible for the whole pop, with no
-    // alpha-0 discard to complicate the picture.
+    // leaving alpha are always exactly 1.0 — both pages stay
+    // retained-eligible for the whole pop, with no alpha-0 discard to
+    // complicate the picture.
     controller.push_with(
         || sized_page(100.0, 60.0),
         TransitionSpec::new(
@@ -1305,7 +1311,12 @@ enum HeroOp {
 }
 
 impl PaintScene for HeroScene {
-    fn fill_rect(&mut self, origin: Point, size: Size, _color: peniko::Color) {
+    /// Keeps opaque fills only, which are page content: the iOS preset's
+    /// translucent scrim and shadow fills are not hero paint.
+    fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
+        if color.components[3] < 1.0 {
+            return;
+        }
         self.ops.push(HeroOp::Fill);
         let rect = Rect::from_origin_size(origin, size);
         match self.transforms.last() {
@@ -1993,7 +2004,9 @@ fn transition_state_tracks_the_interactive_edge_swipe() {
     assert!(held.is_pop);
     assert!(held.interactive, "a drag is holding the progress");
     assert_eq!((held.from_depth, held.to_depth), (2, 1));
-    assert!(held.progress > 0.0, "the drag carried initial progress");
+    // Progress is measured from the stealing Move, not from the Down, so the
+    // steal itself publishes 0; the next Move (to 70) then holds 0.25.
+    assert_eq!(held.progress, 0.0, "the page starts from rest at the steal");
 
     // Dragging further advances the published progress in place.
     root.event(&mut state, &move_to(70.0, 50.0));
@@ -3148,4 +3161,312 @@ fn hero_morph_pushes_its_rounded_clip_outside_the_transform() {
         "clip, then transform inside it: {:?}",
         fr.ops
     );
+}
+
+// ---------------------------------------------------------------------
+// The iOS preset's depth: a scrim over the page below and a shadow at the
+// top page's leading edge.
+// ---------------------------------------------------------------------
+
+/// One recorded fill, solid or brush.
+#[derive(Clone, Debug)]
+enum DepthFill {
+    Solid(Point, Size, peniko::Color),
+    Brush(Point, Size, Brush),
+}
+
+/// A recording scene keeping every fill's colour or brush in paint order. The
+/// shared `TransitionScene` drops both, which is what tells the scrim and the
+/// shadow from a page.
+#[derive(Default)]
+struct DepthScene {
+    fills: Vec<DepthFill>,
+}
+impl PaintScene for DepthScene {
+    fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
+        self.fills.push(DepthFill::Solid(origin, size, color));
+    }
+    fn fill_rect_brush(&mut self, origin: Point, size: Size, brush: &Brush) {
+        self.fills
+            .push(DepthFill::Brush(origin, size, brush.clone()));
+    }
+    fn draw_text(&mut self, _origin: Point, _text: &str) {}
+}
+
+impl DepthScene {
+    /// The index of the opaque fill of the page of height `h`, and its x.
+    fn page(&self, h: f64) -> (usize, f64) {
+        self.fills
+            .iter()
+            .enumerate()
+            .find_map(|(i, fill)| match fill {
+                DepthFill::Solid(origin, size, color)
+                    if color.components[3] == 1.0 && (size.height - h).abs() < 1e-9 =>
+                {
+                    Some((i, origin.x))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no page of height {h} in {:?}", self.fills))
+    }
+
+    /// The fills that are not an opaque page: translucent solids and brushes.
+    fn depth_fills(&self) -> Vec<usize> {
+        self.fills
+            .iter()
+            .enumerate()
+            .filter(|(_, fill)| match fill {
+                DepthFill::Solid(_, _, color) => color.components[3] < 1.0,
+                DepthFill::Brush(..) => true,
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Assert the scrim and then the shadow sit between the page of height
+    /// `below` and the page of height `top`, both at `cover`, and that the
+    /// shadow ends at the top page's leading edge.
+    fn assert_depth(&self, below: f64, top: f64, cover: f64) {
+        let (below_at, _) = self.page(below);
+        let (top_at, top_x) = self.page(top);
+        assert_eq!(
+            self.depth_fills(),
+            vec![below_at + 1, below_at + 2],
+            "scrim and shadow after the page below: {:?}",
+            self.fills
+        );
+        assert_eq!(top_at, below_at + 3, "and before the top page");
+
+        let DepthFill::Solid(origin, size, color) = &self.fills[below_at + 1] else {
+            panic!("the scrim is a solid fill: {:?}", self.fills);
+        };
+        assert_eq!((*origin, *size), (Point::ZERO, Size::new(100.0, 100.0)));
+        assert_eq!(color.components[..3], [0.0, 0.0, 0.0]);
+        let scrim = 24.0 / 255.0 * cover as f32;
+        assert!(
+            (color.components[3] - scrim).abs() < 1e-6,
+            "scrim alpha {} != {scrim}",
+            color.components[3]
+        );
+
+        let DepthFill::Brush(origin, size, Brush::Gradient(gradient)) = &self.fills[below_at + 2]
+        else {
+            panic!("the shadow is a gradient fill: {:?}", self.fills);
+        };
+        // 5% of the 100-wide navigator, immediately left of the top page.
+        assert!((origin.x - (top_x - 5.0)).abs() < 1e-9, "{origin:?}");
+        assert_eq!(origin.y, 0.0);
+        assert!((size.width - 5.0).abs() < 1e-9 && size.height == 100.0);
+        let GradientKind::Linear(line) = gradient.kind else {
+            panic!("the shadow gradient is linear: {:?}", gradient.kind);
+        };
+        assert!((line.start.x - top_x).abs() < 1e-9, "peak at the page edge");
+        assert!((line.end.x - (top_x - 5.0)).abs() < 1e-9, "clear far side");
+        assert_eq!(line.start.y, line.end.y, "horizontal");
+        let alphas: Vec<(f32, f32)> = gradient
+            .stops
+            .iter()
+            .map(|stop| (stop.offset, stop.color.components[3]))
+            .collect();
+        let peak = 4.0 / 255.0 * cover as f32;
+        assert_eq!(alphas.len(), 2);
+        assert_eq!((alphas[0].0, alphas[1].0, alphas[1].1), (0.0, 1.0, 0.0));
+        assert!(
+            (alphas[0].1 - peak).abs() < 1e-6,
+            "shadow peak {} != {peak}",
+            alphas[0].1
+        );
+    }
+
+    fn assert_no_depth(&self) {
+        assert!(
+            self.depth_fills().is_empty(),
+            "no scrim or shadow: {:?}",
+            self.fills
+        );
+    }
+}
+
+/// One shell-style frame recorded into a [`DepthScene`].
+fn depth_frame(
+    root: &mut RenderRoot<(), NavigatorView<()>>,
+    app: &mut impl FnMut(&mut ()) -> NavigatorView<()>,
+    time: FrameTime,
+) -> DepthScene {
+    root.rebuild(app, &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    let mut scene = DepthScene::default();
+    root.paint(&mut scene, time);
+    scene
+}
+
+/// A linear 100 ms transition with `preset`.
+fn depth_spec(preset: PageTransition) -> TransitionSpec {
+    TransitionSpec::new(preset, linear(100))
+}
+
+#[test]
+fn ios_push_paints_the_scrim_and_shadow_between_the_pages() {
+    let (controller, mut root, mut app) = barrier_fixture(None);
+    depth_frame(&mut root, &mut app, ft(0)).assert_no_depth();
+    controller.push_with(
+        || sized_page(100.0, 80.0),
+        depth_spec(PageTransition::IosPush),
+    );
+    // Progress 0: nothing is covered yet.
+    depth_frame(&mut root, &mut app, ft(100)).assert_no_depth();
+
+    let quarter = depth_frame(&mut root, &mut app, ft(125));
+    assert_eq!(quarter.page(80.0).1, 75.0);
+    quarter.assert_depth(100.0, 80.0, 0.25);
+    depth_frame(&mut root, &mut app, ft(150)).assert_depth(100.0, 80.0, 0.5);
+
+    // Settled, then finalized: at rest there is no depth.
+    depth_frame(&mut root, &mut app, ft(250));
+    depth_frame(&mut root, &mut app, ft(300)).assert_no_depth();
+}
+
+#[test]
+fn ios_pop_paints_the_scrim_and_shadow_fading_with_the_cover() {
+    let (controller, mut root, mut app) = barrier_fixture(None);
+    controller.push_with(
+        || sized_page(100.0, 80.0),
+        depth_spec(PageTransition::IosPush),
+    );
+    for t in [0u64, 50, 150, 300] {
+        depth_frame(&mut root, &mut app, ft(t));
+    }
+    controller.pop();
+    // The pop starts fully covered.
+    depth_frame(&mut root, &mut app, ft(1000)).assert_depth(100.0, 80.0, 1.0);
+    let quarter = depth_frame(&mut root, &mut app, ft(1025));
+    assert_eq!(quarter.page(80.0).1, 25.0);
+    quarter.assert_depth(100.0, 80.0, 0.75);
+
+    depth_frame(&mut root, &mut app, ft(1200));
+    depth_frame(&mut root, &mut app, ft(1300)).assert_no_depth();
+}
+
+#[test]
+fn ios_held_swipe_scrim_and_shadow_follow_the_finger() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    controller.push(|| sized_page(100.0, 80.0));
+    depth_frame(&mut root, &mut app, ft(0)).assert_no_depth();
+
+    root.event(&mut (), &down(5.0, 50.0));
+    root.event(&mut (), &move_to(25.0, 50.0)); // steal, progress 0
+    depth_frame(&mut root, &mut app, ft(16)).assert_depth(100.0, 80.0, 1.0);
+    root.event(&mut (), &move_to(65.0, 50.0)); // progress 0.4
+    let held = depth_frame(&mut root, &mut app, ft(200));
+    assert!((held.page(80.0).1 - 40.0).abs() < 1e-9);
+    held.assert_depth(100.0, 80.0, 0.6);
+}
+
+#[test]
+fn reduced_motion_paints_no_scrim_or_shadow() {
+    let mut reduced = Theme::neutral();
+    reduced.motion.reduce_motion = true;
+    let (controller, mut root, mut app) = barrier_fixture(Some(reduced));
+    root.rebuild(&mut app, &mut ());
+    controller.push_with(
+        || sized_page(100.0, 80.0),
+        depth_spec(PageTransition::IosPush),
+    );
+    for t in [0u64, 30, 60] {
+        depth_frame(&mut root, &mut app, ft(t)).assert_no_depth();
+    }
+    assert!(nav_widget(&root).transition.is_some(), "mid-crossfade");
+}
+
+#[test]
+fn reduced_motion_edge_swipe_paints_no_scrim_or_shadow() {
+    let mut reduced = Theme::neutral();
+    reduced.motion.reduce_motion = true;
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    root.set_theme(Box::new(reduced));
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    controller.push(|| sized_page(100.0, 80.0));
+    depth_frame(&mut root, &mut app, ft(0));
+    root.event(&mut (), &down(5.0, 50.0));
+    root.event(&mut (), &move_to(25.0, 50.0));
+    root.event(&mut (), &move_to(65.0, 50.0));
+    depth_frame(&mut root, &mut app, ft(16)).assert_no_depth();
+    assert!(nav_widget(&root).transition.is_some(), "the swipe is held");
+}
+
+#[test]
+fn other_presets_paint_no_scrim_or_shadow() {
+    for preset in [
+        PageTransition::M3SharedAxisX,
+        PageTransition::M3FadeThrough,
+        PageTransition::Glyph,
+        PageTransition::SlideUp,
+        PageTransition::ReducedCrossfade,
+    ] {
+        let (controller, mut root, mut app) = barrier_fixture(None);
+        controller.push_with(|| sized_page(100.0, 80.0), depth_spec(preset));
+        for t in [0u64, 50] {
+            depth_frame(&mut root, &mut app, ft(t)).assert_no_depth();
+        }
+        for t in [150u64, 300] {
+            depth_frame(&mut root, &mut app, ft(t));
+        }
+        controller.pop();
+        for t in [1000u64, 1050] {
+            depth_frame(&mut root, &mut app, ft(t)).assert_no_depth();
+        }
+    }
+}
+
+#[test]
+fn a_non_opaque_page_gets_no_scrim_or_shadow_on_a_push_or_pop() {
+    let (controller, mut root, mut app) = barrier_fixture(None);
+    controller.push_with_options(
+        || sized_page(100.0, 80.0),
+        PushOptions::transparent().transition(depth_spec(PageTransition::IosPush)),
+    );
+    depth_frame(&mut root, &mut app, ft(100)).assert_no_depth();
+    let mid = depth_frame(&mut root, &mut app, ft(150));
+    assert_eq!(mid.page(80.0).1, 50.0, "mid push");
+    mid.assert_no_depth();
+    for t in [250u64, 300] {
+        depth_frame(&mut root, &mut app, ft(t)).assert_no_depth();
+    }
+
+    controller.pop();
+    depth_frame(&mut root, &mut app, ft(1000)).assert_no_depth();
+    let mid = depth_frame(&mut root, &mut app, ft(1050));
+    assert_eq!(mid.page(80.0).1, 50.0, "mid pop");
+    mid.assert_no_depth();
+}
+
+#[test]
+fn a_non_opaque_page_gets_no_scrim_or_shadow_under_a_held_swipe() {
+    let controller: NavigatorController<()> = NavigatorController::new();
+    let mut root: RenderRoot<(), NavigatorView<()>> = RenderRoot::new();
+    let mut app: AppLogic = {
+        let ctrl = controller.clone();
+        Box::new(move |_: &mut ()| navigator(&ctrl, || sized_page(100.0, 100.0)).pop_swipe(true))
+    };
+    // Pushed without an animated transition, so it swipes with IosPush
+    // geometry.
+    controller.push_with_options(|| sized_page(100.0, 80.0), PushOptions::transparent());
+    depth_frame(&mut root, &mut app, ft(0)).assert_no_depth();
+
+    root.event(&mut (), &down(5.0, 50.0));
+    root.event(&mut (), &move_to(25.0, 50.0)); // steal, progress 0
+    depth_frame(&mut root, &mut app, ft(16)).assert_no_depth();
+    root.event(&mut (), &move_to(65.0, 50.0)); // progress 0.4
+    let held = depth_frame(&mut root, &mut app, ft(200));
+    assert!((held.page(80.0).1 - 40.0).abs() < 1e-9, "the swipe is held");
+    held.assert_no_depth();
 }

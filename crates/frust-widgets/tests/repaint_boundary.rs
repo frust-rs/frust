@@ -120,8 +120,12 @@ impl Rec {
 }
 
 impl PaintScene for Rec {
-    fn fill_rect(&mut self, origin: Point, size: Size, _color: peniko::Color) {
-        self.ops.push(Op::Fill(origin, size));
+    /// Records opaque fills only, which are widget bodies. A navigator slide
+    /// also paints a translucent scrim and edge shadow of its own.
+    fn fill_rect(&mut self, origin: Point, size: Size, color: peniko::Color) {
+        if color.components[3] == 1.0 {
+            self.ops.push(Op::Fill(origin, size));
+        }
     }
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
     fn push_layer(&mut self, _origin: Point, _size: Size, alpha: f32) {
@@ -646,7 +650,7 @@ fn a_navigator_slide_moves_the_composited_page_by_a_translation() {
     let outgoing = scene.pushes()[0].0;
 
     // IosPush, progress 0.5: the page below parallaxes left by a third of the
-    // width times the progress and dims; the incoming page overhangs the
+    // width times the progress; the incoming page overhangs the
     // navigator and paints directly.
     root.set_retained_ledger(&ledger(recorded, outgoing, (100, 100), 1.0));
     let mut scene = Rec::new();

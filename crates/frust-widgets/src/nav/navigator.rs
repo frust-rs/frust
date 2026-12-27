@@ -154,13 +154,12 @@ use std::rc::Rc;
 
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EditingState, EventCtx,
-    EventResult, FrameTime, HeroDirective, HeroFrames, ImeState, InputEvent, KeyboardType,
-    LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP,
-    View, Widget,
+    EventResult, HeroDirective, HeroFrames, ImeState, InputEvent, KeyboardType, LayoutCtx,
+    PaintCtx, PaintScene, PointerPhase, SemanticsCtx, Spring, SpringDesc, TOUCH_SLOP, View, Widget,
 };
 use frust_theme::{MotionExtras, Theme};
 use kurbo::{Affine, Point, Rect, Size, Vec2};
-use peniko::Color;
+use peniko::{Brush, Color, Gradient};
 
 use crate::repaint_boundary::{RetainedBoundary, within};
 
@@ -170,8 +169,9 @@ use super::options::{HeldToken, NavOp, PageKey, PageSpec, ReplaceExtras, ResultS
 use super::path::Location;
 use super::route_state::RouteStack;
 use super::transition::{
-    Layer, PageTransition, Timing, TransitionDriver, TransitionSpec, TransitionState, lerp_rect,
-    make_driver, resolve_layers, resolve_spec_with, settle_driver,
+    IOS_SCRIM_MAX_ALPHA, IOS_SHADOW_MAX_ALPHA, IOS_SHADOW_WIDTH_FRACTION, Layer, PageTransition,
+    Timing, TransitionDriver, TransitionSpec, TransitionState, ios_cover, lerp_rect, make_driver,
+    resolve_layers, resolve_spec_with, settle_driver,
 };
 
 pub use super::ambient::PageReach;
@@ -525,11 +525,6 @@ pub struct NavigatorWidget<State: 'static> {
     pub(super) pop_swipe_enabled: bool,
     /// The in-progress edge-swipe gesture state.
     pub(super) edge: EdgeSwipe,
-    /// The most recent raw input time ([`PaintCtx::input_time`]) seen during
-    /// [`paint`](NavigatorWidget::paint), reused as the event-pass timestamp for
-    /// velocity tracking — the event pass carries no clock of its own (time is
-    /// provided only at paint). The same seam [`ScrollWidget`](crate::ScrollWidget) uses.
-    last_input_time: FrameTime,
     /// The shared depth slot published to the [`NavigatorController`] every
     /// `build`/`rebuild`. A clone of the controller's
     /// `Rc<Cell<usize>>`, updated by [`publish_state`](Self::publish_state)
@@ -1170,6 +1165,7 @@ impl<State: 'static> NavigatorWidget<State> {
             self.edge.active = false;
             self.edge.armed = false;
             self.edge.inner_claimed = false;
+            self.edge.drop_scroll_vetoes();
             if let Some(mut stashed) = t.stashed.take() {
                 if t.restore_on_finalize {
                     // Cancelled interactive pop: the page was never popped — restore
@@ -1258,13 +1254,6 @@ impl<State: 'static> NavigatorWidget<State> {
         self.publish_transition_progress(from, Some(false));
     }
 
-    /// The event-pass timestamp (ms) for velocity tracking — the last input time
-    /// seen at paint, since the event pass carries no clock (see
-    /// [`last_input_time`](NavigatorWidget::last_input_time)).
-    fn event_time_ms(&self) -> f64 {
-        self.last_input_time.as_secs_f64() * 1000.0
-    }
-
     /// The set of pages an input event can reach, as an index range into
     /// `self.pages` (ascending = bottom-to-top).
     ///
@@ -1336,7 +1325,7 @@ impl<State: 'static> NavigatorWidget<State> {
     }
 
     /// The event body with an explicit timestamp so velocity math is deterministic
-    /// in tests ([`Widget::event`] supplies the real paint-derived clock).
+    /// in tests ([`Widget::event`] supplies the event pass's input clock).
     ///
     /// Ordering: an active interactive swipe is driven first (it bypasses the
     /// mid-transition input block); then a pointer gesture a floated surface
@@ -1399,7 +1388,13 @@ impl<State: 'static> NavigatorWidget<State> {
                     && self.swipe_armable()
                     && self.pages.len() > 1
                     && p.position.x <= EDGE_SWIPE_ZONE_DP;
+                // A new press: whatever an earlier gesture captured is stale.
+                self.edge.drop_scroll_vetoes();
                 if self.edge.armed {
+                    // Captured now, while the scroll surfaces around this
+                    // navigator are still forwarding the `Down`; raised only
+                    // if the swipe is stolen.
+                    self.edge.scroll_vetoes = crate::scroll::ambient_scroll_vetoes();
                     self.edge.down_start = p.position;
                     self.edge.tracker.clear();
                     self.edge.tracker.record(t_ms, p.position.x);
@@ -1491,11 +1486,17 @@ impl<State: 'static> NavigatorWidget<State> {
                         self.edge.armed = false;
                         return self.route_top(ctx, event);
                     }
-                    let width = ctx.size().width.max(1.0);
-                    let progress = (dx / width).clamp(0.0, 1.0);
-                    self.begin_interactive_pop(progress);
+                    // The drag is measured from here, not from the `Down`,
+                    // so the page starts at rest rather than jumping by the
+                    // slop (Flutter's `DragStartBehavior.start`).
+                    self.edge.drag_origin_x = p.position.x;
+                    self.begin_interactive_pop();
                     self.edge.armed = false;
                     self.edge.active = true;
+                    // The navigator owns the drag until release: a scroll
+                    // surface around it must not take over when the finger
+                    // wanders vertically.
+                    self.edge.raise_scroll_vetoes();
                     ctx.capture_pointer();
                     ctx.request_redraw();
                     EventResult::Handled
@@ -1505,6 +1506,7 @@ impl<State: 'static> NavigatorWidget<State> {
                     // starts in the edge zone but drags vertically still scrolls).
                     self.edge.armed = false;
                     self.edge.inner_claimed = false;
+                    self.edge.drop_scroll_vetoes();
                     self.route_top(ctx, event)
                 } else {
                     // Still within slop: keep observing, forward to the page.
@@ -1518,6 +1520,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 // stale record from this one.
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 let press = self.barrier_press.take();
                 let routed = self.route_top(ctx, event);
                 // Barrier tap completes: the page left the release unhandled too,
@@ -2330,6 +2333,20 @@ impl<State: 'static> NavigatorWidget<State> {
         let (enter_layer, leave_layer) = resolve_layers(preset, adv.value, is_pop, area);
         let (enter_barrier, leave_barrier) =
             self.transition_barriers(adv.value.clamp(0.0, 1.0), is_pop, has_stashed);
+        // Only an opaque top page gets the iOS depth. A non-opaque one leaves
+        // the page below visible at rest, where nothing paints the scrim, so it
+        // would pop in or out as the transition starts or settles. The top page
+        // is the one stashed by a pop, else the stack top.
+        let top_page = if is_pop {
+            self.transition.as_ref().and_then(|t| t.stashed.as_ref())
+        } else {
+            self.pages.last()
+        };
+        let cover = if top_page.is_some_and(|page| page.opaque) {
+            ios_cover(preset, adv.value, is_pop)
+        } else {
+            0.0
+        };
 
         // Shared-element ("hero") directives for this frame, derived from the
         // rects the *previous* frame captured (page layout is static during a
@@ -2363,13 +2380,17 @@ impl<State: 'static> NavigatorWidget<State> {
         // morph. The overlay is painted by the hero on the page drawn LAST, so it
         // always lands above both page layers. A page's barrier, if it has one,
         // paints immediately before the page itself, at the navigator's own
-        // origin: it never takes the page layer's offset or scale.
+        // origin: it never takes the page layer's offset or scale. The iOS
+        // preset's scrim and edge shadow go between the two pages, painted by
+        // the navigator itself so they stay outside both pages' retained
+        // brackets.
         let (new_entering, new_leaving);
         if is_pop {
             paint_barrier(ctx, scene, enter_barrier);
             new_entering =
                 self.paint_entering_heroes(ctx, scene, enter_layer, area, nav_origin, enter_dirs);
             paint_barrier(ctx, scene, leave_barrier);
+            paint_ios_depth(ctx, scene, cover, leave_layer.dx);
             new_leaving = self.paint_leaving_heroes(
                 ctx,
                 scene,
@@ -2391,6 +2412,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 leave_dirs,
             );
             paint_barrier(ctx, scene, enter_barrier);
+            paint_ios_depth(ctx, scene, cover, enter_layer.dx);
             new_entering =
                 self.paint_entering_heroes(ctx, scene, enter_layer, area, nav_origin, enter_dirs);
         }
@@ -2402,6 +2424,8 @@ impl<State: 'static> NavigatorWidget<State> {
             t.hero_leaving = new_leaving;
         }
 
+        // A held swipe advances nothing and requests no frame: its samples are
+        // dated by the event pass's own clock (see `event`), not by a paint.
         if adv.animating {
             ctx.request_frame();
         }
@@ -2638,6 +2662,32 @@ fn paint_barrier(ctx: &PaintCtx, scene: &mut dyn PaintScene, barrier: PageBarrie
     scene.fill_rect(ctx.origin(), ctx.size(), faded);
 }
 
+/// Paint the iOS preset's depth between the two pages of a transition: a black
+/// scrim over the whole navigator area, then the shadow the top page (offset by
+/// `top_dx`) casts just outside its leading edge. Both are linear in `cover`
+/// ([`ios_cover`]); a `cover` of `0` paints nothing, which is also what the
+/// caller passes when the top page is not opaque. The caller's clip keeps the
+/// shadow inside the navigator.
+fn paint_ios_depth(ctx: &PaintCtx, scene: &mut dyn PaintScene, cover: f64, top_dx: f64) {
+    if cover <= 0.0 {
+        return;
+    }
+    let cover = cover as f32;
+    let black = |alpha: f32| Color::new([0.0, 0.0, 0.0, alpha]);
+    let (origin, area) = (ctx.origin(), ctx.size());
+    scene.fill_rect(origin, area, black(IOS_SCRIM_MAX_ALPHA * cover));
+
+    let width = area.width * IOS_SHADOW_WIDTH_FRACTION;
+    let edge = origin.x + top_dx;
+    let gradient = Gradient::new_linear((edge, origin.y), (edge - width, origin.y))
+        .with_stops([black(IOS_SHADOW_MAX_ALPHA * cover), black(0.0)]);
+    scene.fill_rect_brush(
+        Point::new(edge - width, origin.y),
+        Size::new(width, area.height),
+        &Brush::Gradient(gradient),
+    );
+}
+
 /// Paint one transition page with a hero reporter installed over its subtree,
 /// returning the page-local rects (with radii) its tagged descendants
 /// captured. `reference` is the page's absolute top-left this frame (nav
@@ -2817,7 +2867,6 @@ impl<State: 'static> View<State> for NavigatorView<State> {
             held_flight: None,
             pop_swipe_enabled: self.resolve_pop_swipe(),
             edge: EdgeSwipe::new(),
-            last_input_time: FrameTime::ZERO,
             depth: Rc::clone(&self.controller.depth),
             back_interest: Rc::clone(&self.controller.back_interest),
             top_can_pop: Rc::clone(&self.controller.top_can_pop),
@@ -3077,9 +3126,6 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
-        // Record the raw input clock so the between-frames event pass (which
-        // carries no clock) has a timestamp for edge-swipe velocity tracking.
-        self.last_input_time = ctx.input_time();
         if self.transition.is_some() {
             // Animated page switch: paint both involved pages with per-frame
             // offsets/opacity and drive the transition off the frame clock.
@@ -3149,7 +3195,13 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
         }
         // The rest of the event body (edge-swipe arm/steal/drive + the
         // mid-transition input block + top-page routing) runs against the
-        // paint-derived event-pass clock. See [`event_at`](Self::event_at).
+        // event pass's raw input clock ([`EventCtx::input_time`]), which dates
+        // the edge-swipe velocity samples. Shells move that clock forward when
+        // an event arrives, so a finger that rests and then lifts is timed at
+        // the lift; a shell path that does not (mobile touch delivery with
+        // pointer resampling switched off) reads the last paint's time, and
+        // there a release after a rest can still read the earlier speed.
+        // See [`event_at`](Self::event_at).
         //
         // Input-blocking contract (STRICT): while a non-interactive transition is
         // in flight, `event_at` suppresses ALL routing to pages — a mid-transition
@@ -3158,7 +3210,7 @@ impl<State: 'static> Widget for NavigatorWidget<State> {
         // via `cancel_top`). An interactive edge-swipe is the deliberate
         // exception: it drives a held transition and keeps receiving its own
         // pointer stream.
-        let t_ms = self.event_time_ms();
+        let t_ms = ctx.input_time().as_secs_f64() * 1000.0;
         self.event_at(ctx, event, t_ms)
     }
 

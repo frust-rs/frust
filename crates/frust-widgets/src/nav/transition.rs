@@ -135,13 +135,28 @@ pub(crate) fn token_duration(ms: f64, fallback: Duration) -> Duration {
 /// the value the community-reverse-engineered reimplementations converge on.
 const IOS_PARALLAX_FRACTION: f64 = 1.0 / 3.0;
 
-/// Maximum dim applied to the outgoing (below) page during an iOS push — its
-/// opacity drops to `1 - IOS_DIM_MAX` at full cover.
+/// Alpha of the black scrim over the page below an [`PageTransition::IosPush`]
+/// page at full cover ([`ios_cover`] `== 1`).
 ///
-/// **Customary, not stock**: a dim scrim under the incoming page is a
-/// common embellishment, not a documented UIKit constant. Kept small and
-/// approximate.
-const IOS_DIM_MAX: f32 = 0.08;
+/// **Eyeballed by Flutter**, not a published UIKit constant: the value of
+/// `_kCupertinoPageTransitionBarrierColor` (`Color(0x18000000)`) in Flutter's
+/// `packages/flutter/lib/src/cupertino/route.dart`.
+pub(super) const IOS_SCRIM_MAX_ALPHA: f32 = 0x18 as f32 / 255.0;
+
+/// Peak alpha, at the page's leading edge and full cover, of the black shadow an
+/// [`PageTransition::IosPush`] page casts on the page below; it falls linearly to
+/// zero across [`IOS_SHADOW_WIDTH_FRACTION`] of the navigator width.
+///
+/// **Eyeballed by Flutter**: the `Color(0x04000000)` start colour of
+/// `_CupertinoEdgeShadowDecoration` in Flutter's
+/// `packages/flutter/lib/src/cupertino/route.dart`.
+pub(super) const IOS_SHADOW_MAX_ALPHA: f32 = 0x04 as f32 / 255.0;
+
+/// Width of the iOS edge shadow as a fraction of the navigator width.
+///
+/// **Eyeballed by Flutter**: `_CupertinoEdgeShadowDecoration` paints over 5% of
+/// the page width (Flutter's `packages/flutter/lib/src/cupertino/route.dart`).
+pub(super) const IOS_SHADOW_WIDTH_FRACTION: f64 = 0.05;
 
 /// iOS push default duration. **Community-approximate** (~0.35s ease-in-out);
 /// UIKit's exact interactive-transition timing is private.
@@ -196,7 +211,10 @@ pub enum PageTransition {
     /// See [`resolve_layers`]'s `M3FadeThrough` arm.
     M3FadeThrough,
     /// iOS-style push/pop: incoming slides full-width from the edge; outgoing
-    /// parallaxes by [`IOS_PARALLAX_FRACTION`] with an optional dim.
+    /// parallaxes by [`IOS_PARALLAX_FRACTION`]. Both pages stay opaque: the
+    /// navigator paints a scrim over the page below and a shadow at the top
+    /// page's leading edge, both linear in how far the top page covers it —
+    /// only when the top page is opaque.
     IosPush,
     /// Bottom-sheet-style slide-up: the entering page translates in from the
     /// bottom (full height → 0); pop reverses (slides back down and out). The
@@ -261,6 +279,11 @@ pub enum PageTransition {
     /// it is consulted, and the drag keeps driving the crossfade's alpha.
     /// Under `reduce_motion` the supplied function is therefore not called
     /// on either path.
+    ///
+    /// **No iOS depth.** The [`PageTransition::IosPush`] layers no longer carry
+    /// a dim, and the navigator paints its scrim and edge shadow only for the
+    /// `IosPush` preset itself, so a custom function that reuses those layers
+    /// gets neither.
     Custom(fn(progress: f64, is_pop: bool, size: Size) -> (Layer, Layer)),
 }
 
@@ -898,7 +921,8 @@ pub fn resolve_layers(
                 (entering, leaving)
             } else {
                 // Incoming slides full-width from the right; below page
-                // parallaxes left and dims.
+                // parallaxes left. Its dimming is the navigator's scrim, not
+                // page opacity (see `ios_cover`).
                 let entering = Layer {
                     dx: (1.0 - p) * w,
                     dy: 0.0,
@@ -908,7 +932,7 @@ pub fn resolve_layers(
                 let leaving = Layer {
                     dx: -p * w * IOS_PARALLAX_FRACTION,
                     dy: 0.0,
-                    alpha: 1.0 - pc as f32 * IOS_DIM_MAX,
+                    alpha: 1.0,
                     scale: 1.0,
                 };
                 (entering, leaving)
@@ -956,6 +980,22 @@ pub fn resolve_layers(
 
         PageTransition::Custom(f) => f(p, is_pop, size),
     }
+}
+
+/// How much the top page covers the page below under
+/// [`PageTransition::IosPush`], in `[0, 1]`: the progress `value` on a push and
+/// its complement on a pop, clamped. The navigator's scrim and edge shadow are
+/// linear in it. `0` for every other preset (a reduced-motion collapse has
+/// already become [`PageTransition::ReducedCrossfade`]), which paints neither.
+///
+/// This is the preset's geometry only: it knows no pages. The navigator also
+/// paints neither when the top page is not opaque.
+pub(super) fn ios_cover(preset: PageTransition, value: f64, is_pop: bool) -> f64 {
+    if preset != PageTransition::IosPush {
+        return 0.0;
+    }
+    let p = value.clamp(0.0, 1.0);
+    if is_pop { 1.0 - p } else { p }
 }
 
 // --- Shared-element ("hero") morph geometry -----------------------
@@ -1099,9 +1139,54 @@ mod tests {
 
         let (enter, leave) = resolve_layers(PageTransition::IosPush, 1.0, false, SIZE);
         assert_eq!(enter.dx, 0.0);
-        // Below page parallaxes by 1/3 width and is dimmed.
+        // Below page parallaxes by 1/3 width; the navigator's scrim dims it,
+        // so its own opacity does not.
         assert!((leave.dx + SIZE.width * IOS_PARALLAX_FRACTION).abs() < 1e-9);
-        assert!(leave.alpha < 1.0);
+        assert_eq!((enter.alpha, leave.alpha), (1.0, 1.0));
+    }
+
+    #[test]
+    fn ios_push_pages_are_opaque_at_every_progress_in_both_directions() {
+        for is_pop in [false, true] {
+            for p in [-0.1, 0.0, 0.25, 0.5, 0.75, 1.0, 1.1] {
+                let (enter, leave) = resolve_layers(PageTransition::IosPush, p, is_pop, SIZE);
+                assert_eq!(
+                    (enter.alpha, leave.alpha),
+                    (1.0, 1.0),
+                    "p={p} is_pop={is_pop}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ios_cover_follows_progress_on_a_push_and_its_complement_on_a_pop() {
+        let ios = PageTransition::IosPush;
+        for (p, push, pop) in [(0.0, 0.0, 1.0), (0.5, 0.5, 0.5), (1.0, 1.0, 0.0)] {
+            assert_eq!(ios_cover(ios, p, false), push, "push at {p}");
+            assert_eq!(ios_cover(ios, p, true), pop, "pop at {p}");
+        }
+        // A spring overshoot never leaves [0, 1].
+        assert_eq!(ios_cover(ios, 1.2, false), 1.0);
+        assert_eq!(ios_cover(ios, 1.2, true), 0.0);
+        assert_eq!(ios_cover(ios, -0.2, false), 0.0);
+        assert_eq!(ios_cover(ios, -0.2, true), 1.0);
+    }
+
+    #[test]
+    fn ios_cover_is_zero_for_every_other_preset() {
+        for preset in [
+            PageTransition::None,
+            PageTransition::M3SharedAxisX,
+            PageTransition::M3FadeThrough,
+            PageTransition::Glyph,
+            PageTransition::SlideUp,
+            PageTransition::ReducedCrossfade,
+        ] {
+            for is_pop in [false, true] {
+                assert_eq!(ios_cover(preset, 0.5, is_pop), 0.0, "{preset:?}");
+            }
+        }
     }
 
     #[test]

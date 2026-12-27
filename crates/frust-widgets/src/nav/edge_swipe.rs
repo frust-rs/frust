@@ -7,8 +7,14 @@
 //! The decisive `Move` **steal** site itself stays in
 //! [`navigator`](super::navigator)'s `event_at` router, alongside the rest of
 //! the navigator's event routing.
+//!
+//! The arm, steal and disarm tests measure the drag from the `Down`; the held
+//! pop progress is measured from the `Move` that steals, so the dragged page
+//! starts at rest and then follows the finger one to one.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use frust_core::{EventCtx, EventResult, InputEvent, PointerPhase, VelocityTracker};
 use kurbo::Point;
@@ -42,20 +48,25 @@ use super::transition::{PageTransition, TransitionDriver, make_driver, settle_dr
 /// only.
 pub(super) const EDGE_SWIPE_ZONE_DP: f64 = 20.0;
 
-/// Progress past which a *released* edge-swipe completes the pop; at or below
-/// it, the pop cancels and the page springs back.
+/// Progress past which a *released* edge-swipe that is not a flick (see
+/// [`EDGE_SWIPE_FLING_WIDTHS_PER_SEC`]) completes the pop; at or below it, the
+/// pop cancels and the page springs back. Progress is the fraction of the width
+/// travelled since the steal, not since the `Down`.
 ///
 /// The standard halfway commit point — Flutter's `CupertinoPageRoute` uses the
 /// same 0.5 threshold for its interactive back gesture.
 pub(super) const EDGE_SWIPE_COMMIT_PROGRESS: f64 = 0.5;
 
-/// Release x-velocity (logical px/s) past which an edge-swipe completes the pop
-/// regardless of how far it dragged (a fast flick from near the edge still
-/// pops).
+/// Release x-speed, in navigator widths per second, from which an edge-swipe
+/// release is a flick: its direction alone decides (rightward pops, leftward
+/// cancels), whatever the progress. Below it,
+/// [`EDGE_SWIPE_COMMIT_PROGRESS`] decides.
 ///
-/// **Community-approximate**: matches Flutter's Cupertino commit velocity
-/// (~1300 pt/s); UIKit's exact interactive-pop fling threshold is private.
-const EDGE_SWIPE_FLING_VELOCITY: f64 = 1300.0;
+/// Flutter's Cupertino back gesture uses the same rule and value:
+/// `_kMinFlingVelocity = 1.0` screen widths per second in
+/// `_CupertinoBackGestureController.dragEnd`
+/// (`packages/flutter/lib/src/cupertino/route.dart`).
+const EDGE_SWIPE_FLING_WIDTHS_PER_SEC: f64 = 1.0;
 
 /// The interactive edge-swipe gesture state. Mirrors
 /// [`ScrollWidget`](crate::ScrollWidget)'s arm/steal model: `armed` on a
@@ -68,8 +79,16 @@ pub(super) struct EdgeSwipe {
     /// The gesture stole from the page and is driving a held pop transition; the
     /// navigator owns the pointer stream until release.
     pub(super) active: bool,
-    /// The `Down` position the drag delta is measured from.
+    /// The `Down` position the arm, steal and disarm tests measure slop and
+    /// direction from. The held progress is not measured from it (see
+    /// [`drag_origin_x`](Self::drag_origin_x)).
     pub(super) down_start: Point,
+    /// The x of the `Move` that stole the gesture: the held progress is
+    /// measured from here, so the page starts at rest instead of jumping by
+    /// the slop already travelled. Meaningful only while
+    /// [`active`](Self::active) is set; the steal writes it before setting
+    /// that flag, so the stale value left after a release is never read.
+    pub(super) drag_origin_x: f64,
     /// Trailing-window x-velocity tracker for the release fling decision.
     pub(super) tracker: VelocityTracker,
     /// **R-B3-inner.** Whether a navigator reached by forwarding the most
@@ -82,6 +101,13 @@ pub(super) struct EdgeSwipe {
     /// the rest of this state on `Up`/`Cancel` and on any structural op that
     /// disarms.
     pub(super) inner_claimed: bool,
+    /// The veto cells of every scroll surface that forwarded the arming `Down`
+    /// to this navigator ([`ambient_scroll_vetoes`](crate::scroll::ambient_scroll_vetoes)),
+    /// nearest first. Raised at the steal and lowered when the swipe ends, so
+    /// a scroll surface around the navigator cannot take the gesture over when
+    /// the finger wanders vertically. Empty for a navigator under no scroll
+    /// surface.
+    pub(super) scroll_vetoes: Vec<Rc<Cell<bool>>>,
 }
 
 impl EdgeSwipe {
@@ -90,8 +116,26 @@ impl EdgeSwipe {
             armed: false,
             active: false,
             down_start: Point::ZERO,
+            drag_origin_x: 0.0,
             tracker: VelocityTracker::new(),
             inner_claimed: false,
+            scroll_vetoes: Vec::new(),
+        }
+    }
+
+    /// Raise every captured scroll veto: the navigator owns the drag from here.
+    pub(super) fn raise_scroll_vetoes(&self) {
+        for veto in &self.scroll_vetoes {
+            veto.set(true);
+        }
+    }
+
+    /// Lower and forget the captured scroll vetoes. Safe to call when none
+    /// were raised: a surface makes a fresh cell for each gesture, so a cell
+    /// this swipe never raised is `false` already.
+    pub(super) fn drop_scroll_vetoes(&mut self) {
+        for veto in self.scroll_vetoes.drain(..) {
+            veto.set(false);
         }
     }
 }
@@ -114,7 +158,7 @@ impl<State: 'static> NavigatorWidget<State> {
     /// published here either: until the swipe is decided, `publish_state`
     /// keeps counting the dragged page, so depth, back interest and the route
     /// stack hold their pre-swipe values.
-    pub(super) fn begin_interactive_pop(&mut self, initial_progress: f64) {
+    pub(super) fn begin_interactive_pop(&mut self) {
         debug_assert!(self.pages.len() > 1, "steal requires a poppable stack");
         debug_assert!(
             self.transition.is_none(),
@@ -141,9 +185,8 @@ impl<State: 'static> NavigatorWidget<State> {
             PageTransition::IosPush
         };
         let (_driver, settle_spring) = make_driver(spec.timing);
-        let held = initial_progress.clamp(0.0, 1.0);
         self.transition = Some(ActiveTransition {
-            driver: TransitionDriver::Held { value: held },
+            driver: TransitionDriver::Held { value: 0.0 },
             preset,
             is_pop: true,
             stashed: Some(popped),
@@ -164,12 +207,13 @@ impl<State: 'static> NavigatorWidget<State> {
         // and its settle. Finalize clears the flag whichever way the swipe
         // resolves; on a cancel the restored page covers it again anyway.
         self.reveal_top();
-        // Publication point: an interactive pop starts at whatever progress the
-        // drag has already reached, and is flagged `interactive` until release.
+        // Publication point: an interactive pop always starts at progress 0 (the
+        // drag is measured from the steal), and is flagged `interactive` until
+        // release.
         // Unlike `start_transition` this runs in the EVENT pass, so a build-time
         // observer sees the edge on the next frame's build (the paint-time reader
         // still sees it this frame).
-        self.publish_transition_start(from_depth, held, true, true);
+        self.publish_transition_start(from_depth, 0.0, true, true);
         // Gate the queued IME clear on the popped page's own focus link
         // (`top_pod_focused`). **Pod-flag-only — the sanctioned fallback**: this
         // is the one producer built entirely in the EVENT pass (see this
@@ -212,7 +256,8 @@ impl<State: 'static> NavigatorWidget<State> {
     }
 
     /// Drive an in-progress interactive edge-swipe from a pointer event:
-    /// `Move` maps drag-x to held progress; `Up` settles by progress/velocity;
+    /// `Move` maps the drag-x travelled since the steal to held progress; `Up`
+    /// settles by flick direction, else by the halfway point;
     /// `Cancel` (system gesture steal) cancels the pop with no state mutation.
     ///
     /// This runs *before* the mid-transition input block in
@@ -232,29 +277,38 @@ impl<State: 'static> NavigatorWidget<State> {
         match p.phase {
             PointerPhase::Move => {
                 self.edge.tracker.record(t_ms, p.position.x);
-                let dx = p.position.x - self.edge.down_start.x;
+                let dx = p.position.x - self.edge.drag_origin_x;
                 let progress = (dx / width).clamp(0.0, 1.0);
                 self.set_transition_progress(progress);
                 ctx.request_redraw();
                 EventResult::Handled
             }
             PointerPhase::Up => {
-                let finger_v = self.edge.tracker.velocity();
+                // The release is judged on the motion at the lift, so the lift
+                // is a sample too: recording it prunes what is older than the
+                // velocity window, and a finger that rested reads as still.
+                self.edge.tracker.record(t_ms, p.position.x);
+                // The spring drives *progress* and the flick threshold is in
+                // widths/s, so convert the px/s finger velocity by the drag
+                // axis length.
+                let v = self.edge.tracker.velocity() / width;
                 let progress = self
                     .transition
                     .as_ref()
                     .map(|t| t.driver.value())
                     .unwrap_or(0.0);
-                // Complete if dragged past the commit point, or flicked rightward
-                // fast enough — the low-progress high-velocity case.
-                let complete =
-                    progress > EDGE_SWIPE_COMMIT_PROGRESS || finger_v > EDGE_SWIPE_FLING_VELOCITY;
-                // The spring drives *progress*, so convert the px/s finger velocity
-                // into progress/s by the drag axis length.
-                self.settle_interactive(complete, finger_v / width);
+                // A flick either way decides by its direction; otherwise the
+                // commit point does.
+                let complete = if v.abs() >= EDGE_SWIPE_FLING_WIDTHS_PER_SEC {
+                    v > 0.0
+                } else {
+                    progress > EDGE_SWIPE_COMMIT_PROGRESS
+                };
+                self.settle_interactive(complete, v);
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -265,6 +319,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -279,6 +334,7 @@ impl<State: 'static> NavigatorWidget<State> {
                 self.edge.active = false;
                 self.edge.armed = false;
                 self.edge.inner_claimed = false;
+                self.edge.drop_scroll_vetoes();
                 ctx.request_redraw();
                 EventResult::Handled
             }

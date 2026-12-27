@@ -523,7 +523,10 @@ fn navigator_transitions_and_edge_swipe_stay_in_sync() {
         h.step("cancelled edge swipe");
         nav.push(|| page("third"));
         h.frames(30);
-        h.drag(Point::new(4.0, 300.0), Point::new(40.0, 300.0), 4);
+        // Short and slow: 3 px per 16 ms frame is under half a window width
+        // per second. From one width per second a release is a flick, and a
+        // rightward one pops however short the drag.
+        h.drag(Point::new(4.0, 300.0), Point::new(40.0, 300.0), 12);
         h.frames(30);
         assert_eq!(nav.depth(), 2, "the short swipe cancelled");
         h.step("pop after cancelled swipe");
