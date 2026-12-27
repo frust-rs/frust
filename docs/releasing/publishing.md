@@ -72,6 +72,17 @@ Then re-run the failed `publish` job so `github-release` runs.
 A release that carries a crate absent from crates.io stops at this step and needs the first
 publish, a crate being published before any crate that depends on it.
 
+A new crate that a batch crate depends on (`frust-coretext`, needed by `frust-engine`;
+`frust-text-raster`, needed by `frust-ui`) must be published by hand from the tag checkout before
+the batch run, so before the tag is pushed, then given steps 2 and 3; the batch leaves it out, so it
+fails, and the script exits 1, not 3. `frust-text-raster` needs this release's `frust-paths`,
+`frust-scene` and `frust-text` first, so publish those together with both new crates:
+
+```bash
+cargo publish --locked -p frust-coretext -p frust-paths -p frust-scene -p frust-text \
+  -p frust-text-raster
+```
+
 ### Ownership
 
 Crate ownership is held by the `frust-rs` GitHub organisation's `owners` team. New crates are given

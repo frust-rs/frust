@@ -202,8 +202,8 @@ its real weight.
 **Workaround**: use a face with a weight axis (the variable PingFang faces) or a real bold face; on the
 `glifo` route the synthesis is applied.
 
-**Evidence**: `crates/frust-engine/src/text/hvgl/mod.rs` (`glyph_transform`, :250-259, is size / `unitsPerEm` only;
-the outline key in `HvglOutlines::outline`, :465-497, carries face, glyph id and variation instance, no synthesis);
+**Evidence**: `crates/frust-engine/src/text/hvgl/mod.rs` (`glyph_transform` scales by size / `unitsPerEm` only;
+the outline key in `HvglOutlines::outline` carries face, glyph id and variation instance, no synthesis);
 on the atlas route `classify_hvgl_run` (`crates/frust-engine/src/compile/mod.rs`) keys with embolden 0 and no skew.
 
 ### `text-hvgl-identity-checks-are-samples` — the hvgl face checks prove less than they look like
@@ -228,8 +228,8 @@ face's PostScript name should keep glyph ids and `cmap` identical to the install
 sample plus the glyph-count, `unitsPerEm` and axis checks catch the realistic substitution, and the known-answer
 test (`PingFangSC` Light and Semibold drawn at their coordinates) pins that the instance reaches the outline.
 
-**Evidence**: `crates/frust-engine/src/text/hvgl/face.rs` (`cmap_disagreement`, `CMAP_SAMPLES`);
-`crates/frust-engine/src/text/hvgl/outline.rs` (`read_back`, `classify_axis`); `crates/frust-engine/tests/hvgl_provider.rs`;
+**Evidence**: `crates/frust-coretext/src/face.rs` (`cmap_disagreement`, `CMAP_SAMPLES`);
+`crates/frust-coretext/src/variation.rs` (`read_back`, `classify_axis`); `crates/frust-engine/tests/hvgl_provider.rs`;
 265aaa068.
 
 ### `text-hinted-faux-bold-unhintable-face` — a faux-bold request on a face skrifa cannot hint is almost invisible when text is hinted
