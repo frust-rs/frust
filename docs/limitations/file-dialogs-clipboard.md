@@ -179,7 +179,7 @@ other apps, and a focus move during the wait.
 
 **Applies to**: Android; apps that persist many folders.
 
-**Workaround**: call `FolderGrant::release` on folders no longer needed and keep few grants.
+**Workaround**: after a one-off export, give the grant back with `FolderGrant::release_added`, which drops only the access that pick added (dropping the grant gives nothing back); call `FolderGrant::release` on folders no longer needed and keep few grants.
 
 **Why accepted**: a platform quota the plugin cannot raise.
 

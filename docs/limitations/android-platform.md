@@ -454,3 +454,17 @@ later.
 
 **Evidence**: `docs/shells/gate-records.md`, *Android: foldable emulator run 2026-12-26* and
 *Android: blank surface after a resize, 2026-12-26*.
+
+### `android-expanded-state-not-announced` — a screen reader is not told that a disclosure is expanded or collapsed
+
+**Observed**: the expanded state on a semantics node, from `semantics(..).expanded(..)` or from a widget that owns a disclosure, is in frust's tree, but the pinned Android accessibility adapter does not map it, so it is not announced. iOS and Windows announce it.
+
+**Applies to**: Android.
+
+**Workaround**: also say it in words, for example with `semantics(..).value(..)`.
+
+**Why accepted**: the gap is in the pinned adapter, not in the published tree.
+
+**Trigger for removal**: the adapter or the shell maps the expanded state.
+
+**Evidence**: the rustdoc of `SemanticsView::expanded` (`crates/frust-widgets/src/semantics.rs`); `accesskit_android` 0.9.1 reads no expanded state. From source, not a device run.

@@ -14,13 +14,13 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 449
+Entries: 452
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
 | Area file | Entries | Scope |
 |-----------|--------:|-------|
-| [limitations/android-platform.md](limitations/android-platform.md) | 21 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, activity relaunches, windowing modes and foldables, plus Apple overlay limits. |
+| [limitations/android-platform.md](limitations/android-platform.md) | 22 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, activity relaunches, windowing modes and foldables, the unannounced expanded state, plus Apple overlay limits. |
 | [limitations/auth-session.md](limitations/auth-session.md) | 8 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
 | [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
@@ -28,7 +28,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 23 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
-| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 14 | Window, decoration, menu, installer and lifecycle limits of the macOS, Linux and Windows shells. |
+| [limitations/desktop-shells.md](limitations/desktop-shells.md) | 16 | Window, decoration, menu, installer, lifecycle and expanded-state accessibility limits of the macOS, Linux and Windows shells. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
@@ -45,7 +45,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 20 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
-| [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, timers and accessibility wrappers. |
+| [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, UI-thread work while backgrounded and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 20 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts, text scale, undo and stylus handwriting. |
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's Han font, decorations, size, untrusted fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |

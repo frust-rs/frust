@@ -1,12 +1,12 @@
 # Safe Area, Scaffold, Two Panes and Overlay Placement
 
-Window-inset consumption, the four-slot scaffold, the fold-aware two-pane split and framework-owned
-anchored overlay placement.
+Window-inset consumption, the four-slot scaffold, the fold-aware two-pane split, framework-owned
+anchored overlay placement, flex alignment, and the bounds-probe and ignore-pointer wrappers.
 
 Owning crates: `frust-widgets`, `frust-core` (overlay portal)
 
 Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `place`/`OverlaySlot`,
-`overlay_portal` or `two_pane`.
+`overlay_portal`, `two_pane`, flex cross alignment, `bounds_probe` or `ignore_pointer`.
 
 ## Module Structure
 
@@ -14,6 +14,8 @@ Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `pla
 |--------|-----------------|
 | `frust-widgets::overlay` | The widget-author face of CORE's overlay portal: anchored placement geometry (`place`/`place_with_side`/`OverlayPlacement`), the `OverlaySlot` a widget hosting its own floated pod keeps, and the declarative `overlay_portal` wrapper |
 | `frust-widgets::two_pane` | `two_pane(first, second)`: two panes split along an active fold, side by side when wide, one at a time otherwise (see Two-pane flow) |
+| `frust-widgets::bounds_probe` | `bounds_probe(&probe, child)`: a transparent wrapper recording the child's window rectangle |
+| `frust-widgets::ignore_pointer` | `ignore_pointer(child)`: keeps pointer input from a child that still lays out and paints |
 
 ## Data Flow
 
@@ -124,6 +126,32 @@ Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `pla
   box-local (the container translates them to scene space); an image brush is passed through
   unchanged, in scene space. A brush paints with the largest corner radius as one uniform radius.
 
+- Flex cross alignment: `CrossAxisAlignment::Center` centres each child of a `row()` or
+  `column()` within the flex's final cross extent, which is the largest child or the incoming cross
+  minimum when that is greater (a tight height on a Row, a tight width on a Column). A
+  `CrossAxisAlignment::Baseline` row is not raised to that minimum before its children are placed,
+  so it still packs at the top and the extra space goes below.
+
+- Window rectangle: `bounds_probe(&probe, child)` lays out, paints, routes events and publishes
+  semantics as `child` would alone, and writes its window logical rectangle into the `BoundsProbe`
+  on every paint. `probe.rect()` is `None` before the first paint and after the wrapper is removed.
+  It is not reactive: the write wakes no frame and re-runs no `build`, so read it in an event
+  handler, where it is at most one frame old. Ancestor scroll offsets and paint translations are
+  included, a scale or rotation applied while painting is not, and a view scrolled out of its
+  painted range keeps its last rectangle. `.on_first_paint(..)` runs once per mounted widget, one
+  frame after the view is first painted with a visible area. To anchor a design system's own
+  overlay use that crate's `overlay_anchor`; `bounds_probe` is for app code that needs the
+  rectangle itself. It has a paint cost: a subtree holding a probe is painted live on every frame,
+  never replayed from a page kept by `repaint_boundary` or a page transition.
+
+- Inert subtree: `ignore_pointer(child)` (`.ignoring(true)` by default) keeps presses, moves,
+  hover, the scroll wheel, pinch and file drags from the child, which lays out and paints as it
+  would alone. What is painted beneath receives them, unless `.absorb(true)` consumes them over the
+  wrapper's bounds. Turning `ignoring` on cancels a press or drag the child holds, without firing
+  it, and ends its hover. A surface the child floats above the page still takes input. Keyboard
+  focus and accessibility actions are **not** blocked and the child's semantics are unchanged, so
+  also mark a control `semantics(..).disabled(true)` when making it inert.
+
 - Choosing a wrapping or capped layout: `wrap()` keeps every child at its natural width, so rows
   of unequal cells are ragged. `grid()` (`GridView`) gives every child one column width, chosen as
   `floor((W + column_gap) / (min_column_width + column_gap))` columns (at least one, at most
@@ -142,3 +170,5 @@ Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `pla
 |------|---------|
 | `scaffold()` / `ScaffoldView` | Four-slot screen layout (`app_bar`/`body`/`bottom_bar`/`fab`), self-sizing inset consumption (R-B4-inset) |
 | `two_pane()` / `TwoPane` / `PaneChoice` | Fold-aware two-pane layout and the pane shown when only one fits |
+| `bounds_probe()` / `BoundsProbe` | The handle app code keeps in state to read a view's last painted window rectangle |
+| `ignore_pointer()` / `IgnorePointerView` | A wrapper that makes its child inert to the pointer (`ignoring`, `absorb`) |

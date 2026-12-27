@@ -22,6 +22,17 @@ adds that module, three permission declarations (the two foreground-service type
 `POST_NOTIFICATIONS`; the plugin requests none), the iOS task identifier and the `BackgroundTasks`
 framework link. Checked on an iPhone 13 mini (iOS 27.3), 2026-12-24.
 
+`LongTask::on_change` registers the task's one callback (a second call replaces it) for a
+`LongTaskChange`: the first stop request, including one made before registration, and each later
+change of grant. It runs on the thread that made the change, with no core lock held, until the task
+ends. The callback must not report progress or text, finish or drop the task, or wait for a thread
+that does; to write a signal it sends through a `ui_queue` made earlier on the UI thread.
+
+A `Long` grant keeps the process running but does not get the UI thread's local queue serviced
+regularly, so everything the job needs (each step, starting the next one and `finish`) runs off the
+UI thread, in `spawn_blocking` or `spawn` (`time-no-firing-while-backgrounded` in
+[LIMITATIONS.md](../LIMITATIONS.md)).
+
 ## Module Structure
 
 | Module | Responsibility |

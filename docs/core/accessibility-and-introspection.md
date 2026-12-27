@@ -29,6 +29,12 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   without a synthesized tap. The desktop shell runs its after-event syncs after an action, so a
   clipboard verb reaches the system clipboard in the same turn.
 
+- **Expanded state.** `semantics(..).expanded(..)`, like a widget that owns its disclosure, sets
+  the node's expanded flag; it adds no action. The pinned iOS and Windows adapters announce it;
+  the Android, macOS and Linux ones do not
+  (`android-expanded-state-not-announced`, `desktop-expanded-state-not-announced`,
+  `desktop-windows-expanded-replaces-invoke` in [LIMITATIONS.md](../LIMITATIONS.md)).
+
 - **Floats in the semantics walk.** `SemanticsCtx::floats_only` is a walk that keeps only the pods
   published at an absolute origin (`ChildPod::semantics_child_at`); the navigator uses it for the
   pages it paints but routes no input. `SemanticsCtx::without_tap_fallback` scopes nodes that get

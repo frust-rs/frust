@@ -49,5 +49,12 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   arrives. A handler MUST return Ignored for actions it does not recognise. A multi-node widget maps
   `semantics_slot()` to its parts by push order and binds the two with a test. Live-region
   announcements and adapter wiring live in a shell.
+- **A disclosure publishes whether it is expanded** (`Node::set_expanded`). A widget that owns a
+  disclosure publishes that state itself. App code that builds one from a row or button uses
+  `semantics(..).expanded(..)`: `true` is expanded, `false` collapsed, and `None` (the default)
+  publishes nothing. It publishes state only, changing neither role nor merging and opening
+  nothing, so set it on a wrapper that is an element in its own right (such as
+  `.button().label(..)`) and pass the new value on each rebuild. Not every adapter announces it (see
+  [core/accessibility-and-introspection.md](../core/accessibility-and-introspection.md)).
 - **A platform adapter gates its pushes on `semantics_generation`**, comparing the last-seen
   generation before rebuilding a `TreeUpdate`, never pushing every frame unconditionally.

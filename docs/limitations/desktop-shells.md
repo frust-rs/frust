@@ -294,3 +294,32 @@ shell logs and keeps waiting rather than guess which waits are safe to cut.
 
 **Evidence**: `crates/frust-shell-desktop/src/app_handler.rs` (the `exit:` lines after `run_app`),
 `crates/frust-shell-desktop/src/render.rs` (`join_render_thread`, `RENDER_JOIN_WARN_AFTER`).
+
+### `desktop-expanded-state-not-announced` — on macOS and Linux a screen reader is not told that a disclosure is expanded or collapsed
+
+**Observed**: the expanded state on a semantics node, from `semantics(..).expanded(..)` or from a widget that owns a disclosure, is in frust's tree, but the pinned macOS and Linux accessibility adapters do not map it, so it is not announced. The Windows adapter announces it.
+
+**Applies to**: macOS and Linux.
+
+**Workaround**: also say it in words, for example with `semantics(..).value(..)`.
+
+**Why accepted**: the gap is in the pinned adapters, not in the published tree.
+
+**Trigger for removal**: the adapters or the shell map the expanded state.
+
+**Evidence**: the rustdoc of `SemanticsView::expanded` (`crates/frust-widgets/src/semantics.rs`); `accesskit_macos` 0.27.2 and `accesskit_atspi_common` 0.21.1 read no expanded state. From source, not a device run.
+
+### `desktop-windows-expanded-replaces-invoke` — on Windows a node with an expanded state offers expand and collapse in place of invoke
+
+**Observed**: the pinned Windows adapter gives a node with an expanded state the expand/collapse pattern and withholds the invoke pattern. `semantics(..)` answers neither expand nor collapse, so those requests from assistive technology do nothing on a wrapper with `.expanded(..)`. Among the catalog widgets only the Material FAB menu and split button advertise Expand, and none advertises Collapse.
+
+**Applies to**: Windows.
+
+**Workaround**: set `.expanded(..)` only where the state matters more than invoking; elsewhere say it with `.value(..)`.
+
+**Why accepted**: the pattern choice is the adapter's, and the wrapper publishes state only.
+
+**Trigger for removal**: the adapter keeps invoke beside expand/collapse, or the wrapper and the widgets answer expand and collapse.
+
+**Evidence**: the rustdoc of `SemanticsView::expanded`; `accesskit_consumer` 0.39.2 (`is_invocable`, `supports_expand_collapse`) and `accesskit_windows` 0.35.2 (`set_expanded`). From source, not run with a Windows screen reader.
+
