@@ -27,10 +27,10 @@
 //! Both forms speak the same text: the label, value, delta (its direction and
 //! text) and sub together. A display card is one `Label` node carrying that
 //! text as its value, which is what the platform bridges read on a `Label`
-//! node, with the trailing view's nodes beside it. The node also keeps the
-//! label as its label and the text after the label as its description. A
-//! pressable card is one `Button` node with a click action, labelled by the
-//! text, with the trailing view's nodes as its children.
+//! node, with the trailing view's nodes beside it. That node has no label and
+//! no description, so the text is carried once. A pressable card is one
+//! `Button` node with a click action, labelled by the text, with the trailing
+//! view's nodes as its children.
 //!
 //! # Color resolution
 //!
@@ -801,9 +801,9 @@ impl StatCardWidget {
         EventResult::Handled
     }
 
-    /// What the card says after its label: value, delta and sub.
-    fn readout_text(&self) -> String {
-        let mut text = self.value_text.clone();
+    /// Everything the card says, pressable or not: label, value, delta and sub.
+    fn spoken_text(&self) -> String {
+        let mut text = format!("{}, {}", self.label_text, self.value_text);
         if let Some(dir) = self.delta_dir {
             text.push_str(&format!(", {} {}", dir.word(), self.delta_text));
         }
@@ -812,11 +812,6 @@ impl StatCardWidget {
             text.push_str(&sub.content);
         }
         text
-    }
-
-    /// Everything the card says, pressable or not: label, value, delta and sub.
-    fn spoken_text(&self) -> String {
-        format!("{}, {}", self.label_text, self.readout_text())
     }
 }
 
@@ -984,9 +979,7 @@ impl Widget for StatCardWidget {
         }
         // A single readout. A `Label` node is read from its value.
         ctx.push_node(Role::Label, |node| {
-            node.set_label(self.label_text.as_str());
             node.set_value(self.spoken_text());
-            node.set_description(self.readout_text());
         });
         // Beside the readout, which stays a leaf.
         if let Some(p) = &self.trailing {
@@ -1177,9 +1170,9 @@ mod tests {
             .iter()
             .find(|(_, n)| n.role() == Role::Label)
             .expect("stat card contributes a Role::Label node");
-        assert_eq!(node.label(), Some("Sessions"));
         assert_eq!(node.value(), Some("Sessions, 1,284, up 12%"));
-        assert_eq!(node.description(), Some("1,284, up 12%"));
+        assert_eq!(node.label(), None);
+        assert_eq!(node.description(), None);
     }
 
     fn layout_only(
@@ -1739,9 +1732,9 @@ mod tests {
         let (_, node) = update
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == Role::Label && n.label() == Some("Sessions"))
+            .find(|(_, n)| n.role() == Role::Label && n.value() == Some("Sessions, 1,284, 3 live"))
             .expect("the readout");
-        assert_eq!(node.description(), Some("1,284, 3 live"));
+        assert!(node.value().is_some_and(|v| v.contains("3 live")));
         assert!(node.children().is_empty());
         assert_eq!(button_node(&update).1.label(), Some("more"));
     }
