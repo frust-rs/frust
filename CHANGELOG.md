@@ -97,10 +97,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   caps, so a row whose text ended close to them is now cut with an ellipsis. The hint and key caps
   no longer always show whole: a row too narrow for them keeps a readable label (all of a short
   one, else a few characters and an ellipsis), so the detail gives way first, then the hint is cut
-  and at last left out, and the key caps are left out when the label does not fit beside them. A row
-  whose content is taller than the row height now makes every row taller instead of overlapping. To
-  keep a hint whole, shorten it or widen the panel. Update any screenshot tests that capture such
-  rows.
+  and at last left out, and the key caps are left out when the label does not fit beside them. Once
+  the caps are left out, a hint that fits whole beside the label is shown. A row whose content is
+  taller than the row height now makes every row taller instead of overlapping. To keep a hint
+  whole, shorten it or widen the panel. Update any screenshot tests that capture such rows.
 - `frust-glyph`: a right-to-left `app_bar` title or subtitle, compact or large, now starts at the
   title zone's leading (left) edge, where a left-to-right one starts, or is centred as one, instead
   of at the far side of the zone. The bar does not mirror, and a `title_trailing` mark stays on the
@@ -109,8 +109,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-glyph`: on `app_bar`, only the primary button now completes a held press on the banner
   action and the selection close control; releasing another button used to fire them. A pressable
   title (`on_title_press`) follows the same rule, and a mouse press on it takes keyboard focus, so
-  Enter repeats it; a touch press does not. Code or tests that completed either control with another
-  button's release must use the primary button.
+  Enter repeats it; a touch press does not. Releasing another button during a held press on any of
+  the three ends the press without firing it. Code or tests that completed either control with
+  another button's release must use the primary button.
 - `frust-glyph`: a display `stat_card` now tells assistive technology its label, value, delta
   direction and text, and sub as one text, the same as a pressable card. The text is the node's
   value, and the node has no label or description any more. Update any tests or automation that find
@@ -276,7 +277,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-glyph`: `app_bar` takes `on_title_press`, which makes the title a button,
   `title_semantics_label` and `title_trailing`, an icon after the title.
 - `frust-glyph`: `stat_card` takes `sub`, `sub_color`, `trailing`, `chevron` and `on_press`, which
-  makes the whole card a button.
+  makes the whole card a button. Only the primary button completes a press on it; releasing another
+  button during a held press ends the press without firing it.
 
 ### Fixed
 
