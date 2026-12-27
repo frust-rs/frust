@@ -38,13 +38,14 @@ untracked read.
   stalls until `frust_resume`'s next pump. `use_task` composes `AsyncValue<T>` over this routing: a
   UI-thread coordinator hands work to `spawn`/`spawn_blocking` and is the sole signal writer; owner
   cleanup aborts it and its `JoinHandle`.
-- **Write signals only on the UI thread, and read them there.** The signal library takes a signal's
-  lock without waiting: a UI-thread read that meets another thread's write can panic with a message
-  saying the signal was disposed, and a write that meets a read can be dropped. From a worker, use
-  `use_task` for one result per job, or `frust::ui_queue` for a stream of updates (make it on the UI
-  thread, move its `UiSender` to the worker, and write the signal in `apply`). The value of an
-  `RwSignal::new_local` is pinned to the thread that made it, so one made on the UI thread is
-  UI-thread only by construction.
+- **Write signals only on the UI thread, and read them there.** A read takes a signal's lock without
+  waiting, so a UI-thread read that meets another thread's write can panic with a message saying the
+  signal was disposed. `set` and `update` wait for readers. An untracked write does not: when it
+  meets a read, `try_update_untracked` drops the change and `update_untracked` panics. From a
+  worker, use `use_task` for one result per job, or `frust::ui_queue` for a stream of updates (make
+  it on the UI thread, move its `UiSender` to the worker, and write the signal in `apply`). The
+  value of an `RwSignal::new_local` is pinned to the thread that made it: the handle can move, but
+  touching the value on another thread panics at runtime.
 - **`Component::State` holds `RwSignal`s directly; app code depends on the `frust` facade only,
   never `reactive_graph`/`any_spawner`/`frust-reactive` directly.** A reactive field is typed
   `RwSignal<T>`, read/written through the facade's `Get`/`Set`/`Update` traits.

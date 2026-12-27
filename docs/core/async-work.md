@@ -18,10 +18,11 @@ The facade does not expose its handle. Use these entry points instead:
 - `frust::spawn_blocking`: run blocking or CPU-bound work.
 - `frust::spawn_local` and `frust::spawn_local_scoped`: run a `!Send` future on the UI thread.
 
-Signals are written and read on the UI thread only. The signal library takes a signal's lock without
-waiting, so a UI-thread read that meets another thread's write can panic with a message saying the
-signal was disposed, and a write that meets a read can be dropped. A worker reports through one of
-two routes:
+Signals are written and read on the UI thread only. A read takes a signal's lock without waiting, so
+a UI-thread read that meets another thread's write can panic with a message saying the signal was
+disposed. `set` and `update` wait for readers. An untracked write does not: when it meets a read,
+`try_update_untracked` drops the change and `update_untracked` panics. A worker reports through one
+of two routes:
 
 - `frust::use_task`, for one result per job.
 - `frust::ui_queue`, for a stream of updates such as progress. Make the queue on the UI thread (in
@@ -29,8 +30,8 @@ two routes:
   `apply` closure runs on the UI thread, in send order, and writes the signal (see
   [reactive-runtime.md](reactive-runtime.md), "Data Flow").
 
-The value of an `RwSignal::new_local` is pinned to the thread that made it, so one made on the UI
-thread is UI-thread only by construction.
+The value of an `RwSignal::new_local` is pinned to the thread that made it: the handle can move,
+but touching the value on another thread panics at runtime.
 
 A scoped future or `frust::time::Timer` started in a component's event handler is bound to that
 component and stops when the component is removed (see

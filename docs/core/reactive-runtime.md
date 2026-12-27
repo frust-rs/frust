@@ -47,14 +47,16 @@ per-thread state.
   (`mark_effects_owed(thread)`) and wakes the frame loop, so the effect still runs on the next
   frame. That wake path does not make an off-thread signal write safe (next bullet). A ROOT
   component's `init` registers nothing (logged).
-- **Writes from a worker.** Signals are written only on the UI thread: a signal's lock is taken
-  without waiting, so a concurrent off-thread write can make a UI-thread read panic ("disposed"),
-  and a write that meets a read can be dropped. `ui_queue(apply)`, made on the UI thread (it panics
-  off it or before runtime init), returns a `UiSender` whose `send` works on any thread and never
-  waits for the UI thread. `apply` runs on the UI thread, in send order, under the owner that made
-  the queue. The queue ends once every sender is dropped and the waiting updates are applied, or
-  when that owner is cleaned up, which drops them. A backgrounded phone app does not service the
-  queue, so updates pile up, unbounded, until it returns.
+- **Writes from a worker.** Signals are written only on the UI thread: a read takes a signal's lock
+  without waiting, so a concurrent off-thread write can make a UI-thread read panic ("disposed"). A
+  tracked write (`set`, `update`) waits for readers. An untracked one does not: when it meets a
+  read, `try_update_untracked` drops the change and `update_untracked` panics. `ui_queue(apply)`,
+  made on the UI thread (it panics off it or before runtime init), returns a `UiSender` whose `send`
+  works on any thread and never waits for the UI thread. `apply` runs on the UI thread, in send
+  order, under the owner that made the queue. The queue ends once every sender is dropped and the
+  waiting updates are applied, or when that owner is cleaned up, which drops them. A backgrounded
+  phone app services the queue only occasionally, so updates can pile up, unbounded, until it
+  returns.
 - **`LongTask::on_change`.** The callback reports a `LongTaskChange` (the first stop request, or a
   new grant) on the thread that made the change: any thread, possibly while the app is in the
   background; a stop requested before registration runs it at once, on the registering thread. It
@@ -62,7 +64,7 @@ per-thread state.
   without panicking; it may read the task, but must not report progress or text, finish or drop it,
   or wait for a thread that does.
 - **Shell-fed sources.** `push_deep_link`, `push_back_press` and `push_menu_event` drop a call made
-  before runtime init, on any thread, with a logged warning. After init, an off-UI-thread call
+  before runtime init, on any thread, with a warning on stderr. After init, an off-UI-thread call
   panics.
 
 ## Key Types
