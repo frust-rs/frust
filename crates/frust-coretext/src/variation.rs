@@ -18,12 +18,13 @@ use crate::{F2DOT14_ONE, FIXED_ONE};
 /// `WDTH`, `wght` and `HGHT` — are packed exactly, with their count, so two
 /// distinct instances never share a key. A face with more axes keys on a
 /// 64-bit hash of its coordinates, tagged by the top bit so it cannot collide
-/// with a packed key. Coordinates that are all zero name the default instance.
+/// with a packed key. Coordinates that are all zero are [`Self::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct VariationKey(u64);
 
 impl VariationKey {
-    /// The face's default instance — no variation coordinates.
+    /// Zero or no coordinates: the instance the face's PostScript name opens,
+    /// which need not be the `fvar` default (`PingFangSC-Light` draws Light).
     pub const DEFAULT: Self = Self(0);
 
     /// The coordinates packed exactly when there are at most this many.
@@ -112,13 +113,16 @@ impl core::fmt::Debug for Instance {
 }
 
 impl Instance {
-    /// Whether every axis asked for was read back from CoreText's copy (always
-    /// so for the default instance). An unverified one is drawn as copied.
+    /// Whether every axis asked for was read back from CoreText's copy. An
+    /// unverified one is drawn as copied. Zero or empty coordinates copy
+    /// nothing and report verified: that instance is the one the face's
+    /// PostScript name opens.
     pub fn verified(&self) -> bool {
         self.unverified.is_none()
     }
 
-    /// What could not be confirmed, when [`Self::verified`] is `false`.
+    /// What could not be confirmed, when [`Self::verified`] is `false`; `None`
+    /// for zero or empty coordinates, the instance the PostScript name opens.
     pub fn unverified(&self) -> Option<&Unverified> {
         self.unverified.as_ref()
     }
@@ -131,9 +135,10 @@ impl Instance {
 
 impl Face {
     /// The instance `coords` names (normalized F2Dot14 values in `fvar` axis
-    /// order, after `avar`): the face as opened for the default instance (no
-    /// coordinates, or all zero), else a new copy at the user values they map
-    /// to.
+    /// order, after `avar`). For zero or empty coordinates, the face as opened,
+    /// reported verified: the instance its PostScript name opens, which need
+    /// not be the `fvar` default (`PingFangSC-Light` draws Light). Else a new
+    /// copy at the user values the coordinates map to.
     ///
     /// A copy is checked against the instance CoreText reads back from it.
     ///
@@ -160,7 +165,7 @@ impl Face {
             .coretext_defaults
             .get_or_init(|| self.ct.axis_defaults());
         let reported = reported_variation(&varied);
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "macos"))]
         let reported = self.forced(reported);
         let unverified = match read_back(&self.axes, &values, defaults, &reported) {
             ReadBack::Applied => None,
@@ -187,7 +192,7 @@ fn reported_variation(varied: &CtFace) -> Vec<(u32, f64)> {
 }
 
 /// A read-back a test forces on one face's copies.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ForcedReadBack {
     /// Every value reported, with this added.
@@ -196,7 +201,7 @@ pub(crate) enum ForcedReadBack {
     Dropped,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 impl Face {
     /// Forces (or stops forcing) what this face's copies read back as.
     fn force_read_back(&self, forced: Option<ForcedReadBack>) {
@@ -555,7 +560,6 @@ mod tests {
     #[test]
     fn pingfang_outlines_follow_the_requested_weight() {
         let Some(face) = pingfang_medium() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         // Glyph 289 is `中` in this face (CoreText's own character map); any
@@ -734,7 +738,6 @@ mod tests {
     #[test]
     fn pingfang_coordinates_draw_coretexts_named_instance() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let data = font.data.data();
@@ -809,7 +812,6 @@ mod tests {
     #[test]
     fn a_forced_read_back_mismatch_refuses_the_instance() {
         let Some(face) = pingfang_medium() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let heavy = at_weight(&face, 3276);
@@ -832,7 +834,6 @@ mod tests {
     #[test]
     fn a_read_back_reporting_no_axis_draws_the_instance_unverified() {
         let Some(face) = pingfang_medium() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let heavy = at_weight(&face, 3276);

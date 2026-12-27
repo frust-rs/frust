@@ -212,11 +212,18 @@ impl FaceShape {
                 or_none(installed.units_per_em),
             ));
         }
+        if self.axis_tags.len() != installed.axis_tags.len() {
+            return Some(format!(
+                "fvar axis count {} in the bytes, {} in CoreText's face",
+                self.axis_tags.len(),
+                installed.axis_tags.len(),
+            ));
+        }
         if self.axis_tags != installed.axis_tags {
             return Some(format!(
                 "fvar axes [{}] in the bytes, [{}] in CoreText's face",
-                tag_list(&self.axis_tags),
-                tag_list(&installed.axis_tags),
+                capped_tag_list(&self.axis_tags),
+                capped_tag_list(&installed.axis_tags),
             ));
         }
         None
@@ -433,6 +440,20 @@ pub(crate) fn tag_list(tags: &[u32]) -> String {
         .join(" ")
 }
 
+/// The most tags [`capped_tag_list`] names.
+const LISTED_TAGS: usize = 8;
+
+/// [`tag_list`] of the first [`LISTED_TAGS`] tags, then how many more there
+/// are: the font says how many axes it has.
+fn capped_tag_list(tags: &[u32]) -> String {
+    match tags.split_at_checked(LISTED_TAGS) {
+        Some((listed, more)) if !more.is_empty() => {
+            format!("{} and {} more", tag_list(listed), more.len())
+        }
+        _ => tag_list(tags),
+    }
+}
+
 /// Why [`Face::open`] refuses a face. No glyph may be drawn from a refused one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -481,7 +502,8 @@ impl std::error::Error for Refusal {}
 /// it was given.
 pub struct Face {
     /// The CoreText face, opened at `units_per_em` points so its outlines are
-    /// in font units — the face's default instance.
+    /// in font units — the instance its PostScript name opens, which zero or
+    /// empty coordinates draw.
     pub(crate) ct: Arc<CtFace>,
     /// The face's `head.unitsPerEm`.
     pub(crate) units_per_em: f64,
@@ -494,7 +516,7 @@ pub struct Face {
     pub(crate) coretext_defaults: OnceLock<Vec<(u32, f64)>>,
     /// What a test makes this face's copies read back as; per face, so tests
     /// need no thread-local.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) forced_read_back: std::sync::Mutex<Option<crate::variation::ForcedReadBack>>,
 }
 
@@ -552,7 +574,7 @@ impl Face {
             units_per_em,
             axes: variation_axes(data, directory),
             coretext_defaults: OnceLock::new(),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             forced_read_back: std::sync::Mutex::new(None),
         })
     }
@@ -714,9 +736,28 @@ pub(crate) mod tests {
     /// The blob the macOS cases read: the variable `hvgl` face of the system
     /// PingFang collection that `PingFangSC-Medium` is (its bytes agree with
     /// the face CoreText opens by that name; else the first variable `hvgl`
-    /// face), or `None` when the collection is not installed.
+    /// face), or `None`, saying so ([`skipped`]), when the collection is not
+    /// installed or has no such face.
     #[cfg(target_os = "macos")]
     pub(crate) fn system_pingfang_sc() -> Option<FontData> {
+        let font = pingfang_collection_face();
+        if font.is_none() {
+            skipped("PingFangUI.ttc is not installed");
+        }
+        font
+    }
+
+    /// Says that a case did not run; fails it instead where
+    /// `FRUST_REQUIRE_SYSTEM_HAN` is `1`.
+    #[cfg(target_os = "macos")]
+    fn skipped(why: &str) {
+        let required = std::env::var_os("FRUST_REQUIRE_SYSTEM_HAN").is_some_and(|set| set == "1");
+        assert!(!required, "skipped: {why}, with FRUST_REQUIRE_SYSTEM_HAN=1");
+        eprintln!("skipped: {why}");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pingfang_collection_face() -> Option<FontData> {
         let data = [
             "/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc",
             "/System/Library/Fonts/PingFangUI.ttc",
@@ -767,7 +808,6 @@ pub(crate) mod tests {
     #[test]
     fn pingfang_regular_opens_and_draws_its_zhong_within_the_em() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         assert!(is_hvgl_only(&font));
@@ -795,7 +835,6 @@ pub(crate) mod tests {
     #[test]
     fn pingfang_bytes_under_the_name_helvetica_are_refused_as_a_mismatch() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let refusal = Face::open(&font, "Helvetica").expect_err("another face");
@@ -811,7 +850,6 @@ pub(crate) mod tests {
     #[test]
     fn a_face_whose_bytes_disagree_with_coretext_is_refused() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         Face::open(&font, "PingFangSC-Medium").expect("the installed bytes agree");
@@ -829,7 +867,6 @@ pub(crate) mod tests {
     #[test]
     fn a_face_coretext_resolves_differently_is_refused() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let name = ".FrustNoSuchHiddenFace-Regular";
@@ -926,10 +963,18 @@ pub(crate) mod tests {
             axis_tags: vec![u32::from_be_bytes(*b"wdth"), u32::from_be_bytes(*b"wght")],
             ..bytes.clone()
         };
+        assert_eq!(
+            bytes.disagreement(&reordered).as_deref(),
+            Some("fvar axis count 1 in the bytes, 2 in CoreText's face")
+        );
+        let other = FaceShape {
+            axis_tags: vec![u32::from_be_bytes(*b"wdth")],
+            ..bytes.clone()
+        };
         assert!(
             bytes
-                .disagreement(&reordered)
-                .is_some_and(|why| why.contains("[wght]") && why.contains("[wdth wght]"))
+                .disagreement(&other)
+                .is_some_and(|why| why.contains("[wght]") && why.contains("[wdth]"))
         );
         let flat = FaceShape {
             axis_tags: Vec::new(),
@@ -938,6 +983,35 @@ pub(crate) mod tests {
         assert!(bytes.disagreement(&flat).is_some(), "axis counts differ");
         // An unprintable tag is escaped, not written raw.
         assert_eq!(tag_list(&[0x0a00_6869]), "\\n\\x00hi");
+    }
+
+    #[test]
+    fn a_mismatch_of_many_axes_is_cut_to_eight_tags_or_two_counts() {
+        let shape = |tags: &[&[u8; 4]]| FaceShape {
+            glyph_count: Some(1),
+            units_per_em: Some(1000),
+            axis_tags: tags.iter().map(|tag| u32::from_be_bytes(**tag)).collect(),
+        };
+        let ten = [
+            b"ax00", b"ax01", b"ax02", b"ax03", b"ax04", b"ax05", b"ax06", b"ax07", b"ax08",
+            b"ax09",
+        ];
+        let mut swapped = ten;
+        swapped.swap(0, 1);
+        assert_eq!(
+            shape(&ten).disagreement(&shape(&swapped)).as_deref(),
+            Some(
+                "fvar axes [ax00 ax01 ax02 ax03 ax04 ax05 ax06 ax07 and 2 more] in the bytes, \
+                 [ax01 ax00 ax02 ax03 ax04 ax05 ax06 ax07 and 2 more] in CoreText's face"
+            )
+        );
+        assert_eq!(
+            shape(&ten).disagreement(&shape(&ten[..9])).as_deref(),
+            Some("fvar axis count 10 in the bytes, 9 in CoreText's face")
+        );
+        // Eight are all named.
+        let tags = shape(&ten[..8]).axis_tags;
+        assert_eq!(capped_tag_list(&tags), tag_list(&tags));
     }
 
     /// A `cmap` table of `(platform, encoding, subtable)` records.
@@ -1108,7 +1182,6 @@ pub(crate) mod tests {
     #[test]
     fn a_face_whose_cmap_disagrees_with_coretext_is_refused() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let (installed, _) = CtFace::open("PingFangSC-Medium", 1000.0).expect("installed");
