@@ -82,10 +82,11 @@ impl<U> fmt::Debug for UiSender<U> {
 /// [`UiSender`] is dropped and the waiting updates are applied, or when that owner is cleaned
 /// up, which drops them. Make it once, in `Component::init` or an event handler, not in `build`.
 ///
-/// One pump of the UI thread's local queue applies at most 1024 waiting updates from a queue; the
-/// rest follow on later pumps, in order, so the shell can draw and take input in between. Updates
-/// still pile up behind a sender that outpaces `apply`: have it coalesce, sending the latest
-/// value now and then instead of every step.
+/// A queue applies at most 1024 waiting updates and then pauses briefly, so the shell can draw a
+/// frame and take input; the rest follow, in order. The bound is per queue. It is a guard against
+/// one queue holding the UI thread, not a hard limit on the work per frame: a pump that other work
+/// keeps busy past the pause can apply further batches. Updates still pile up behind a sender that
+/// outpaces `apply`: have it coalesce, sending the latest value now and then instead of every step.
 ///
 /// On a phone the UI thread's local queue is not serviced regularly while the app is in the
 /// background, so updates can wait, unbounded in number, until the app returns. Do not rely on
