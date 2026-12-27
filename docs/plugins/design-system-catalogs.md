@@ -34,8 +34,8 @@ extension seams.
   so a press on the trailing view never toggles the group. The tag takes `leading(view)` (a
   decoration that receives no events) and `secondary(text)`. The dialog takes
   `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
-  `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
-  `background`. `glyph_list_row` also takes
+  `stat_card` takes `delta`, `value_size`, `padding`, `label_color`, `value_color`, `background`
+  and `sub_color`, besides those under *Glyph component options* below. `glyph_list_row` also takes
   `fill(GlyphRowFill)` (`Surface`, the default, or `None`), `corner_radius` and
   `selected_style(GlyphRowSelected)` (`Check`, the default, `Filled` or `Tinted`), and `glyph_card`
   takes `radius`.
