@@ -2993,7 +2993,7 @@ mod tests {
     use frust_core::RenderRoot;
     use frust_widgets::navigator;
     use std::any::Any;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     fn ft_ms(ms: f64) -> FrameTime {
         FrameTime::from_nanos((ms * 1_000_000.0) as u64)
@@ -3037,10 +3037,19 @@ mod tests {
         View::<AppState>::build(view, &mut BuildCtx::new(&mut counter))
     }
 
+    thread_local! {
+        /// The text context every [`layout`] and [`layout_in`] of a test shares.
+        ///
+        /// Font registration is process-wide and a new context picks up what is
+        /// registered when it is built, so a context per layout lets a sibling
+        /// test that registers the bundled faces change the face, and the width,
+        /// of the same text between two layouts of one test. A built context
+        /// keeps its faces.
+        static LAYOUT_TEXT: RefCell<TextContext> = RefCell::new(TextContext::new());
+    }
+
     fn layout(w: &mut CommandPaletteWidget) {
-        let mut tcx = TextContext::new();
-        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
-        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(800.0, 600.0)));
+        layout_in(w, Size::new(800.0, 600.0));
     }
 
     fn dispatch(
@@ -4035,9 +4044,10 @@ mod tests {
     }
 
     fn layout_in(w: &mut CommandPaletteWidget, area: Size) {
-        let mut tcx = TextContext::new();
-        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
-        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        LAYOUT_TEXT.with_borrow_mut(|tcx| {
+            let mut lctx = LayoutCtx::with_text_context(tcx as &mut dyn Any);
+            w.layout(&mut lctx, &BoxConstraints::tight(area));
+        });
     }
 
     /// A fixed-size leaf view for the footer, empty and preview slots.
@@ -5400,6 +5410,24 @@ mod tests {
             assert_eq!(w.caption_tones, fresh.caption_tones);
             assert_eq!(w.section_dividers, fresh.section_dividers);
         }
+    }
+
+    /// The interleaving that made a rebuilt palette differ from a fresh one:
+    /// a sibling test registers the bundled faces process-wide between the two
+    /// layouts, and the unthemed prompt names one of them.
+    #[cfg(feature = "bundled-fonts")]
+    #[test]
+    fn a_registration_between_two_layouts_leaves_them_alike() {
+        let view = palette(grouped_items());
+        let mut early = build_widget(&view);
+        layout(&mut early);
+        // Registers every bundled Glyph face process-wide.
+        let _registered = crate::badge::typeface_probe::text_context();
+        let mut late = build_widget(&view);
+        layout(&mut late);
+        assert_eq!(late.prompt_size, early.prompt_size);
+        assert_eq!(late.input.origin(), early.input.origin());
+        assert_eq!(late.row_rects, early.row_rects);
     }
 
     // -- Long labels and details -----------------------------------------
