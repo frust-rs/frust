@@ -56,13 +56,18 @@ per-thread state.
   order, under the owner that made the queue. The queue ends once every sender is dropped and the
   waiting updates are applied, or when that owner is cleaned up, which drops them. A backgrounded
   phone app services the queue only occasionally, so updates can pile up, unbounded, until it
-  returns.
+  returns. One queue applies at most 1024 waiting updates and then pauses briefly so a frame can
+  be drawn. The bound is per queue and is a guard, not a hard per-frame limit; a sender that
+  outpaces `apply` should coalesce.
 - **`LongTask::on_change`.** The callback reports a `LongTaskChange` (the first stop request, or a
   new grant) on the thread that made the change: any thread, possibly while the app is in the
   background; a stop requested before registration runs it at once, on the registering thread. It
-  must not write a signal (send through a `ui_queue` made earlier). It signals the work and returns
-  without panicking; it may read the task, but must not report progress or text, finish or drop it,
-  or wait for a thread that does.
+  never writes a signal (send through a `ui_queue` made earlier), and it returns quickly without
+  waiting for another thread. It may read the task, report progress or text, and finish or drop it,
+  on Android and iOS alike. `LongTask::available()` stays UI-thread-only, so read `grant()` there.
+  Capture a cancel token or a `Weak` to the task: a strong reference makes a cycle that keeps the
+  task alive and defeats finish-on-drop. A panic in it is caught and logged where panics unwind;
+  with `panic = "abort"` it still ends the app.
 - **Shell-fed sources.** `push_deep_link`, `push_back_press` and `push_menu_event` drop a call made
   before runtime init, on any thread, with a warning on stderr. After init, an off-UI-thread call
   panics.

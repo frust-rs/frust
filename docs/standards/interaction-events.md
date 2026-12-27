@@ -109,4 +109,6 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   container that stops forwarding events to an already-interactive child (the navigator's
   mid-transition input block is the reference impl); skipping it leaves a child armed or a stale
   focus/IME surface behind after the block lifts. A cleared surface is a full root focus/IME session
-  release, not a value update (`docs/CORE_ARCHITECTURE.md`'s Focus/IME Lifecycle).
+  release, not a value update (`docs/CORE_ARCHITECTURE.md`'s Focus/IME Lifecycle). The rule binds
+  a container that suppresses all routing; a pointer-only suppressor cancels capture and hover and
+  keeps focus and the IME surface (`ignore_pointer` is the reference).
