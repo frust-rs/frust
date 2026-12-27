@@ -194,26 +194,28 @@ Connectivity, device info, app lifecycle, permissions, background tasks, timers 
 
 **Evidence**: (2026-11-08) `plugins/permissions/platform/android/src/main/kotlin/dev/frust/permissions/FrustPermissionsHost.kt` (*Denied and Blocked need a resumed Activity*, `currentCode`); Pixel 5 device run (Blocked read with the app resumed). The no-Activity read is derived from the code and has not been run on a device.
 
-### `time-no-firing-while-backgrounded` — a `frust::time::Timer` gets no regular ticks while the app is backgrounded (Android, iOS)
+### `time-no-firing-while-backgrounded` — timers, UI-thread futures and effects are not serviced regularly while the app is backgrounded (Android, iOS)
 
-**Observed**: Android removes its frame callback at `onPause` and pumps nothing at `onPause`/`onStop`; iOS
-pauses its display link at `willResignActive` and pumps the local queue at `didEnterBackground` and on
-memory warnings; Android also pumps in its trim-memory callbacks. So there are no regular ticks while
-backgrounded: a due `Timer` normally runs at the first tick after resume but may run earlier in one of
-those pumps; do not rely on either. `flush_on_background` runs the callback synchronously at the first
-of the app going Resumed to Inactive or Inactive to Hidden (a timer armed while already Inactive runs at
-the Hidden edge: Android `onStop`, iOS `didEnterBackground`). It therefore also fires on focus loss with
-no foreground exit: losing window focus on desktop and web, the notification shade, a system dialog or
-the unfocused half of split-screen on Android, Control Center or a call on iOS. It is one-shot and is
-consumed, so do not flag a timer whose delay must be honoured while the app stays visible. Only
-synchronous work in the callback is guaranteed to complete before suspension, work it spawns is not,
-and only a `BackgroundTask` with the plugin installed extends it (best effort on Android). On desktop a window that lost focus keeps running, so a
-plain timer fires on time.
+**Observed**: Android removes its frame callback at `onPause`; iOS pauses its display link at `willResignActive`.
+The UI thread's local queue is then pumped only at some entry points (iOS `didEnterBackground` and memory
+warnings, Android trim-memory), so a `spawn_local` or `spawn_local_scoped` future, a signal-driven effect, a
+`ui_queue` update or a due `Timer` can stall until the app returns, though it may run earlier in one of those
+pumps; do not rely on either. Work that must advance belongs on `spawn_blocking` or `spawn`, under a
+`LongTask` grant too. `flush_on_background` runs a timer's callback synchronously at the first of Resumed to
+Inactive or Inactive to Hidden (a timer armed while already Inactive runs at the Hidden edge: Android
+`onStop`, iOS `didEnterBackground`), so it also fires on focus loss with no foreground exit: losing window
+focus on desktop and web, the notification shade, a system dialog or unfocused split-screen on Android,
+Control Center or a call on iOS. It is one-shot and consumed, so do not flag a timer whose delay must be
+honoured while the app stays visible. Only synchronous work in the callback is sure to complete before
+suspension; only a `BackgroundTask` with the plugin installed extends work it spawns (best effort on
+Android). A desktop window that lost focus keeps running, so a plain timer fires on time.
 
 **Applies to**: Android, iOS.
 
 **Why accepted**: the shells' wakers are no-ops by design because the display tick already pumps;
 background execution belongs to OS work managers.
+
+**Trigger for removal**: both mobile shells pump the local queue regularly while backgrounded.
 
 **Evidence**: (2026-11-09) device gate on a Pixel 5 and an iPhone 13 mini: a plain 10 s timer stayed
 silent in the background and fired on resume (16744 ms on the Pixel 5, 17557 ms on the iPhone); a flagged
