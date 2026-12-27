@@ -193,9 +193,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   limited to 64 million pixels unless the options raise it. Its size and baseline are the same on
   every CPU; `approximate_bounds` in the result says when the font's own box stood in for a glyph
   that cannot be measured. It lives in the new crate `frust-text-raster`. The pixels are not
-  promised to match on-screen text; underline, line-through, bitmap emoji and some Apple system Han
-  fonts are not drawn, and `skipped_glyphs` counts the glyphs left out. Register only fonts you
-  trust ([guide](docs/render/text-rasterize.md)).
+  promised to match on-screen text; underline, line-through and bitmap emoji are not drawn, and
+  `skipped_glyphs` counts the glyphs left out. Register only fonts you trust
+  ([guide](docs/render/text-rasterize.md)).
+- `frust-coretext`: a new crate that reads glyph outlines through CoreText for Apple fonts the Rust
+  font stack cannot read. `frust-engine` and `frust-text-raster` use it; apps do not use it
+  directly.
 - `frust-background-task`: `LongTask` backends for Android (a `mediaProcessing` or `dataSync`
   foreground service with a progress notification and Cancel) and iOS (a continued processing task
   on iOS 26+, else a short background assertion). Add them with
@@ -282,6 +285,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Fixed
 
+- `frust-text-raster`: Chinese text in the system font is drawn on macOS; before, every glyph was
+  skipped and the image was empty.
 - `frust-widgets`: the edge swipe no longer makes the page jump when the navigator takes the
   gesture. The drag is measured from that point, so the page starts from rest and then follows the
   finger.
