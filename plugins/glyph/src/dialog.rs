@@ -197,13 +197,14 @@ const BODY_ACTIONS_GAP: f64 = 20.0;
 const ACTION_GAP: f64 = 10.0;
 /// Minimum dialog panel width, in logical px.
 const MIN_WIDTH: f64 = 300.0;
-/// Maximum dialog panel width, in logical px.
+/// Default maximum dialog panel width, in logical px (see
+/// [`GlyphDialogView::max_width`]).
 const MAX_WIDTH: f64 = 480.0;
 /// Breathing margin kept between the panel and the window's horizontal edges,
 /// in logical px per side (an original, hand-picked value — Glyph's roomy
 /// gutter family, slightly wider than the panel's own 20px `DIALOG_PADDING`).
-/// On any window narrower than `MAX_WIDTH + 2 * SCREEN_MARGIN` this margin,
-/// not `MAX_WIDTH`, is what bounds the panel — every phone falls in that
+/// On any window narrower than the width cap plus `2 * SCREEN_MARGIN` this
+/// margin, not the cap, is what bounds the panel — every phone falls in that
 /// range, so without it the panel goes full-bleed edge-to-edge.
 const SCREEN_MARGIN: f64 = 24.0;
 
@@ -374,6 +375,9 @@ pub struct GlyphDialogView<State: 'static> {
     scrim_dismissible: bool,
     on_close: Option<OnClose>,
     dismissable: bool,
+    /// The panel's width cap override — see
+    /// [`max_width`](GlyphDialogView::max_width).
+    max_width: Option<f64>,
     /// The shared back-press dismiss-signal cell (the `DismissAnimated`
     /// seam) — wired internally by [`show_glyph_dialog`], never part of the
     /// public builder surface (see the [module docs](self)).
@@ -425,6 +429,7 @@ pub fn glyph_dialog<State: 'static>() -> GlyphDialogView<State> {
         scrim_dismissible: true,
         on_close: None,
         dismissable: true,
+        max_width: None,
         dismiss_signal: None,
     }
 }
@@ -517,6 +522,15 @@ impl<State: 'static> GlyphDialogView<State> {
     /// tap to cancel).
     pub fn dismissable(mut self, dismissable: bool) -> Self {
         self.dismissable = dismissable;
+        self
+    }
+
+    /// Cap the panel's width, in logical px, in place of the default 480. The
+    /// panel is still sized to its content and still keeps the screen margin,
+    /// so a narrower area wins. `None`, a non-finite value or a value that is
+    /// not positive means the default.
+    pub fn max_width(mut self, max_width: impl Into<Option<f64>>) -> Self {
+        self.max_width = max_width.into().filter(|w| w.is_finite() && *w > 0.0);
         self
     }
 
@@ -645,6 +659,8 @@ pub struct GlyphDialogWidget {
     scrim_dismissible: bool,
     on_close: Option<OnClose>,
     dismissable: bool,
+    /// The panel's width cap override (see [`GlyphDialogView::max_width`]).
+    max_width: Option<f64>,
     /// The shared back-press dismiss-signal cell (the `DismissAnimated`
     /// seam) — see [`observe_dismiss_signal`](Self::observe_dismiss_signal).
     dismiss_signal: Option<Rc<Cell<u64>>>,
@@ -812,6 +828,7 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
             scrim_dismissible: self.scrim_dismissible,
             on_close: self.on_close.clone(),
             dismissable: self.dismissable,
+            max_width: self.max_width,
             dismiss_signal: self.dismiss_signal.clone(),
             last_seen_dismiss: self.dismiss_signal.as_ref().map(|s| s.get()).unwrap_or(0),
             panel: Rect::ZERO,
@@ -871,6 +888,10 @@ impl<State: 'static> View<State> for GlyphDialogView<State> {
         // Closures aren't comparable; reinstall the close adapter unconditionally.
         element.on_close = self.on_close.clone();
         element.dismissable = self.dismissable;
+        if element.max_width != self.max_width {
+            element.max_width = self.max_width;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         // The dismiss-signal cell's identity is fixed at push time (see
         // `show_glyph_dialog`); reinstalling it here never disturbs
         // `last_seen_dismiss`.
@@ -1013,7 +1034,8 @@ impl Widget for GlyphDialogWidget {
         let free_bottom = (area_h - view_insets.bottom).clamp(free_top, area_h);
         let free_h = free_bottom - free_top;
 
-        let panel_max_w = (area_w - 2.0 * SCREEN_MARGIN).clamp(0.0, MAX_WIDTH);
+        let width_cap = self.max_width.unwrap_or(MAX_WIDTH);
+        let panel_max_w = (area_w - 2.0 * SCREEN_MARGIN).clamp(0.0, width_cap);
         let content_max_w = (panel_max_w - 2.0 * DIALOG_PADDING).max(0.0);
         let child_bc = BoxConstraints::loose(Size::new(content_max_w, f64::INFINITY));
 
@@ -2621,6 +2643,62 @@ mod tests {
 
         assert_eq!(w.panel.width(), MAX_WIDTH);
         assert_eq!(w.panel.x0, (area.width - MAX_WIDTH) / 2.0);
+    }
+
+    // -- Width cap override ----------------------------------------------
+
+    /// A dialog whose content takes all the width it is offered.
+    fn filling_dialog() -> GlyphDialogView<()> {
+        glyph_dialog()
+            .title("Hi")
+            .content(tap_action(10_000.0, 20.0, |_s: &mut ()| {}))
+    }
+
+    /// The panel's `(x0, width)` in an area of `area_w`.
+    fn panel_span(w: &mut GlyphDialogWidget, area_w: f64) -> (f64, f64) {
+        let mut tcx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(area_w, 800.0)));
+        (w.panel.x0, w.panel.width())
+    }
+
+    #[test]
+    fn max_width_replaces_the_cap_and_keeps_the_screen_margin() {
+        let view = filling_dialog().max_width(720.0);
+        let mut w = build(&view);
+        assert_eq!(panel_span(&mut w, 1000.0), (140.0, 720.0));
+        assert_eq!(
+            panel_span(&mut w, 500.0),
+            (SCREEN_MARGIN, 500.0 - 2.0 * SCREEN_MARGIN)
+        );
+    }
+
+    #[test]
+    fn a_max_width_below_min_width_still_caps_the_panel() {
+        let view = filling_dialog().max_width(200.0);
+        assert_eq!(panel_span(&mut build(&view), 1000.0), (400.0, 200.0));
+    }
+
+    #[test]
+    fn an_unusable_max_width_means_the_default() {
+        for cap in [0.0, -120.0, f64::NAN, f64::INFINITY] {
+            let view = filling_dialog().max_width(720.0).max_width(cap);
+            let (_, width) = panel_span(&mut build(&view), 1000.0);
+            assert_eq!(width, MAX_WIDTH, "cap {cap}");
+        }
+        let view = filling_dialog().max_width(720.0).max_width(None);
+        assert_eq!(panel_span(&mut build(&view), 1000.0).1, MAX_WIDTH);
+    }
+
+    #[test]
+    fn rebuild_relayouts_on_a_max_width_change() {
+        let plain: GlyphDialogView<()> = glyph_dialog().title("Hi");
+        let wide: GlyphDialogView<()> = glyph_dialog().title("Hi").max_width(720.0);
+        let mut w = build(&plain);
+        let mut counter = 0u64;
+        let flags = View::<()>::rebuild(&wide, &plain, &mut w, &mut BuildCtx::new(&mut counter));
+        assert!(flags.contains(ChangeFlags::LAYOUT | ChangeFlags::PAINT));
+        assert_eq!(w.max_width, Some(720.0));
     }
 
     // -- Keyboard avoidance: the panel centers in the free band ----------
