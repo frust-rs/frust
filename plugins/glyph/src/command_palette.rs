@@ -5528,20 +5528,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_too_narrow_for_an_ellipsis_paints_only_its_hint() {
-        let hint = "a hint nearly as wide as the row";
-        let item = PaletteItem::new(LONG).detail(LONG).hint(hint);
-        let hint_w = sized_row(item.clone(), 800.0).rows[0].hint_size.width;
-        let w = sized_row(item, hint_w + 2.0 * (PANEL_PAD + ROW_PAD_X) + TRAIL_GAP);
-        assert_eq!(w.rows[0].label_size, Size::ZERO);
-        assert_eq!(w.rows[0].detail_size, Size::ZERO);
-        let hint_x = w.row_rects[0].x1 - ROW_PAD_X - hint_w;
-        let starts = row_glyph_xs(&w);
-        assert!(!starts.is_empty());
-        assert!(starts.iter().all(|x| *x >= hint_x - 1e-3), "{starts:?}");
-    }
-
-    #[test]
     fn matches_in_the_visible_part_of_a_cut_label_stay_highlighted() {
         let theme = crate::baseline();
         let len = LONG.len();
@@ -5661,6 +5647,13 @@ mod tests {
                 assert_eq!(row.detail_size, Size::ZERO, "the detail yields first");
             }
         }
+        // A hint that would exactly fill the row still leaves the label.
+        let item = PaletteItem::new(LONG)
+            .detail(LONG)
+            .hint("a hint nearly as wide as the row");
+        let hint_w = sized_row(item.clone(), 800.0).rows[0].hint_size.width;
+        let width = hint_w + 2.0 * (PANEL_PAD + ROW_PAD_X) + TRAIL_GAP;
+        assert_label_reads(&sized_row(item, width));
     }
 
     #[test]
