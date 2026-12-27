@@ -132,8 +132,8 @@ impl Instance {
 impl Face {
     /// The instance `coords` names (normalized F2Dot14 values in `fvar` axis
     /// order, after `avar`): the face as opened for the default instance (no
-    /// coordinates, all zero, or a face that does not vary), else a new copy at
-    /// the user values they map to.
+    /// coordinates, or all zero), else a new copy at the user values they map
+    /// to.
     ///
     /// A copy is checked against the instance CoreText reads back from it.
     ///
@@ -142,7 +142,7 @@ impl Face {
     /// [`Contradicted`] when CoreText makes no copy, or its copy reports an
     /// axis at another value than asked.
     pub fn instance(&self, coords: &[i16]) -> Result<Instance, Contradicted> {
-        if self.axes.is_empty() || VariationKey::of(coords) == VariationKey::DEFAULT {
+        if VariationKey::of(coords) == VariationKey::DEFAULT {
             return Ok(Instance {
                 ct: Arc::clone(&self.ct),
                 unverified: None,
