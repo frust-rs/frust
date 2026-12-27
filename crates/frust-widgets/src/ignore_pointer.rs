@@ -1,10 +1,12 @@
 //! [`ignore_pointer`]: a wrapper that keeps pointer input away from its child, so a control can
 //! stay visible and be inert.
 
+use std::marker::PhantomData;
+
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, SliverConstraints, SliverGeometry, SliverWidget,
-    View, Widget, any,
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, SemanticsCtx, SliverConstraints, SliverGeometry, SliverWidget, View,
+    Widget,
 };
 use kurbo::{Point, Size};
 
@@ -33,10 +35,15 @@ use kurbo::{Point, Size};
 ///         let opacity = if state.sending { 0.4 } else { 1.0 };
 ///         ignore_pointer(animated_opacity(
 ///             opacity,
-///             semantics(button("Send", |state: &mut FormState| state.sending = true))
-///                 .button()
-///                 .label("Send")
-///                 .disabled(state.sending),
+///             semantics(button("Send", |state: &mut FormState| {
+///                 if !state.sending {
+///                     state.sending = true;
+///                     // Send the form here.
+///                 }
+///             }))
+///             .button()
+///             .label("Send")
+///             .disabled(state.sending),
 ///         ))
 ///         .ignoring(state.sending)
 ///     }
@@ -60,6 +67,9 @@ use kurbo::{Point, Size};
 /// **Keyboard input and the accessibility actions a widget answers itself still reach the child**
 /// (a step on a slider, a Click on a [`button`](crate::button)), and its semantics are unchanged.
 ///
+/// The wrapper stops pointer input only and is not a way to prevent re-submission: the handler, as
+/// above, or the control's own disabled state (where it has one) does that.
+///
 /// An accessibility Focus, and a Click the widget does not answer itself, are delivered as a press
 /// at the control's centre (for Focus, a press cancelled at once). That is pointer input, so it is
 /// withheld like any other: it falls to what is painted beneath, unless
@@ -71,22 +81,24 @@ use kurbo::{Point, Size};
 /// control as that one node, with `.button().label(..)` as above; otherwise a control inside keeps
 /// its own node and still offers its action. The control may also be dimmed with
 /// [`animated_opacity`](crate::motion::animated_opacity).
-pub fn ignore_pointer<State: 'static, V: View<State>>(child: V) -> IgnorePointerView<State> {
+pub fn ignore_pointer<State: 'static, V: View<State>>(child: V) -> IgnorePointerView<State, V> {
     IgnorePointerView {
-        scope: PointerScope { child: any(child) },
+        scope: PointerScope { child },
         ignoring: true,
         absorb: false,
+        _state: PhantomData,
     }
 }
 
 /// A view whose child receives no pointer input. See [`ignore_pointer`].
-pub struct IgnorePointerView<State: 'static> {
-    scope: PointerScope<State>,
+pub struct IgnorePointerView<State, V> {
+    scope: PointerScope<V>,
     ignoring: bool,
     absorb: bool,
+    _state: PhantomData<fn(&mut State)>,
 }
 
-impl<State: 'static> IgnorePointerView<State> {
+impl<State: 'static, V: View<State>> IgnorePointerView<State, V> {
     /// Whether the child is inert to the pointer (default `true`). With `false` the wrapper behaves
     /// exactly as its bare child, so toggle this rather than adding and removing the wrapper: the
     /// child keeps its state.
@@ -118,7 +130,7 @@ pub struct IgnorePointerWidget {
     absorb: bool,
 }
 
-impl<State: 'static> View<State> for IgnorePointerView<State> {
+impl<State: 'static, V: View<State>> View<State> for IgnorePointerView<State, V> {
     type Element = IgnorePointerWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> IgnorePointerWidget {
@@ -274,15 +286,15 @@ fn layout_sliver_child(
 
 /// The transparent layer between the wrapper and its child, there for
 /// [`IgnorePointerWidget::end_hover`].
-struct PointerScope<State: 'static> {
-    child: AnyView<State>,
+struct PointerScope<V> {
+    child: V,
 }
 
 struct PointerScopeWidget {
     child: ChildPod,
 }
 
-impl<State: 'static> View<State> for PointerScope<State> {
+impl<State: 'static, V: View<State>> View<State> for PointerScope<V> {
     type Element = PointerScopeWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> PointerScopeWidget {
