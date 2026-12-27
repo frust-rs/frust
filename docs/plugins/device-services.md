@@ -24,9 +24,11 @@ framework link. Checked on an iPhone 13 mini (iOS 27.3), 2026-12-24.
 
 `LongTask::on_change` registers the task's one callback (a second call replaces it) for a
 `LongTaskChange`: the first stop request, including one made before registration, and each later
-change of grant. It runs on the thread that made the change, with no core lock held, until the task
-ends. The callback must not report progress or text, finish or drop the task, or wait for a thread
-that does; to write a signal it sends through a `ui_queue` made earlier on the UI thread.
+change of grant. It runs on the thread that made the change, except that a stop requested before the
+registration runs it on the registering thread, before `on_change` returns. No core lock is held
+while it runs, and later changes are reported until the task ends. The callback must not report
+progress or text, finish or drop the task, or wait for a thread that does; to write a signal it
+sends through a `ui_queue` made earlier on the UI thread.
 
 A `Long` grant keeps the process running but does not get the UI thread's local queue serviced
 regularly, so everything the job needs (each step, starting the next one and `finish`) runs off the

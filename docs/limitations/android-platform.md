@@ -457,7 +457,7 @@ later.
 
 ### `android-expanded-state-not-announced` — a screen reader is not told that a disclosure is expanded or collapsed
 
-**Observed**: the expanded state on a semantics node, from `semantics(..).expanded(..)` or from a widget that owns a disclosure, is in frust's tree, but the pinned Android accessibility adapter does not map it, so it is not announced. iOS and Windows announce it.
+**Observed**: the expanded state on a semantics node, from `semantics(..).expanded(..)` or from a widget that owns a disclosure, is in frust's tree, but the pinned Android accessibility adapter does not map it, so it is not announced. Windows announces it, and iOS does where the system supports it (iOS 18 or later).
 
 **Applies to**: Android.
 

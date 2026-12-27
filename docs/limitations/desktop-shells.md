@@ -322,4 +322,3 @@ shell logs and keeps waiting rather than guess which waits are safe to cut.
 **Trigger for removal**: the adapter keeps invoke beside expand/collapse, or the wrapper and the widgets answer expand and collapse.
 
 **Evidence**: the rustdoc of `SemanticsView::expanded`; `accesskit_consumer` 0.39.2 (`is_invocable`, `supports_expand_collapse`) and `accesskit_windows` 0.35.2 (`set_expanded`). From source, not run with a Windows screen reader.
-

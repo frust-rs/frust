@@ -30,8 +30,8 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   clipboard verb reaches the system clipboard in the same turn.
 
 - **Expanded state.** `semantics(..).expanded(..)`, like a widget that owns its disclosure, sets
-  the node's expanded flag; it adds no action. The pinned iOS and Windows adapters announce it;
-  the Android, macOS and Linux ones do not
+  the node's expanded flag; it adds no action. The pinned iOS and Windows adapters announce it
+  (iOS where the system supports it, iOS 18 or later); the Android, macOS and Linux ones do not
   (`android-expanded-state-not-announced`, `desktop-expanded-state-not-announced`,
   `desktop-windows-expanded-replaces-invoke` in [LIMITATIONS.md](../LIMITATIONS.md)).
 

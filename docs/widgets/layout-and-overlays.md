@@ -136,21 +136,27 @@ Read when: changing `safe_area`, `scaffold`, the corner-inset bar contract, `pla
   semantics as `child` would alone, and writes its window logical rectangle into the `BoundsProbe`
   on every paint. `probe.rect()` is `None` before the first paint and after the wrapper is removed.
   It is not reactive: the write wakes no frame and re-runs no `build`, so read it in an event
-  handler, where it is at most one frame old. Ancestor scroll offsets and paint translations are
-  included, a scale or rotation applied while painting is not, and a view scrolled out of its
-  painted range keeps its last rectangle. `.on_first_paint(..)` runs once per mounted widget, one
-  frame after the view is first painted with a visible area. To anchor a design system's own
-  overlay use that crate's `overlay_anchor`; `bounds_probe` is for app code that needs the
-  rectangle itself. It has a paint cost: a subtree holding a probe is painted live on every frame,
-  never replayed from a page kept by `repaint_boundary` or a page transition.
+  handler, where it is at most one frame old while the view is being painted. Ancestor scroll
+  offsets and paint translations are included, a scale or rotation applied while painting is not,
+  and a view scrolled out of its painted range keeps its last rectangle. `.on_first_paint(..)` runs
+  once per mounted widget, one frame after the view is first painted with a visible area. To anchor
+  a design system's own overlay use that crate's `overlay_anchor`; `bounds_probe` is for app code
+  that needs the rectangle itself. It has a paint cost: a subtree holding a probe is painted live on
+  every frame, never replayed from a page kept by `repaint_boundary` or a page transition.
 
 - Inert subtree: `ignore_pointer(child)` (`.ignoring(true)` by default) keeps presses, moves,
   hover, the scroll wheel, pinch and file drags from the child, which lays out and paints as it
   would alone. What is painted beneath receives them, unless `.absorb(true)` consumes them over the
   wrapper's bounds. Turning `ignoring` on cancels a press or drag the child holds, without firing
   it, and ends its hover. A surface the child floats above the page still takes input. Keyboard
-  focus and accessibility actions are **not** blocked and the child's semantics are unchanged, so
-  also mark a control `semantics(..).disabled(true)` when making it inert.
+  input, and an accessibility action a widget answers itself (a button's Click, an Increment), still
+  reach the child, and its semantics are unchanged. An accessibility Focus, and a Click the target
+  widget does not answer through its own semantics handler, are delivered as synthesized pointer
+  events at the node's centre, so `ignore_pointer` withholds them like any other pointer input: with
+  `.absorb(false)` the tap can land on what is painted beneath, with `.absorb(true)` it is consumed.
+  So when making a control inert, also mark it disabled with `semantics(..).disabled(true)`: that
+  is what stops assistive technology offering the action. It covers the wrapper's own node; where
+  the control inside publishes its own node, disable the control too (`button(..).disabled(true)`).
 
 - Choosing a wrapping or capped layout: `wrap()` keeps every child at its natural width, so rows
   of unequal cells are ragged. `grid()` (`GridView`) gives every child one column width, chosen as
