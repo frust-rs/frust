@@ -2635,6 +2635,11 @@ pub fn spawn_local(fut: impl std::future::Future<Output = ()> + 'static) {
 /// with its component. Panics off the UI thread, like [`spawn_local`].
 pub use frust_reactive::spawn_local_scoped;
 
+/// The route from a worker thread to a signal: [`ui_queue`] applies what a
+/// [`UiSender`] sends, on the UI thread and in order. Never write a signal
+/// from [`spawn`] or [`spawn_blocking`] directly.
+pub use frust_reactive::{UiSender, ui_queue};
+
 /// Main-thread timers under Dart's names: [`time::sleep`] is `Future.delayed`
 /// and [`time::Timer`] is `Timer`. Two differences from Dart: dropping a
 /// [`time::Timer`] cancels it (call [`time::Timer::detach`] to let it run on,
