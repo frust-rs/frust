@@ -26,9 +26,13 @@ framework link. Checked on an iPhone 13 mini (iOS 27.3), 2026-12-24.
 `LongTaskChange`: the first stop request, including one made before registration, and each later
 change of grant. It runs on the thread that made the change, except that a stop requested before the
 registration runs it on the registering thread, before `on_change` returns. No core lock is held
-while it runs, and later changes are reported until the task ends. The callback must not report
-progress or text, finish or drop the task, or wait for a thread that does; to write a signal it
-sends through a `ui_queue` made earlier on the UI thread.
+while it runs, and later changes are reported until the task ends. On Android and iOS it may
+report progress or text and finish or drop the task; `LongTask::available()` is UI-thread-only, so
+it reads `grant()`. It captures a cancel token or a `Weak` to the task, never a strong reference
+(that cycle keeps the task alive and defeats finish-on-drop), returns quickly without waiting for
+another thread, and never writes a signal: it sends through a `ui_queue` made earlier on the UI
+thread. A panic in it is caught and logged where panics unwind; with `panic = "abort"` it still
+ends the app.
 
 A `Long` grant keeps the process running but does not get the UI thread's local queue serviced
 regularly, so everything the job needs (each step, starting the next one and `finish`) runs off the
