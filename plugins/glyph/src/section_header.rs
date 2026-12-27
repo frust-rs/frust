@@ -9,6 +9,8 @@
 //! Horizontal padding defaults to the list row's, so the caption lines up with
 //! [`super::list_row`] titles; the row's height comes from the caption text,
 //! with a floor that fits a 28 px trailing control, and a taller slot grows it.
+//! [`SectionHeaderView::min_height`] replaces that floor, and
+//! [`SectionHeaderView::caption_size`] sets the title and count size.
 //! Slots are vertically centred. A hairline under the row is opt-in
 //! ([`SectionHeaderView::divider`]).
 //!
@@ -23,14 +25,17 @@
 //! Tokens: caption `on_surface_variant`, count the same at reduced alpha,
 //! hairline `outline_variant`, family from the type scale's `labelSmall`.
 //! Unthemed, each falls back to the Glyph dark constant and font stack.
+//! [`SectionHeaderView::color`] overrides the title and count ink.
 
 use frust::Theme;
+use frust::authoring::scene::GlyphRun;
 use frust::authoring::text::{FontWeight, TextStyle};
 use frust::authoring::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
     LayoutCtx, PaintCtx, PaintScene, Role, SemanticsCtx, View, Widget,
 };
 use kurbo::{Point, Size, Vec2};
+use peniko::{Brush, Color};
 
 use crate::list::{
     DIVIDER_WIDTH, GlyphLabel, INTRINSIC_WIDTH, ROW_PAD_X, meta_style, resolve_colors, with_alpha,
@@ -63,6 +68,9 @@ pub struct SectionHeaderView<State: 'static> {
     uppercase: bool,
     padding_x: f64,
     divider: bool,
+    caption_size: f32,
+    color: Option<Color>,
+    min_height: Option<f64>,
 }
 
 /// Create a section header captioned `title`. Chain [`SectionHeaderView::count`],
@@ -76,6 +84,9 @@ pub fn section_header<State: 'static>(title: impl Into<String>) -> SectionHeader
         uppercase: true,
         padding_x: ROW_PAD_X,
         divider: false,
+        caption_size: CAPTION_SIZE,
+        color: None,
+        min_height: None,
     }
 }
 
@@ -117,6 +128,34 @@ impl<State: 'static> SectionHeaderView<State> {
         self.divider = divider;
         self
     }
+
+    /// Size of the title and count text, in logical pixels. Default `11.0`;
+    /// a value that is not finite and positive falls back to the default.
+    pub fn caption_size(mut self, caption_size: f64) -> Self {
+        let size = caption_size as f32;
+        self.caption_size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            CAPTION_SIZE
+        };
+        self
+    }
+
+    /// Ink of the title and, at reduced alpha, the count. `None` (the
+    /// default) keeps the theme's `on_surface_variant`.
+    pub fn color(mut self, color: impl Into<Option<Color>>) -> Self {
+        self.color = color.into();
+        self
+    }
+
+    /// Lowest row height, in logical pixels, in place of the default 36 that
+    /// fits a 28 px control and its padding. The row still grows to fit the
+    /// text and the slot views with their padding, so nothing is clipped. A
+    /// value that is not finite and positive falls back to the default.
+    pub fn min_height(mut self, min_height: f64) -> Self {
+        self.min_height = Some(min_height).filter(|h| h.is_finite() && *h > 0.0);
+        self
+    }
 }
 
 /// The text painted for `title`.
@@ -128,11 +167,11 @@ fn display_title(title: &str, uppercase: bool) -> String {
     }
 }
 
-/// The caption's style: the list's meta style, smaller and medium weight,
+/// The caption's style: the list's meta style at `size` and medium weight,
 /// tracked when uppercased; family from the theme's `labelSmall` role.
-fn caption_style(theme: Option<&Theme>, color: peniko::Color, uppercase: bool) -> TextStyle {
+fn caption_style(theme: Option<&Theme>, color: Color, size: f32, uppercase: bool) -> TextStyle {
     let base = meta_style(theme, color)
-        .with_size(CAPTION_SIZE)
+        .with_size(size)
         .with_weight(FontWeight::MEDIUM);
     let base = match theme {
         Some(t) => base.with_family(t.type_scale.label_small.family.clone()),
@@ -142,6 +181,49 @@ fn caption_style(theme: Option<&Theme>, color: peniko::Color, uppercase: bool) -
         base.with_letter_spacing(CAPTION_TRACKING)
     } else {
         base
+    }
+}
+
+/// Forwards to `scene`, repainting glyph runs in `color`. The labels bake the
+/// theme's ink in when shaped, so an override applied here needs no reshape.
+struct Recolor<'a> {
+    scene: &'a mut dyn PaintScene,
+    color: Color,
+}
+
+impl PaintScene for Recolor<'_> {
+    fn fill_rect(&mut self, origin: Point, size: Size, color: Color) {
+        self.scene.fill_rect(origin, size, color);
+    }
+
+    fn draw_text(&mut self, origin: Point, text: &str) {
+        self.scene.draw_text(origin, text);
+    }
+
+    fn stroke_line(&mut self, p0: Point, p1: Point, width: f64, color: Color) {
+        self.scene.stroke_line(p0, p1, width, color);
+    }
+
+    fn stroke_path(&mut self, origin: Point, path: &kurbo::BezPath, width: f64, brush: &Brush) {
+        self.scene.stroke_path(origin, path, width, brush);
+    }
+
+    fn draw_glyph_run(&mut self, mut run: GlyphRun) {
+        run.brush = Brush::Solid(self.color);
+        self.scene.draw_glyph_run(run);
+    }
+}
+
+/// Paint `label` at `origin`, in `color` when set.
+fn paint_label(
+    label: &GlyphLabel,
+    origin: Point,
+    scene: &mut dyn PaintScene,
+    color: Option<Color>,
+) {
+    match color {
+        Some(color) => label.paint(origin, &mut Recolor { scene, color }),
+        None => label.paint(origin, scene),
     }
 }
 
@@ -158,6 +240,9 @@ pub struct SectionHeaderWidget {
     uppercase: bool,
     padding_x: f64,
     divider: bool,
+    caption_size: f32,
+    color: Option<Color>,
+    min_height: Option<f64>,
     /// The title's local x from the last layout.
     title_x: f64,
     /// The count's local x from the last layout.
@@ -186,6 +271,9 @@ impl<State: 'static> View<State> for SectionHeaderView<State> {
             uppercase: self.uppercase,
             padding_x: self.padding_x,
             divider: self.divider,
+            caption_size: self.caption_size,
+            color: self.color,
+            min_height: self.min_height,
             title_x: 0.0,
             count_x: 0.0,
         }
@@ -213,6 +301,15 @@ impl<State: 'static> View<State> for SectionHeaderView<State> {
             element.padding_x = self.padding_x;
             element.divider = self.divider;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.caption_size != self.caption_size || prev.min_height != self.min_height {
+            element.caption_size = self.caption_size;
+            element.min_height = self.min_height;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.color != self.color {
+            element.color = self.color;
+            flags |= ChangeFlags::PAINT;
         }
         flags |= reconcile_view_slot(
             prev.leading.as_ref(),
@@ -268,8 +365,13 @@ impl Widget for SectionHeaderWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let theme = Theme::from_layout_ctx(ctx);
         let (_, _, _, _, _, _, muted) = resolve_colors(theme);
-        let title_style = caption_style(theme, muted, self.uppercase);
-        let count_style = caption_style(theme, with_alpha(muted, COUNT_ALPHA), false);
+        let title_style = caption_style(theme, muted, self.caption_size, self.uppercase);
+        let count_style = caption_style(
+            theme,
+            with_alpha(muted, COUNT_ALPHA),
+            self.caption_size,
+            false,
+        );
 
         let width = if bc.max().width.is_finite() {
             bc.max().width
@@ -307,8 +409,11 @@ impl Widget for SectionHeaderWidget {
         let slot_h = leading_size
             .map_or(0.0, |s| s.height)
             .max(trailing_size.map_or(0.0, |s| s.height));
+        let floor = self
+            .min_height
+            .unwrap_or(CONTROL_HEIGHT + CONTROL_PAD_Y * 2.0);
         let height = (text_h + PAD_Y * 2.0)
-            .max(CONTROL_HEIGHT + CONTROL_PAD_Y * 2.0)
+            .max(floor)
             .max(slot_h + CONTROL_PAD_Y * 2.0);
         let size = bc.constrain(Size::new(width, height));
 
@@ -334,10 +439,19 @@ impl Widget for SectionHeaderWidget {
             p.paint_child(ctx, scene);
         }
         let ty = (size.height - self.title_size.height) / 2.0;
-        self.title.paint(o + Vec2::new(self.title_x, ty), scene);
+        paint_label(
+            &self.title,
+            o + Vec2::new(self.title_x, ty),
+            scene,
+            self.color,
+        );
         if let Some(count) = &self.count {
             let cy = (size.height - self.count_size.height) / 2.0;
-            count.paint(o + Vec2::new(self.count_x, cy), scene);
+            // An override keeps its own translucency under the count's dimming.
+            let ink = self
+                .color
+                .map(|c| with_alpha(c, c.components[3] * COUNT_ALPHA));
+            paint_label(count, o + Vec2::new(self.count_x, cy), scene, ink);
         }
         if let Some(p) = self.trailing.as_mut() {
             p.paint_child(ctx, scene);
@@ -387,12 +501,12 @@ mod tests {
     use frust::SizedBox;
     use frust::authoring::PointerPhase;
     use frust::authoring::text::TextContext;
-    use peniko::{Brush, Color};
     use std::any::Any;
 
     #[derive(Default)]
     struct Recorder {
         strokes: Vec<(Point, Point, Color)>,
+        glyph_colors: Vec<Color>,
     }
 
     impl PaintScene for Recorder {
@@ -402,6 +516,11 @@ mod tests {
             self.strokes.push((p0, p1, c));
         }
         fn stroke_path(&mut self, _o: Point, _p: &kurbo::BezPath, _w: f64, _b: &Brush) {}
+        fn draw_glyph_run(&mut self, run: GlyphRun) {
+            if let Brush::Solid(c) = run.brush {
+                self.glyph_colors.push(c);
+            }
+        }
     }
 
     const WIDTH: f64 = 320.0;
@@ -618,5 +737,129 @@ mod tests {
         View::<()>::rebuild(&a, &none, &mut w, &mut BuildCtx::new(&mut counter));
         layout(&mut w, None);
         assert_eq!(w.trailing.as_ref().unwrap().size().width, 20.0);
+    }
+
+    fn rebuild(
+        next: &SectionHeaderView<()>,
+        prev: &SectionHeaderView<()>,
+        w: &mut SectionHeaderWidget,
+    ) -> ChangeFlags {
+        let mut counter = 0u64;
+        View::<()>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+    }
+
+    #[test]
+    fn min_height_lowers_the_floor_but_never_clips_the_caption() {
+        let mut w = build(&section_header::<()>("Recent").min_height(24.0));
+        let height = layout(&mut w, None).height;
+        assert_eq!(height, (w.title_size.height + PAD_Y * 2.0).max(24.0));
+        assert!(height < CONTROL_HEIGHT + CONTROL_PAD_Y * 2.0);
+
+        let mut tiny = build(&section_header::<()>("Recent").min_height(1.0));
+        let height = layout(&mut tiny, None).height;
+        assert_eq!(height, tiny.title_size.height + PAD_Y * 2.0);
+
+        let mut tall = build(&section_header::<()>("Recent").min_height(80.0));
+        assert_eq!(layout(&mut tall, None).height, 80.0);
+    }
+
+    #[test]
+    fn min_height_still_fits_the_slot_views() {
+        for view in [
+            section_header::<()>("Recent")
+                .min_height(24.0)
+                .trailing(SizedBox::<()>(Some(28.0), Some(28.0))),
+            section_header::<()>("Recent")
+                .min_height(24.0)
+                .leading(SizedBox::<()>(Some(28.0), Some(28.0))),
+        ] {
+            let mut w = build(&view);
+            assert_eq!(layout(&mut w, None).height, 28.0 + CONTROL_PAD_Y * 2.0);
+        }
+    }
+
+    #[test]
+    fn caption_size_changes_the_laid_out_text() {
+        let plain = build_laid(section_header("Recent"));
+        let large = build_laid(section_header("Recent").caption_size(13.0));
+        assert!(large.title_size.height > plain.title_size.height);
+        assert!(large.title_size.width > plain.title_size.width);
+
+        let mut small = build(&section_header::<()>("Recent").count("12"));
+        layout(&mut small, None);
+        let mut big = build(
+            &section_header::<()>("Recent")
+                .count("12")
+                .caption_size(13.0),
+        );
+        layout(&mut big, None);
+        assert!(big.count_size.height > small.count_size.height);
+    }
+
+    #[test]
+    fn unusable_sizes_fall_back_to_the_defaults() {
+        for bad in [0.0, -4.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let view = section_header::<()>("Recent")
+                .caption_size(bad)
+                .min_height(bad);
+            assert_eq!(view.caption_size, CAPTION_SIZE, "{bad}");
+            assert_eq!(view.min_height, None, "{bad}");
+        }
+        assert_eq!(
+            section_header::<()>("Recent")
+                .caption_size(f64::MAX)
+                .caption_size,
+            CAPTION_SIZE,
+            "too large for the text size type"
+        );
+    }
+
+    #[test]
+    fn color_override_is_the_painted_ink() {
+        let ink = Color::from_rgb8(0x12, 0x34, 0x56);
+        let mut w = build(&section_header::<()>("Recent").count("12").color(ink));
+        let size = layout(&mut w, None);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(rec.glyph_colors.first(), Some(&ink), "title");
+        assert_eq!(
+            rec.glyph_colors.last(),
+            Some(&with_alpha(ink, COUNT_ALPHA)),
+            "count"
+        );
+
+        let faint = with_alpha(ink, 0.5);
+        let mut w = build(&section_header::<()>("Recent").count("12").color(faint));
+        let size = layout(&mut w, None);
+        let rec = paint(&mut w, size, None);
+        assert_eq!(
+            rec.glyph_colors.last(),
+            Some(&with_alpha(ink, 0.5 * COUNT_ALPHA))
+        );
+    }
+
+    #[test]
+    fn rebuild_repaints_a_color_and_relayouts_the_sizes() {
+        let ink = Color::from_rgb8(0x12, 0x34, 0x56);
+        let plain: SectionHeaderView<()> = section_header("Recent");
+        let mut w = build(&plain);
+        let size = layout(&mut w, None);
+        let default_colors = paint(&mut w, size, None).glyph_colors;
+
+        let coloured = section_header::<()>("Recent").color(ink);
+        assert_eq!(rebuild(&coloured, &plain, &mut w), ChangeFlags::PAINT);
+        assert_eq!(paint(&mut w, size, None).glyph_colors, vec![ink]);
+        assert_eq!(rebuild(&plain, &coloured, &mut w), ChangeFlags::PAINT);
+        assert_eq!(paint(&mut w, size, None).glyph_colors, default_colors);
+
+        let large = section_header::<()>("Recent").caption_size(13.0);
+        assert!(rebuild(&large, &plain, &mut w).contains(ChangeFlags::LAYOUT));
+        let before = w.title_size;
+        layout(&mut w, None);
+        assert!(w.title_size.height > before.height);
+
+        let short = section_header::<()>("Recent").min_height(24.0);
+        assert!(rebuild(&short, &large, &mut w).contains(ChangeFlags::LAYOUT));
+        assert!(layout(&mut w, None).height < size.height);
+        assert_eq!(rebuild(&short, &short, &mut w), ChangeFlags::NONE);
     }
 }
