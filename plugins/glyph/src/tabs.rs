@@ -34,6 +34,14 @@
 //! honours both (accent label + accent underline for the active tab; the muted
 //! `fg-dim` for the rest).
 //!
+//! # Selection tone
+//!
+//! [`TabsView::selection_tone`] picks the colour of the active tab's two marks.
+//! [`SelectionTone::Accent`] (the default) paints the underline and the active
+//! label in the theme's `primary`; [`SelectionTone::Neutral`] paints both in
+//! `on_surface`. Inactive labels and the strip's hairline are the same under
+//! either tone.
+//!
 //! # Horizontal overflow panning
 //!
 //! When the tabs' total intrinsic width exceeds the available width (many
@@ -62,6 +70,7 @@
 //! Glyph's IBM Plex Mono stack unthemed, so a theme swap reshapes the labels
 //! (see [`crate::badge`]'s Typeface section).
 
+use crate::SelectionTone;
 use crate::badge::LayoutGuard;
 use std::rc::Rc;
 
@@ -112,25 +121,34 @@ pub(crate) const INDICATOR_CURVE: Curve = Curve::Cubic(0.34, 1.35, 0.64, 1.0);
 
 /// The accent (amber) — `--amber` / themed `primary`.
 const TAB_ACCENT: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
+/// The neutral-tone active mark — `--fg` / themed `on_surface`.
+const TAB_NEUTRAL: Color = Color::from_rgb8(0xf2, 0xea, 0xd9);
 /// The inactive label tone — `--fg-dim` / themed `on_surface_variant` (see the
 /// `fg-dim`/`fg-muted` simplification documented in [`crate::tag`]).
 const TAB_INACTIVE: Color = Color::from_rgb8(0x6b, 0x65, 0x56);
 /// The strip's bottom hairline — `--border` / themed `outline_variant`.
 const TAB_STRIP_BORDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33);
 
-/// Resolve `(accent, inactive, strip-border)` from the theme, falling back to
-/// the literal Glyph **dark** constants above with no theme threaded.
-fn resolve_tab_colors(theme: Option<&Theme>) -> (Color, Color, Color) {
+/// Resolve `(active, inactive, strip-border)` from the theme, falling back to
+/// the literal Glyph **dark** constants above with no theme threaded. `tone`
+/// picks the role of `active` alone.
+fn resolve_tab_colors(theme: Option<&Theme>, tone: SelectionTone) -> (Color, Color, Color) {
     match theme {
         Some(theme) => {
             let scheme = theme.scheme();
-            (
-                scheme.primary,
-                scheme.on_surface_variant,
-                scheme.outline_variant,
-            )
+            let active = match tone {
+                SelectionTone::Accent => scheme.primary,
+                SelectionTone::Neutral => scheme.on_surface,
+            };
+            (active, scheme.on_surface_variant, scheme.outline_variant)
         }
-        None => (TAB_ACCENT, TAB_INACTIVE, TAB_STRIP_BORDER),
+        None => {
+            let active = match tone {
+                SelectionTone::Accent => TAB_ACCENT,
+                SelectionTone::Neutral => TAB_NEUTRAL,
+            };
+            (active, TAB_INACTIVE, TAB_STRIP_BORDER)
+        }
     }
 }
 
@@ -142,6 +160,18 @@ pub struct TabsView<State: 'static> {
     labels: Vec<String>,
     selected: usize,
     on_select: OnSelect<State>,
+    selection_tone: SelectionTone,
+}
+
+impl<State: 'static> TabsView<State> {
+    /// Set how the active tab is coloured. The tone changes the underline and
+    /// the active tab's label: `primary` under [`SelectionTone::Accent`] (the
+    /// default), `on_surface` under [`SelectionTone::Neutral`]. Inactive labels
+    /// and the strip's bottom hairline do not change.
+    pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
+        self.selection_tone = tone;
+        self
+    }
 }
 
 /// Create a tab strip over `labels`, with `selected` the current (app-confirmed)
@@ -157,6 +187,7 @@ pub fn tabs<State: 'static, F: Fn(&mut State, usize) + 'static>(
         labels,
         selected,
         on_select: Rc::new(on_select),
+        selection_tone: SelectionTone::default(),
     }
 }
 
@@ -244,6 +275,7 @@ fn lerp_geom(from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
 pub struct TabsWidget {
     tabs: Vec<TabEntry>,
     selected: usize,
+    selection_tone: SelectionTone,
     on_select: frust::authoring::ErasedArgCallback<usize>,
     height: f64,
 
@@ -306,6 +338,7 @@ impl<State: 'static> View<State> for TabsView<State> {
         TabsWidget {
             tabs,
             selected: self.selected,
+            selection_tone: self.selection_tone,
             on_select: frust::authoring::erase_callback_arg(&self.on_select),
             height: 0.0,
             indicator: AnimationController::new(INDICATOR_DURATION).with_curve(INDICATOR_CURVE),
@@ -364,6 +397,13 @@ impl<State: 'static> View<State> for TabsView<State> {
         if prev.selected != self.selected {
             element.selected = self.selected;
             element.pending = true;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+
+        // The active label's colour is baked into its shaped layout, so a tone
+        // change needs a relayout as well as a repaint.
+        if prev.selection_tone != self.selection_tone {
+            element.selection_tone = self.selection_tone;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
@@ -439,8 +479,8 @@ impl Widget for TabsWidget {
         // Resolve both styles up front so the immutable theme borrow ends
         // before the `&mut ctx` shaping calls below.
         let theme = Theme::from_layout_ctx(ctx);
-        let (accent, inactive, _) = resolve_tab_colors(theme);
-        let active_style = tab_style(theme, accent);
+        let (active, inactive, _) = resolve_tab_colors(theme, self.selection_tone);
+        let active_style = tab_style(theme, active);
         let inactive_style = tab_style(theme, inactive);
 
         let mut x = 0.0;
@@ -510,7 +550,7 @@ impl Widget for TabsWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let (accent, _inactive, border) = resolve_tab_colors(theme);
+        let (active, _inactive, border) = resolve_tab_colors(theme, self.selection_tone);
 
         if self.advance_indicator(ctx.frame_time()) {
             ctx.request_frame();
@@ -541,13 +581,13 @@ impl Widget for TabsWidget {
             );
         }
 
-        // The moving underline (accent), at the strip's bottom — panned with the
+        // The moving underline (the selection tone's colour), at the strip's bottom — panned with the
         // tabs it tracks.
         let (ind_x, ind_w) = self.displayed;
         scene.fill_rect(
             origin + Vec2::new(ind_x - self.scroll_x, size.height - INDICATOR_H),
             Size::new(ind_w, INDICATOR_H),
-            accent,
+            active,
         );
 
         scene.pop_clip();
@@ -912,6 +952,94 @@ mod tests {
         let scheme = theme.scheme();
         assert_eq!(rec.rects.last().unwrap().2, scheme.primary);
         assert_eq!(rec.rects.first().unwrap().2, scheme.outline_variant);
+    }
+
+    /// The baseline in `brightness` with `primary` and `on_surface` replaced,
+    /// so a colour that ignores the live theme cannot match.
+    fn non_baseline(brightness: frust::Brightness) -> Theme {
+        let mut theme = crate::baseline().with_brightness(brightness);
+        for scheme in [&mut theme.light, &mut theme.dark] {
+            scheme.primary = Color::from_rgb8(0x11, 0x82, 0x33);
+            scheme.on_surface = Color::from_rgb8(0x44, 0x15, 0x96);
+        }
+        theme
+    }
+
+    /// The underline colour and the active and first inactive label colours.
+    fn marks(w: &mut TabsWidget, theme: Option<&Theme>) -> (Color, Color, Color) {
+        let size = layout(w, theme);
+        let rec = paint(w, size, theme);
+        (
+            rec.rects.last().unwrap().2,
+            rec.glyph_colors[0],
+            rec.glyph_colors[1],
+        )
+    }
+
+    fn toned(tone: SelectionTone) -> TabsView<Vec<usize>> {
+        tabs(labels(), 0, |_s, _i| {}).selection_tone(tone)
+    }
+
+    #[test]
+    fn default_tone_is_the_accent() {
+        let view: TabsView<Vec<usize>> = tabs(labels(), 0, |_s, _i| {});
+        assert_eq!(view.selection_tone, SelectionTone::Accent);
+        assert_eq!(build(&view).selection_tone, SelectionTone::Accent);
+    }
+
+    #[test]
+    fn neutral_tone_paints_underline_and_active_label_in_on_surface() {
+        use frust::Brightness::{Dark, Light};
+        let themes = [
+            crate::baseline(),
+            crate::baseline().with_brightness(Light),
+            non_baseline(Dark),
+            non_baseline(Light),
+        ];
+        for theme in &themes {
+            let scheme = theme.scheme();
+            let mut w = build(&toned(SelectionTone::Neutral));
+            let (underline, active, inactive) = marks(&mut w, Some(theme));
+            assert_eq!(underline, scheme.on_surface);
+            assert_eq!(active, scheme.on_surface);
+            assert_eq!(inactive, scheme.on_surface_variant);
+        }
+    }
+
+    #[test]
+    fn unthemed_neutral_tone_uses_the_fallback_foreground() {
+        let mut w = build(&toned(SelectionTone::Neutral));
+        let (underline, active, inactive) = marks(&mut w, None);
+        assert_eq!(underline, TAB_NEUTRAL);
+        assert_eq!(active, TAB_NEUTRAL);
+        assert_eq!(inactive, TAB_INACTIVE);
+    }
+
+    #[test]
+    fn switching_tone_on_rebuild_repaints() {
+        let theme = non_baseline(frust::Brightness::Dark);
+        let scheme = theme.scheme();
+        let accent = toned(SelectionTone::Accent);
+        let neutral = toned(SelectionTone::Neutral);
+        let mut w = build(&accent);
+        let (underline, active, _) = marks(&mut w, Some(&theme));
+        assert_eq!((underline, active), (scheme.primary, scheme.primary));
+
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+        let flags = View::<Vec<usize>>::rebuild(&neutral, &accent, &mut w, &mut ctx);
+        assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
+        let (underline, active, _) = marks(&mut w, Some(&theme));
+        assert_eq!((underline, active), (scheme.on_surface, scheme.on_surface));
+
+        // An unchanged tone asks for nothing.
+        let flags = View::<Vec<usize>>::rebuild(&neutral, &neutral, &mut w, &mut ctx);
+        assert_eq!(flags, ChangeFlags::NONE);
+
+        let flags = View::<Vec<usize>>::rebuild(&accent, &neutral, &mut w, &mut ctx);
+        assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
+        let (underline, active, _) = marks(&mut w, Some(&theme));
+        assert_eq!((underline, active), (scheme.primary, scheme.primary));
     }
 
     #[test]
