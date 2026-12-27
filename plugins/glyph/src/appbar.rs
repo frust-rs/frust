@@ -656,10 +656,15 @@ fn title_target(content: Rect, free: Rect) -> Rect {
     Rect::new(x0, y0, x1, y0 + h)
 }
 
-/// Whether `p` is another button going down or up during a held press: neither
-/// that press's release nor a new one.
-fn other_button(p: &PointerEvent) -> bool {
-    matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p)
+/// The phase `p` has for a held press. Another button's `Down` has none. Its
+/// `Up` is a `Cancel`: the framework releases the pointer capture on any
+/// button's `Up`, so the press's own release may never arrive.
+fn held_phase(p: &PointerEvent) -> Option<PointerPhase> {
+    match p.phase {
+        PointerPhase::Down if !presses(p) => None,
+        PointerPhase::Up if !presses(p) => Some(PointerPhase::Cancel),
+        phase => Some(phase),
+    }
 }
 
 /// A staged title crossfade: the outgoing run plus its progress driver.
@@ -2171,10 +2176,10 @@ impl AppBarWidget {
             && let InputEvent::Pointer(p) = event
         {
             if self.banner_action_captured {
-                if other_button(p) {
+                let Some(phase) = held_phase(p) else {
                     return EventResult::Ignored;
-                }
-                match p.phase {
+                };
+                match phase {
                     PointerPhase::Move => {
                         self.banner_action_pressed = self.banner_action_rect.contains(p.position);
                         ctx.request_redraw();
@@ -2216,10 +2221,10 @@ impl AppBarWidget {
             && let InputEvent::Pointer(p) = event
         {
             if self.close_captured {
-                if other_button(p) {
+                let Some(phase) = held_phase(p) else {
                     return EventResult::Ignored;
-                }
-                match p.phase {
+                };
+                match phase {
                     PointerPhase::Move => {
                         self.close_pressed = self.close_rect.contains(p.position);
                         ctx.request_redraw();
@@ -2256,16 +2261,16 @@ impl AppBarWidget {
                 return EventResult::Handled;
             }
         }
-        // A press the title holds: every phase is its own until the release.
+        // A press the title holds: every phase is its own until the press ends.
         if self.title_captured
             && let InputEvent::Pointer(p) = event
-            && (p.phase != PointerPhase::Down || other_button(p))
+            && (p.phase != PointerPhase::Down || !presses(p))
         {
-            if other_button(p) {
+            let Some(phase) = held_phase(p) else {
                 return EventResult::Ignored;
-            }
+            };
             let inside = self.title_rect.contains(p.position);
-            match p.phase {
+            match phase {
                 PointerPhase::Up => {
                     self.title_pressed = false;
                     self.title_captured = false;
@@ -4543,6 +4548,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_outgoing_right_to_left_title_paints_inside_its_own_width() {
+        /// The glyphs of the first layer: the outgoing run's.
+        #[derive(Default)]
+        struct Outgoing {
+            ink: TitleInk,
+            done: bool,
+        }
+        impl PaintScene for Outgoing {
+            fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+            fn draw_text(&mut self, _o: Point, _t: &str) {}
+            fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+                if !self.done {
+                    self.ink.draw_glyph_run(run);
+                }
+            }
+            fn pop_layer(&mut self) {
+                self.done = true;
+            }
+        }
+        let marked = |title: &str| app_bar::<()>(title).title_trailing(mark_icon());
+        let (old, new) = (marked(RTL_TITLE), marked("edge-1"));
+        let mut w = build(&old);
+        layout(&mut w, Size::new(360.0, 200.0), None);
+        rebuild(&old, &new, &mut w);
+        layout(&mut w, Size::new(360.0, 200.0), None);
+
+        let stage = w.title_stage.as_ref().expect("a staged crossfade");
+        assert_eq!(stage.progress, 0.0);
+        let (start, width) = (w.title_pos.x, stage.old.size().width);
+        let mut scene = Outgoing::default();
+        w.paint(&mut PaintCtx::new(Point::ZERO, w.total_size), &mut scene);
+        assert!(scene.done, "the outgoing title has its own layer");
+        let (first, last) = scene.ink.span();
+        assert!(
+            start <= first && last <= start + width,
+            "{first}..{last} in {start}..{}",
+            start + width
+        );
+    }
+
     // ---- Buttons and focus on the title ------------------------------------
 
     fn secondary_at(phase: PointerPhase, position: Point) -> InputEvent {
@@ -4561,9 +4607,10 @@ mod tests {
         root.event(&mut state, &secondary_at(PointerPhase::Down, at));
         root.event(&mut state, &secondary_at(PointerPhase::Up, at));
         assert_eq!(state.title, 0);
-        assert!(root_title(&root).title_pressed, "the press is still held");
+        let bar = root_title(&root);
+        assert!(!bar.title_pressed && !bar.title_captured, "the press ended");
         send(&mut root, &mut state, PointerPhase::Up, at);
-        assert_eq!(state.title, 1, "its own release completes it");
+        assert_eq!(state.title, 0, "its own release completes nothing");
     }
 
     #[test]
@@ -4596,8 +4643,107 @@ mod tests {
                 ],
             );
             assert_eq!(hits.get(), 0, "close {close}");
+            assert!(!w.banner_action_pressed && !w.banner_action_captured);
+            assert!(!w.close_pressed && !w.close_captured);
             deliver_banner(&mut w, &[pointer(PointerPhase::Up, at)]);
-            assert_eq!(hits.get(), 1, "close {close}");
+            assert_eq!(hits.get(), 0, "close {close}");
+        }
+    }
+
+    /// The filled boxes of a paint: a pressed wash is one more of them.
+    #[derive(Default, PartialEq, Debug)]
+    struct Fills(Vec<(Point, Size, Color)>);
+    impl PaintScene for Fills {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.0.push((o, s, c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, o: Point, s: Size, _r: f64, c: Color) {
+            self.0.push((o, s, c));
+        }
+    }
+
+    #[test]
+    fn a_press_ended_by_another_button_leaves_nothing_held() {
+        // In a column, so a release outside the bar never reaches it. The bar
+        // draws no wash for its close control.
+        type Case = (
+            &'static str,
+            fn(&mut TitlePresses) -> AppBarView<TitlePresses>,
+            fn(&AppBarWidget) -> Rect,
+            bool,
+        );
+        let cases: [Case; 3] = [
+            ("title", title_bar, |w| w.title_rect, true),
+            (
+                "banner action",
+                |s| {
+                    title_bar(s)
+                        .banner(Some(banner_spec("offline", BannerVariant::Warning)))
+                        .banner_action("Retry", |s: &mut TitlePresses| s.title += 1)
+                },
+                |w| w.banner_action_rect,
+                true,
+            ),
+            (
+                "close",
+                |s| {
+                    title_bar(s).selection(Some(
+                        selection_bar(1, |s: &mut TitlePresses| s.title += 1)
+                            .actions(frust::button("Menu", |s: &mut TitlePresses| s.action += 1)),
+                    ))
+                },
+                |w| w.close_rect,
+                false,
+            ),
+        ];
+        for (name, view, target, washes) in cases {
+            for button in [PointerButton::Secondary, PointerButton::Middle] {
+                let (flat, mut state) = title_root(view);
+                let bar = root_title(&flat);
+                let at = target(bar).center();
+                let action = bar.interactive.last().expect("the bar action");
+                let action = Rect::from_origin_size(action.origin(), action.size()).center();
+                let outside = Point::new(at.x, 180.0);
+
+                let mut root = RenderRoot::new();
+                root.rebuild(
+                    &mut |s: &mut TitlePresses| frust::column().child(view(s)),
+                    &mut state,
+                );
+                let mut tcx = TextContext::new();
+                root.layout_with_text(Size::new(360.0, 200.0), &mut tcx as &mut dyn Any);
+                let fills = |root: &mut RenderRoot<_, _>| {
+                    let mut fills = Fills::default();
+                    root.paint(&mut fills, FrameTime::ZERO);
+                    fills
+                };
+                let other = |phase| {
+                    InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: at,
+                        button,
+                    })
+                };
+
+                let rest = fills(&mut root);
+                root.event(&mut state, &pointer(PointerPhase::Down, at));
+                assert_eq!(fills(&mut root) != rest, washes, "{name}: the wash");
+                root.event(&mut state, &other(PointerPhase::Down));
+                root.event(&mut state, &other(PointerPhase::Up));
+                assert_eq!(fills(&mut root), rest, "{name}: ended by {button:?}");
+                root.event(&mut state, &pointer(PointerPhase::Move, outside));
+                root.event(&mut state, &pointer(PointerPhase::Up, outside));
+                root.event(&mut state, &pointer(PointerPhase::Move, at));
+                assert_eq!(fills(&mut root), rest, "{name}: a hover lights nothing");
+                assert_eq!((state.title, state.action), (0, 0), "{name}");
+
+                for (spot, counts) in [(action, (0, 1)), (at, (1, 1))] {
+                    root.event(&mut state, &pointer(PointerPhase::Down, spot));
+                    root.event(&mut state, &pointer(PointerPhase::Up, spot));
+                    assert_eq!((state.title, state.action), counts, "{name}, {button:?}");
+                }
+            }
         }
     }
 

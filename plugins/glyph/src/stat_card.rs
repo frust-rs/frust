@@ -771,11 +771,16 @@ impl StatCardWidget {
             ctx.request_redraw();
             return EventResult::Handled;
         }
-        // Another button going down or up during the press is not its release.
-        if matches!(p.phase, PointerPhase::Down | PointerPhase::Up) && !presses(p) {
-            return EventResult::Ignored;
-        }
-        match p.phase {
+        let phase = match p.phase {
+            // Another button going down leaves the press held.
+            PointerPhase::Down if !presses(p) => return EventResult::Ignored,
+            // Its release ends the press without firing: the framework releases
+            // the pointer capture on any button's `Up`, so the press's own
+            // release may never arrive.
+            PointerPhase::Up if !presses(p) => PointerPhase::Cancel,
+            phase => phase,
+        };
+        match phase {
             PointerPhase::Down => {}
             PointerPhase::Move => {
                 // The wash follows the pointer in and out of the card.
@@ -1621,6 +1626,43 @@ mod tests {
         root.event(&mut n, &ptr(PointerPhase::Cancel, inside));
         root.event(&mut n, &ptr(PointerPhase::Up, inside));
         assert_eq!(n, 1, "cancelled");
+    }
+
+    #[test]
+    fn another_buttons_release_ends_a_held_press_without_firing() {
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut root = mount(Some(non_baseline()), pressable);
+            let fills = |root: &mut Root| {
+                let mut rec = Recorder::default();
+                root.paint(&mut rec, frust::FrameTime::ZERO);
+                rec.rrects.len()
+            };
+            let mut n = 0;
+            let card = card_bounds(&root);
+            let (at, outside) = (card.center(), Point::new(card.x0 + 4.0, card.y1 + 60.0));
+            let other = |phase| {
+                InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button,
+                })
+            };
+            root.event(&mut n, &ptr(PointerPhase::Down, at));
+            root.event(&mut n, &other(PointerPhase::Down));
+            assert_eq!(fills(&mut root), 2, "held, with its wash");
+            root.event(&mut n, &other(PointerPhase::Up));
+            assert_eq!(fills(&mut root), 1, "ended by {button:?}");
+            // Released outside: the card never sees it.
+            root.event(&mut n, &ptr(PointerPhase::Move, outside));
+            root.event(&mut n, &ptr(PointerPhase::Up, outside));
+            root.event(&mut n, &ptr(PointerPhase::Move, at));
+            assert_eq!(fills(&mut root), 1, "a hover lights nothing");
+            assert_eq!(n, 0);
+
+            root.event(&mut n, &ptr(PointerPhase::Down, at));
+            root.event(&mut n, &ptr(PointerPhase::Up, at));
+            assert_eq!(n, 1, "the next press fires");
+        }
     }
 
     #[test]
