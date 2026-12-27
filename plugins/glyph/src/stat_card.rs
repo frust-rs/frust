@@ -24,10 +24,13 @@
 //!
 //! # Semantics
 //!
-//! A display card is one `Label` node, with the trailing view's nodes beside
-//! it. A pressable card is one `Button` node with a click action, labelled by
-//! the label, value, delta and sub together, with the trailing view's nodes as
-//! its children.
+//! Both forms speak the same text: the label, value, delta (its direction and
+//! text) and sub together. A display card is one `Label` node carrying that
+//! text as its value, which is what the platform bridges read on a `Label`
+//! node, with the trailing view's nodes beside it. That node has no label and
+//! no description, so the text is carried once. A pressable card is one
+//! `Button` node with a click action, labelled by the text, with the trailing
+//! view's nodes as its children.
 //!
 //! # Color resolution
 //!
@@ -798,17 +801,17 @@ impl StatCardWidget {
         EventResult::Handled
     }
 
-    /// The pressable card's accessible name: label, value, delta and sub.
-    fn button_label(&self) -> String {
-        let mut name = format!("{}, {}", self.label_text, self.value_text);
+    /// Everything the card says, pressable or not: label, value, delta and sub.
+    fn spoken_text(&self) -> String {
+        let mut text = format!("{}, {}", self.label_text, self.value_text);
         if let Some(dir) = self.delta_dir {
-            name.push_str(&format!(", {} {}", dir.word(), self.delta_text));
+            text.push_str(&format!(", {} {}", dir.word(), self.delta_text));
         }
         if let Some(sub) = &self.sub {
-            name.push_str(", ");
-            name.push_str(&sub.content);
+            text.push_str(", ");
+            text.push_str(&sub.content);
         }
-        name
+        text
     }
 }
 
@@ -960,7 +963,7 @@ impl Widget for StatCardWidget {
             let id = ctx.push_container(
                 Role::Button,
                 |node| {
-                    node.set_label(self.button_label());
+                    node.set_label(self.spoken_text());
                     node.add_action(Action::Click);
                 },
                 |ctx| {
@@ -974,20 +977,9 @@ impl Widget for StatCardWidget {
             }
             return;
         }
-        // A single readout: label as the accessible name, value (+ delta, sub)
-        // as its description so a screen reader announces the metric.
-        let mut description = self.value_text.clone();
-        if let Some(dir) = self.delta_dir {
-            description.push_str(", ");
-            description.push_str(dir.word());
-        }
-        if let Some(sub) = &self.sub {
-            description.push_str(", ");
-            description.push_str(&sub.content);
-        }
+        // A single readout. A `Label` node is read from its value.
         ctx.push_node(Role::Label, |node| {
-            node.set_label(self.label_text.as_str());
-            node.set_description(description.as_str());
+            node.set_value(self.spoken_text());
         });
         // Beside the readout, which stays a leaf.
         if let Some(p) = &self.trailing {
@@ -1178,8 +1170,9 @@ mod tests {
             .iter()
             .find(|(_, n)| n.role() == Role::Label)
             .expect("stat card contributes a Role::Label node");
-        assert_eq!(node.label(), Some("Sessions"));
-        assert_eq!(node.description(), Some("1,284, up"));
+        assert_eq!(node.value(), Some("Sessions, 1,284, up 12%"));
+        assert_eq!(node.label(), None);
+        assert_eq!(node.description(), None);
     }
 
     fn layout_only(
@@ -1739,11 +1732,32 @@ mod tests {
         let (_, node) = update
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == Role::Label && n.label() == Some("Sessions"))
+            .find(|(_, n)| n.role() == Role::Label && n.value() == Some("Sessions, 1,284, 3 live"))
             .expect("the readout");
-        assert_eq!(node.description(), Some("1,284, 3 live"));
+        assert!(node.value().is_some_and(|v| v.contains("3 live")));
         assert!(node.children().is_empty());
         assert_eq!(button_node(&update).1.label(), Some("more"));
+    }
+
+    #[test]
+    fn a_display_card_and_a_pressable_card_speak_the_same_text() {
+        fn card() -> StatCardView<u32> {
+            stat_card("Sessions", "1,284")
+                .delta(StatDelta::Down, "3%")
+                .sub("3 live")
+        }
+        let spoken = "Sessions, 1,284, down 3%, 3 live";
+
+        let update = mount(None, card).semantics();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Label)
+            .expect("the readout");
+        assert_eq!(node.value(), Some(spoken));
+
+        let update = mount(None, || card().on_press(|_| {})).semantics();
+        assert_eq!(button_node(&update).1.label(), Some(spoken));
     }
 
     #[test]
