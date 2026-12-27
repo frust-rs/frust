@@ -198,28 +198,37 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust` / `frust-reactive`: `ui_queue` and `UiSender`, the route from a worker thread to a
   signal. Make the queue on the UI thread, send from any thread, and the updates are applied on the
   UI thread in send order. A send wakes the shell. The queue ends when its senders are dropped or
-  its owner is cleaned up. On a phone, updates can wait until the app returns from the background.
+  its owner is cleaned up. One queue applies at most 1024 waiting updates and then pauses briefly so
+  a frame can be drawn, and the rest follow in order. The bound is per queue: it is a guard, not a
+  hard limit on the work per frame, and a sender that outpaces `apply` should coalesce. On a phone,
+  updates can wait until the app returns from the background.
 - `frust` / `frust-reactive`: `LongTask::on_change` and `LongTaskChange` report the first request to
   stop and each change of grant, so work that waits need not poll `stop_requested`. The callback
-  runs on the thread that made the change, so write no signal in it: send through a `ui_queue`. It
-  must not report progress or text, finish or drop the task, or wait for a thread that does.
+  runs on the thread that made the change: write no signal in it (send through a `ui_queue`) and
+  return quickly. It may report progress or text, and finish or drop the task. Read `grant()` there,
+  not `LongTask::available()`, which works only on the UI thread. Let it capture a cancel token or a
+  `Weak` to the task, never the task itself. Where panics unwind, a panic in it is caught and
+  logged.
 - `frust-file-dialogs`: `FolderGrant::release_added` gives back only the access the folder pick
   newly took, so on Android an older grant on the same folder keeps working. On iOS and desktop it
   does what `release` does.
 - `frust-widgets`: `semantics(..).expanded(..)` publishes whether a row or button that opens a
-  section in place is expanded or collapsed. iOS and Windows announce the state; Android, macOS and
-  Linux do not yet. On Windows such a node offers expand and collapse in place of invoke, and the
-  wrapper does not answer those two requests.
+  section in place is expanded or collapsed. iOS (18 or later) and Windows announce the state;
+  Android, macOS and Linux do not yet. On Windows such a node offers expand and collapse in place of
+  invoke, and the wrapper does not answer those two requests.
 - `frust` / `frust-widgets`: `bounds_probe(probe, child)` records a view's window rectangle on every
   paint, read with `BoundsProbe::rect`, for example to anchor a share sheet to the tapped button.
-  `on_first_paint` runs once, one frame after the view is first painted with a visible area. A
-  subtree holding a probe is painted live whenever its page paints, never replayed from a retained
-  page (`repaint_boundary` or a page transition).
+  `on_first_paint` waits for a paint with a non-zero area inside the scrolling viewports around the
+  view, then runs once, one frame after that paint. It means painted, not seen. A subtree holding a
+  probe is painted live whenever its page paints, never replayed from a retained page
+  (`repaint_boundary` or a page transition).
 - `frust` / `frust-widgets`: `ignore_pointer(child)` keeps a control visible but inert to the
   pointer while `.ignoring(true)` (the default). Input passes to what is painted beneath, or is
   consumed with `.absorb(true)`. Keyboard input and accessibility actions a widget answers itself
   still reach the child, but an accessibility Focus, or a Click it does not answer, is a synthesized
-  tap and is withheld, so also mark the control disabled for assistive technology.
+  tap and is withheld, so also mark the control disabled for assistive technology. The wrapper stops
+  pointer input only and is not a way to prevent re-submission: the handler or the control's own
+  disabled state does that.
 
 ### Fixed
 

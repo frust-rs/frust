@@ -102,7 +102,8 @@ the system's denial can be told apart, otherwise `Io`. On Android,
 `FolderGrant::release` ends the persisted permission for that folder, including
 for any other grant on the same folder; see
 [Giving a grant back](#giving-a-grant-back) for `release_added`. `copy_to` and
-`read_to_vec` refuse the UI thread with `UiThread` on Android and iOS, like the rest of the plugin.
+`read_to_vec` refuse the UI thread with `UiThread` on Android and iOS, like the
+rest of the plugin.
 
 `read_to_vec(max_bytes)` reads the whole file and fails with
 `FileDialogError::TooLarge { limit, size }` when it is longer than `max_bytes`
