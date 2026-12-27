@@ -321,7 +321,8 @@ impl FileDialog {
     /// A grant from this call is writable, and so is one restored from its
     /// [`FolderGrant::token`] while the grant is still honoured. On Android write access is a
     /// permission persisted per folder, so [releasing](FolderGrant::release) any grant on the
-    /// folder ends it; see [`FolderGrant::is_writable`]. A platform without writable folder
+    /// folder ends it; see [`FolderGrant::is_writable`]. After a one-off export give the access
+    /// back with [`FolderGrant::release_added`], which leaves an older grant's alone. A platform without writable folder
     /// access returns [`FileDialogError::Unsupported`].
     pub fn pick_folder_for_writing(self) -> Result<Option<FolderGrant>, FileDialogError> {
         self.options.check()?;

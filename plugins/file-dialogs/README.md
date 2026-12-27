@@ -100,8 +100,9 @@ On iOS the grant holds the folder's security scope while it lives, so a listed
 is released or dropped, `copy_to` and `read_to_vec` fail: with `AccessLost` when
 the system's denial can be told apart, otherwise `Io`. On Android,
 `FolderGrant::release` ends the persisted permission for that folder, including
-for any other grant on the same folder. `copy_to` and `read_to_vec` refuse the UI
-thread with `UiThread` on Android and iOS, like the rest of the plugin.
+for any other grant on the same folder; see
+[Giving a grant back](#giving-a-grant-back) for `release_added`. `copy_to` and
+`read_to_vec` refuse the UI thread with `UiThread` on Android and iOS, like the rest of the plugin.
 
 `read_to_vec(max_bytes)` reads the whole file and fails with
 `FileDialogError::TooLarge { limit, size }` when it is longer than `max_bytes`
@@ -246,8 +247,9 @@ impl SaveCopy {
             return Ok("Nothing picked".to_string());
         };
         let options = WriteOptions::new().cancel(cancel);
-        let written = grant.write_file(source, "copy.txt", &options)?;
-        Ok(format!("Saved as {}", written.name))
+        let written = grant.write_file(source, "copy.txt", &options);
+        grant.release_added(); // a one-off export; also after a failed write
+        Ok(format!("Saved as {}", written?.name))
     }
 }
 
@@ -302,6 +304,26 @@ impl Component for SaveCopy {
     }
 }
 ```
+
+#### Giving a grant back
+
+| Call | When |
+|------|------|
+| `grant.release_added()` | after a one-off export into a picked folder: gives up only the access this pick newly took |
+| `grant.release()` | to forget the folder entirely: gives up all access, also for any other grant on it |
+
+The two differ on Android only, where the app holds one persisted permission per
+folder, shared by every grant on it. `release_added` drops the read and write
+access that was not there before the pick: both for a new folder, write only for a
+folder already picked for reading, and nothing for a folder already picked for
+writing. An older grant and its token keep working; a grant made on the folder
+after this pick shares the access it took and loses it. A restored grant has
+nothing added, so `release_added` leaves its permission in place.
+
+Android caps the persisted permissions per app and drops the oldest beyond the
+cap, so a one-off export should give its grant back. Dropping a `FolderGrant`
+does not do it: call `release_added`. On iOS and desktop there is no persisted
+permission to share, and `release_added` does exactly what `release` does.
 
 ### Cancel and progress
 
