@@ -76,6 +76,16 @@
 //! keeps working under either position — its shift is relative to wherever
 //! the run currently sits, not to a fixed leading edge.
 //!
+//! # Pressable title
+//!
+//! [`AppBarView::on_title_press`] turns the title area into one button: the
+//! title text, the mark set with [`AppBarView::title_trailing`] and the subtitle
+//! share a press target, a Tab stop and a `Role::Button` node. The target is at
+//! least `44px` tall where the bar has the room and never changes the bar's
+//! layout. It covers whichever title the bar shows, so the large variant's big
+//! title takes the press there; the selection face shows a count instead of a
+//! title, and the title button, its mark and its label are absent from it.
+//!
 //! # Selection mode
 //!
 //! [`AppBarView::selection`]`(Some(`[`SelectionBar`]`))` morphs the bar into a
@@ -128,8 +138,8 @@ use frust::authoring::{
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
     ViewSeq, Widget, erase_callback,
 };
-use frust::{Curve, FrameTime};
-use kurbo::{Affine, Point, Rect, Size};
+use frust::{Curve, FrameTime, IconData};
+use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
 use frust::Timing;
@@ -159,6 +169,30 @@ const COUNT_SIZE: f32 = 13.0;
 /// original, hand-picked value — a tight 1px separation matching the
 /// design system's stacked rows).
 const SUBTITLE_GAP: f64 = 1.0;
+
+/// Edge of the title's trailing mark beside the compact title, logical px. It
+/// scales with the font size beside the large variant's big title.
+const TITLE_MARK_SIZE: f64 = 14.0;
+/// Gap between the title text and its trailing mark, logical px.
+const TITLE_MARK_GAP: f64 = 4.0;
+/// Horizontal growth of the title's press target around its content, logical
+/// px, where the neighbouring slots leave the room.
+const TITLE_HIT_PAD: f64 = 8.0;
+/// Least height of the title's press target, logical px, where the bar's own
+/// height allows it.
+const TITLE_MIN_HIT: f64 = 44.0;
+/// Pressed wash alpha over the title ink (the banner action's).
+const TITLE_PRESSED_ALPHA: f32 = 0.18;
+/// Corner radius of the title's pressed wash and focus ring with no theme.
+const TITLE_RADIUS: f64 = 6.0;
+/// Title focus-ring stroke width, logical px.
+const FOCUS_RING_W: f64 = 2.0;
+/// Bezier flattening tolerance for the focus ring's path.
+const PATH_TOLERANCE: f64 = 0.1;
+/// The title button's node index among the nodes this widget publishes: the
+/// `TitleBar` container is `0` and the title button, when there is one, is the
+/// first node pushed inside it.
+const TITLE_SEMANTICS_SLOT: u16 = 1;
 
 /// Title-crossfade x-shift, logical px (`.bn-title-a{translateX(-14px)}`).
 const TITLE_SHIFT: f64 = 14.0;
@@ -556,6 +590,49 @@ impl ShapedRun {
     }
 }
 
+/// The title's trailing mark: a vector icon drawn after the title text.
+struct TitleMark {
+    /// Retained for `rebuild`'s cheap same-icon check.
+    icon: IconData,
+    /// The icon's outline, resolved once per icon.
+    path: BezPath,
+    /// The side of the square box `path` was authored against.
+    design: f64,
+}
+
+impl TitleMark {
+    fn new(icon: &IconData) -> Self {
+        let (path, design) = icon.resolve();
+        TitleMark {
+            icon: icon.clone(),
+            path,
+            design,
+        }
+    }
+
+    /// Fill the mark in an `edge`-sided box at `origin`.
+    fn paint(&self, origin: Point, edge: f64, ink: Color, scene: &mut dyn PaintScene) {
+        let scale = if self.design > 0.0 {
+            edge / self.design
+        } else {
+            1.0
+        };
+        let scaled = Affine::scale(scale) * &self.path;
+        scene.fill_path(origin, &scaled, &Brush::Solid(ink));
+    }
+}
+
+/// The title's press target around its painted `content` box: grown sideways by
+/// [`TITLE_HIT_PAD`] and to at least [`TITLE_MIN_HIT`] tall, kept inside `free`
+/// (the space the neighbouring slots leave).
+fn title_target(content: Rect, free: Rect) -> Rect {
+    let h = content.height().max(TITLE_MIN_HIT).min(free.height());
+    let y0 = (content.center().y - h / 2.0).min(free.y1 - h).max(free.y0);
+    let x0 = (content.x0 - TITLE_HIT_PAD).max(free.x0);
+    let x1 = (content.x1 + TITLE_HIT_PAD).min(free.x1).max(x0);
+    Rect::new(x0, y0, x1, y0 + h)
+}
+
 /// A staged title crossfade: the outgoing run plus its progress driver.
 struct TitleStage {
     old: ShapedRun,
@@ -566,6 +643,9 @@ struct TitleStage {
 
 /// A view-held selection callback (`Fn(&mut State)`).
 type OnClose<State> = Rc<dyn Fn(&mut State)>;
+
+/// A view-held title press callback (`Fn(&mut State)`).
+type OnTitlePress<State> = Rc<dyn Fn(&mut State)>;
 
 /// The selection-mode configuration: a count, a close callback, and the
 /// bulk-action views that replace the normal trailing actions.
@@ -672,6 +752,9 @@ pub struct AppBarView<State: 'static> {
     corner_shift: bool,
     title_direction: TitleDirection,
     title_position: TitlePosition,
+    on_title_press: Option<OnTitlePress<State>>,
+    title_semantics_label: Option<String>,
+    title_trailing: Option<IconData>,
     selection: Option<SelectionBar<State>>,
     large: Option<LargeConfig<State>>,
     collapse_progress: f64,
@@ -691,6 +774,9 @@ pub fn app_bar<State: 'static>(title: impl Into<String>) -> AppBarView<State> {
         corner_shift: true,
         title_direction: TitleDirection::Forward,
         title_position: TitlePosition::Leading,
+        on_title_press: None,
+        title_semantics_label: None,
+        title_trailing: None,
         selection: None,
         large: None,
         collapse_progress: 0.0,
@@ -760,6 +846,53 @@ impl<State: 'static> AppBarView<State> {
     /// selection-mode/large-variant carve-outs.
     pub fn title_position(mut self, position: TitlePosition) -> Self {
         self.title_position = position;
+        self
+    }
+
+    /// Make the title area a button firing `on_press`. The title text, its
+    /// trailing mark (see [`title_trailing`](Self::title_trailing)) and the
+    /// subtitle are one target: a primary press released inside it, Enter or
+    /// Space while it holds keyboard focus, and an accessibility Click each
+    /// fire once. The target is at least 44 px tall where the bar's height
+    /// allows and never moves the bar's content.
+    ///
+    /// With [`large`](Self::large) the big title takes the press. Inert in
+    /// [selection mode](Self::selection), whose face shows a count, not the
+    /// title.
+    #[must_use]
+    pub fn on_title_press(mut self, on_press: impl Fn(&mut State) + 'static) -> Self {
+        self.on_title_press = Some(Rc::new(on_press));
+        self
+    }
+
+    /// Name the title for assistive technology only, in place of its visible
+    /// text (`"Current host, edge-1"` over a bare `edge-1`): the accessible
+    /// name of the bar and, with [`on_title_press`](Self::on_title_press), of
+    /// the title button. With [`large`](Self::large) it stands in for the big
+    /// title. Not used in [selection mode](Self::selection), which is named by
+    /// its count.
+    #[must_use]
+    pub fn title_semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.title_semantics_label = Some(label.into());
+        self
+    }
+
+    /// Draw a small mark (a chevron, say) after the title text, in the title's
+    /// ink. It is part of the title: [`title_position`](Self::title_position)
+    /// places text and mark as one group, and a press on it is a press on the
+    /// title (see [`on_title_press`](Self::on_title_press)). Its width comes
+    /// out of the title's, which is then one line cut with an ellipsis, so both
+    /// fit between the leading and action slots; a bar with no room for the
+    /// mark leaves it out.
+    ///
+    /// With [`large`](Self::large) the mark follows the big title and scales
+    /// with it. Not drawn in [selection mode](Self::selection).
+    ///
+    /// Keep the [`IconData`] of an [`IconData::from_path`] mark and clone it
+    /// into each build: a fresh one counts as a changed icon.
+    #[must_use]
+    pub fn title_trailing(mut self, icon: impl Into<IconData>) -> Self {
+        self.title_trailing = Some(icon.into());
         self
     }
 
@@ -860,6 +993,13 @@ pub struct AppBarWidget {
     /// (`count_pos` always anchors leading) and the large variant (no
     /// compact title zone).
     title_position: TitlePosition,
+    /// Present while the view carries a title press; live only outside
+    /// selection mode (see [`AppBarWidget::title_pressable`]).
+    on_title_press: Option<ErasedCallback>,
+    title_semantics_label: Option<String>,
+    title_mark: Option<TitleMark>,
+    title_pressed: bool,
+    title_captured: bool,
     elevated_target: bool,
     // --- large variant ---
     /// Whether the current view carries a [`LargeConfig`] (its layout is only
@@ -911,6 +1051,10 @@ pub struct AppBarWidget {
     title_pos: Point,
     subtitle_pos: Point,
     count_pos: Point,
+    /// The title area's press target, whichever title the face shows.
+    title_rect: Rect,
+    /// The trailing mark's edge length; zero when it is absent or has no room.
+    title_mark_edge: f64,
     /// Big-title origin + interpolated font size, large variant (local coords).
     big_title_pos: Point,
     big_title_size_px: f32,
@@ -961,6 +1105,11 @@ impl<State: 'static> View<State> for AppBarView<State> {
                 .map(|s| frust::authoring::erase_callback(&s.on_close)),
             title_direction: self.title_direction,
             title_position: self.title_position,
+            on_title_press: self.on_title_press.as_ref().map(erase_callback),
+            title_semantics_label: self.title_semantics_label.clone(),
+            title_mark: self.title_trailing.as_ref().map(TitleMark::new),
+            title_pressed: false,
+            title_captured: false,
             elevated_target: self.elevated,
             large_present,
             big_title: ShapedRun::new(
@@ -1008,6 +1157,8 @@ impl<State: 'static> View<State> for AppBarView<State> {
             title_pos: Point::ZERO,
             subtitle_pos: Point::ZERO,
             count_pos: Point::ZERO,
+            title_rect: Rect::ZERO,
+            title_mark_edge: 0.0,
             big_title_pos: Point::ZERO,
             big_title_size_px: BIG_TITLE_SIZE_MAX,
             meta_pos: Point::ZERO,
@@ -1045,6 +1196,35 @@ impl<State: 'static> View<State> for AppBarView<State> {
             element.title = ShapedRun::new(self.title.clone());
             element.title_text = self.title.clone();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+
+        // Title button: the callback is refreshed every rebuild. Losing it, or
+        // the title itself to the selection face, drops a press in flight.
+        if prev.on_title_press.is_some() != self.on_title_press.is_some() {
+            flags |= ChangeFlags::PAINT;
+        }
+        element.on_title_press = self.on_title_press.as_ref().map(erase_callback);
+        if self.on_title_press.is_none() || self.selection.is_some() {
+            element.title_pressed = false;
+            element.title_captured = false;
+        }
+        if prev.title_semantics_label != self.title_semantics_label {
+            element.title_semantics_label = self.title_semantics_label.clone();
+            flags |= ChangeFlags::PAINT;
+        }
+
+        // Trailing mark: one icon swapped for another keeps the same box.
+        match (&self.title_trailing, &element.title_mark) {
+            (Some(next), Some(mark)) if mark.icon.same(next) => {}
+            (Some(next), Some(_)) => {
+                element.title_mark = Some(TitleMark::new(next));
+                flags |= ChangeFlags::PAINT;
+            }
+            (None, None) => {}
+            (next, _) => {
+                element.title_mark = next.as_ref().map(TitleMark::new);
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
         }
 
         // Subtitle reconcile.
@@ -1368,6 +1548,12 @@ impl Widget for AppBarWidget {
         self.semantics_impl(ctx);
     }
 
+    /// One Tab stop, on the title, while it is a button. The children keep
+    /// their own stops.
+    fn is_focusable(&self) -> bool {
+        self.title_pressable()
+    }
+
     frust::authoring::visit_children!(interactive, meta);
 }
 
@@ -1378,6 +1564,43 @@ impl AppBarWidget {
             self.side_insets.0 + self.corner_shift.0,
             self.side_insets.1 + self.corner_shift.1,
         )
+    }
+
+    /// Whether the title is a button on the current face.
+    fn title_pressable(&self) -> bool {
+        self.on_title_press.is_some() && !self.selection_present
+    }
+
+    /// Whether a child holds the live focus session. The bar's own focus (the
+    /// title button's) is the bar holding focus while this is false.
+    fn child_holds_focus(&self) -> bool {
+        self.interactive
+            .iter()
+            .chain(self.meta.iter())
+            .any(ChildPod::holds_live_focus)
+    }
+
+    /// Fire the title press.
+    fn press_title(&mut self, ctx: &mut EventCtx) {
+        if let Some(on_press) = &mut self.on_title_press {
+            on_press(ctx);
+        }
+        ctx.request_redraw();
+    }
+
+    /// Settle the trailing mark's edge for a title of `font_size` in a
+    /// `zone_w`-wide zone, returning the width the mark and its gap take from
+    /// the title: zero with no mark, or no room for one.
+    fn reserve_title_mark(&mut self, font_size: f32, zone_w: f64) -> f64 {
+        let edge = TITLE_MARK_SIZE * f64::from(font_size / TITLE_SIZE);
+        let taken = edge + TITLE_MARK_GAP;
+        if self.title_mark.is_some() && taken <= zone_w {
+            self.title_mark_edge = edge;
+            taken
+        } else {
+            self.title_mark_edge = 0.0;
+            0.0
+        }
     }
 
     /// Lay out the compact three-zone bar, returning its total height
@@ -1444,9 +1667,18 @@ impl AppBarWidget {
         let zone_x = left;
         let zone_w = (right - left).max(0.0);
         let title_style = title_style(&families.title, colors.title_ink);
-        let title_size = self.title.layout(ctx, &title_style, Some(zone_w as f32));
+        // A trailing mark takes its width out of the title's, which is then one
+        // ellipsized line.
+        let mark_w = self.reserve_title_mark(TITLE_SIZE, zone_w);
+        let title_max = Some((zone_w - mark_w) as f32);
+        let ellipsize = self.title_mark.is_some();
+        let title_size = self
+            .title
+            .layout_with(ctx, &title_style, title_max, ellipsize);
         if let Some(stage) = &mut self.title_stage {
-            stage.old.layout(ctx, &title_style, Some(zone_w as f32));
+            stage
+                .old
+                .layout_with(ctx, &title_style, title_max, ellipsize);
         }
         let subtitle_style = subtitle_style(&families.subtitle, colors.subtitle_ink);
         let subtitle_size = self
@@ -1462,12 +1694,25 @@ impl AppBarWidget {
         // Vertically center the title (+subtitle) stack inside the content
         // band; horizontally, resolve the shared title/subtitle anchor per
         // `title_position` — both share `title_x` (they move together).
-        let run_width = title_size.width.max(subtitle_size.map_or(0.0, |s| s.width));
+        let run_width = (title_size.width + mark_w).max(subtitle_size.map_or(0.0, |s| s.width));
         let title_x = self.resolve_title_x(width, left, right, run_width);
         let stack_h = title_size.height + subtitle_size.map_or(0.0, |s| SUBTITLE_GAP + s.height);
         let title_y = content_top + (BAR_HEIGHT - stack_h) / 2.0;
         self.title_pos = Point::new(title_x, title_y);
         self.subtitle_pos = Point::new(title_x, title_y + title_size.height + SUBTITLE_GAP);
+        // The slots end a gap short of the zone; with no slot the edge padding
+        // is free too.
+        let free_l = left - if self.has_leading { SLOT_GAP } else { PAD_X };
+        let free_r = right
+            + if self.interactive.len() > action_start {
+                SLOT_GAP
+            } else {
+                PAD_X
+            };
+        self.title_rect = title_target(
+            Rect::new(title_x, title_y, title_x + run_width, title_y + stack_h),
+            Rect::new(free_l, content_top, free_r, content_top + BAR_HEIGHT),
+        );
         let count_h = self.count.size().height;
         self.count_pos = Point::new(zone_x, content_top + (BAR_HEIGHT - count_h) / 2.0);
 
@@ -1559,10 +1804,12 @@ impl AppBarWidget {
         self.big_title_size_px = size_px;
         let (side_l, side_r) = self.side_insets;
         let bt_max_w = (width - 2.0 * BIG_TITLE_PAD_X - side_l - side_r).max(0.0);
-        let bt_size = self.big_title.layout(
+        let mark_w = self.reserve_title_mark(size_px, bt_max_w);
+        let bt_size = self.big_title.layout_with(
             ctx,
             &big_title_style(&families.big_title, size_px, colors.title_ink),
-            Some(bt_max_w as f32),
+            Some((bt_max_w - mark_w) as f32),
+            self.title_mark.is_some(),
         );
         let bt_top = row1_bottom + BIG_TITLE_PAD_TOP;
         self.big_title_pos = Point::new(side_l + BIG_TITLE_PAD_X, bt_top);
@@ -1585,7 +1832,17 @@ impl AppBarWidget {
             ));
         }
 
-        bt_bottom + meta_h + pad_bottom
+        let bar_height = bt_bottom + meta_h + pad_bottom;
+        // Below row 1, so the target never reaches under a leading or action
+        // slot.
+        self.title_rect = title_target(
+            Rect::from_origin_size(
+                self.big_title_pos,
+                Size::new(bt_size.width + mark_w, bt_size.height),
+            ),
+            Rect::new(side_l, row1_bottom, width - side_r, bar_height),
+        );
+        bar_height
     }
 
     /// Lay out the connection banner strip beneath the bar, returning its
@@ -1663,6 +1920,9 @@ impl AppBarWidget {
         // the full size (they are only alpha-clip bounds).
         let bar_size = Size::new(size.width, self.bar_height);
         let large_active = self.large_present && !self.selection_present;
+        let title_ring =
+            self.title_pressable() && ctx.is_focused_for_ring() && !self.child_holds_focus();
+        let title_radius = theme.map_or(TITLE_RADIUS, |t| t.shape.small);
 
         // Elevated drop shadow, beneath the surface fill so the surface covers
         // the shadow's near edge.
@@ -1702,13 +1962,12 @@ impl AppBarWidget {
             for pod in &mut self.interactive {
                 pod.paint_child(ctx, scene);
             }
-            self.big_title.paint(
-                Point::new(
-                    origin.x + self.big_title_pos.x,
-                    origin.y + self.big_title_pos.y,
-                ),
-                scene,
+            self.paint_title_target(origin, &colors, title_radius, title_ring, scene);
+            let big_title_at = Point::new(
+                origin.x + self.big_title_pos.x,
+                origin.y + self.big_title_pos.y,
             );
+            self.paint_marked_run(&self.big_title, big_title_at, colors.title_ink, scene);
             if self.meta_alpha > 0.0
                 && let Some(pod) = self.meta.as_mut()
             {
@@ -1757,7 +2016,8 @@ impl AppBarWidget {
                 if layered {
                     scene.push_layer(origin, size, normal_alpha);
                 }
-                self.paint_title(origin, scene);
+                self.paint_title_target(origin, &colors, title_radius, title_ring, scene);
+                self.paint_title(origin, colors.title_ink, scene);
                 if let Some(subtitle) = &self.subtitle {
                     subtitle.paint(
                         Point::new(
@@ -1959,6 +2219,31 @@ impl AppBarWidget {
                 return EventResult::Handled;
             }
         }
+        // A press the title holds: every phase is its own until the release.
+        if self.title_captured
+            && let InputEvent::Pointer(p) = event
+            && p.phase != PointerPhase::Down
+        {
+            let inside = self.title_rect.contains(p.position);
+            match p.phase {
+                PointerPhase::Up => {
+                    self.title_pressed = false;
+                    self.title_captured = false;
+                    if inside {
+                        self.press_title(ctx);
+                    }
+                }
+                PointerPhase::Cancel => {
+                    self.title_pressed = false;
+                    self.title_captured = false;
+                }
+                _ => self.title_pressed = inside,
+            }
+            ctx.request_redraw();
+            return EventResult::Handled;
+        }
+        // Read before the children see the event: one may give focus up on it.
+        let child_focused = self.child_holds_focus();
         // Row-1 / face children first, then the large variant's meta row (which
         // may itself hold interactive views).
         let result = frust::authoring::route_event(&mut self.interactive, ctx, event);
@@ -1971,18 +2256,50 @@ impl AppBarWidget {
                 return meta_result;
             }
         }
-        result
+        // What no child took may be the title's.
+        if !self.title_pressable() {
+            return result;
+        }
+        match event {
+            InputEvent::Pointer(p)
+                if p.phase == PointerPhase::Down
+                    && presses(p)
+                    && self.title_rect.contains(p.position) =>
+            {
+                self.title_pressed = true;
+                self.title_captured = true;
+                ctx.capture_pointer();
+                ctx.request_redraw();
+                EventResult::Handled
+            }
+            InputEvent::Key(key) if ctx.has_focus() && !child_focused && key.is_activation() => {
+                self.press_title(ctx);
+                EventResult::Handled
+            }
+            InputEvent::Semantics(routed)
+                if routed.action == Action::Click
+                    && ctx.semantics_slot() == Some(TITLE_SEMANTICS_SLOT) =>
+            {
+                self.press_title(ctx);
+                EventResult::Handled
+            }
+            _ => result,
+        }
     }
 
     fn semantics_impl(&self, ctx: &mut SemanticsCtx) {
         let label = if self.selection_present {
             count_text(self.count_value)
+        } else if let Some(label) = &self.title_semantics_label {
+            label.clone()
         } else if self.large_present {
             self.big_title_text.clone()
         } else {
             self.title_text.clone()
         };
         let selection_present = self.selection_present;
+        let title_button = self.title_pressable().then_some(self.title_rect);
+        let title_focused = ctx.has_focus() && !self.child_holds_focus();
         let has_leading = self.has_leading;
         let interactive = &self.interactive;
         let meta = self.meta.as_ref();
@@ -1998,6 +2315,24 @@ impl AppBarWidget {
             Role::TitleBar,
             |node| node.set_label(label.as_str()),
             |ctx| {
+                // First, where the container's own label announces the title;
+                // `TITLE_SEMANTICS_SLOT` relies on it.
+                if let Some(r) = title_button {
+                    let o = ctx.origin();
+                    let id = ctx.push_node(Role::Button, |node| {
+                        node.set_label(label.as_str());
+                        node.add_action(Action::Click);
+                        node.set_bounds(frust::accesskit::Rect {
+                            x0: o.x + r.x0,
+                            y0: o.y + r.y0,
+                            x1: o.x + r.x1,
+                            y1: o.y + r.y1,
+                        });
+                    });
+                    if title_focused {
+                        ctx.set_focused(id);
+                    }
+                }
                 if selection_present {
                     // Leading close button (owned) first, then bulk actions.
                     ctx.push_node(Role::Button, |node| node.set_label("Cancel selection"));
@@ -2043,8 +2378,8 @@ impl AppBarWidget {
 
 impl AppBarWidget {
     /// Paint the title zone's normal-face content: either the resting title run
-    /// or the staged old/new crossfade pair.
-    fn paint_title(&mut self, origin: Point, scene: &mut dyn PaintScene) {
+    /// or the staged old/new crossfade pair, each with the trailing mark.
+    fn paint_title(&self, origin: Point, ink: Color, scene: &mut dyn PaintScene) {
         let base = Point::new(origin.x + self.title_pos.x, origin.y + self.title_pos.y);
         match &self.title_stage {
             Some(stage) => {
@@ -2054,17 +2389,66 @@ impl AppBarWidget {
                 // Old run fades/slides out.
                 scene.push_transform(Affine::translate((old_dx, 0.0)));
                 scene.push_layer(origin, full, (1.0 - p) as f32);
-                stage.old.paint(base, scene);
+                self.paint_marked_run(&stage.old, base, ink, scene);
                 scene.pop_layer();
                 scene.pop_transform();
                 // New (resting) run fades/slides in.
                 scene.push_transform(Affine::translate((new_dx, 0.0)));
                 scene.push_layer(origin, full, p as f32);
-                self.title.paint(base, scene);
+                self.paint_marked_run(&self.title, base, ink, scene);
                 scene.pop_layer();
                 scene.pop_transform();
             }
-            None => self.title.paint(base, scene),
+            None => self.paint_marked_run(&self.title, base, ink, scene),
+        }
+    }
+
+    /// Paint a title `run` at `at` with the trailing mark after it, centred on
+    /// the run's height.
+    fn paint_marked_run(&self, run: &ShapedRun, at: Point, ink: Color, scene: &mut dyn PaintScene) {
+        run.paint(at, scene);
+        if let Some(mark) = &self.title_mark
+            && self.title_mark_edge > 0.0
+        {
+            let size = run.size();
+            let edge = self.title_mark_edge;
+            let mark_at = Point::new(
+                at.x + size.width + TITLE_MARK_GAP,
+                at.y + (size.height - edge) / 2.0,
+            );
+            mark.paint(mark_at, edge, ink, scene);
+        }
+    }
+
+    /// Paint the title button's pressed wash and focus ring, beneath the title.
+    fn paint_title_target(
+        &self,
+        origin: Point,
+        colors: &BarColors,
+        radius: f64,
+        ring: bool,
+        scene: &mut dyn PaintScene,
+    ) {
+        let rect = self.title_rect;
+        let radius = radius.min(rect.height().min(rect.width()) / 2.0);
+        if self.title_pressed {
+            scene.fill_rounded_rect(
+                origin + rect.origin().to_vec2(),
+                rect.size(),
+                radius,
+                with_alpha(colors.title_ink, TITLE_PRESSED_ALPHA),
+            );
+        }
+        if ring {
+            let half = FOCUS_RING_W / 2.0;
+            let outline =
+                RoundedRect::from_rect(rect.inflate(-half, -half), (radius - half).max(0.0));
+            scene.stroke_path(
+                origin,
+                &outline.to_path(PATH_TOLERANCE),
+                FOCUS_RING_W,
+                &Brush::Solid(colors.accent),
+            );
         }
     }
 
@@ -3627,6 +4011,459 @@ mod tests {
         let d = resolve_banner_colors(Some(&dark), BannerVariant::Info);
         let l = resolve_banner_colors(Some(&light), BannerVariant::Info);
         assert_ne!(d, l);
+    }
+
+    // ---- The title as a button --------------------------------------------
+
+    /// A down-pointing triangle in a 10-unit box.
+    fn mark_icon() -> IconData {
+        let mut p = BezPath::new();
+        p.move_to((1.0, 3.0));
+        p.line_to((9.0, 3.0));
+        p.line_to((5.0, 8.0));
+        p.close_path();
+        IconData::from_path(p, 10.0)
+    }
+
+    const LONG_TITLE: &str = "a-very-long-host-name.with-several.labels.in-the.example.internal";
+
+    #[derive(Default)]
+    struct TitlePresses {
+        title: u32,
+        leading: u32,
+        action: u32,
+    }
+
+    type TitleRoot = RenderRoot<TitlePresses, AppBarView<TitlePresses>>;
+
+    /// A pressable title between a leading and an action button.
+    fn title_bar(_: &mut TitlePresses) -> AppBarView<TitlePresses> {
+        app_bar("edge-1")
+            .title_trailing(frust::icons::CHEVRON_RIGHT)
+            .leading(frust::button("Back", |s: &mut TitlePresses| s.leading += 1))
+            .actions(frust::button("Menu", |s: &mut TitlePresses| s.action += 1))
+            .on_title_press(|s: &mut TitlePresses| s.title += 1)
+    }
+
+    fn title_root(
+        mut logic: impl FnMut(&mut TitlePresses) -> AppBarView<TitlePresses>,
+    ) -> (TitleRoot, TitlePresses) {
+        let mut root: TitleRoot = RenderRoot::new();
+        let mut state = TitlePresses::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(360.0, 200.0), &mut tcx as &mut dyn Any);
+        (root, state)
+    }
+
+    fn root_title(root: &TitleRoot) -> &AppBarWidget {
+        let id = root.root_id().expect("root built");
+        let widget: &dyn Any = root.tree().pod(id).expect("root pod").widget();
+        widget.downcast_ref().expect("the root is the app bar")
+    }
+
+    fn send(root: &mut TitleRoot, state: &mut TitlePresses, phase: PointerPhase, p: Point) {
+        root.event(state, &pointer(phase, p));
+    }
+
+    fn named_key(named: frust::authoring::NamedKey) -> InputEvent {
+        InputEvent::Key(frust::authoring::KeyEvent {
+            key: frust::authoring::Key::Named(named),
+            modifiers: Default::default(),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn a_press_released_on_the_title_fires_once_and_one_released_outside_does_not() {
+        let (mut root, mut state) = title_root(title_bar);
+        let rect = root_title(&root).title_rect;
+        let inside = rect.center();
+        send(&mut root, &mut state, PointerPhase::Down, inside);
+        assert!(root_title(&root).title_pressed);
+        assert_eq!(state.title, 0, "nothing on the Down");
+        send(&mut root, &mut state, PointerPhase::Up, inside);
+        assert_eq!(state.title, 1);
+        assert!(!root_title(&root).title_pressed);
+
+        let outside = Point::new(rect.x1 + 20.0, 150.0);
+        send(&mut root, &mut state, PointerPhase::Down, inside);
+        send(&mut root, &mut state, PointerPhase::Move, outside);
+        assert!(!root_title(&root).title_pressed, "the feedback follows");
+        send(&mut root, &mut state, PointerPhase::Up, outside);
+        assert_eq!(state.title, 1);
+
+        send(&mut root, &mut state, PointerPhase::Down, inside);
+        send(&mut root, &mut state, PointerPhase::Cancel, inside);
+        send(&mut root, &mut state, PointerPhase::Up, inside);
+        assert_eq!(state.title, 1, "a cancelled press fires nothing");
+    }
+
+    #[test]
+    fn a_secondary_press_on_the_title_does_nothing() {
+        let (mut root, mut state) = title_root(title_bar);
+        let at = root_title(&root).title_rect.center();
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: at,
+                    button: PointerButton::Secondary,
+                }),
+            );
+        }
+        assert_eq!(state.title, 0);
+    }
+
+    #[test]
+    fn a_press_on_a_leading_or_action_control_is_not_a_title_press() {
+        let (mut root, mut state) = title_root(title_bar);
+        let bar = root_title(&root);
+        let centres: Vec<Point> = bar
+            .interactive
+            .iter()
+            .map(|pod| Rect::from_origin_size(pod.origin(), pod.size()).center())
+            .collect();
+        for pod in &bar.interactive {
+            let slot = Rect::from_origin_size(pod.origin(), pod.size());
+            assert!(slot.intersect(bar.title_rect).area() <= 0.0, "disjoint");
+        }
+        for at in centres {
+            send(&mut root, &mut state, PointerPhase::Down, at);
+            send(&mut root, &mut state, PointerPhase::Up, at);
+        }
+        assert_eq!((state.leading, state.action, state.title), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_press_on_the_mark_or_the_subtitle_counts_as_the_title() {
+        let (mut root, mut state) = title_root(|s| title_bar(s).subtitle("a longer subtitle"));
+        let bar = root_title(&root);
+        let title = bar.title.size();
+        let mark = Point::new(
+            bar.title_pos.x + title.width + TITLE_MARK_GAP + bar.title_mark_edge / 2.0,
+            bar.title_pos.y + title.height / 2.0,
+        );
+        let sub = bar.subtitle.as_ref().unwrap().size();
+        let sub_end = bar.subtitle_pos + kurbo::Vec2::new(sub.width - 1.0, sub.height / 2.0);
+        for at in [mark, sub_end] {
+            send(&mut root, &mut state, PointerPhase::Down, at);
+            send(&mut root, &mut state, PointerPhase::Up, at);
+        }
+        assert_eq!(state.title, 2);
+    }
+
+    #[test]
+    fn enter_and_space_on_the_focused_title_fire_it() {
+        use frust::authoring::{Key, KeyEvent, NamedKey};
+        let (mut root, mut state) = title_root(title_bar);
+        root.event(&mut state, &named_key(NamedKey::Enter));
+        assert_eq!(state.title, 0, "nothing without focus");
+        root.event(&mut state, &named_key(NamedKey::Tab));
+        assert!(root.is_focus_active(), "the title is a Tab stop");
+        root.event(&mut state, &named_key(NamedKey::Enter));
+        assert_eq!(state.title, 1);
+        root.event(
+            &mut state,
+            &InputEvent::Key(KeyEvent {
+                key: Key::Character(" ".into()),
+                modifiers: Default::default(),
+                repeat: false,
+            }),
+        );
+        assert_eq!(state.title, 2);
+
+        // The next stop is the leading button, and its keys are its own.
+        root.event(&mut state, &named_key(NamedKey::Tab));
+        root.event(&mut state, &named_key(NamedKey::Enter));
+        assert_eq!((state.leading, state.title), (1, 2));
+    }
+
+    #[test]
+    fn the_focus_ring_is_drawn_round_a_focused_title_only() {
+        use frust::authoring::NamedKey;
+        fn strokes(root: &mut TitleRoot) -> usize {
+            let mut rec = Recorder::default();
+            root.paint(&mut rec, FrameTime::ZERO);
+            rec.strokes
+        }
+        // No children, so every stroke is the title's.
+        let (mut root, mut state) =
+            title_root(|_| app_bar("edge-1").on_title_press(|s: &mut TitlePresses| s.title += 1));
+        assert_eq!(strokes(&mut root), 0);
+        root.event(&mut state, &named_key(NamedKey::Tab));
+        assert_eq!(strokes(&mut root), 1);
+        let update = root.semantics();
+        let focus = update.focus.expect("the title is the focused node");
+        let (_, node) = update.nodes.iter().find(|(id, _)| *id == focus).unwrap();
+        assert_eq!((node.role(), node.label()), (Role::Button, Some("edge-1")));
+    }
+
+    #[test]
+    fn an_accessibility_click_on_the_title_button_fires_it_once() {
+        let (mut root, mut state) =
+            title_root(|s| title_bar(s).title_semantics_label("Current host, edge-1"));
+        let update = root.semantics();
+        let (id, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Current host, edge-1"))
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("the button carries the override");
+        assert!(node.supports_action(Action::Click));
+        let (_, bar) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TitleBar)
+            .unwrap();
+        assert_eq!(bar.children().first(), Some(&id), "first in the bar");
+        assert_eq!(bar.label(), Some("Current host, edge-1"));
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!((state.title, state.leading, state.action), (1, 0, 0));
+    }
+
+    /// The routed Click itself is answered, not only the tap a declined one
+    /// falls back to, and only at the title's own slot.
+    #[test]
+    fn a_routed_click_is_answered_at_the_title_slot_only() {
+        let hits = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
+        let view = app_bar("edge-1").on_title_press(move |_: &mut ()| h.set(h.get() + 1));
+        let mut w = build(&view);
+        layout(&mut w, Size::new(360.0, 200.0), None);
+        let click = InputEvent::Semantics(frust::authoring::SemanticsAction {
+            target: frust::accesskit::NodeId(0),
+            action: Action::Click,
+            data: None,
+        });
+        let mut state = ();
+        for (slot, answer) in [
+            (0, EventResult::Ignored),
+            (TITLE_SEMANTICS_SLOT, EventResult::Handled),
+            (2, EventResult::Ignored),
+        ] {
+            let mut ctx = EventCtx::new(&mut state as &mut dyn Any, Point::ZERO, w.total_size)
+                .with_semantics_slot(slot);
+            assert_eq!(w.event(&mut ctx, &click), answer, "slot {slot}");
+        }
+        assert_eq!(hits.get(), 1);
+    }
+
+    #[test]
+    fn a_label_override_names_a_title_that_is_not_pressable() {
+        let (root, _) =
+            title_root(|_| app_bar("edge-1").title_semantics_label("Current host, edge-1"));
+        let update = root.semantics();
+        let (_, bar) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TitleBar)
+            .unwrap();
+        assert_eq!(bar.label(), Some("Current host, edge-1"));
+        assert!(bar.children().is_empty(), "no button");
+        assert!(!root_title(&root).is_focusable());
+    }
+
+    #[test]
+    fn a_long_title_and_its_mark_fit_between_the_slots() {
+        for position in [TitlePosition::Leading, TitlePosition::Center] {
+            let view = app_bar::<()>(LONG_TITLE)
+                .title_position(position)
+                .title_trailing(mark_icon())
+                .leading(leaf_any(40.0, 40.0))
+                .actions(vec![leaf_any(40.0, 40.0)]);
+            let mut w = build(&view);
+            layout(&mut w, Size::new(360.0, 200.0), None);
+            let left = w.interactive[0].origin().x + 40.0;
+            let right = w.interactive[1].origin().x;
+            let end = w.title_pos.x + w.title.size().width + TITLE_MARK_GAP + w.title_mark_edge;
+            assert_eq!(w.title_mark_edge, TITLE_MARK_SIZE);
+            assert!(w.title.ellipsized && w.title.size().width > 100.0);
+            assert!(w.title_pos.x >= left, "{position:?}");
+            assert!(end <= right, "{position:?}: {end} past {right}");
+            assert!(w.title_rect.x0 >= left && w.title_rect.x1 <= right);
+
+            let mut short = build(&app_bar::<()>("a").title_trailing(mark_icon()));
+            layout(&mut short, Size::new(360.0, 200.0), None);
+            assert_eq!(
+                w.title.size().height,
+                short.title.size().height,
+                "one line, not a wrapped title"
+            );
+        }
+    }
+
+    #[test]
+    fn a_centred_title_and_its_mark_are_centred_as_a_group() {
+        let view = app_bar::<()>("edge-1")
+            .title_position(TitlePosition::Center)
+            .title_trailing(mark_icon());
+        let mut w = build(&view);
+        layout(&mut w, Size::new(360.0, 200.0), None);
+        let end = w.title_pos.x + w.title.size().width + TITLE_MARK_GAP + w.title_mark_edge;
+        assert!(((w.title_pos.x + end) / 2.0 - 180.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_title_target_is_tall_enough_and_moves_nothing() {
+        let plain = app_bar::<()>("edge-1").subtitle("dev");
+        let pressable = app_bar::<()>("edge-1")
+            .subtitle("dev")
+            .on_title_press(|_: &mut ()| {});
+        let (mut a, mut b) = (build(&plain), build(&pressable));
+        let size = layout(&mut a, Size::new(360.0, 200.0), None);
+        assert_eq!(layout(&mut b, Size::new(360.0, 200.0), None), size);
+        assert_eq!((a.title_pos, a.subtitle_pos), (b.title_pos, b.subtitle_pos));
+        assert_eq!(b.title_rect.height(), TITLE_MIN_HIT);
+        assert!(b.title_rect.y0 >= 0.0 && b.title_rect.y1 <= BAR_HEIGHT);
+    }
+
+    #[test]
+    fn a_bar_too_narrow_for_the_mark_leaves_it_out() {
+        let mut w = build(&app_bar::<()>("edge-1").title_trailing(mark_icon()));
+        layout(&mut w, Size::new(24.0, 200.0), None);
+        assert_eq!(w.title_mark_edge, 0.0);
+        assert!(w.title_rect.width() >= 0.0);
+    }
+
+    #[test]
+    fn the_large_title_is_the_button_through_its_collapse() {
+        for progress in [0.0, 0.5, 1.0] {
+            let (mut root, mut state) = title_root(move |s| {
+                title_bar(s)
+                    .large(large_config(
+                        LONG_TITLE,
+                        frust::SizedBox::<TitlePresses>(Some(120.0), Some(12.0)),
+                    ))
+                    .collapse_progress(progress)
+            });
+            let bar = root_title(&root);
+            let rect = bar.title_rect;
+            for pod in &bar.interactive {
+                let slot = Rect::from_origin_size(pod.origin(), pod.size());
+                assert!(slot.intersect(rect).area() <= 0.0, "clear of row 1");
+            }
+            assert!(rect.y1 <= bar.bar_height);
+            let end = bar.big_title_pos.x
+                + bar.big_title.size().width
+                + TITLE_MARK_GAP
+                + bar.title_mark_edge;
+            assert!(end <= 360.0 - BIG_TITLE_PAD_X);
+            let on_mark = Point::new(
+                end - bar.title_mark_edge / 2.0,
+                bar.big_title_pos.y + bar.big_title.size().height / 2.0,
+            );
+            send(&mut root, &mut state, PointerPhase::Down, on_mark);
+            send(&mut root, &mut state, PointerPhase::Up, on_mark);
+            assert_eq!(state.title, 1, "at {progress}");
+            assert!(
+                root.semantics()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Button && n.label() == Some(LONG_TITLE)),
+                "named by the big title"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_mode_has_no_title_button() {
+        let pressable = || {
+            app_bar::<()>("edge-1")
+                .title_semantics_label("Current host")
+                .on_title_press(|_: &mut ()| panic!("inert"))
+        };
+        let selecting = || pressable().selection(Some(selection_bar(2, |_: &mut ()| {})));
+        let mut w = build(&pressable());
+        layout(&mut w, Size::new(360.0, 200.0), None);
+        let at = w.title_rect.center();
+        deliver_banner(&mut w, &[pointer(PointerPhase::Down, at)]);
+        assert!(w.title_captured);
+        rebuild(&pressable(), &selecting(), &mut w);
+        assert!(!w.title_pressed && !w.title_captured && !w.is_focusable());
+        layout(&mut w, Size::new(360.0, 200.0), None);
+        deliver_banner(
+            &mut w,
+            &[
+                pointer(PointerPhase::Up, at),
+                pointer(PointerPhase::Down, at),
+                pointer(PointerPhase::Up, at),
+            ],
+        );
+    }
+
+    #[test]
+    fn title_button_props_take_part_in_the_rebuild_comparison() {
+        let icon = mark_icon();
+        let plain = || app_bar::<()>("edge-1");
+        let marked = || plain().title_trailing(icon.clone());
+        let mut w = build(&plain());
+        assert_eq!(rebuild(&plain(), &plain(), &mut w), ChangeFlags::NONE);
+        assert!(rebuild(&plain(), &marked(), &mut w).needs_layout());
+        assert_eq!(rebuild(&marked(), &marked(), &mut w), ChangeFlags::NONE);
+        let other = plain().title_trailing(mark_icon());
+        assert_eq!(rebuild(&marked(), &other, &mut w), ChangeFlags::PAINT);
+        assert!(rebuild(&other, &plain(), &mut w).needs_layout());
+        assert!(w.title_mark.is_none());
+
+        let named = || plain().title_semantics_label("Current host");
+        assert!(rebuild(&plain(), &named(), &mut w).needs_paint());
+        assert_eq!(w.title_semantics_label.as_deref(), Some("Current host"));
+        assert_eq!(rebuild(&named(), &named(), &mut w), ChangeFlags::NONE);
+
+        let pressable = plain().on_title_press(|_: &mut ()| {});
+        assert!(rebuild(&named(), &pressable, &mut w).needs_paint());
+        assert!(w.is_focusable() && w.title_semantics_label.is_none());
+        assert!(rebuild(&pressable, &plain(), &mut w).needs_paint());
+        assert!(!w.is_focusable());
+    }
+
+    #[test]
+    fn a_pressed_title_paints_its_wash_and_the_mark_in_the_title_ink() {
+        #[derive(Default)]
+        struct Probe {
+            washes: Vec<(Point, Size, Color)>,
+            fills: Vec<Color>,
+        }
+        impl PaintScene for Probe {
+            fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+            fn draw_text(&mut self, _o: Point, _t: &str) {}
+            fn fill_rounded_rect(&mut self, o: Point, s: Size, _r: f64, c: Color) {
+                self.washes.push((o, s, c));
+            }
+            fn fill_path(&mut self, _o: Point, _p: &BezPath, brush: &Brush) {
+                if let Brush::Solid(c) = brush {
+                    self.fills.push(*c);
+                }
+            }
+        }
+        let theme = crate::baseline().with_brightness(frust::Brightness::Light);
+        let ink = theme.scheme().on_surface;
+        let view = app_bar::<()>("edge-1")
+            .title_trailing(mark_icon())
+            .on_title_press(|_: &mut ()| {});
+        let mut w = build(&view);
+        layout(&mut w, Size::new(360.0, 200.0), Some(&theme));
+        let paint = |w: &mut AppBarWidget| {
+            let mut probe = Probe::default();
+            let mut ctx = PaintCtx::new(Point::ZERO, w.total_size).with_theme(&theme);
+            w.paint(&mut ctx, &mut probe);
+            probe
+        };
+        let rest = paint(&mut w);
+        assert!(rest.washes.is_empty());
+        assert_eq!(rest.fills, [ink]);
+        let at = w.title_rect.center();
+        deliver_banner(&mut w, &[pointer(PointerPhase::Down, at)]);
+        assert_eq!(
+            paint(&mut w).washes,
+            [(
+                w.title_rect.origin(),
+                w.title_rect.size(),
+                with_alpha(ink, TITLE_PRESSED_ALPHA)
+            )]
+        );
     }
 
     // ---- Typeface: every run's family follows its type-scale role ---------
