@@ -1,5 +1,6 @@
 //! Chinese in Apple's system font, whose outlines are only in `hvgl`. Each case
-//! passes without running where the system Han face is not such a PingFang.
+//! passes without running where the system Han face is not `hvgl`-only, and
+//! fails there instead with `FRUST_REQUIRE_SYSTEM_HAN=1`.
 #![cfg(target_os = "macos")]
 
 use std::time::Instant;
@@ -26,21 +27,27 @@ fn tables(font: &FontData) -> Vec<String> {
     records.map(|record| record.tag().to_string()).collect()
 }
 
-/// Whether the system draws every string here from an `hvgl`-only PingFang;
-/// says which face it is when not.
+/// Whether the system draws every string here from an `hvgl`-only face, which
+/// must then be a PingFang; says which face it is when not `hvgl`-only.
 fn system_han_is_hvgl(cx: &mut TextContext) -> bool {
     for (text, locale) in [SAMPLE, NAME, TRADITIONAL] {
         let layout = cx.layout(text, &style(locale), None);
         let runs = layout.to_scene_runs(Point::ZERO);
         let run = runs.first().expect("a run");
-        let name = run.font.postscript_name().unwrap_or("unnamed");
+        let name = run.font.postscript_name();
         let tables = tables(run.font.font());
         let has = |tag: &str| tables.iter().any(|table| table == tag);
-        let hvgl = has("hvgl") && !["glyf", "CFF ", "CFF2"].into_iter().any(has);
-        if !(hvgl && name.starts_with("PingFang")) {
-            eprintln!("skipped: system Han face is {name} {tables:?}");
+        if !has("hvgl") || ["glyf", "CFF ", "CFF2"].into_iter().any(has) {
+            let why = format!("system Han face is {name:?} {tables:?}");
+            let required = std::env::var_os("FRUST_REQUIRE_SYSTEM_HAN");
+            assert!(required.is_none_or(|set| set != "1"), "skipped: {why}");
+            eprintln!("skipped: {why}");
             return false;
         }
+        assert!(
+            name.is_some_and(|name| name.starts_with("PingFang")),
+            "the system `hvgl` Han face for {locale} is {name:?}, not a PingFang: {tables:?}"
+        );
     }
     true
 }

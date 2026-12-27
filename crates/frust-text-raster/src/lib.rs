@@ -30,7 +30,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 
-use frust_coretext::{Outline, is_hvgl_only};
+use frust_coretext::Outline;
 use frust_scene::GlyphRun;
 use frust_text::{TextContext, TextStyle};
 use glifo::FontEmbolden;
@@ -98,9 +98,10 @@ pub struct RasterizedText {
     ///
     /// On Apple platforms a face with outlines only in `hvgl` is drawn through
     /// CoreText, without synthetic bold or slant, when the system confirms the
-    /// face (same name, glyph count, units and axes); a glyph it has no outline
-    /// for is counted. The face is counted on other systems, and when the
-    /// system cannot confirm it.
+    /// face (same name, glyph count, units, axes and a sample of its character
+    /// map); a glyph it has no outline for is counted. The face is counted on
+    /// other systems and when the system cannot confirm it, and a run is when
+    /// the system reports another variation than the one asked for.
     ///
     /// The rule is per run, so two kinds of glyph **draw nothing** and are not
     /// counted: one that is only a bitmap in a face that has outlines, and one
@@ -393,7 +394,7 @@ const MAX_COMPONENT_DEPTH: u32 = 32;
 fn ink_bounds(runs: &[GlyphRun], hvgl: &mut Hvgl, to_pixels: Affine) -> (Option<Rect>, bool) {
     let (mut ink, mut approximate) = (Ink::default(), false);
     for run in runs {
-        if is_hvgl_only(run.font.font()) {
+        if hvgl.is_hvgl_only(run.font.font()) {
             ink.add_rect(hvgl_ink(run, hvgl, to_pixels * run.transform));
             continue;
         }
@@ -823,7 +824,7 @@ fn draw_run(
         return all;
     };
     let font = run.font.font();
-    if is_hvgl_only(font) {
+    if hvgl.is_hvgl_only(font) {
         cx.set_paint(*color);
         return draw_hvgl_run(cx, hvgl, run, to_image * run.transform);
     }
@@ -945,6 +946,7 @@ fn unpremultiply(rgba: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust_coretext::is_hvgl_only;
     use frust_text::{
         FontFamily, FontStyle, FontWeight, LineHeight, RenderCapabilities, TextAlign, TextLayout,
     };
@@ -2037,7 +2039,78 @@ mod tests {
         let level = Level::baseline();
         let skipped = draw_runs(&runs, &mut hvgl, to, 32, 32, level, &mut rgba).expect("draws");
         assert_eq!(skipped, 3);
-        assert!(hvgl.opened_none() && rgba.iter().all(|byte| *byte == 0));
+        assert!(hvgl.faces_asked() == 0 && rgba.iter().all(|byte| *byte == 0));
+    }
+
+    /// A named `hvgl` face the system does not confirm (none has this name, and
+    /// off Apple none is asked): skipped whole, and refused once for both runs.
+    #[test]
+    fn a_refused_hvgl_face_is_skipped_and_asked_for_once() {
+        let mut run = run_of(sfnt(LATIN, &[b"glyf", b"loca"], &[(*b"hvgl", vec![0; 8])]));
+        let name = std::sync::Arc::from("FrustNoSuchFace-Regular");
+        run.font = run.font.with_identity(Some(name), false);
+        let runs = [run.clone(), run];
+        let mut rgba = transparent_pixels(32, 32).expect("allocates");
+        let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+        assert_eq!(ink_bounds(&runs, &mut hvgl, to).0, None);
+        let level = Level::baseline();
+        let skipped = draw_runs(&runs, &mut hvgl, to, 32, 32, level, &mut rgba).expect("draws");
+        assert_eq!(skipped, 6);
+        assert_eq!(hvgl.faces_asked(), 1);
+        assert!(rgba.iter().all(|byte| *byte == 0));
+    }
+
+    /// `text`'s runs in the system's Han face, or `None`, printing why, where
+    /// that face's tables are not `hvgl`-only. `FRUST_REQUIRE_SYSTEM_HAN=1`
+    /// fails the case instead.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn system_han_runs(text: &str) -> Option<Vec<GlyphRun>> {
+        let style = TextStyle::new(32.0, RED).with_locale(Some("zh-Hans"));
+        let layout = TextContext::new().layout(text, &style, None);
+        let runs = layout.to_scene_runs(Point::ZERO);
+        assert!(!runs.is_empty());
+        for run in &runs {
+            let font = run.font.font();
+            let face = FontRef::from_index(font.data.data(), font.index).expect("the face parses");
+            let has = |tag: &[u8; 4]| face.table_data(Tag::new(tag)).is_some();
+            let name = run.font.postscript_name();
+            if !has(b"hvgl") || has(b"glyf") || has(b"CFF ") || has(b"CFF2") {
+                let why = format!("system Han face is {name:?}, not `hvgl`-only");
+                let required = std::env::var_os("FRUST_REQUIRE_SYSTEM_HAN");
+                assert!(required.is_none_or(|set| set != "1"), "skipped: {why}");
+                eprintln!("skipped: {why}");
+                return None;
+            }
+            assert!(
+                name.is_some_and(|name| name.starts_with("PingFang")),
+                "the system `hvgl` Han face is {name:?}, not a PingFang"
+            );
+        }
+        Some(runs)
+    }
+
+    /// A glyph CoreText has no outline for is counted, and its neighbours draw.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_hvgl_glyph_is_counted_and_the_others_draw() {
+        let Some(mut runs) = system_han_runs("\u{6837}\u{7247}\u{4e2d}") else {
+            return;
+        };
+        assert_eq!((runs.len(), runs[0].glyphs.len()), (1, 3));
+        let draw = |runs: &[GlyphRun]| {
+            let mut rgba = transparent_pixels(128, 64).expect("allocates");
+            let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+            let level = Level::baseline();
+            let skipped = draw_runs(runs, &mut hvgl, to, 128, 64, level, &mut rgba);
+            (skipped.expect("draws"), rgba)
+        };
+        runs[0].glyphs[1].id = u32::MAX;
+        let (skipped, rgba) = draw(&runs);
+        assert_eq!(skipped, 1);
+        runs[0].glyphs.remove(1);
+        let (rest_skipped, rest) = draw(&runs);
+        assert_eq!(rest_skipped, 0);
+        assert!(rest.iter().any(|byte| *byte != 0) && rest == rgba);
     }
 
     #[test]
