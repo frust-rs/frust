@@ -85,12 +85,13 @@ impl<U> fmt::Debug for UiSender<U> {
 /// A queue applies at most 1024 waiting updates and then pauses briefly, so the shell can draw a
 /// frame and take input; the rest follow, in order. The bound is per queue. It is a guard against
 /// one queue holding the UI thread, not a hard limit on the work per frame: a pump that other work
-/// keeps busy past the pause can apply further batches. Updates still pile up behind a sender that
-/// outpaces `apply`: have it coalesce, sending the latest value now and then instead of every step.
+/// keeps busy past the pause can apply further batches. A queue thus drains about 1024 updates per
+/// pause and pump, however cheap `apply` is, and updates pile up behind a faster sender: have it
+/// coalesce, sending the latest value now and then instead of every step.
 ///
 /// On a phone the UI thread's local queue is not serviced regularly while the app is in the
-/// background, so updates can wait, unbounded in number, until the app returns. Do not rely on
-/// them being applied in the background.
+/// background, so updates can wait, unbounded in number, until the app returns, and are then
+/// cleared a batch at a time. Do not rely on them being applied in the background.
 ///
 /// ```no_run
 /// # use frust_reactive::{RwSignal, spawn_blocking, ui_queue};

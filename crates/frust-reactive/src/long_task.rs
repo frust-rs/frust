@@ -99,18 +99,43 @@ pub enum LongTaskChange {
 
 type ChangeFn = dyn Fn(LongTaskChange) + Send + Sync;
 
-/// Run the app's callback. Its caller may be a platform frame that must not be unwound, so
-/// a panic, also one from dropping the callback, is logged and ends here.
+/// Run app code whose caller may be a platform frame that must not be unwound, and return the
+/// message of a panic in it. The payload is app code too: it is dropped under a second guard,
+/// and what that catches is leaked, since dropping it could panic again.
+fn catch_panic(app_code: impl FnOnce()) -> Option<String> {
+    let payload = catch_unwind(AssertUnwindSafe(app_code)).err()?;
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string payload")
+        .to_owned();
+    if let Err(nested) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        std::mem::forget(nested);
+    }
+    Some(message)
+}
+
+/// Run the app's callback, then drop this reference to it. Guarded separately, because a
+/// panic in the drop while the run unwinds would abort: the run, the drop (the last one, if
+/// the task ended or the callback was replaced meanwhile) and the drop of a panic's payload.
 fn report(callback: Arc<ChangeFn>, change: LongTaskChange) {
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(move || callback(change))) {
-        let message = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("non-string payload");
+    if let Some(message) = catch_panic(|| callback(change)) {
         log::error!(
             "frust-reactive: a LongTask::on_change callback panicked on {change:?} \
              ({message}); the panic was caught and later changes are still reported"
+        );
+    }
+    drop_callback(callback);
+}
+
+/// Drop a reference to the app's callback. The last one also drops what the callback
+/// captured, so a panic there is logged and ends here. Call it with the slot lock released.
+fn drop_callback(callback: Arc<ChangeFn>) {
+    if let Some(message) = catch_panic(move || drop(callback)) {
+        log::error!(
+            "frust-reactive: dropping a LongTask::on_change callback panicked ({message}); \
+             the panic was caught"
         );
     }
 }
@@ -163,6 +188,10 @@ pub struct LongTaskState {
     /// The [`LongTask::on_change`] callback, gone once the task ended. Changes are made
     /// under this lock, so each one meets the callback or its registration, never neither
     /// or both. The callback is called and dropped only after the lock is released.
+    ///
+    /// Every drop that can be the last goes through [`drop_callback`]. Dropping the state
+    /// needs no guard on any thread: a [`LongTask`] ends its state before letting go of it,
+    /// which empties this slot for good.
     on_change: Mutex<Option<Arc<ChangeFn>>>,
 }
 
@@ -214,16 +243,23 @@ impl LongTaskState {
     /// Claim the single right to end the platform task. Returns `true` for the first
     /// caller only; whoever gets `true` must perform the platform end. Later changes are
     /// recorded but no longer reported, so request a stop before claiming the end.
+    ///
+    /// This drops the app's [`on_change`](LongTask::on_change) callback on this thread, so
+    /// call it with no lock held that a [`LongTaskBackend`] method takes. A panic from that
+    /// drop is caught and logged.
     pub fn mark_ended(&self) -> bool {
-        let (first, _callback) = {
+        let (first, callback) = {
             let mut slot = self.on_change_slot();
             (!self.ended.swap(true, Ordering::SeqCst), slot.take())
         };
+        if let Some(callback) = callback {
+            drop_callback(callback);
+        }
         first
     }
 
     fn set_on_change(&self, callback: Arc<ChangeFn>) {
-        let (stop, _replaced) = {
+        let (stop, replaced) = {
             let mut slot = self.on_change_slot();
             let replaced = if self.ended() {
                 Option::None
@@ -232,8 +268,13 @@ impl LongTaskState {
             };
             (self.stop(), replaced)
         };
-        if let Some(stop) = stop {
-            report(callback, LongTaskChange::Stop(stop));
+        // `callback` is the last reference if the task ended, before this call or during it.
+        match stop {
+            Some(stop) => report(callback, LongTaskChange::Stop(stop)),
+            Option::None => drop_callback(callback),
+        }
+        if let Some(replaced) = replaced {
+            drop_callback(replaced);
         }
     }
 
@@ -464,8 +505,8 @@ impl LongTask {
     /// [`ui_queue`](crate::ui_queue()) made earlier on the UI thread.
     ///
     /// Signal the work and return quickly, without waiting for another thread: platform code
-    /// is waiting. Where panics unwind, one in `f` is caught and logged, and later changes
-    /// are still reported.
+    /// is waiting. Where panics unwind, one in `f`, or in dropping `f`, is caught and logged,
+    /// and later changes are still reported.
     ///
     /// `f` may read the task, report progress or text, and finish or drop it: no lock those
     /// need is held. [`available`](Self::available) keeps its own rule: it panics off the UI
@@ -897,6 +938,93 @@ mod tests {
                 LongTaskChange::Stop(LongTaskStop::Expired),
             ]
         );
+    }
+
+    /// A captured value whose drop is counted and panics. The payload panics when dropped too.
+    struct PanicOnDrop(Arc<AtomicU8>);
+
+    struct PanickingPayload;
+
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("a test panic from dropping a payload");
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::panic::panic_any(PanickingPayload);
+        }
+    }
+
+    impl PanicOnDrop {
+        fn new() -> (PanicOnDrop, Arc<AtomicU8>) {
+            let drops = Arc::new(AtomicU8::new(0));
+            (PanicOnDrop(drops.clone()), drops)
+        }
+    }
+
+    /// Runs `f`, which must not unwind. The payload is leaked: the test harness would drop it
+    /// and hang.
+    fn contained<R>(f: impl FnOnce() -> R) -> R {
+        catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+            std::mem::forget(payload);
+            panic!("a panic left the call");
+        })
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_dropped_does_not_unwind_the_call_that_ends_the_task() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        assert!(contained(|| state.mark_ended()));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(!state.mark_ended());
+        t.finish(true);
+
+        // Ended by the app instead, the backend is still told.
+        let f = Fake::arc();
+        set_long_task_backend(f.clone());
+        let t = LongTask::begin(&request());
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        contained(|| t.finish(true));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(f.take().last(), Some(&Call::Finish(7, true)));
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_dropped_can_be_replaced() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        let seen = contained(|| record_changes(&t));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        state.request_stop(LongTaskStop::Expired);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [LongTaskChange::Stop(LongTaskStop::Expired)]
+        );
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_run_and_again_when_dropped_is_contained() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        let ending = state.clone();
+        t.on_change(move |_| {
+            // Leaves the running call with the last reference to this callback.
+            ending.mark_ended();
+            std::panic::panic_any(PanicOnDrop(value.0.clone()));
+        });
+        contained(|| state.request_stop(LongTaskStop::Expired));
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert_eq!(t.stop_requested(), Some(LongTaskStop::Expired));
     }
 
     #[test]

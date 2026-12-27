@@ -200,8 +200,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   UI thread in send order. A send wakes the shell. The queue ends when its senders are dropped or
   its owner is cleaned up. One queue applies at most 1024 waiting updates and then pauses briefly so
   a frame can be drawn, and the rest follow in order. The bound is per queue: it is a guard, not a
-  hard limit on the work per frame, and a sender that outpaces `apply` should coalesce. On a phone,
-  updates can wait until the app returns from the background.
+  hard limit on the work per frame. A queue drains about 1024 updates per pause and pump, so a
+  sender faster than that should coalesce even when `apply` is cheap. On a phone, updates can wait
+  until the app returns from the background, and that backlog is cleared a batch at a time.
 - `frust` / `frust-reactive`: `LongTask::on_change` and `LongTaskChange` report the first request to
   stop and each change of grant, so work that waits need not poll `stop_requested`. The callback
   runs on the thread that made the change: write no signal in it (send through a `ui_queue`) and
