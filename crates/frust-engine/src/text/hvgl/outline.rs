@@ -369,10 +369,11 @@ mod tests {
 
     thread_local! {
         /// Whether every instance asked for on this thread comes back
-        /// contradicted.
-        static FORCE_CONTRADICTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-        /// Whether every instance copied on this thread comes back unverified.
-        static FORCE_UNVERIFIED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// contradicted, as from a skewed read-back.
+        static READ_BACK_SKEW: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Whether every instance copied on this thread comes back unverified,
+        /// as from a read-back reporting no axis.
+        static READ_BACK_DROPPED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         /// How many refusal warnings were logged on this thread.
         pub(super) static REFUSAL_WARNINGS: core::cell::Cell<u32> =
             const { core::cell::Cell::new(0) };
@@ -387,7 +388,7 @@ mod tests {
     pub(super) fn instance_hook(
         made: Result<Instance, Contradicted>,
     ) -> Result<Instance, Contradicted> {
-        if FORCE_CONTRADICTED.get() {
+        if READ_BACK_SKEW.get() {
             return Err(Contradicted {
                 instance: "forced".to_owned(),
                 why: "forced".to_owned(),
@@ -402,7 +403,7 @@ mod tests {
             instance: "forced".to_owned(),
             unreported: "wght".to_owned(),
         });
-        if FORCE_UNVERIFIED.get() {
+        if READ_BACK_DROPPED.get() {
             return Some(&FORCED);
         }
         unverified
@@ -568,14 +569,14 @@ mod tests {
         let heavy = pingfang_at(&font, 3276);
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        FORCE_CONTRADICTED.set(true);
+        READ_BACK_SKEW.set(true);
         for _ in 0..3 {
             assert!(matches!(
                 outlines.outline(&heavy, 289),
                 GlyphOutline::Unavailable
             ));
         }
-        FORCE_CONTRADICTED.set(false);
+        READ_BACK_SKEW.set(false);
         assert_eq!(outlines.variation_mismatches(), 1, "counted once");
         assert_eq!(REFUSAL_WARNINGS.get() - warned, 1, "warned once");
         assert_eq!(outlines.variation_unverified(), 0);
@@ -626,12 +627,12 @@ mod tests {
         let semibold = pingfang_at(&font, 2000);
         let mut outlines = HvglOutlines::default();
         let warned = UNVERIFIED_WARNINGS.get();
-        FORCE_UNVERIFIED.set(true);
+        READ_BACK_DROPPED.set(true);
         let drawn = (0..3)
             .map(|_| matches!(outlines.outline(&heavy, 289), GlyphOutline::Path { .. }))
             .collect::<Vec<_>>();
         let other = matches!(outlines.outline(&semibold, 289), GlyphOutline::Path { .. });
-        FORCE_UNVERIFIED.set(false);
+        READ_BACK_DROPPED.set(false);
         assert_eq!(drawn, [true; 3], "drawn from the copy");
         assert!(other, "a second unverified instance draws too");
         assert_eq!(
@@ -668,13 +669,13 @@ mod tests {
             .collect();
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        FORCE_CONTRADICTED.set(true);
+        READ_BACK_SKEW.set(true);
         let unavailable = instances
             .iter()
             .chain(instances.first())
             .filter(|handle| matches!(outlines.outline(handle, 289), GlyphOutline::Unavailable))
             .count();
-        FORCE_CONTRADICTED.set(false);
+        READ_BACK_SKEW.set(false);
         assert_eq!(unavailable, instances.len() + 1);
         assert_eq!(
             outlines.variation_mismatches(),

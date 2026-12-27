@@ -492,6 +492,10 @@ pub struct Face {
     /// copied: an axis a copy does not report is applied when it was asked
     /// at its default.
     pub(crate) coretext_defaults: OnceLock<Vec<(u32, f64)>>,
+    /// What a test makes this face's copies read back as; per face, so tests
+    /// need no thread-local.
+    #[cfg(test)]
+    pub(crate) forced_read_back: std::sync::Mutex<Option<crate::variation::ForcedReadBack>>,
 }
 
 impl core::fmt::Debug for Face {
@@ -548,6 +552,8 @@ impl Face {
             units_per_em,
             axes: variation_axes(data, directory),
             coretext_defaults: OnceLock::new(),
+            #[cfg(test)]
+            forced_read_back: std::sync::Mutex::new(None),
         })
     }
 

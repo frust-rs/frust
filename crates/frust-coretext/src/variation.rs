@@ -159,18 +159,20 @@ impl Face {
         let defaults = self
             .coretext_defaults
             .get_or_init(|| self.ct.axis_defaults());
-        let unverified =
-            match read_back(&self.axes, &values, defaults, &reported_variation(&varied)) {
-                ReadBack::Applied => None,
-                ReadBack::Unverified(unreported) => {
-                    let tags: Vec<u32> = unreported.iter().map(|(tag, _)| *tag).collect();
-                    Some(Unverified {
-                        instance: instance_list(&values),
-                        unreported: tag_list(&tags),
-                    })
-                }
-                ReadBack::Contradicted(axis) => return Err(refused(axis.to_string())),
-            };
+        let reported = reported_variation(&varied);
+        #[cfg(test)]
+        let reported = self.forced(reported);
+        let unverified = match read_back(&self.axes, &values, defaults, &reported) {
+            ReadBack::Applied => None,
+            ReadBack::Unverified(unreported) => {
+                let tags: Vec<u32> = unreported.iter().map(|(tag, _)| *tag).collect();
+                Some(Unverified {
+                    instance: instance_list(&values),
+                    unreported: tag_list(&tags),
+                })
+            }
+            ReadBack::Contradicted(axis) => return Err(refused(axis.to_string())),
+        };
         Ok(Instance {
             ct: Arc::new(varied),
             unverified,
@@ -181,10 +183,37 @@ impl Face {
 /// The axes CoreText reports for `varied` (`CTFontCopyVariation`), as `(axis
 /// tag, user value)`. CoreText may leave out an axis it holds at its default.
 fn reported_variation(varied: &CtFace) -> Vec<(u32, f64)> {
-    let reported = varied.variation_values();
-    #[cfg(test)]
-    let reported = tests::read_back_hook(reported);
-    reported
+    varied.variation_values()
+}
+
+/// A read-back a test forces on one face's copies.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ForcedReadBack {
+    /// Every value reported, with this added.
+    Skewed(f64),
+    /// No axis reported.
+    Dropped,
+}
+
+#[cfg(test)]
+impl Face {
+    /// Forces (or stops forcing) what this face's copies read back as.
+    fn force_read_back(&self, forced: Option<ForcedReadBack>) {
+        *self.forced_read_back.lock().expect("unpoisoned") = forced;
+    }
+
+    /// `reported`, as this face's forced read-back would have it.
+    fn forced(&self, reported: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
+        match *self.forced_read_back.lock().expect("unpoisoned") {
+            None => reported,
+            Some(ForcedReadBack::Dropped) => Vec::new(),
+            Some(ForcedReadBack::Skewed(skew)) => reported
+                .into_iter()
+                .map(|(tag, value)| (tag, value + skew))
+                .collect(),
+        }
+    }
 }
 
 /// How CoreText's copy carries one axis asked for, read back from it.
@@ -392,28 +421,6 @@ mod tests {
     use crate::face::variation_axes;
     #[cfg(target_os = "macos")]
     use crate::sfnt::table_directory;
-
-    thread_local! {
-        /// Added to every user value CoreText reports on this thread, so a
-        /// case can force a contradicted read-back.
-        static READ_BACK_SKEW: core::cell::Cell<f64> = const { core::cell::Cell::new(0.0) };
-        /// Whether every axis CoreText reports on this thread is dropped, so a
-        /// case can force an unreported read-back.
-        static READ_BACK_DROPPED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    }
-
-    /// The read-back hook: `reported` with this thread's skew added, or
-    /// nothing when this thread drops it.
-    pub(super) fn read_back_hook(reported: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
-        if READ_BACK_DROPPED.get() {
-            return Vec::new();
-        }
-        let skew = READ_BACK_SKEW.get();
-        reported
-            .into_iter()
-            .map(|(tag, value)| (tag, value + skew))
-            .collect()
-    }
 
     #[test]
     fn a_face_and_its_instances_can_cross_threads() {
@@ -806,15 +813,15 @@ mod tests {
             return;
         };
         let heavy = at_weight(&face, 3276);
-        READ_BACK_SKEW.set(1.0);
+        face.force_read_back(Some(ForcedReadBack::Skewed(1.0)));
         let refused = face.instance(&heavy);
-        READ_BACK_SKEW.set(0.0);
+        face.force_read_back(None);
         let refused = refused.expect_err("the read-back contradicts");
         assert!(refused.why.contains("read back as"), "{refused}");
         assert!(refused.instance.contains("wght="), "{refused}");
         let default = face.instance(&[]).expect("the default instance");
         assert!(matches!(default.outline(289), Outline::Path(_)));
-        // Without the skew the same instance draws.
+        // Without the forced skew the same instance draws.
         let instance = face.instance(&heavy).expect("an instance");
         assert!(matches!(instance.outline(289), Outline::Path(_)));
     }
@@ -829,9 +836,9 @@ mod tests {
             return;
         };
         let heavy = at_weight(&face, 3276);
-        READ_BACK_DROPPED.set(true);
+        face.force_read_back(Some(ForcedReadBack::Dropped));
         let instance = face.instance(&heavy);
-        READ_BACK_DROPPED.set(false);
+        face.force_read_back(None);
         let instance = instance.expect("nothing contradicted");
         assert!(!instance.verified());
         let unverified = instance.unverified().expect("unverified");
