@@ -16,7 +16,8 @@ use frust_share::{Share, ShareAnchor, ShareOutcome};
 
 Share::text("Hello", Some("Subject"))?;
 Share::url("https://frust.dev", None)?;
-// iOS iPad popover anchor (logical points); ignored elsewhere.
+// iOS iPad popover anchor (logical points); ignored elsewhere. `rect` is the
+// tapped button's window rectangle, see "iOS" below.
 Share::text_anchored("Hello", None, Some(&ShareAnchor { rect }))?;
 // One or more files (absolute paths to existing regular files).
 Share::files(&[path.as_path()], None)?;
@@ -234,6 +235,16 @@ points at that rect (logical points are UIKit points, in the root view's
 space), so pass the tapped button's frame via `Share::text_anchored`; without
 one (and always for `Share::url`) it sits at the centre of the root view with
 no arrow. iPhone ignores the anchor.
+
+`bounds_probe` from `frust` gives that frame. Keep a `BoundsProbe` in the
+component's state, wrap the button in it, and read it in the tap handler:
+
+```rust
+bounds_probe(&state.probe, button("Share", |state: &mut ShareState| {
+    let anchor = state.probe.rect().map(|rect| ShareAnchor { rect });
+    let _ = Share::text_anchored("Hello", None, anchor.as_ref());
+}))
+```
 
 No `Info.plist` key or entitlement is needed.
 

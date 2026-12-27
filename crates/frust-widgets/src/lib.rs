@@ -32,6 +32,7 @@
 mod align;
 pub mod authoring;
 mod baseline;
+mod bounds_probe;
 mod button;
 mod canvas;
 mod checkbox;
@@ -97,6 +98,7 @@ use std::hash::{Hash, Hasher};
 
 pub use align::{Align, AlignView, AlignWidget, Alignment};
 pub use baseline::{BaselineView, BaselineWidget, with_baseline};
+pub use bounds_probe::{BoundsProbe, BoundsProbeView, BoundsProbeWidget, bounds_probe};
 pub use button::{Button, ButtonStyle, ButtonView, ButtonWidget, button};
 pub use canvas::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
 pub use checkbox::{Checkbox, CheckboxView, CheckboxWidget, checkbox};

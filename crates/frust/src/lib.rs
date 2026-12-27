@@ -626,6 +626,12 @@ pub use frust_widgets::{
     EdgePanEdge, EdgePanEnd, EdgePanUpdate, EdgePanView, EdgePanWidget, edge_pan,
 };
 
+/// The window rectangle of a view, for app code: [`bounds_probe`] wraps the view without changing
+/// it, and [`BoundsProbe::rect`] answers where it was last painted, so a tap handler can hand the
+/// tapped button's rectangle to a popover or share sheet. The view's `.on_first_paint(..)` runs
+/// once when the wrapped view first becomes visible. Neither is reactive; see [`bounds_probe`].
+pub use frust_widgets::{BoundsProbe, BoundsProbeView, BoundsProbeWidget, bounds_probe};
+
 /// A transparent two-contact pinch wrapper over one child. [`pinch_detector`]
 /// hands the child the gesture's first contact unchanged, so a single-finger
 /// drag or scroll inside it behaves as if the wrapper were absent; once a pinch
