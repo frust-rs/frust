@@ -4,6 +4,8 @@
 //! The selected chip has a darker surface fill and a 2px accent line along its
 //! top edge; the others take a hover and a press wash; a 1px hairline separates
 //! neighbours. [`crate::tabs`] is the underline strip; this is its chip sibling.
+//! [`TabChipsView::selection_tone`] takes the accent out of the selection marks
+//! and [`TabChipsView::min_chip_width`] floors a chip's width.
 //!
 //! Controlled: `on_select(index)` and `on_close(index)` only report; the app
 //! feeds `selected` and the tab list back. A press on a chip's close target (a
@@ -50,6 +52,7 @@ use frust::{SecondaryTapDetails, Theme};
 use kurbo::{Point, Rect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
+use crate::SelectionTone;
 use crate::list::{GlyphLabel, with_alpha};
 use crate::press::{LongPress, SecondaryPress, presses, secondary};
 use crate::slot::reconcile_view_slot;
@@ -93,25 +96,31 @@ const ACCENT: Color = Color::from_rgb8(0xff, 0xb6, 0x27); // primary
 const LABEL_FG: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // on_surface
 const MUTED_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // on_surface_variant
 const DIVIDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33); // outline_variant
+const NEUTRAL_RING: Color = Color::from_rgb8(0x3e, 0x3f, 0x44); // outline
 
-/// The resolved colours: `surface_dim` fill, `primary` accent and ring,
-/// `on_surface` selected label and wash base, `on_surface_variant` labels,
-/// index and close mark, `outline_variant` hairline.
+/// The resolved colours: `surface_dim` fill, `on_surface` selected label and
+/// wash base, `on_surface_variant` labels, index and close mark,
+/// `outline_variant` hairline. The selected chip's top line and the focus ring
+/// follow the [`SelectionTone`]: both `primary` under `Accent`; `on_surface`
+/// and `outline` under `Neutral`.
 struct Palette {
     fill: Color,
-    accent: Color,
+    line: Color,
+    ring: Color,
     label: Color,
     muted: Color,
     divider: Color,
 }
 
-fn palette(theme: Option<&Theme>) -> Palette {
+fn palette(theme: Option<&Theme>, tone: SelectionTone) -> Palette {
+    let neutral = tone == SelectionTone::Neutral;
     match theme {
         Some(theme) => {
             let s = theme.scheme();
             Palette {
                 fill: s.surface_dim,
-                accent: s.primary,
+                line: if neutral { s.on_surface } else { s.primary },
+                ring: if neutral { s.outline } else { s.primary },
                 label: s.on_surface,
                 muted: s.on_surface_variant,
                 divider: s.outline_variant,
@@ -119,7 +128,8 @@ fn palette(theme: Option<&Theme>) -> Palette {
         }
         None => Palette {
             fill: SELECTED_FILL,
-            accent: ACCENT,
+            line: if neutral { LABEL_FG } else { ACCENT },
+            ring: if neutral { NEUTRAL_RING } else { ACCENT },
             label: LABEL_FG,
             muted: MUTED_FG,
             divider: DIVIDER,
@@ -211,6 +221,8 @@ pub struct TabChipsView<State: 'static> {
     show_index: bool,
     max_chip_width: f64,
     chip_padding_x: f64,
+    min_chip_width: f64,
+    selection_tone: SelectionTone,
 }
 
 /// Create a chip tab strip over `tabs`, nothing selected. Chain
@@ -230,6 +242,8 @@ pub fn tab_chips<State: 'static>(tabs: Vec<TabChip<State>>) -> TabChipsView<Stat
         show_index: false,
         max_chip_width: DEFAULT_MAX_CHIP_WIDTH,
         chip_padding_x: DEFAULT_PAD_X,
+        min_chip_width: 0.0,
+        selection_tone: SelectionTone::Accent,
     }
 }
 
@@ -308,6 +322,31 @@ impl<State: 'static> TabChipsView<State> {
     /// Draw a 1-based index before each label (default `false`).
     pub fn show_index(mut self, show: bool) -> Self {
         self.show_index = show;
+        self
+    }
+
+    /// The narrowest a chip is laid out (default 0: no floor). A narrower chip
+    /// is widened to `width` and its whole content group (index, leading view,
+    /// label, status view, close mark) is centred in it; the chip's press and
+    /// close targets move with the content. A non-finite or negative `width`
+    /// counts as 0. [`max_chip_width`](Self::max_chip_width) wins when it is
+    /// smaller than this floor: the chip is then widened only that far.
+    pub fn min_chip_width(mut self, width: f64) -> Self {
+        self.min_chip_width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Which colour roles mark the selection (default
+    /// [`SelectionTone::Accent`]: the selected chip's top line and the focus
+    /// ring are `primary`). Under [`SelectionTone::Neutral`] the top line is
+    /// `on_surface` and the focus ring `outline`. The selected label is
+    /// `on_surface` and the fills are the same under either tone.
+    pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
+        self.selection_tone = tone;
         self
     }
 
@@ -418,6 +457,8 @@ pub struct TabChipsWidget {
     show_index: bool,
     max_chip_width: f64,
     pad_x: f64,
+    min_chip_width: f64,
+    selection_tone: SelectionTone,
     /// The size from the last layout.
     size: Size,
     /// The chips' viewport: left edge (the leading action's width) and width.
@@ -478,6 +519,8 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             show_index: self.show_index,
             max_chip_width: self.max_chip_width,
             pad_x: self.chip_padding_x,
+            min_chip_width: self.min_chip_width,
+            selection_tone: self.selection_tone,
             size: Size::ZERO,
             view_x: 0.0,
             view_w: 0.0,
@@ -571,13 +614,19 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             || prev.show_index != self.show_index
             || prev.max_chip_width != self.max_chip_width
             || prev.chip_padding_x != self.chip_padding_x
+            || prev.min_chip_width != self.min_chip_width
             || prev.on_close.is_some() != self.on_close.is_some()
         {
             element.height = self.height;
             element.show_index = self.show_index;
             element.max_chip_width = self.max_chip_width;
             element.pad_x = self.chip_padding_x;
+            element.min_chip_width = self.min_chip_width;
             flags |= RELAYOUT;
+        }
+        if prev.selection_tone != self.selection_tone {
+            element.selection_tone = self.selection_tone;
+            flags |= ChangeFlags::PAINT;
         }
         if prev.on_select.is_some() != self.on_select.is_some() {
             flags |= ChangeFlags::PAINT;
@@ -1042,7 +1091,7 @@ fn paint_close(scene: &mut dyn PaintScene, centre: Point, color: Color) {
 impl Widget for TabChipsWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let theme = Theme::from_layout_ctx(ctx);
-        let pal = palette(theme);
+        let pal = palette(theme, self.selection_tone);
         let selected_style = text_style(theme, pal.label, FontWeight::MEDIUM);
         let plain_style = text_style(theme, pal.muted, FontWeight::MEDIUM);
         let index_style = text_style(theme, pal.muted, FontWeight::REGULAR);
@@ -1065,6 +1114,8 @@ impl Widget for TabChipsWidget {
         );
 
         let can_close = self.on_close.is_some();
+        // The maximum wins over a larger floor.
+        let floor = self.min_chip_width.min(self.max_chip_width);
         let mut x = 0.0;
         for (i, chip) in self.chips.iter_mut().enumerate() {
             let index_w = self.show_index.then(|| {
@@ -1096,7 +1147,11 @@ impl Widget for TabChipsWidget {
             };
             chip.label_size = chip.label.layout(ctx, style, Some(label_max as f32));
 
-            let mut cx = x + self.pad_x;
+            // Half of what the floor adds goes on each side of the content.
+            let natural = 2.0 * self.pad_x + fixed + chip.label_size.width;
+            let inset = (floor - natural).max(0.0) / 2.0;
+
+            let mut cx = x + self.pad_x + inset;
             if let Some(w) = index_w {
                 chip.index_x = cx;
                 cx += w + PART_GAP;
@@ -1117,8 +1172,9 @@ impl Widget for TabChipsWidget {
             }
             cx += self.pad_x;
             chip.x = x;
-            chip.width = cx - x;
-            x = cx + DIVIDER_W;
+            // A widened chip is exactly the floor, free of summing error.
+            chip.width = if inset > 0.0 { floor } else { cx - x };
+            x += chip.width + DIVIDER_W;
         }
         self.content_w = if self.chips.is_empty() {
             0.0
@@ -1173,7 +1229,7 @@ impl Widget for TabChipsWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let pal = palette(theme);
+        let pal = palette(theme, self.selection_tone);
         // Time a held press; a fired one is only queued here, never run.
         self.long_press.advance(ctx);
         // The hover link is authoritative: the pointer may have left unseen.
@@ -1211,7 +1267,7 @@ impl Widget for TabChipsWidget {
                 scene.fill_rect(chip_o, chip_s, with_alpha(pal.label, alpha));
             }
             if selected {
-                scene.fill_rect(chip_o, Size::new(chip.width, ACCENT_H), pal.accent);
+                scene.fill_rect(chip_o, Size::new(chip.width, ACCENT_H), pal.line);
             }
             if self.show_index {
                 let y = o.y + (h - chip.index_size.height) / 2.0;
@@ -1243,7 +1299,7 @@ impl Widget for TabChipsWidget {
             if ring == Some(i) {
                 let inset = FOCUS_RING_W / 2.0;
                 let path = Rect::new(inset, inset, chip.width - inset, h - inset).to_path(0.1);
-                scene.stroke_path(chip_o, &path, FOCUS_RING_W, &Brush::Solid(pal.accent));
+                scene.stroke_path(chip_o, &path, FOCUS_RING_W, &Brush::Solid(pal.ring));
             }
         }
         scene.pop_clip();
@@ -1930,6 +1986,184 @@ mod tests {
         assert_eq!(rec.rects_in(fill).len(), 1);
         assert_eq!(rec.rects_in(accent).len(), 1);
         assert!(rec.rects_in(ACCENT).is_empty() && rec.rects_in(SELECTED_FILL).is_empty());
+    }
+
+    fn chip_rects(w: &TabChipsWidget) -> Vec<Rect> {
+        (0..w.chips.len()).map(|i| w.chip_rect(i)).collect()
+    }
+
+    #[test]
+    fn a_narrow_chip_is_widened_to_the_floor_with_its_label_centred() {
+        let view = tab_chips(vec![tab_chip::<Log>("a"), tab_chip("b")]);
+        let mut plain = build(&view);
+        layout_w(&mut plain, None, 800.0);
+        assert!(plain.chips[0].width < 44.0, "narrow without a floor");
+
+        let view = tab_chips(vec![tab_chip::<Log>("a"), tab_chip("b")]).min_chip_width(44.0);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        for c in &w.chips {
+            assert_eq!(c.width, 44.0);
+            let before = c.label_x - c.x;
+            let after = c.x + c.width - (c.label_x + c.label_size.width);
+            assert!((before - after).abs() < 1e-9, "{before} {after}");
+        }
+        assert_eq!(w.chips[1].x, 44.0 + DIVIDER_W);
+        assert_eq!(w.content_w, 88.0 + DIVIDER_W);
+    }
+
+    #[test]
+    fn a_chip_already_wider_than_the_floor_is_unchanged() {
+        let mut plain = build(&strip(3));
+        layout_w(&mut plain, None, 800.0);
+        let mut w = build(&strip(3).min_chip_width(44.0));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(chip_rects(&w), chip_rects(&plain));
+        for (a, b) in w.chips.iter().zip(&plain.chips) {
+            assert_eq!((a.label_x, a.close_x), (b.label_x, b.close_x));
+        }
+    }
+
+    #[test]
+    fn a_widened_chip_centres_every_part_and_moves_its_targets() {
+        let view = || {
+            tab_chips(vec![
+                tab_chip("a")
+                    .leading(sized(12.0, 12.0))
+                    .status(sized(6.0, 6.0)),
+            ])
+            .show_index(true)
+            .on_select(|s: &mut Log, i| s.selected.push(i))
+            .on_close(|s: &mut Log, i| s.closed.push(i))
+        };
+        let mut plain = build(&view());
+        layout_w(&mut plain, None, 800.0);
+        let mut w = build(&view().min_chip_width(160.0));
+        layout_w(&mut w, None, 800.0);
+        let (p, c) = (&plain.chips[0], &w.chips[0]);
+        assert_eq!(c.width, 160.0);
+        let inset = (160.0 - p.width) / 2.0;
+        assert!(inset > 0.0);
+        let origin_x = |pod: &Option<ChildPod>| pod.as_ref().unwrap().origin().x;
+        for (moved, from) in [
+            (c.index_x, p.index_x),
+            (c.label_x, p.label_x),
+            (c.close_x, p.close_x),
+            (origin_x(&c.leading), origin_x(&p.leading)),
+            (origin_x(&c.status), origin_x(&p.status)),
+        ] {
+            assert!((moved - from - inset).abs() < 1e-9, "{moved} {from}");
+        }
+        let shift = w.close_rect(0).center().x - plain.close_rect(0).center().x;
+        assert!((shift - inset).abs() < 1e-9, "the close target follows");
+
+        // The added width selects; the moved close mark still closes.
+        let mut log = Log::default();
+        tap(&mut w, &mut log, Point::new(1.0, 20.0));
+        tap(&mut w, &mut log, Point::new(159.0, 20.0));
+        assert_eq!(log.selected, vec![0, 0]);
+        let close = on_close(&w, 0);
+        tap(&mut w, &mut log, close);
+        assert_eq!(log.closed, vec![0]);
+    }
+
+    #[test]
+    fn the_max_chip_width_wins_over_a_larger_floor() {
+        let view = tab_chips(vec![tab_chip::<Log>("a")])
+            .min_chip_width(120.0)
+            .max_chip_width(60.0);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(w.chips[0].width, 60.0);
+    }
+
+    #[test]
+    fn a_non_finite_or_negative_floor_counts_as_zero() {
+        let mut plain = build(&strip(2));
+        layout_w(&mut plain, None, 800.0);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -10.0] {
+            let view = strip(2).min_chip_width(bad);
+            assert_eq!(view.min_chip_width, 0.0, "{bad}");
+            let mut w = build(&view);
+            layout_w(&mut w, None, 800.0);
+            assert_eq!(chip_rects(&w), chip_rects(&plain));
+        }
+    }
+
+    #[test]
+    fn a_floor_change_relayouts_and_a_tone_change_repaints() {
+        let prev = strip(2);
+        let mut w = build(&prev);
+        let floored = strip(2).min_chip_width(160.0);
+        assert!(rebuild(&floored, &prev, &mut w).contains(ChangeFlags::LAYOUT));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(w.chips[0].width, 160.0);
+
+        let neutral = strip(2)
+            .min_chip_width(160.0)
+            .selection_tone(SelectionTone::Neutral);
+        assert_eq!(rebuild(&neutral, &floored, &mut w), ChangeFlags::PAINT);
+        assert_eq!(w.selection_tone, SelectionTone::Neutral);
+    }
+
+    /// The top line and focus ring colours a focused, selected strip paints
+    /// under the neutral tone and `theme`, plus its text colours.
+    fn neutral_marks(theme: Theme) -> (Vec<Color>, Vec<Color>, Vec<Color>) {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            strip(2)
+                .selected(Some(0))
+                .selection_tone(SelectionTone::Neutral)
+        }
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        root.set_theme(Box::new(theme));
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+        let mut rec = Recorder::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        let lines = rec
+            .rects
+            .iter()
+            .filter(|(_, s, _)| s.height == ACCENT_H)
+            .map(|(_, _, c)| *c)
+            .collect();
+        let rings = rec.rings.iter().map(|(_, c)| *c).collect();
+        (lines, rings, rec.glyphs)
+    }
+
+    #[test]
+    fn the_neutral_tone_marks_the_selection_with_foreground_roles() {
+        let mut other = crate::baseline();
+        for scheme in [&mut other.light, &mut other.dark] {
+            scheme.primary = Color::from_rgb8(0x12, 0x34, 0x56);
+            scheme.on_surface = Color::from_rgb8(0x21, 0x43, 0x65);
+            scheme.outline = Color::from_rgb8(0x65, 0x43, 0x21);
+        }
+        for theme in [crate::baseline(), other] {
+            let s = theme.scheme();
+            let (on_surface, outline) = (s.on_surface, s.outline);
+            let (lines, rings, glyphs) = neutral_marks(theme);
+            assert_eq!(lines, vec![on_surface]);
+            assert_eq!(rings, vec![outline]);
+            assert!(glyphs.contains(&on_surface), "selected label");
+        }
+
+        // Unthemed, the fallback roles are used.
+        let view = strip(2)
+            .selected(Some(0))
+            .selection_tone(SelectionTone::Neutral);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        let rec = paint(&mut w, None);
+        assert!(rec.rects_in(ACCENT).is_empty());
+        assert!(
+            rec.rects_in(LABEL_FG)
+                .iter()
+                .any(|(_, s)| s.height == ACCENT_H)
+        );
     }
 
     #[test]
