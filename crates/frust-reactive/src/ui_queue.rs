@@ -51,17 +51,20 @@ impl<U> fmt::Debug for UiSender<U> {
 
 /// Makes a queue that applies updates sent from any thread on the UI thread, in send order.
 ///
-/// Write signals only on the UI thread: a signal's lock is taken without waiting, so a UI read
-/// that meets another thread's write panics with a "disposed" message, and a write that meets a
-/// read can be dropped. This queue is the supported route from a worker: send the value, and
-/// let `apply` write the signal.
+/// Write signals only on the UI thread: a read takes a signal's lock without waiting, so a UI
+/// read that meets another thread's write panics with a "disposed" message. Off the UI thread, a
+/// tracked write (`set`, `update`) waits for readers. An untracked one does not:
+/// `update_untracked` panics when it cannot take the lock, and only `try_update_untracked`
+/// returns `None` and drops the change. This queue is the supported route from a worker: send
+/// the value, and let `apply` write the signal.
 ///
 /// `apply` runs under the calling owner, so it may read context. The queue ends when every
 /// [`UiSender`] is dropped and the waiting updates are applied, or when that owner is cleaned
 /// up, which drops them. Make it once, in `Component::init` or an event handler, not in `build`.
 ///
-/// On a phone the UI thread's local queue is not serviced while the app is in the background,
-/// so updates wait, unbounded in number, until the app returns.
+/// On a phone the UI thread's local queue is not serviced regularly while the app is in the
+/// background, so updates can wait, unbounded in number, until the app returns. Do not rely on
+/// them being applied in the background.
 ///
 /// ```no_run
 /// # use frust_reactive::{RwSignal, spawn_blocking, ui_queue};

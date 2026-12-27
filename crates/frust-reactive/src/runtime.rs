@@ -85,7 +85,8 @@ impl CustomExecutor for WasmExecutor {
 /// A thread-safe, cheaply-cloneable "wake up and pump soon" callback. On
 /// desktop this is a winit `EventLoopProxy` send; on mobile (continuous frame
 /// loop) it is a no-op. It must be callable from any thread, since the executor
-/// fires it and background tasks may drive signal writes.
+/// and worker threads fire it, for example through a
+/// [`UiSender::send`](crate::UiSender::send) or a finished task.
 pub type FrameWaker = Arc<dyn Fn() + Send + Sync>;
 
 /// Builds the one background runtime [`ReactiveRuntime::init`] installs.

@@ -213,7 +213,7 @@ impl Export {
         let request = LongTaskRequest::new("export", "Exporting").subtitle("100 parts");
         let task = LongTask::begin(&request);
         status.set(format!("Exporting, grant {:?}", task.grant()));
-        // Only shows the result. In the background it waits; the job does not.
+        // Only shows the result. In the background it may wait; the job does not.
         let results = ui_queue(move |end: &str| status.set(end.to_string()));
         spawn_blocking(move || {
             let done = Self::export(task);
@@ -247,9 +247,10 @@ notification is updated at most twice a second.
 
 ### What runs in the background
 
-While a phone app is in the background, nothing services the UI thread's local
-queue, whatever the grant. `spawn_local` and `spawn_local_scoped` futures, timers,
-signal-driven effects and `ui_queue` updates do not advance until the app returns.
+While a phone app is in the background, the UI thread's local queue is serviced
+only occasionally, at moments the system chooses, whatever the grant. Do not count
+on `spawn_local` and `spawn_local_scoped` futures, timers, signal-driven effects
+or `ui_queue` updates advancing before the app returns.
 
 So everything the job needs under a `Long` grant must run off the UI thread, in
 `spawn_blocking` or `spawn`: each step, starting the next job, and `finish`. If the
