@@ -83,7 +83,10 @@
 //! which paints the ink [`badge`](crate::badge::badge) uses for that variant's
 //! label. A tone is colour only: it is not announced, so say what it means in
 //! the text too. A label or detail too long for its row ends in an ellipsis
-//! before the hint and key caps, which are never cut.
+//! before the hint and key caps. On a row too narrow for all of them the label
+//! keeps a readable width: the detail gives way first, then the hint is cut and
+//! at last left out, and the key caps go only when the label does not fit
+//! beside them.
 //! [`section_dividers`](CommandPaletteView::section_dividers)
 //! draws a hairline above every caption but the first.
 //!
@@ -211,6 +214,13 @@ const DETAIL_GAP: f64 = 8.0;
 const TRAIL_GAP: f64 = 8.0;
 /// The share of a row's text width a long label keeps beside a long detail.
 const LABEL_SHARE: f64 = 0.6;
+/// The narrowest a cut label paints beside the trailing hint and key caps:
+/// about four [`LABEL_SIZE`] characters and the ellipsis, enough to tell most
+/// rows apart.
+const LABEL_MIN_W: f64 = 40.0;
+/// The room kept free for a label. A cut lands between characters, so the run
+/// can end up to one character short of its bound; the extra em covers that.
+const LABEL_RESERVE: f64 = LABEL_MIN_W + LABEL_SIZE as f64;
 /// Default maximum panel width, in logical px.
 const MAX_WIDTH: f64 = 560.0;
 /// The default [`max_height`](CommandPaletteView::max_height): this fraction
@@ -1027,15 +1037,43 @@ fn paint_run(layout: Option<&TextLayout>, origin: Point, scene: &mut dyn PaintSc
     }
 }
 
+/// The room a row keeps for a label `label` wide: all of a short one, else
+/// [`LABEL_RESERVE`].
+fn label_reserve(label: f64) -> f64 {
+    label.min(LABEL_RESERVE)
+}
+
+/// What a row `room` wide shows at its trailing edge, given the natural widths
+/// of its label, hint and key caps: the hint's width bound (`None` leaves it
+/// whole) and whether the key caps show.
+///
+/// The hint gives up width before the key caps do, since the caps are the
+/// row's shortcut; caps that leave less than [`label_reserve`] go as well.
+fn fit_trailing(room: f64, label: f64, hint: f64, keys: f64) -> (Option<f32>, bool) {
+    let gap = |w: f64| if w > 0.0 { TRAIL_GAP + w } else { 0.0 };
+    let spare = room - label_reserve(label);
+    if gap(keys) > spare {
+        return (Some(0.0), keys <= 0.0);
+    }
+    let cut = gap(hint) > spare - gap(keys);
+    let hint_max = (spare - gap(keys) - TRAIL_GAP).max(0.0);
+    (cut.then_some(hint_max as f32), true)
+}
+
 /// The width bounds of a row's label and detail, given the `room` they share
 /// and their natural widths; `None` leaves a run unbounded.
 ///
 /// The label keeps its natural width up to [`LABEL_SHARE`] of the room and the
 /// detail gets the rest; whatever one leaves unused of its share goes to the
-/// other.
+/// other. The detail yields when that share is under [`label_reserve`].
 fn share_width(room: f64, label: f64, detail: f64) -> (Option<f32>, Option<f32>) {
-    let label_max = (room * LABEL_SHARE).max(room - detail).max(0.0);
-    let detail_max = (room * (1.0 - LABEL_SHARE)).max(room - label).max(0.0);
+    let mut label_max = (room * LABEL_SHARE).max(room - detail).max(0.0);
+    let mut detail_max = (room * (1.0 - LABEL_SHARE)).max(room - label).max(0.0);
+    let reserve = label_reserve(label);
+    if label_max < reserve {
+        label_max = reserve.min(room).max(0.0);
+        detail_max = (room - label_max).max(0.0);
+    }
     (
         (label > label_max).then_some(label_max as f32),
         (detail > detail_max).then_some(detail_max as f32),
@@ -1259,6 +1297,7 @@ struct Row {
     hint: Option<GlyphLabel>,
     hint_size: Size,
     keys: Option<KbdCaps>,
+    /// Zero when the caps are left out of a narrow row.
     keys_size: Size,
     mark: Mark,
     mark_tone: Option<BadgeVariant>,
@@ -1762,7 +1801,8 @@ fn paint_row(
         detail.paint(Point::new(dx, mid - row.detail_size.height / 2.0), scene);
     }
     let mut right = r.x1 - ROW_PAD_X;
-    let keys_at = row.keys.as_ref().map(|_| {
+    let keys = row.keys.as_ref().filter(|_| row.keys_size.width > 0.0);
+    let keys_at = keys.map(|_| {
         right -= row.keys_size.width;
         let at = Point::new(right, mid - row.keys_size.height / 2.0);
         right -= TRAIL_GAP;
@@ -1777,7 +1817,7 @@ fn paint_row(
             scene,
         );
     }
-    if let (Some(keys), Some(at)) = (&row.keys, keys_at) {
+    if let (Some(keys), Some(at)) = (keys, keys_at) {
         keys.paint(at, theme, scene);
     }
 }
@@ -2362,37 +2402,52 @@ impl Widget for CommandPaletteWidget {
             inner_w
         };
 
-        // Result rows and captions. The hint and key caps take their natural
-        // width; the label and detail share what the row has left.
+        // Result rows and captions. The hint and key caps take what
+        // `fit_trailing` leaves them; the label and detail share the rest.
         let mark_w = if self.has_marks {
             MARK_W + MARK_GAP
         } else {
             0.0
         };
         for row in &mut self.rows {
-            row.hint_size = row
+            let hint_w = row
                 .hint
                 .as_mut()
-                .map_or(Size::ZERO, |h| h.layout(ctx, &hint_style, None));
+                .map_or(0.0, |h| h.natural_width(ctx, &hint_style));
             row.keys_size = row.keys.as_mut().map_or(Size::ZERO, |k| k.measure(ctx));
             if let Mark::Glyph { run, size } = &mut row.mark {
                 *size = run.layout_toned(ctx, &detail_style, row.mark_tone);
+            }
+            let label_w = row.label.natural_width(ctx, &label_style, accent);
+            let row_w = list_w - 2.0 * ROW_PAD_X - mark_w;
+            let (hint_max, keys_shown) = fit_trailing(row_w, label_w, hint_w, row.keys_size.width);
+            row.hint_size = row
+                .hint
+                .as_mut()
+                .map_or(Size::ZERO, |h| h.layout(ctx, &hint_style, hint_max));
+            if !keys_shown {
+                row.keys_size = Size::ZERO;
             }
             let trailing: f64 = [row.hint_size.width, row.keys_size.width]
                 .iter()
                 .filter(|w| **w > 0.0)
                 .map(|w| TRAIL_GAP + w)
                 .sum();
-            let mut room = list_w - 2.0 * ROW_PAD_X - mark_w - trailing;
-            let label_w = row.label.natural_width(ctx, &label_style, accent);
+            let mut room = row_w - trailing;
             let detail_w = row
                 .detail
                 .as_mut()
                 .map_or(0.0, |d| d.natural_width(ctx, &detail_style));
-            if detail_w > 0.0 {
-                room -= DETAIL_GAP;
-            }
-            let (label_max, detail_max) = share_width(room, label_w, detail_w);
+            let (label_max, detail_max) =
+                if detail_w > 0.0 && room - DETAIL_GAP < label_reserve(label_w) {
+                    // Not even the gap before a detail fits beside the label.
+                    (share_width(room, label_w, 0.0).0, Some(0.0))
+                } else {
+                    if detail_w > 0.0 {
+                        room -= DETAIL_GAP;
+                    }
+                    share_width(room, label_w, detail_w)
+                };
             row.label_size = row.label.layout(ctx, &label_style, accent, label_max);
             row.detail_size = row
                 .detail
@@ -5530,5 +5585,204 @@ mod tests {
         let first = row_glyph_xs(&w).into_iter().fold(f64::INFINITY, f64::min);
         let origin = w.row_rects[0].x0 + ROW_PAD_X;
         assert!((first - origin).abs() < 0.01, "{first} at {origin}");
+    }
+
+    // -- A label keeps a readable width ----------------------------------
+
+    fn many_keys() -> Vec<String> {
+        ["Ctrl", "Alt", "Shift", "Super", "Enter"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// How many paths row 0 strokes: one border per painted key cap.
+    fn caps_painted(w: &CommandPaletteWidget) -> usize {
+        #[derive(Default)]
+        struct Strokes(usize);
+        impl PaintScene for Strokes {
+            fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+            fn draw_text(&mut self, _o: Point, _t: &str) {}
+            fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _b: &Brush) {
+                self.0 += 1;
+            }
+        }
+        let ink = Color::BLACK;
+        let inks = Inks {
+            label: ink,
+            muted: ink,
+            hover: ink,
+            divider: ink,
+        };
+        let mut rec = Strokes::default();
+        paint_row(
+            &w.rows[0],
+            w.row_rects[0],
+            w.has_marks,
+            inks,
+            None,
+            &mut rec,
+        );
+        rec.0
+    }
+
+    /// Row 0 paints a label from its origin, and nothing it paints overlaps.
+    fn assert_label_reads(w: &CommandPaletteWidget) {
+        let row = &w.rows[0];
+        let width = row.label_size.width;
+        assert!(width >= LABEL_MIN_W, "the label is only {width} wide");
+        let mark = if w.has_marks { MARK_W + MARK_GAP } else { 0.0 };
+        let origin = w.row_rects[0].x0 + ROW_PAD_X + mark;
+        let xs = row_glyph_xs(w);
+        assert!(xs.iter().any(|x| (x - origin).abs() < 0.01), "{xs:?}");
+        assert!(width <= text_room(w) + 1e-3, "the label meets the trailing");
+    }
+
+    #[test]
+    fn a_hint_wider_than_the_panel_is_cut_and_the_label_still_paints() {
+        for width in [160.0, 240.0, 400.0] {
+            for item in [
+                PaletteItem::new(LONG).hint(LONG),
+                PaletteItem::new(LONG).detail(LONG).hint(LONG),
+                PaletteItem::new(LONG).hint(LONG).glyph("*"),
+            ] {
+                let w = sized_row(item, width);
+                assert_label_reads(&w);
+                let row = &w.rows[0];
+                assert!(row.hint_size.width > 0.0, "the hint shows its start");
+                assert!(
+                    row.hint
+                        .as_ref()
+                        .unwrap()
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .is_ellipsized()
+                );
+                assert_eq!(row.detail_size, Size::ZERO, "the detail yields first");
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_label_stays_whole_beside_a_hint_wider_than_the_panel() {
+        let w = sized_row(PaletteItem::new("ab").hint(LONG), 240.0);
+        let row = &w.rows[0];
+        assert!(!label_cut(&w) && row.label_size.width > 0.0);
+        let left = text_room(&w) - row.label_size.width;
+        assert!((-1e-3..20.0).contains(&left), "the hint takes the rest");
+    }
+
+    #[test]
+    fn the_hint_gives_way_before_the_key_caps_do() {
+        let item = PaletteItem::new(LONG).hint(LONG).hint_keys(many_keys());
+        let keys_w = sized_row(item.clone(), 800.0).rows[0].keys_size.width;
+        let around = 2.0 * (PANEL_PAD + ROW_PAD_X) + TRAIL_GAP;
+        // Room for the caps and the label only.
+        let w = sized_row(item.clone(), around + keys_w + LABEL_RESERVE + 1.0);
+        assert_label_reads(&w);
+        assert_eq!(w.rows[0].hint_size, Size::ZERO);
+        assert_close!(w.rows[0].keys_size.width, keys_w);
+        assert_eq!(caps_painted(&w), many_keys().len());
+        // Too narrow for the caps as well: only the label is left.
+        let w = sized_row(item, around + keys_w + LABEL_RESERVE - 1.0);
+        assert_label_reads(&w);
+        assert_eq!(w.rows[0].hint_size, Size::ZERO);
+        assert_eq!(w.rows[0].keys_size, Size::ZERO);
+        assert_eq!(caps_painted(&w), 0);
+    }
+
+    #[test]
+    fn many_key_caps_on_a_narrow_panel_leave_the_label_painted() {
+        for width in [120.0, 160.0, 200.0, 240.0] {
+            for item in [
+                PaletteItem::new(LONG).hint_keys(many_keys()),
+                PaletteItem::new(LONG).detail("x").hint_keys(many_keys()),
+            ] {
+                assert_label_reads(&sized_row(item, width));
+            }
+        }
+    }
+
+    #[test]
+    fn rows_that_fit_keep_every_run_at_its_natural_place() {
+        let item = PaletteItem::new("open")
+            .detail("file")
+            .hint("recent")
+            .hint_keys(vec!["Ctrl".to_string(), "O".to_string()]);
+        let wide = sized_row(item.clone(), 800.0);
+        let sizes = |w: &CommandPaletteWidget| {
+            let r = &w.rows[0];
+            [r.label_size, r.detail_size, r.hint_size, r.keys_size]
+        };
+        let natural = sizes(&wide);
+        let used: f64 = natural.iter().map(|s| s.width).sum();
+        // The narrowest panel the row fits in.
+        let gaps = 2.0 * (PANEL_PAD + ROW_PAD_X + TRAIL_GAP) + DETAIL_GAP;
+        let tight = sized_row(item, used + gaps + 0.01);
+        assert_eq!(sizes(&tight), natural);
+        assert_close!(tight.row_rects[0].height(), wide.row_rects[0].height());
+        assert_close!(tight.row_rects[0].y0, wide.row_rects[0].y0);
+        assert_eq!(caps_painted(&tight), 2);
+    }
+
+    #[test]
+    fn hits_and_scrolling_ignore_what_a_row_had_to_cut() {
+        let list = |hint: &str| {
+            let items = (0..40)
+                .map(|i| {
+                    PaletteItem::new(format!("Item {i} {LONG}"))
+                        .hint(hint)
+                        .hint_keys(many_keys())
+                })
+                .collect();
+            let mut w = build_widget(&palette(items).width(200.0).max_height(300.0));
+            layout(&mut w);
+            w
+        };
+        let (mut cut, mut plain) = (list(LONG), list(""));
+        assert_eq!(cut.row_rects, plain.row_rects);
+        for w in [&mut cut, &mut plain] {
+            let mut state = AppState::default();
+            // The trailing edge of a row that dropped its hint still selects it.
+            let row = w.row_rects[1];
+            let (x, y) = (row.x1 - ROW_PAD_X, row.center().y);
+            dispatch(w, &mut state, &ev(PointerPhase::Down, x, y));
+            dispatch(w, &mut state, &ev(PointerPhase::Up, x, y));
+            assert_eq!(state.selected, vec![1]);
+            dispatch(w, &mut state, &key(NamedKey::End));
+            assert_eq!(w.highlight(), Some(39));
+            let shown = w.scrolled(w.row_rects[39]);
+            assert!(shown.y0 >= w.viewport.y0 && shown.y1 <= w.viewport.y1 + 1e-9);
+        }
+        assert_close!(cut.scroll_y, plain.scroll_y);
+    }
+
+    #[test]
+    fn a_panel_resize_cuts_and_restores_the_hint_and_key_caps() {
+        let item = || {
+            vec![
+                PaletteItem::new(LONG)
+                    .hint("a recent project")
+                    .hint_keys(many_keys()),
+            ]
+        };
+        let mut w = build_widget(&palette(item()));
+        let sizes = |w: &CommandPaletteWidget| {
+            let r = &w.rows[0];
+            (r.label_size, r.hint_size, r.keys_size)
+        };
+        let mut seen = Vec::new();
+        for area_w in [560.0, 330.0, 160.0, 560.0] {
+            layout_in(&mut w, Size::new(area_w, 600.0));
+            let mut fresh = build_widget(&palette(item()));
+            layout_in(&mut fresh, Size::new(area_w, 600.0));
+            assert_eq!(sizes(&w), sizes(&fresh), "at {area_w}");
+            assert_label_reads(&w);
+            seen.push(sizes(&w));
+        }
+        assert!(seen[1].1.width < seen[0].1.width, "the hint is cut first");
+        assert_eq!(seen[1].2, seen[0].2, "while the caps stay whole");
+        assert_eq!(seen[2].2, Size::ZERO);
+        assert_eq!(seen[3], seen[0]);
     }
 }
