@@ -2,6 +2,8 @@
 //! first-paint callback, and the wrapper's transparency to layout, input and semantics.
 
 use std::any::Any;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use frust_core::accesskit::{NodeId, Role};
 use frust_core::{
@@ -359,6 +361,39 @@ fn a_probe_painted_outside_the_visible_rect_waits_too() {
     controller.jump_to(700.0);
     h.frames(3);
     assert_eq!(h.app.first_paints, 1);
+}
+
+#[test]
+fn a_collapsed_child_outside_a_scroll_view_waits_until_it_has_an_area() {
+    let probe = BoundsProbe::new();
+    let height = Rc::new(Cell::new(0.0));
+    let (p, view_height) = (probe.clone(), height.clone());
+    let mut h = Harness::new(move |_: &mut App| {
+        any(
+            bounds_probe(&p, SizedBox(Some(50.0), Some(view_height.get())))
+                .on_first_paint(|app: &mut App| app.first_paints += 1),
+        )
+    });
+    h.frames(5);
+    assert_eq!(
+        probe.rect().map(|r| r.size()),
+        Some(Size::new(50.0, 0.0)),
+        "painted"
+    );
+    assert_eq!(h.app.first_paints, 0, "but with no area to see");
+    height.set(40.0);
+    h.frame();
+    assert_eq!(h.app.first_paints, 0, "owed by the paint");
+    h.frame();
+    assert_eq!(h.app.first_paints, 1);
+    for next in [0.0, 40.0] {
+        height.set(next);
+        h.frames(3);
+    }
+    assert_eq!(
+        h.app.first_paints, 1,
+        "collapsing and growing again is silent"
+    );
 }
 
 /// Everything observable from outside about one arrangement of the wrapped or bare child.

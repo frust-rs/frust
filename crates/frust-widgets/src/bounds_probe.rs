@@ -5,9 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use frust_core::{
-    AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
-    LayoutCtx, PaintCtx, PaintScene, SemanticsCtx, SliverConstraints, SliverGeometry, SliverWidget,
-    View, Widget, any,
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, SemanticsCtx, SliverConstraints, SliverGeometry, SliverWidget, View,
+    Widget,
 };
 use kurbo::{Point, Rect, Size};
 
@@ -97,9 +97,9 @@ impl BoundsProbe {
 pub fn bounds_probe<State: 'static, V: View<State>>(
     probe: &BoundsProbe,
     child: V,
-) -> BoundsProbeView<State> {
+) -> BoundsProbeView<State, V> {
     BoundsProbeView {
-        child: any(child),
+        child,
         probe: probe.clone(),
         on_first_paint: None,
     }
@@ -109,20 +109,26 @@ pub fn bounds_probe<State: 'static, V: View<State>>(
 type OnFirstPaint<State> = Rc<dyn Fn(&mut State)>;
 
 /// A view that reports where its child was painted. See [`bounds_probe`].
-pub struct BoundsProbeView<State: 'static> {
-    child: AnyView<State>,
+pub struct BoundsProbeView<State, V> {
+    child: V,
     probe: BoundsProbe,
     on_first_paint: Option<OnFirstPaint<State>>,
 }
 
-impl<State: 'static> BoundsProbeView<State> {
+impl<State: 'static, V: View<State>> BoundsProbeView<State, V> {
     /// Run `callback` once, after the view is first painted with some part of it visible; for
     /// example to start the timer of a toast.
     ///
     /// It runs on the UI thread one frame after that paint. A view that is built but not painted
-    /// (scrolled out of range, or on a covered page) gets no call until it is painted. A rebuild
-    /// does not call it again; removing the view and adding it back does. A callback first added
-    /// by a rebuild after that paint is not called.
+    /// (scrolled out of range, or on a covered page) gets no call until it is painted, and one
+    /// painted with a zero width or height gets none until it has an area. A rebuild does not call
+    /// it again; removing the view and adding it back does. A callback first added by a rebuild
+    /// after that paint is not called.
+    ///
+    /// It can run for an unseen view in one case. Paint knows the viewport of an enclosing
+    /// [`scroll_view`](crate::scroll_view) or [`pan_zoom`](crate::pan_zoom()), but not the window's
+    /// edge or any other clip, so a view that has an area but lies wholly beyond one of those
+    /// counts as visible.
     #[must_use]
     pub fn on_first_paint(mut self, callback: impl Fn(&mut State) + 'static) -> Self {
         self.on_first_paint = Some(Rc::new(callback));
@@ -148,7 +154,7 @@ pub struct BoundsProbeWidget {
     first_paint: FirstPaint,
 }
 
-impl<State: 'static> View<State> for BoundsProbeView<State> {
+impl<State: 'static, V: View<State>> View<State> for BoundsProbeView<State, V> {
     type Element = BoundsProbeWidget;
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> BoundsProbeWidget {
@@ -189,10 +195,11 @@ impl BoundsProbeWidget {
         if self.first_paint != FirstPaint::Waiting {
             return;
         }
+        // `None` means no ancestor narrows the visible range, not that `rect` has an area.
         let visible = ctx
             .visible_rect()
-            .is_none_or(|visible| rect.intersect(visible).area() > 0.0);
-        if !visible {
+            .map_or(rect, |visible| rect.intersect(visible));
+        if visible.area() <= 0.0 {
             return;
         }
         if self.on_first_paint.is_some() {
