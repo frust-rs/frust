@@ -13,6 +13,9 @@
 //! guess). Unthemed fallbacks below match the Glyph **dark** hex values
 //! exactly, per this catalog's charter (`glyph::mod`'s module docs).
 //!
+//! [`ProgressView::fill_color`] and [`ProgressView::track_color`] replace
+//! either color with the caller's own.
+//!
 //! # Shimmer
 //!
 //! The shimmer is a repeating linear-gradient sweep (`AnimationController::repeat`,
@@ -78,12 +81,33 @@ const WHITE: Color = Color::from_rgb8(0xff, 0xff, 0xff);
 /// A Glyph determinate shimmer progress bar. See the [module docs](self).
 pub struct ProgressView {
     value: f64,
+    fill_color: Option<Color>,
+    track_color: Option<Color>,
 }
 
 /// Create a progress bar at `value` (clamped to `0.0..=1.0`).
 pub fn progress(value: f64) -> ProgressView {
     ProgressView {
         value: value.clamp(0.0, 1.0),
+        fill_color: None,
+        track_color: None,
+    }
+}
+
+impl ProgressView {
+    /// The color of the filled region, in place of the theme's
+    /// `primary_container`; `None` (the default) follows the theme. The
+    /// shimmer highlight sweeps over this color.
+    pub fn fill_color(mut self, color: impl Into<Option<Color>>) -> Self {
+        self.fill_color = color.into();
+        self
+    }
+
+    /// The color of the track, in place of the theme's
+    /// `surface_container_highest`; `None` (the default) follows the theme.
+    pub fn track_color(mut self, color: impl Into<Option<Color>>) -> Self {
+        self.track_color = color.into();
+        self
     }
 }
 
@@ -102,6 +126,8 @@ impl<State: 'static> View<State> for ProgressView {
         shimmer.repeat();
         ProgressWidget {
             value: self.value,
+            fill_color: self.fill_color,
+            track_color: self.track_color,
             shimmer,
         }
     }
@@ -112,18 +138,27 @@ impl<State: 'static> View<State> for ProgressView {
         element: &mut ProgressWidget,
         _ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
+        let mut flags = ChangeFlags::NONE;
         if prev.value != self.value {
             element.value = self.value;
-            ChangeFlags::PAINT
-        } else {
-            ChangeFlags::NONE
+            flags |= ChangeFlags::PAINT;
         }
+        if element.fill_color != self.fill_color || element.track_color != self.track_color {
+            element.fill_color = self.fill_color;
+            element.track_color = self.track_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        flags
     }
 }
 
 /// The retained widget for a [`ProgressView`]. See the [module docs](self).
 pub struct ProgressWidget {
     value: f64,
+    /// The fill color override; `None` follows the theme.
+    fill_color: Option<Color>,
+    /// The track color override; `None` follows the theme.
+    track_color: Option<Color>,
     /// Drives the shimmer sweep's phase (`0.0..=1.0`, repeating, linear). Idle
     /// (advanced but unused) while `reduce_motion` is active.
     shimmer: AnimationController,
@@ -180,6 +215,8 @@ impl Widget for ProgressWidget {
         let theme = Theme::from_paint_ctx(ctx);
         let reduce_motion = theme.map(|t| t.motion.reduce_motion).unwrap_or(false);
         let (fill, track) = Self::resolve_colors(theme);
+        let fill = self.fill_color.unwrap_or(fill);
+        let track = self.track_color.unwrap_or(track);
         let size = ctx.size();
         let origin = ctx.origin();
         let radius = size.height / 2.0;
@@ -392,6 +429,76 @@ mod tests {
             light.scheme().surface_container_highest,
             "dark/light overlay tones actually differ"
         );
+    }
+
+    /// Paints `view` flat (`reduce_motion`) and returns `(track, fill)`.
+    fn flat_colors(view: &ProgressView, theme: &Theme) -> (Color, Color) {
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(view, &mut BuildCtx::new(&mut counter));
+        let mut theme = theme.clone();
+        theme.motion.reduce_motion = true;
+        let size = Size::new(100.0, TRACK_HEIGHT);
+        let scene = paint_at(&mut w, Point::ZERO, size, Some(&theme));
+        (scene.rrects[0].3, scene.rrects[1].3)
+    }
+
+    #[test]
+    fn color_overrides_replace_only_their_own_role() {
+        let theme = crate::baseline();
+        let scheme = theme.scheme();
+        let (fill, track) = (scheme.error, scheme.outline);
+
+        assert_eq!(
+            flat_colors(&progress(0.5), &theme),
+            (scheme.surface_container_highest, scheme.primary_container)
+        );
+        assert_eq!(
+            flat_colors(&progress(0.5).fill_color(fill), &theme),
+            (scheme.surface_container_highest, fill)
+        );
+        assert_eq!(
+            flat_colors(&progress(0.5).track_color(track), &theme),
+            (track, scheme.primary_container)
+        );
+        assert_eq!(
+            flat_colors(&progress(0.5).fill_color(fill).fill_color(None), &theme),
+            (scheme.surface_container_highest, scheme.primary_container)
+        );
+    }
+
+    #[test]
+    fn the_shimmer_sweeps_over_an_overridden_fill() {
+        let color = crate::baseline().scheme().error;
+        let view = progress(0.5).fill_color(color);
+        let mut counter = 0u64;
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut counter));
+        let scene = paint_at(&mut w, Point::ZERO, Size::new(100.0, TRACK_HEIGHT), None);
+        assert_eq!(scene.rrects[0].3, FALLBACK_TRACK);
+        let Brush::Gradient(gradient) = &scene.brush_rrects[0].3 else {
+            panic!("the fill paints via the shimmer brush");
+        };
+        let expected =
+            ProgressWidget::shimmer_gradient(Point::ZERO, 50.0, TRACK_HEIGHT, 0.0, color);
+        assert_eq!(gradient.stops, expected.stops);
+    }
+
+    #[test]
+    fn rebuild_repaints_on_a_color_change() {
+        let color = crate::baseline().scheme().error;
+        for next in [
+            progress(0.5).fill_color(color),
+            progress(0.5).track_color(color),
+        ] {
+            let prev = progress(0.5);
+            let mut w = build(0.5);
+            let mut counter = 0u64;
+            let flags = View::<()>::rebuild(&next, &prev, &mut w, &mut BuildCtx::new(&mut counter));
+            assert_eq!(flags, ChangeFlags::PAINT);
+            assert_eq!(
+                (w.fill_color, w.track_color),
+                (next.fill_color, next.track_color)
+            );
+        }
     }
 
     #[test]

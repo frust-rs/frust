@@ -21,6 +21,11 @@
 //!   radius; a radius set that way is clamped to half the card's shorter edge.
 //!
 //! Unthemed, each falls back to the literal Glyph **dark** constant.
+//!
+//! # Spacing
+//!
+//! The content padding (16px) and the gap between present slots (10px) can be
+//! replaced with [`GlyphCardView::padding`] and [`GlyphCardView::slot_gap`].
 
 use frust::authoring::Role;
 use frust::authoring::{
@@ -53,6 +58,8 @@ pub struct GlyphCardView<State: 'static> {
     desc: Option<AnyView<State>>,
     footer: Option<AnyView<State>>,
     radius: Option<f64>,
+    padding: f64,
+    slot_gap: f64,
 }
 
 /// Create an empty Glyph card. Chain [`GlyphCardView::title`]/
@@ -63,6 +70,8 @@ pub fn glyph_card<State: 'static>() -> GlyphCardView<State> {
         desc: None,
         footer: None,
         radius: None,
+        padding: CARD_PADDING,
+        slot_gap: CARD_SLOT_GAP,
     }
 }
 
@@ -72,6 +81,20 @@ impl<State: 'static> GlyphCardView<State> {
     /// falls back to the theme.
     pub fn radius(mut self, radius: f64) -> Self {
         self.radius = (radius.is_finite() && radius >= 0.0).then_some(radius);
+        self
+    }
+
+    /// The content padding on all four edges, in logical px (default 16). A
+    /// negative or non-finite value falls back to the default.
+    pub fn padding(mut self, padding: f64) -> Self {
+        self.padding = spacing_or(padding, CARD_PADDING);
+        self
+    }
+
+    /// The vertical gap between adjacent present slots, in logical px (default
+    /// 10). A negative or non-finite value falls back to the default.
+    pub fn slot_gap(mut self, slot_gap: f64) -> Self {
+        self.slot_gap = spacing_or(slot_gap, CARD_SLOT_GAP);
         self
     }
 
@@ -91,6 +114,16 @@ impl<State: 'static> GlyphCardView<State> {
     pub fn footer<V: View<State>>(mut self, view: V) -> Self {
         self.footer = Some(any(view));
         self
+    }
+}
+
+/// `value` when it is a usable spacing (finite and not negative), else
+/// `default`.
+fn spacing_or(value: f64, default: f64) -> f64 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        default
     }
 }
 
@@ -138,6 +171,10 @@ pub struct GlyphCardWidget<State: 'static> {
     footer: Slot,
     /// The radius override; `None` follows the theme.
     radius: Option<f64>,
+    /// Content padding on all four edges.
+    padding: f64,
+    /// Vertical gap between adjacent present slots.
+    slot_gap: f64,
     _state: std::marker::PhantomData<State>,
 }
 
@@ -168,6 +205,8 @@ impl<State: 'static> View<State> for GlyphCardView<State> {
             desc: mk(&self.desc, ctx),
             footer: mk(&self.footer, ctx),
             radius: self.radius,
+            padding: self.padding,
+            slot_gap: self.slot_gap,
             _state: std::marker::PhantomData,
         }
     }
@@ -185,6 +224,11 @@ impl<State: 'static> View<State> for GlyphCardView<State> {
         if element.radius != self.radius {
             element.radius = self.radius;
             flags |= ChangeFlags::PAINT;
+        }
+        if element.padding != self.padding || element.slot_gap != self.slot_gap {
+            element.padding = self.padding;
+            element.slot_gap = self.slot_gap;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
     }
@@ -224,29 +268,30 @@ fn resolve_radius(theme: Option<&Theme>, size: Size, explicit: Option<f64>) -> f
 
 impl<State: 'static> Widget for GlyphCardWidget<State> {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let inner_max_w = (bc.max().width - CARD_PADDING * 2.0).max(0.0);
+        let (padding, slot_gap) = (self.padding, self.slot_gap);
+        let inner_max_w = (bc.max().width - padding * 2.0).max(0.0);
         let inner_bc = BoxConstraints::new(Size::ZERO, Size::new(inner_max_w, f64::INFINITY));
 
-        let mut y = CARD_PADDING;
+        let mut y = padding;
         let mut max_child_w = 0.0f64;
         let mut first = true;
         for pod in self.pods_mut() {
             if !first {
-                y += CARD_SLOT_GAP;
+                y += slot_gap;
             }
             first = false;
             let child_size = pod.layout_child(ctx, &inner_bc);
-            pod.set_origin(Point::new(CARD_PADDING, y));
+            pod.set_origin(Point::new(padding, y));
             y += child_size.height;
             max_child_w = max_child_w.max(child_size.width);
         }
 
-        let width = max_child_w + CARD_PADDING * 2.0;
+        let width = max_child_w + padding * 2.0;
         let height = if first {
             // No slots: a minimal padded box.
-            CARD_PADDING * 2.0
+            padding * 2.0
         } else {
-            y + CARD_PADDING
+            y + padding
         };
         bc.constrain(Size::new(width, height))
     }
@@ -474,6 +519,69 @@ mod tests {
             w.desc.pod.as_ref().unwrap().origin().y,
             CARD_PADDING + 20.0 + CARD_SLOT_GAP
         );
+    }
+
+    /// Three fixed slots, so layouts differ only by the card's spacing.
+    fn spaced_card() -> GlyphCardView<()> {
+        glyph_card()
+            .title(frust::SizedBox::<()>(Some(80.0), Some(20.0)))
+            .desc(frust::SizedBox::<()>(Some(60.0), Some(30.0)))
+            .footer(frust::SizedBox::<()>(Some(100.0), Some(10.0)))
+    }
+
+    /// The card size and the three slot origins.
+    fn spacing_layout(w: &mut GlyphCardWidget<()>) -> (Size, [Point; 3]) {
+        let mut lctx = LayoutCtx::new();
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(400.0, 400.0)));
+        let origin = |slot: &Slot| slot.pod.as_ref().unwrap().origin();
+        (size, [origin(&w.title), origin(&w.desc), origin(&w.footer)])
+    }
+
+    #[test]
+    fn padding_and_slot_gap_overrides_move_the_inner_layout() {
+        let (size, origins) = spacing_layout(&mut build(&spaced_card()));
+        assert_eq!(size, Size::new(132.0, 112.0));
+        assert_eq!(origins[2], Point::new(16.0, 86.0));
+
+        let tight = spaced_card().padding(14.0).slot_gap(4.0);
+        let (size, origins) = spacing_layout(&mut build(&tight));
+        assert_eq!(size, Size::new(128.0, 96.0));
+        assert_eq!(
+            origins,
+            [
+                Point::new(14.0, 14.0),
+                Point::new(14.0, 38.0),
+                Point::new(14.0, 72.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_spacing_falls_back_to_the_default() {
+        for bad in [-4.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let view = spaced_card()
+                .padding(14.0)
+                .padding(bad)
+                .slot_gap(4.0)
+                .slot_gap(bad);
+            assert_eq!(view.padding, CARD_PADDING, "padding {bad}");
+            assert_eq!(view.slot_gap, CARD_SLOT_GAP, "slot gap {bad}");
+        }
+        let view = spaced_card().padding(0.0).slot_gap(0.0);
+        assert_eq!((view.padding, view.slot_gap), (0.0, 0.0), "zero is kept");
+    }
+
+    #[test]
+    fn rebuild_relayouts_on_a_spacing_change() {
+        for next in [spaced_card().padding(14.0), spaced_card().slot_gap(4.0)] {
+            let plain = spaced_card();
+            let mut w = build(&plain);
+            let mut counter = 0u64;
+            let flags =
+                View::<()>::rebuild(&next, &plain, &mut w, &mut BuildCtx::new(&mut counter));
+            assert!(flags.contains(ChangeFlags::LAYOUT | ChangeFlags::PAINT));
+            assert_eq!((w.padding, w.slot_gap), (next.padding, next.slot_gap));
+        }
     }
 
     #[test]
