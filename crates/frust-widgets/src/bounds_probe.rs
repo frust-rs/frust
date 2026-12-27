@@ -125,10 +125,26 @@ impl<State: 'static, V: View<State>> BoundsProbeView<State, V> {
     /// it again; removing the view and adding it back does. A callback first added by a rebuild
     /// after that paint is not called.
     ///
-    /// It can run for an unseen view in one case. Paint knows the viewport of an enclosing
-    /// [`scroll_view`](crate::scroll_view) or [`pan_zoom`](crate::pan_zoom()), but not the window's
-    /// edge or any other clip, so a view that has an area but lies wholly beyond one of those
-    /// counts as visible.
+    /// The call means that the view was painted with an area inside the scrolling viewports
+    /// around it, not that a person can see it. Paint knows the viewports of
+    /// [`scroll_view`](crate::scroll_view), [`custom_scroll_view`](crate::custom_scroll_view)
+    /// and [`pan_zoom`](crate::pan_zoom()), and so of the widgets built on them:
+    /// [`page_view`](crate::page_view()), [`item_strip`](crate::item_strip())
+    /// and [`reorderable_list`](crate::reorderable_list). It runs, for example, for an unseen
+    /// view that is:
+    ///
+    /// - inside an ancestor that paints it fully transparent, such as
+    ///   [`animated_opacity`](crate::motion::animated_opacity) at 0;
+    /// - covered by a later sibling or by an overlay;
+    /// - shrunk or moved out of sight by a transform an ancestor applies while painting, such as a
+    ///   scale toward zero;
+    /// - beyond the edge of the window, or behind a clip that does not narrow what paint knows as
+    ///   visible. [`list_view`](crate::list_view()) clips that way, so a row it keeps built just
+    ///   outside its own viewport counts.
+    ///
+    /// The wrapped child's concrete type is part of this view's type. Under
+    /// [`any`](frust_core::any), a change of that type rebuilds the probe, which then reports its
+    /// first paint again.
     #[must_use]
     pub fn on_first_paint(mut self, callback: impl Fn(&mut State) + 'static) -> Self {
         self.on_first_paint = Some(Rc::new(callback));
