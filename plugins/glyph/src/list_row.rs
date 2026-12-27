@@ -12,6 +12,10 @@
 //! [`GlyphListRowView::divider`] is off. The row's own surface is set by
 //! [`GlyphRowFill`], a corner radius and [`GlyphRowSelected`].
 //!
+//! Match highlight: [`GlyphListRowView::matches`] draws byte ranges of the
+//! title in the accent ink (`primary`), as the command palette draws its
+//! labels' matches.
+//!
 //! Input: the slots see a pointer first (trailing, then leading), so a press
 //! that a slot's interactive child handles never arms the row, and a gesture a
 //! slot captured keeps its events wherever the pointer goes. Otherwise
@@ -37,8 +41,10 @@
 //! the row has `on_press`, else a `ListItem`. Slot views keep their own nodes
 //! as its children.
 
+use std::ops::Range;
 use std::rc::Rc;
 
+use frust::authoring::text::{TextContext, TextLayout, TextOverflow, TextSpan, TextStyle};
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback,
     ErasedCallback, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene,
@@ -46,7 +52,9 @@ use frust::authoring::{
 };
 use frust::{SecondaryTapDetails, Theme};
 use kurbo::{Point, Rect, Size, Vec2};
+use peniko::Color;
 
+use crate::badge::LayoutGuard;
 use crate::list::{
     CHEVRON_GAP, DIVIDER_WIDTH, GLYPH_BOX, GLYPH_GAP, GlyphLabel, INTRINSIC_WIDTH,
     PRESS_WASH_ALPHA, ROW_PAD_X, ROW_PAD_Y, SELECTED_TINT_ALPHA, TEXT_COL_MIN, TITLE_SUB_GAP,
@@ -97,9 +105,149 @@ pub enum GlyphRowSelected {
     Tinted,
 }
 
+/// The most match ranges a title keeps: each adds at most two spans, and a
+/// rich layout takes no more than `u16::MAX` of them.
+const MAX_MATCH_RANGES: usize = (u16::MAX as usize - 1) / 2;
+
+/// `ranges` made safe for `text`: empty, reversed and out-of-range ranges are
+/// dropped, the rest clamped to the text, widened to char boundaries, sorted
+/// and merged (the command palette's rule).
+fn sanitize_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let len = text.len();
+    let mut out: Vec<Range<usize>> = ranges
+        .iter()
+        .filter(|r| r.start < r.end && r.start < len)
+        .map(|r| {
+            let mut start = r.start;
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = r.end.min(len);
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            start..end
+        })
+        .collect();
+    out.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.len());
+    for r in out {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged.truncate(MAX_MATCH_RANGES);
+    merged
+}
+
+/// The row's title run: plain, or with match ranges in the emphasis ink. Both
+/// keep to one ellipsized line.
+enum Title {
+    Plain(GlyphLabel),
+    Matched(MatchedTitle),
+}
+
+impl Title {
+    fn new(content: &str, matches: &[Range<usize>]) -> Self {
+        let emphasis = sanitize_ranges(content, matches);
+        if emphasis.is_empty() {
+            Title::Plain(GlyphLabel::single_line(content))
+        } else {
+            Title::Matched(MatchedTitle {
+                content: content.to_string(),
+                emphasis,
+                layout: None,
+                guard: LayoutGuard::default(),
+                emphasis_ink: None,
+            })
+        }
+    }
+
+    /// Shape the title in `style`, any match ranges in `emphasis`'s colour.
+    fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        emphasis: Color,
+        max_width: Option<f32>,
+    ) -> Size {
+        match self {
+            Title::Plain(label) => label.layout(ctx, style, max_width),
+            Title::Matched(title) => title.layout(ctx, style, emphasis, max_width),
+        }
+    }
+
+    fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
+        match self {
+            Title::Plain(label) => label.paint(origin, scene),
+            Title::Matched(title) => {
+                if let Some(layout) = &title.layout {
+                    for run in layout.to_scene_runs(origin) {
+                        scene.draw_glyph_run(run);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A title with a non-empty set of sanitized match ranges.
+struct MatchedTitle {
+    content: String,
+    emphasis: Vec<Range<usize>>,
+    layout: Option<TextLayout>,
+    guard: LayoutGuard,
+    emphasis_ink: Option<Color>,
+}
+
+impl MatchedTitle {
+    fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        emphasis: Color,
+        max_width: Option<f32>,
+    ) -> Size {
+        if let Some(cached) = &self.layout
+            && self.guard.matches(style, max_width)
+            && self.emphasis_ink == Some(emphasis)
+        {
+            return cached.size();
+        }
+        let stamp = LayoutGuard::stamp(style);
+        let mut emph_style = style.clone();
+        emph_style.color = emphasis;
+        let mut spans = Vec::with_capacity(self.emphasis.len() * 2 + 1);
+        let mut at = 0;
+        for r in &self.emphasis {
+            if r.start > at {
+                spans.push(TextSpan::new(&self.content[at..r.start], style));
+            }
+            spans.push(TextSpan::new(&self.content[r.clone()], &emph_style));
+            at = r.end;
+        }
+        if at < self.content.len() {
+            spans.push(TextSpan::new(&self.content[at..], style));
+        }
+        let laid = ctx.text_context::<TextContext>().layout_rich_bounded(
+            &spans,
+            max_width,
+            Some(1),
+            TextOverflow::Ellipsis,
+        );
+        let size = laid.size();
+        self.layout = Some(laid);
+        self.guard.record(style, max_width, stamp);
+        self.emphasis_ink = Some(emphasis);
+        size
+    }
+}
+
 /// A declarative Glyph list row with view slots. See the [module docs](self).
 pub struct GlyphListRowView<State: 'static> {
     title: String,
+    matches: Vec<Range<usize>>,
     sub: Option<String>,
     meta: Option<String>,
     leading: Option<AnyView<State>>,
@@ -120,6 +268,7 @@ pub struct GlyphListRowView<State: 'static> {
 pub fn glyph_list_row<State: 'static>(title: impl Into<String>) -> GlyphListRowView<State> {
     GlyphListRowView {
         title: title.into(),
+        matches: Vec::new(),
         sub: None,
         meta: None,
         leading: None,
@@ -140,6 +289,18 @@ impl<State: 'static> GlyphListRowView<State> {
     /// Put `view` in the leading slot, centred in the list's leading box.
     pub fn leading(mut self, view: impl View<State>) -> Self {
         self.leading = Some(AnyView::new(view));
+        self
+    }
+
+    /// Draw these byte ranges of the title in the accent ink (`primary`), such
+    /// as the parts that matched a search. A range is clamped to the title and
+    /// widened to char boundaries, overlapping ranges are merged, and empty,
+    /// reversed or out-of-range ones are ignored. The title keeps its one
+    /// ellipsized line. A [`Tinted`](GlyphRowSelected::Tinted) selected row
+    /// already draws its whole title in that ink, so matches do not stand out
+    /// there.
+    pub fn matches(mut self, matches: impl Into<Vec<Range<usize>>>) -> Self {
+        self.matches = matches.into();
         self
     }
 
@@ -255,7 +416,7 @@ impl<State: 'static> GlyphListRowView<State> {
 
 /// The retained widget for a [`GlyphListRowView`].
 pub struct GlyphListRowWidget {
-    title: GlyphLabel,
+    title: Title,
     title_text: String,
     title_size: Size,
     sub: Option<GlyphLabel>,
@@ -297,7 +458,7 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> GlyphListRowWidget {
         GlyphListRowWidget {
-            title: GlyphLabel::single_line(self.title.clone()),
+            title: Title::new(&self.title, &self.matches),
             title_text: self.title.clone(),
             title_size: Size::ZERO,
             sub: self.sub.as_ref().map(GlyphLabel::single_line),
@@ -343,8 +504,8 @@ impl<State: 'static> View<State> for GlyphListRowView<State> {
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
         let mut flags = ChangeFlags::NONE;
-        if prev.title != self.title {
-            element.title = GlyphLabel::single_line(self.title.clone());
+        if prev.title != self.title || prev.matches != self.matches {
+            element.title = Title::new(&self.title, &self.matches);
             element.title_text = self.title.clone();
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
@@ -574,7 +735,7 @@ impl Widget for GlyphListRowWidget {
         self.text_max =
             (width - self.text_x - ROW_PAD_X - marks_w - meta_w - trailing_w).max(TEXT_COL_MIN);
         let text_max = Some(self.text_max as f32);
-        self.title_size = self.title.layout(ctx, &title_style, text_max);
+        self.title_size = self.title.layout(ctx, &title_style, accent, text_max);
         self.sub_size = match self.sub.as_mut() {
             Some(sub) => sub.layout(ctx, &sub_style, text_max),
             None => Size::ZERO,
@@ -1828,5 +1989,134 @@ mod tests {
         let rec = paint(&mut w, size, None);
         assert_eq!(rec.fills, vec![whole(size, None, bg)]);
         assert_eq!(rec.inks.first(), Some(&Brush::Solid(title)));
+    }
+
+    /// Every glyph painted in the title's row, as `(count, ink)` per run.
+    #[derive(Default)]
+    struct Runs(Vec<(usize, Brush)>);
+
+    impl PaintScene for Runs {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            self.0.push((run.glyphs.len(), run.brush));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+    }
+
+    fn title_runs(view: GlyphListRowView<()>, theme: Option<&frust::Theme>) -> Vec<(usize, Brush)> {
+        let mut w = build(&view);
+        let size = layout(&mut w, theme);
+        let mut runs = Runs::default();
+        let mut ctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, size),
+        };
+        w.paint(&mut ctx, &mut runs);
+        runs.0
+    }
+
+    fn inked(runs: &[(usize, Brush)], ink: Color) -> usize {
+        runs.iter()
+            .filter(|(_, b)| *b == Brush::Solid(ink))
+            .map(|(n, _)| n)
+            .sum()
+    }
+
+    fn row(title: &str) -> GlyphListRowView<()> {
+        glyph_list_row(title)
+    }
+
+    #[test]
+    fn no_ranges_keep_the_plain_title_path() {
+        let plain = title_runs(row("deploy"), None);
+        assert_eq!(title_runs(row("deploy").matches(Vec::new()), None), plain);
+        #[allow(clippy::reversed_empty_ranges)]
+        let bad = vec![50..60, 3..2, 4..4];
+        let w = build(&row("deploy").matches(bad.clone()));
+        assert!(matches!(w.title, Title::Plain(_)));
+        assert_eq!(title_runs(row("deploy").matches(bad), None), plain);
+    }
+
+    #[test]
+    fn one_range_colours_exactly_those_characters() {
+        let theme = crate::baseline();
+        for theme in [None, Some(&theme)] {
+            let (_, _, _, _, accent, ink, _) = resolve_colors(theme);
+            let matches = std::iter::once(1..4).collect::<Vec<_>>();
+            let runs = title_runs(row("deploy").matches(matches), theme);
+            assert_eq!(
+                (inked(&runs, accent), inked(&runs, ink)),
+                (3, 3),
+                "{runs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn awkward_ranges_are_clamped_or_merged() {
+        let (_, _, _, _, accent, ink, _) = resolve_colors(None);
+        // Byte 2 is inside the two-byte `é`: widened to the whole character.
+        let mid = std::iter::once(0..2).collect::<Vec<_>>();
+        let runs = title_runs(row("héllo").matches(mid), None);
+        assert_eq!((inked(&runs, accent), inked(&runs, ink)), (2, 3));
+        let past = std::iter::once(3..99).collect::<Vec<_>>();
+        let runs = title_runs(row("deploy").matches(past), None);
+        assert_eq!((inked(&runs, accent), inked(&runs, ink)), (3, 3));
+        let overlapping = vec![2..5, 0..3];
+        let runs = title_runs(row("deploy").matches(overlapping), None);
+        assert_eq!((inked(&runs, accent), inked(&runs, ink)), (5, 1));
+        assert_eq!(sanitize_ranges("héllo", &[2..3, 0..1, 9..20]), vec![0..3]);
+    }
+
+    #[test]
+    fn a_long_matched_title_still_truncates_within_the_row() {
+        let long = "a very long row title that cannot fit ".repeat(4);
+        let len = long.len();
+        let mut plain = build(&row(&long));
+        layout(&mut plain, None);
+        // A match at the start and one that the cut removes.
+        let mut w = build(&row(&long).matches(vec![0..6, len - 6..len]));
+        layout(&mut w, None);
+        assert!(w.title_size.width <= w.text_max + 1e-3);
+        assert!((w.title_size.height - plain.title_size.height).abs() < 1e-6);
+        let Title::Matched(MatchedTitle {
+            layout: Some(laid), ..
+        }) = &w.title
+        else {
+            panic!("a matched title was laid out");
+        };
+        assert_eq!(laid.line_count(), 1);
+    }
+
+    #[test]
+    fn rebuild_with_changed_matches_reshapes_the_title() {
+        let base = || row("deploy");
+        let matched = || row("deploy").matches(std::iter::once(0..2).collect::<Vec<_>>());
+        let (_, _, _, _, accent, ..) = resolve_colors(None);
+        let rebuild =
+            |w: &mut GlyphListRowWidget, prev: GlyphListRowView<()>, next: GlyphListRowView<()>| {
+                let mut counter = 0u64;
+                View::<()>::rebuild(&next, &prev, w, &mut BuildCtx::new(&mut counter))
+            };
+        let mut w = build(&base());
+        let size = layout(&mut w, None);
+
+        let flags = rebuild(&mut w, base(), matched());
+        assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
+        layout(&mut w, None);
+        assert!(
+            paint(&mut w, size, None)
+                .inks
+                .contains(&Brush::Solid(accent))
+        );
+        assert_eq!(rebuild(&mut w, matched(), matched()), ChangeFlags::NONE);
+
+        rebuild(&mut w, matched(), base());
+        layout(&mut w, None);
+        assert!(
+            !paint(&mut w, size, None)
+                .inks
+                .contains(&Brush::Solid(accent))
+        );
     }
 }

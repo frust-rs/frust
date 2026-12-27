@@ -3,7 +3,8 @@
 //! update a caption, a page-dots row, two `glyph_nav_bar` strips (CHAR items vs VECTOR items —
 //! the box-drawing/tofu coverage story), a vertical `glyph_rail`, a chip tab
 //! strip (`tab_chips`) whose chips close and reopen, and avatar size/accent
-//! variants plus status dots and corner badges.
+//! variants plus status dots and corner badges. The tabs, segmented control and
+//! chip strip each repeat in the neutral selection tone.
 //!
 //! # Local demo state (deliberately not `CatalogState`)
 //!
@@ -55,13 +56,13 @@
 use std::cell::Cell;
 
 use frust::{
-    ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource,
+    ButtonStyle, Color, Component, CrossAxisAlignment, EdgeInsets, Get, GetUntracked, IconSource,
     NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox, Theme, View, WithUntracked,
-    button, column, icons, row, text, use_context,
+    button, column, component, icons, row, text, use_context,
 };
 use frust_glyph::{
-    BadgeVariant, glyph_rail, menu_header, menu_item, rail_item, show_glyph_menu, status_dot,
-    tab_chip, tab_chips,
+    BadgeVariant, SelectionTone, glyph_rail, menu_header, menu_item, rail_item, show_glyph_menu,
+    status_dot, tab_chip, tab_chips,
 };
 
 use super::anchor::{anchor_reporter, named_anchor};
@@ -547,6 +548,101 @@ fn tab_chips_demo(nav: NavigatorController<CatalogState>) -> impl View<CatalogSt
         )
 }
 
+/// A tab strip in the neutral selection tone.
+struct NeutralTabs;
+
+impl Component for NeutralTabs {
+    /// The selected tab.
+    type State = usize;
+
+    fn init(&self) -> usize {
+        0
+    }
+
+    fn build(&self, selected: &mut usize) -> impl View<usize> {
+        column()
+            .child(text("Neutral tone: selection leaves the accent free.").size(11.0))
+            .child(SizedBox(None, Some(6.0)))
+            .child(
+                frust_glyph::tabs(
+                    vec!["Files".to_string(), "Changes".to_string()],
+                    *selected,
+                    |selected: &mut usize, i| *selected = i,
+                )
+                .selection_tone(SelectionTone::Neutral),
+            )
+    }
+}
+
+/// Segmented controls: the neutral tone, an active label colour of its own,
+/// and a disabled one. The first two share a selection.
+struct SegmentedOptions;
+
+impl Component for SegmentedOptions {
+    /// The selected segment.
+    type State = usize;
+
+    fn init(&self) -> usize {
+        0
+    }
+
+    fn build(&self, selected: &mut usize) -> impl View<usize> {
+        let label_color = use_context::<Theme>()
+            .unwrap_or_else(frust_glyph::baseline)
+            .scheme()
+            .tertiary;
+        let segments = || vec!["Day".to_string(), "Week".to_string(), "Month".to_string()];
+        column()
+            .child(text("Neutral tone").size(11.0))
+            .child(SizedBox(None, Some(4.0)))
+            .child(
+                frust_glyph::segmented_control(segments(), *selected, |s: &mut usize, i| *s = i)
+                    .selection_tone(SelectionTone::Neutral),
+            )
+            .child(SizedBox(None, Some(10.0)))
+            .child(text("Active label colour").size(11.0))
+            .child(SizedBox(None, Some(4.0)))
+            .child(
+                frust_glyph::segmented_control(segments(), *selected, |s: &mut usize, i| *s = i)
+                    .active_label_color(label_color),
+            )
+            .child(SizedBox(None, Some(10.0)))
+            .child(text("Disabled").size(11.0))
+            .child(SizedBox(None, Some(4.0)))
+            .child(
+                frust_glyph::segmented_control(segments(), 1, |s: &mut usize, i| *s = i)
+                    .disabled(true),
+            )
+    }
+}
+
+/// A chip strip in the neutral tone whose one- and two-character labels sit
+/// centred in chips at least 44 px wide.
+struct ShortTabChips;
+
+impl Component for ShortTabChips {
+    /// The selected chip.
+    type State = usize;
+
+    fn init(&self) -> usize {
+        0
+    }
+
+    fn build(&self, selected: &mut usize) -> impl View<usize> {
+        let chips = ["1", "2", "sh", "db"].map(tab_chip::<usize>);
+        column()
+            .child(text("Neutral tone, chips at least 44 px wide").size(11.0))
+            .child(SizedBox(None, Some(6.0)))
+            .child(
+                tab_chips(chips.into())
+                    .selected(Some(*selected))
+                    .on_select(|selected: &mut usize, i| *selected = i)
+                    .min_chip_width(44.0)
+                    .selection_tone(SelectionTone::Neutral),
+            )
+    }
+}
+
 /// See the page-fn contract in [`crate::pages`].
 pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     Padding(
@@ -554,9 +650,13 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         column()
             .child(heading("Tabs"))
             .child(tabs_demo())
+            .child(gap(12.0))
+            .child(component(NeutralTabs))
             .child(gap(20.0))
             .child(heading("Segmented Control"))
             .child(segmented_demo())
+            .child(gap(12.0))
+            .child(component(SegmentedOptions))
             .child(gap(20.0))
             .child(heading("Breadcrumb"))
             .child(breadcrumb_demo())
@@ -583,6 +683,8 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
             .child(gap(20.0))
             .child(heading("Tab chips"))
             .child(tab_chips_demo(state.nav.clone()))
+            .child(gap(12.0))
+            .child(component(ShortTabChips))
             .child(gap(20.0))
             .child(heading("Avatars"))
             .child(avatars_demo()),

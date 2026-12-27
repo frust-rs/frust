@@ -1,4 +1,4 @@
-//! AppBar section: six demo blocks — anatomy, scroll collapse, back-nav
+//! AppBar section: a pressable title that opens a sheet, and six demo blocks — anatomy, scroll collapse, back-nav
 //! title crossfade, the overflow menu (its items carry key-cap shortcuts),
 //! selection mode, and the connection banner (with a trailing banner action,
 //! and an info notice beside the warning and success tints). The catalog's own root [`AppBar`](frust_glyph::app_bar)
@@ -8,7 +8,8 @@
 //! # Structure
 //!
 //! `pub fn page(state)` is a launcher: one inline anatomy diagram
-//! ([`demo_anatomy`], the "Anatomy" moment, kept inline deliberately)
+//! ([`demo_anatomy`], the "Anatomy" moment, kept inline deliberately) and the
+//! inline [`PressableTitleBar`]
 //! over a [`glyph_list`] of six variation rows. Each row's
 //! `on_press` routes through [`open_variation`] to one of six `open_*`
 //! functions (`pub` — see their own docs), which `state.nav.push`es a real,
@@ -64,18 +65,18 @@ use frust::authoring::Rect;
 use frust::motion::patterns::SharedAxis;
 use frust::motion::switcher::pattern_switcher;
 use frust::{
-    Axis, ButtonStyle, Color, Column, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
-    GetUntracked, Image, ImageFit, ImageSource, NavigatorController, Padding, PopResult, RwSignal,
-    ScrollInfo, Set, SizedBox, Theme, View, button, checkbox, column, inflexible, row, safe_area,
-    scroll_view, spawn_local, text, use_context, views,
+    Axis, ButtonStyle, Color, Column, Component, CrossAxisAlignment, EdgeInsets, FlexChild,
+    FlexView, Get, GetUntracked, IconSource, Image, ImageFit, ImageSource, NavigatorController,
+    Padding, PopResult, RwSignal, ScrollInfo, Set, SizedBox, Theme, View, button, checkbox, column,
+    component, inflexible, row, safe_area, scroll_view, spawn_local, text, use_context, views,
 };
 use frust_glyph::{
     BadgeVariant, BannerVariant, MenuEntry, TitleDirection, app_bar, banner_spec, glyph_list,
-    glyph_list_item, large_config, menu_header, menu_item, menu_item_danger, menu_separator,
-    selection_bar, show_glyph_menu,
+    glyph_list_item, glyph_list_row, glyph_sheet, large_config, menu_header, menu_item,
+    menu_item_danger, menu_separator, selection_bar, show_glyph_menu, show_glyph_sheet,
 };
 
-use super::anchor::anchor_reporter;
+use super::anchor::{anchor_reporter, named_anchor};
 use crate::CatalogState;
 
 // ---------------------------------------------------------------------------
@@ -308,6 +309,63 @@ fn demo_anatomy() -> FlexChild<CatalogState> {
     ])
 }
 
+/// The hosts the pressable title picks from.
+const HOSTS: [&str; 3] = ["edge-1", "edge-2", "build-box"];
+
+/// A downward chevron, the title's trailing mark.
+const CHEVRON_DOWN: IconSource = IconSource {
+    d: "M 1 3 L 5 7 L 9 3 L 9 4.6 L 5 8.6 L 1 4.6 Z",
+    design: 10.0,
+};
+
+/// A bar whose title, with its trailing chevron, is a button: it opens a
+/// sheet of hosts, and the picked one becomes the title. Assistive technology
+/// hears a fuller name than the bare host.
+struct PressableTitleBar {
+    /// The app navigator the sheet is pushed on.
+    nav: NavigatorController<CatalogState>,
+}
+
+impl Component for PressableTitleBar {
+    /// The picked host, an index into [`HOSTS`]. A signal, because the sheet's
+    /// callback runs against the app state rather than this component's.
+    type State = RwSignal<usize>;
+
+    fn init(&self) -> RwSignal<usize> {
+        RwSignal::new(0)
+    }
+
+    fn build(&self, state: &mut RwSignal<usize>) -> impl View<RwSignal<usize>> {
+        let picked = *state;
+        let host = HOSTS[picked.get()];
+        let nav = self.nav.clone();
+        app_bar(host)
+            .subtitle("press the title to change host")
+            .title_trailing(CHEVRON_DOWN)
+            .title_semantics_label(format!("Current host, {host}"))
+            .on_title_press(move |_: &mut RwSignal<usize>| {
+                let row_nav = nav.clone();
+                show_glyph_sheet(
+                    &nav,
+                    move || {
+                        let rows = HOSTS.iter().enumerate().map(|(i, host)| {
+                            let nav = row_nav.clone();
+                            glyph_list_row(*host).selected(i == picked.get()).on_press(
+                                move |_: &mut CatalogState| nav.pop_with_result(PopResult::of(i)),
+                            )
+                        });
+                        glyph_sheet(Column(views(rows)))
+                    },
+                    move |_: &mut CatalogState, result: PopResult| {
+                        if let Some(i) = result.take::<usize>() {
+                            picked.set(i);
+                        }
+                    },
+                );
+            })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 02 — scroll collapse
 // ---------------------------------------------------------------------------
@@ -535,6 +593,71 @@ fn overflow_menu_entries() -> Vec<MenuEntry> {
     ]
 }
 
+/// A menu of view options: a checked entry, a disabled one, and one with
+/// trailing text. Choosing an available entry flips or cycles its value.
+struct ViewOptionsMenu {
+    /// The app navigator the menu is pushed on.
+    nav: NavigatorController<CatalogState>,
+}
+
+/// [`ViewOptionsMenu`]'s state, as signals because the menu's callbacks run
+/// against the app state rather than this component's.
+#[derive(Clone, Copy)]
+struct ViewOptions {
+    line_numbers: RwSignal<bool>,
+    sort_by_name: RwSignal<bool>,
+}
+
+impl Component for ViewOptionsMenu {
+    type State = ViewOptions;
+
+    fn init(&self) -> ViewOptions {
+        ViewOptions {
+            line_numbers: RwSignal::new(true),
+            sort_by_name: RwSignal::new(true),
+        }
+    }
+
+    fn build(&self, state: &mut ViewOptions) -> impl View<ViewOptions> {
+        let options = *state;
+        let nav = self.nav.clone();
+        let anchor = named_anchor("view-options", 0);
+        let button_anchor = anchor.clone();
+        anchor_reporter(
+            button("View options", move |_: &mut ViewOptions| {
+                show_glyph_menu(
+                    &nav,
+                    button_anchor.get(),
+                    move || {
+                        let sort = if options.sort_by_name.get() {
+                            "Name"
+                        } else {
+                            "Date"
+                        };
+                        vec![
+                            menu_item("Line numbers").checked(options.line_numbers.get()),
+                            menu_item("Minimap").checked(false).enabled(false),
+                            menu_item("Sort by").trailing_text(sort),
+                        ]
+                    },
+                    move |_: &mut CatalogState, result: PopResult| match result.take::<usize>() {
+                        Some(0) => options
+                            .line_numbers
+                            .set(!options.line_numbers.get_untracked()),
+                        Some(2) => options
+                            .sort_by_name
+                            .set(!options.sort_by_name.get_untracked()),
+                        _ => {}
+                    },
+                );
+            })
+            .style(ButtonStyle::Secondary)
+            .small(),
+            anchor,
+        )
+    }
+}
+
 /// 04 overflow menu: the real pushed page. A kebab trailing icon opens
 /// [`frust_glyph::show_glyph_menu`], anchored at the kebab's own painted
 /// rect via [`AnchorReporter`] (see the [module docs](self)) — the inline
@@ -571,6 +694,8 @@ fn variation_overflow(nav: NavigatorController<CatalogState>) -> impl View<Catal
         target,
     );
 
+    let view_options = component(ViewOptionsMenu { nav: nav.clone() });
+
     let bar = app_bar::<CatalogState>("dev · session")
         .leading(back_button(nav))
         .actions((kebab,));
@@ -582,6 +707,12 @@ fn variation_overflow(nav: NavigatorController<CatalogState>) -> impl View<Catal
         top_children.push(gap(6.0));
         top_children.push(inflexible(caption(result_caption)));
     }
+    top_children.push(gap(12.0));
+    top_children.push(inflexible(caption(
+        "a menu with a checked entry, a disabled one and trailing text",
+    )));
+    top_children.push(gap(6.0));
+    top_children.push(inflexible(view_options));
     top_children.push(gap(6.0));
 
     let body = scroll_view(column().push(block(top_children)).child(filler_rows()));
@@ -935,7 +1066,7 @@ fn open_variation(state: &mut CatalogState, index: usize) {
 /// over a [`glyph_list`] of the six variation pages (see the [module
 /// docs](self)'s "Structure" section) — each row pushes a real full-screen
 /// page via [`open_variation`].
-pub fn page(_state: &CatalogState) -> impl View<CatalogState> + use<> {
+pub fn page(state: &CatalogState) -> impl View<CatalogState> + use<> {
     let items = VARIATIONS
         .iter()
         .map(|(glyph, title, sub)| glyph_list_item(*glyph, *title).sub(*sub).chevron(true))
@@ -945,6 +1076,14 @@ pub fn page(_state: &CatalogState) -> impl View<CatalogState> + use<> {
         EdgeInsets::all(16.0),
         column()
             .push(demo_anatomy())
+            .push(block(vec![
+                inflexible(label("Pressable title")),
+                inflexible(caption("the title and its chevron open a sheet of hosts")),
+                gap(6.0),
+                inflexible(component(PressableTitleBar {
+                    nav: state.nav.clone(),
+                })),
+            ]))
             .push(gap(12.0))
             .child(label("Variations"))
             .child(caption(

@@ -1,7 +1,8 @@
 //! Feedback section — status/feedback widgets from the `frust_glyph`
 //! catalog: badges, count pills and status dots, removable tags, alerts (and
-//! one with an action and a close mark), a status bar, toast triggers (string
-//! and typed), and the three loader/placeholder shapes.
+//! one with an action and a close mark), status bars (one segment opens a
+//! popover), toast triggers (string and typed), and the three
+//! loader/placeholder shapes.
 //!
 //! # Page-local state
 //!
@@ -34,8 +35,8 @@
 
 use frust::{
     Axis, ButtonStyle, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
-    GetUntracked, Padding, RwSignal, Set, SizedBox, Update, View, button, column, component, keyed,
-    row, text,
+    GetUntracked, NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox, StatusPalette,
+    Theme, Update, View, button, column, component, keyed, row, text, use_context,
 };
 // Re-anchored onto `frust_glyph` under the old `glyph` local name (this
 // file's own dense `glyph::` call-site prefix predates the plugin split) —
@@ -53,6 +54,7 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         typed_toasts: state.typed_toasts,
         toast_note: state.toast_note,
         toast_seq: state.toast_seq,
+        nav: state.nav.clone(),
     })
 }
 
@@ -69,6 +71,8 @@ struct FeedbackPage {
     /// The shell's typed toast id counter ([`CatalogState::toast_seq`]), so
     /// ids stay unique when this page is remounted.
     toast_seq: RwSignal<u32>,
+    /// The app navigator, so a status segment's popover opens over the page.
+    nav: NavigatorController<CatalogState>,
 }
 
 /// Retained local state: the captured toast handles plus the page-local
@@ -106,6 +110,17 @@ impl Component for FeedbackPage {
     }
 
     fn build(&self, state: &mut FeedbackState) -> impl View<FeedbackState> {
+        let theme = use_context::<Theme>().unwrap_or_else(glyph::baseline);
+        // The usage bars' fill: the theme's own below 75%, warning from there,
+        // error from 90%.
+        let usage_fill = |value: f64| match value {
+            v if v >= 0.9 => Some(theme.scheme().error),
+            v if v >= 0.75 => theme
+                .extension::<StatusPalette>()
+                .map(|p| p.colors(theme.brightness).warning),
+            _ => None,
+        };
+        let nav = self.nav.clone();
         let column = column()
             .child(section_title("Badges"))
             .child(v_gap(10.0))
@@ -130,6 +145,29 @@ impl Component for FeedbackPage {
             .child(section_title("Status bar"))
             .child(v_gap(10.0))
             .child(status_bar_demo())
+            .child(v_gap(10.0))
+            .child(glyph::glyph_status_bar(vec![
+                glyph::status_segment("3 problems")
+                    .leading(glyph::status_dot(glyph::BadgeVariant::Warning).size(6.0))
+                    .on_press_at(move |_: &mut FeedbackState, segment| {
+                        glyph::show_glyph_popover(
+                            &nav,
+                            move || {
+                                glyph::glyph_popover(
+                                    segment,
+                                    column()
+                                        .child(text("2 warnings in src/lib.rs").size(12.0))
+                                        .child(v_gap(4.0))
+                                        .child(text("1 warning in build.rs").size(12.0)),
+                                )
+                                .max_width(240.0)
+                                .semantics_label("Problems popover")
+                            },
+                            |_: &mut CatalogState, _: PopResult| {},
+                        );
+                    }),
+                glyph::status_segment("press it for a popover").muted(true),
+            ]))
             .child(v_gap(28.0))
             .child(section_title("Toasts"))
             .child(v_gap(10.0))
@@ -140,6 +178,12 @@ impl Component for FeedbackPage {
             .child(section_title("Loaders"))
             .child(v_gap(10.0))
             .child(loaders_column())
+            .child(v_gap(20.0))
+            .child(text("Progress fill by threshold (75%, 90%)").size(12.0))
+            .child(v_gap(6.0))
+            .child(glyph::progress(0.8).fill_color(usage_fill(0.8)))
+            .child(v_gap(8.0))
+            .child(glyph::progress(0.95).fill_color(usage_fill(0.95)))
             .cross_axis(CrossAxisAlignment::Start);
 
         Padding(EdgeInsets::all(16.0), column)

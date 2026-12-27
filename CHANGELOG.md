@@ -84,6 +84,38 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `CrossAxisAlignment::Start`, which puts every child there, so a shorter child of a `Row` (a
   narrower one of a `Column`) is no longer centred on its larger siblings. A `Row` or `Column` that
   only shrink-wraps across, with no cross minimum, is unaffected.
+- `frust-glyph`: `MenuItem` has the new public fields `enabled`, `checked` and `trailing_text`, and
+  `PaletteItem` has the new public fields `mark_tone` and `group_tone`. A struct literal of either
+  no longer compiles. Build them with `MenuItem::new` (or `MenuItem::danger`), `PaletteItem::new`
+  and the builders.
+- `frust-glyph`: `StatCardView` is now generic over the app state, `StatCardView<State = ()>`. Where
+  the type is named without a parameter, such as the return type of a helper used in a tree with its
+  own state, it now means `StatCardView<()>` and no longer compiles there; write
+  `StatCardView<AppState>` with your state type. A `stat_card` value that nothing ties to a state
+  type may now need that annotation too.
+- `frust-glyph`: command palette rows now keep a gap before the trailing hint and before the key
+  caps, so a row whose text ended close to them is now cut with an ellipsis. The hint and key caps
+  no longer always show whole: a row too narrow for them keeps a readable label (all of a short
+  one, else a few characters and an ellipsis), so the detail gives way first, then the hint is cut
+  and at last left out, and the key caps are left out when the label does not fit beside them. Once
+  the caps are left out, a hint that fits whole beside the label is shown. A row whose content is
+  taller than the row height now makes every row taller instead of overlapping. To keep a hint
+  whole, shorten it or widen the panel. Update any screenshot tests that capture such rows.
+- `frust-glyph`: a right-to-left `app_bar` title or subtitle, compact or large, now starts at the
+  title zone's leading (left) edge, where a left-to-right one starts, or is centred as one, instead
+  of at the far side of the zone. The bar does not mirror, and a `title_trailing` mark stays on the
+  right of the text. No setting restores the old placement. Update any screenshot tests that capture
+  such bars.
+- `frust-glyph`: on `app_bar`, only the primary button now completes a held press on the banner
+  action and the selection close control; releasing another button used to fire them. A pressable
+  title (`on_title_press`) follows the same rule, and a mouse press on it takes keyboard focus, so
+  Enter repeats it; a touch press does not. Releasing another button during a held press on any of
+  the three ends the press without firing it. Code or tests that completed either control with
+  another button's release must use the primary button.
+- `frust-glyph`: a display `stat_card` now tells assistive technology its label, value, delta
+  direction and text, and sub as one text, the same as a pressable card. The text is the node's
+  value, and the node has no label or description any more. Update any tests or automation that find
+  the card by its label or description to match its value.
 
 ### Added
 
@@ -230,6 +262,23 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   tap and is withheld, so also mark the control disabled for assistive technology. The wrapper stops
   pointer input only and is not a way to prevent re-submission: the handler or the control's own
   disabled state does that.
+- `frust-glyph`: `SelectionTone` (`Accent`, the default, or `Neutral`), taken by `selection_tone` on
+  `tab_chips`, `tabs`, `radio` and `segmented_control`.
+- `frust-glyph`: `tab_chips` takes `min_chip_width`; `radio` and `segmented_control` take
+  `disabled`; `segmented_control` takes `active_label_color`.
+- `frust-glyph`: `section_header` takes `caption_size`, `color` and `min_height`; a status segment
+  takes `on_press_at`, which also receives the segment's rectangle in window coordinates;
+  `glyph_card` takes `padding` and `slot_gap`; `progress` takes `fill_color` and `track_color`;
+  `glyph_dialog` takes `max_width`; `glyph_list_row` takes `matches`, byte ranges of the title drawn
+  in the accent ink; `glyph_popover` takes `scrim` (off by default).
+- `frust-glyph`: menu items take `enabled`, `checked` and `trailing_text`.
+- `frust-glyph`: the command palette takes `row_height`, `top_offset`, `section_dividers`, `prompt`
+  and `prompt_icon`, and `PaletteItem` takes `mark_tone` and `group_tone`.
+- `frust-glyph`: `app_bar` takes `on_title_press`, which makes the title a button,
+  `title_semantics_label` and `title_trailing`, an icon after the title.
+- `frust-glyph`: `stat_card` takes `sub`, `sub_color`, `trailing`, `chevron` and `on_press`, which
+  makes the whole card a button. Only the primary button completes a press on it; releasing another
+  button during a held press ends the press without firing it.
 
 ### Fixed
 
@@ -268,6 +317,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   until the next input.
 - `frust-reactive`: `push_back_press` and `push_menu_event` drop a call made before the reactive
   runtime is initialized, with a warning on stderr, instead of panicking.
+- `frust-glyph`: a long command palette label or detail no longer runs under the trailing hint and
+  key caps; it ends in an ellipsis before them. A long hint or many key caps on a narrow panel no
+  longer leave the label without room.
 
 ## 0.6.10 — 2026-12-21
 

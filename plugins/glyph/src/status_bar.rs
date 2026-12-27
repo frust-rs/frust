@@ -41,6 +41,13 @@
 //! handles never reaches the segment around it. A rebuild that changes how
 //! many segments either group holds drops a press in flight.
 //!
+//! [`StatusSegment::on_press_at`] is the same button, but its callback also
+//! receives the segment's rectangle in window coordinates, the space a
+//! [`glyph_popover`](crate::popover::glyph_popover) or
+//! [`glyph_menu`](crate::menu::glyph_menu) anchor uses, so a popover or menu
+//! can open anchored to the segment that was pressed. An accessibility click
+//! delivers the same rectangle.
+//!
 //! # Colours, type and shape
 //!
 //! Every colour comes from the theme's scheme (and its status palette for a
@@ -63,9 +70,9 @@ use frust::StatusPalette;
 use frust::Theme;
 use frust::authoring::text::{FontFamily, FontWeight, GenericSlot, TextStyle};
 use frust::authoring::{
-    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
+    Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback, EventCtx,
     EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx,
-    View, Widget,
+    TypedArgCallback, View, Widget,
 };
 use kurbo::{Point, Rect, Size};
 use peniko::Color;
@@ -77,6 +84,8 @@ use crate::slot::reconcile_view_slot;
 
 /// A view-held, typed segment-press callback (erased on build).
 type OnPress<State> = Rc<dyn Fn(&mut State)>;
+/// Like [`OnPress`], also handed the segment's window rectangle.
+type OnPressAt<State> = TypedArgCallback<State, Rect>;
 
 /// The bar's default height, in logical px.
 const DEFAULT_HEIGHT: f64 = 28.0;
@@ -121,6 +130,7 @@ pub struct StatusSegment<State: 'static> {
     leading: Option<AnyView<State>>,
     view: Option<AnyView<State>>,
     on_press: Option<OnPress<State>>,
+    on_press_at: Option<OnPressAt<State>>,
     min_width: Option<f64>,
     priority: u8,
 }
@@ -134,6 +144,7 @@ pub fn status_segment<State: 'static>(text: impl Into<String>) -> StatusSegment<
         leading: None,
         view: None,
         on_press: None,
+        on_press_at: None,
         min_width: None,
         priority: 0,
     }
@@ -168,9 +179,22 @@ impl<State: 'static> StatusSegment<State> {
     }
 
     /// Make the segment a button: fire `on_press(state)` on a release inside
-    /// it, with hover and press washes.
+    /// it, with hover and press washes. Not called when
+    /// [`on_press_at`](Self::on_press_at) is also set.
     pub fn on_press<F: Fn(&mut State) + 'static>(mut self, on_press: F) -> Self {
         self.on_press = Some(Rc::new(on_press));
+        self
+    }
+
+    /// Like [`on_press`](Self::on_press), but `on_press_at` also receives the
+    /// segment's rectangle in **window coordinates**, ready to anchor a
+    /// [`glyph_popover`](crate::popover::glyph_popover) or
+    /// [`glyph_menu`](crate::menu::glyph_menu) to the segment.
+    ///
+    /// Takes precedence over `on_press`: with both set, only this callback
+    /// fires, whichever was set first.
+    pub fn on_press_at<F: Fn(&mut State, Rect) + 'static>(mut self, on_press_at: F) -> Self {
+        self.on_press_at = Some(Rc::new(on_press_at));
         self
     }
 
@@ -253,7 +277,9 @@ struct SegWidget {
     muted: bool,
     leading: Option<ChildPod>,
     view: Option<ChildPod>,
-    on_press: Option<ErasedCallback>,
+    /// The press callback, taking the segment's window rectangle; a plain
+    /// `on_press` is adapted to ignore it.
+    on_press: Option<ErasedArgCallback<Rect>>,
     min_width: Option<f64>,
     priority: u8,
     /// Whether the segment fits on the bar (set by layout).
@@ -281,7 +307,7 @@ impl SegWidget {
                 .view
                 .as_ref()
                 .map(|v| frust::authoring::build_child(v, ctx)),
-            on_press: seg.on_press.as_ref().map(frust::authoring::erase_callback),
+            on_press: press_callback(seg),
             min_width: seg.min_width,
             priority: seg.priority,
             visible: true,
@@ -323,7 +349,7 @@ impl SegWidget {
         );
         flags |= reconcile_view_slot(prev.view.as_ref(), next.view.as_ref(), &mut self.view, ctx);
         // A cheap closure swap, so the newest app state is captured.
-        self.on_press = next.on_press.as_ref().map(frust::authoring::erase_callback);
+        self.on_press = press_callback(next);
         flags
     }
 
@@ -352,6 +378,16 @@ impl SegWidget {
             .with_family(theme.map_or_else(unthemed_face, Theme::monospace_family))
             .with_weight(weight)
     }
+}
+
+/// The one callback a press on `seg` runs: `on_press_at` when set, else
+/// `on_press`, erased to a common shape.
+fn press_callback<State: 'static>(seg: &StatusSegment<State>) -> Option<ErasedArgCallback<Rect>> {
+    if let Some(on_press_at) = &seg.on_press_at {
+        return Some(frust::authoring::erase_callback_arg(on_press_at));
+    }
+    let mut on_press = frust::authoring::erase_callback(seg.on_press.as_ref()?);
+    Some(Box::new(move |ctx, _| on_press(ctx)))
 }
 
 /// Glyph's UI face stack, the unthemed family.
@@ -422,6 +458,8 @@ pub struct GlyphStatusBarWidget {
     /// Separator x positions from the last layout.
     seps: Vec<f64>,
     size: Size,
+    /// The bar's origin in window coordinates, as of the last paint.
+    window_origin: Point,
 }
 
 impl<State: 'static> View<State> for GlyphStatusBarView<State> {
@@ -440,6 +478,7 @@ impl<State: 'static> View<State> for GlyphStatusBarView<State> {
             captured: false,
             seps: Vec::new(),
             size: Size::ZERO,
+            window_origin: Point::ORIGIN,
         }
     }
 
@@ -767,6 +806,10 @@ impl Widget for GlyphStatusBarWidget {
         let press_base = resolve_press_base(theme);
         let o = ctx.origin();
         let size = ctx.size();
+        // Source of `on_press_at`'s window rectangle: the event pass only knows
+        // parent-relative positions, while `PaintCtx::origin` is absolute, and
+        // a press can only land on a bar that has been painted where it is.
+        self.window_origin = o;
 
         // Hover is authoritative here: the link can leave unheard.
         if self.hovered.is_some() && !ctx.is_hovered() && !self.captured {
@@ -863,12 +906,12 @@ impl Widget for GlyphStatusBarWidget {
                     let armed = self.armed.take();
                     self.captured = false;
                     self.pressed = false;
+                    let to_window = self.window_origin.to_vec2();
                     if fire
-                        && let Some(cb) = armed
-                            .and_then(|i| self.segs.get_mut(i))
-                            .and_then(|s| s.on_press.as_mut())
+                        && let Some(seg) = armed.and_then(|i| self.segs.get_mut(i))
+                        && let Some(cb) = seg.on_press.as_mut()
                     {
-                        cb(ctx);
+                        cb(ctx, seg.rect + to_window);
                     }
                     ctx.request_redraw();
                     EventResult::Handled
@@ -1263,6 +1306,110 @@ mod tests {
         dispatch_with(&mut state, &mut w, &ptr(PointerPhase::Cancel, on_mode));
         assert!(!w.captured);
         assert_eq!((state.mode, state.pos), (1, 1));
+    }
+
+    #[derive(Default)]
+    struct Anchors {
+        plain: u32,
+        at: Vec<Rect>,
+    }
+
+    fn click(w: &mut GlyphStatusBarWidget, state: &mut Anchors, on: Point) {
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let sa: &mut dyn Any = state;
+            let mut ctx = EventCtx::new(sa, Point::ZERO, Size::new(400.0, 28.0));
+            w.event(&mut ctx, &ptr(phase, on));
+        }
+    }
+
+    #[test]
+    fn on_press_at_receives_the_segment_rectangle_in_window_coordinates() {
+        let view: GlyphStatusBarView<Anchors> = glyph_status_bar(vec![
+            status_segment("NORMAL").on_press(|s: &mut Anchors| s.plain += 1),
+            status_segment("main").on_press_at(|s: &mut Anchors, r| s.at.push(r)),
+        ]);
+        let mut w = build(&view);
+        let size = layout_at(&mut w, 400.0, None);
+        let offset = Point::new(40.0, 200.0);
+        let mut ctx = PaintCtx::new(offset, size);
+        w.paint(&mut ctx, &mut Recorder::default());
+        let local = w.segs[1].rect;
+        assert!(local.x0 > 0.0, "the second segment is offset in the bar");
+
+        let mut state = Anchors::default();
+        click(&mut w, &mut state, centre(local));
+        assert_eq!(state.plain, 0);
+        assert_eq!(state.at.len(), 1);
+        let got = state.at[0];
+        assert_eq!(got.x0, 40.0 + local.x0);
+        assert_eq!(got.y0, 200.0);
+        assert_eq!(got.width(), local.width());
+        assert_eq!(got.height(), 28.0);
+    }
+
+    #[test]
+    fn on_press_at_wins_over_on_press_in_either_order() {
+        let view: GlyphStatusBarView<Anchors> = glyph_status_bar(vec![
+            status_segment("first")
+                .on_press(|s: &mut Anchors| s.plain += 1)
+                .on_press_at(|s: &mut Anchors, r| s.at.push(r)),
+            status_segment("second")
+                .on_press_at(|s: &mut Anchors, r| s.at.push(r))
+                .on_press(|s: &mut Anchors| s.plain += 1),
+        ]);
+        let mut w = build(&view);
+        layout_at(&mut w, 400.0, None);
+        let mut state = Anchors::default();
+        for i in 0..2 {
+            let on = centre(w.segs[i].rect);
+            click(&mut w, &mut state, on);
+        }
+        assert_eq!(state.plain, 0);
+        assert_eq!(state.at, vec![w.segs[0].rect, w.segs[1].rect]);
+    }
+
+    #[test]
+    fn an_accessibility_click_delivers_the_window_rectangle() {
+        fn logic(_: &mut Anchors) -> frust::PaddingView<Anchors> {
+            frust::Padding(
+                frust::EdgeInsets {
+                    left: 40.0,
+                    top: 200.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                },
+                glyph_status_bar(vec![
+                    status_segment("NORMAL"),
+                    status_segment("main").on_press_at(|s: &mut Anchors, r| s.at.push(r)),
+                ]),
+            )
+        }
+        let mut root: frust_core::RenderRoot<Anchors, frust::PaddingView<Anchors>> =
+            frust_core::RenderRoot::new();
+        let mut state = Anchors::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 300.0), &mut tcx as &mut dyn Any);
+        root.paint(
+            &mut Recorder::default(),
+            frust_core::FrameTime::from_nanos(0),
+        );
+        let (id, bounds) = root
+            .semantics()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("main"))
+            .map(|(id, n)| (*id, n.bounds().expect("segment bounds")))
+            .expect("a node per segment");
+        assert!(bounds.x0 > 40.0);
+        assert_eq!(bounds.y0, 200.0);
+
+        root.perform_accessibility_action(&mut state, id, Action::Click);
+        assert_eq!(
+            state.at,
+            vec![Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1)]
+        );
+        assert_eq!(state.at[0].height(), 28.0);
     }
 
     #[test]

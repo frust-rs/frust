@@ -78,6 +78,18 @@
 //! under its caption in first-seen order. Display order can therefore differ
 //! from `items` order: every callback carries the index into `items`.
 //!
+//! A leading mark and a caption paint in the muted ink unless given a
+//! [`BadgeVariant`] tone ([`PaletteItem::mark_tone`], [`PaletteItem::group_tone`]),
+//! which paints the ink [`badge`](crate::badge::badge) uses for that variant's
+//! label. A tone is colour only: it is not announced, so say what it means in
+//! the text too. A label or detail too long for its row ends in an ellipsis
+//! before the hint and key caps. On a row too narrow for all of them the label
+//! keeps a readable width: the detail gives way first, then the hint is cut and
+//! at last left out, and the key caps go only when the label does not fit
+//! beside them. Without the caps, a hint that fits whole shows again.
+//! [`section_dividers`](CommandPaletteView::section_dividers)
+//! draws a hairline above every caption but the first.
+//!
 //! # Highlight and keys
 //!
 //! One item is highlighted: kept by the widget (the first enabled item, reset
@@ -112,7 +124,10 @@
 //! at most [`max_height`](CommandPaletteView::max_height) tall (by default
 //! [`DEFAULT_MAX_HEIGHT_FRACTION`] of the area). Rows past that scroll in a
 //! clipped viewport, by wheel or drag; the input row, footer and preview stay
-//! put. The preview pane shows only while the list keeps at least
+//! put. A row is 34 px tall unless [`row_height`](CommandPaletteView::row_height)
+//! changes it, and the panel floats 14 percent down the spare height unless
+//! [`top_offset`](CommandPaletteView::top_offset) fixes its top edge. The
+//! preview pane shows only while the list keeps at least
 //! [`PREVIEW_MIN_LIST_WIDTH`] beside it. The `empty` view replaces the list
 //! when `items` is empty.
 //!
@@ -147,15 +162,15 @@
 //! placeholder are not fixed by the palette: [`frust::TextInput`] resolves them
 //! from the theme itself.
 
-use crate::badge::LayoutGuard;
+use crate::badge::{BadgeVariant, LayoutGuard};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use frust::Theme;
 use frust::authoring::text::{
-    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextSpan, TextStyle,
+    FontFamily, FontWeight, GenericSlot, LineHeight, TextContext, TextLayout, TextOverflow,
+    TextSpan, TextStyle,
 };
 use frust::authoring::{
     Action, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedArgCallback, EventCtx,
@@ -164,6 +179,7 @@ use frust::authoring::{
 };
 use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
 use frust::{Curve, FrameTime, IconData, KeyEventResult};
+use frust::{StatusPalette, Theme};
 use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
@@ -180,7 +196,7 @@ use crate::slot::reconcile_view_slot;
 const PANEL_PAD: f64 = 8.0;
 /// The prompt-prefixed input row height, in logical px.
 const INPUT_ROW_H: f64 = 40.0;
-/// A result row's height, in logical px.
+/// The default [`row_height`](CommandPaletteView::row_height), in logical px.
 const ROW_H: f64 = 34.0;
 /// A group caption's height, in logical px.
 const CAPTION_H: f64 = 28.0;
@@ -194,8 +210,17 @@ const MARK_W: f64 = 16.0;
 const MARK_GAP: f64 = 10.0;
 /// Gap between the label and its detail text.
 const DETAIL_GAP: f64 = 8.0;
-/// Gap between the trailing hint text and the key caps.
+/// Gap before the trailing hint text and before the key caps.
 const TRAIL_GAP: f64 = 8.0;
+/// The share of a row's text width a long label keeps beside a long detail.
+const LABEL_SHARE: f64 = 0.6;
+/// The narrowest a cut label paints beside the trailing hint and key caps:
+/// about four [`LABEL_SIZE`] characters and the ellipsis, enough to tell most
+/// rows apart.
+const LABEL_MIN_W: f64 = 40.0;
+/// The room kept free for a label. A cut lands between characters, so the run
+/// can end up to one character short of its bound; the extra em covers that.
+const LABEL_RESERVE: f64 = LABEL_MIN_W + LABEL_SIZE as f64;
 /// Default maximum panel width, in logical px.
 const MAX_WIDTH: f64 = 560.0;
 /// The default [`max_height`](CommandPaletteView::max_height): this fraction
@@ -211,16 +236,18 @@ const PREVIEW_GAP: f64 = 8.0;
 /// The footer row's minimum height and vertical padding, in logical px.
 const FOOTER_MIN_H: f64 = 32.0;
 const FOOTER_PAD_Y: f64 = 6.0;
-/// Hairline width of the footer and preview dividers.
+/// Hairline width of the footer, preview and section dividers.
 const DIVIDER_W: f64 = 1.0;
-/// Fraction of the available height the panel's top edge sits at (a palette
-/// floats near the top, not centered).
+/// Fraction of the spare height above the panel when no
+/// [`top_offset`](CommandPaletteView::top_offset) is set (a palette floats near
+/// the top, not centered).
 const TOP_FRACTION: f64 = 0.14;
 /// The semantics slot of the first caption/option node: the dialog takes slot
 /// 0 and the list box slot 1.
 const FIRST_LINE_SLOT: usize = 2;
 
-/// Prompt marker glyph (a shell-style caret prefix).
+/// The default [`prompt`](CommandPaletteView::prompt) (a shell-style caret
+/// prefix).
 const PROMPT: &str = ">";
 /// Prompt/label/hint type sizes, in logical px.
 const PROMPT_SIZE: f32 = 13.0;
@@ -236,6 +263,11 @@ const RING: Color = Color::from_rgb8(0xff, 0xb6, 0x27);
 const LABEL_INK: Color = Color::from_rgb8(0xf2, 0xea, 0xd9);
 /// Unthemed-fallback hint/muted ink (Glyph dark `fg-muted` `#a39c88`).
 const MUTED_INK: Color = Color::from_rgb8(0xa3, 0x9c, 0x88);
+/// Unthemed-fallback tone inks: the badge label inks (Glyph dark).
+const TONE_SUCCESS: Color = Color::from_rgb8(0x5f, 0xd8, 0x8f);
+const TONE_WARNING: Color = Color::from_rgb8(0xf5, 0xc8, 0x60);
+const TONE_ERROR: Color = Color::from_rgb8(0xff, 0x6b, 0x6b);
+const TONE_INFO: Color = Color::from_rgb8(0x5e, 0xc8, 0xd8);
 /// Unthemed-fallback highlighted-row wash (Glyph dark `bg-hover`).
 const HOVER: Color = Color::from_rgb8(0x22, 0x28, 0x35);
 /// Unthemed-fallback divider hairline (Glyph dark `border` `#2a2d33`).
@@ -332,6 +364,34 @@ fn resolve_muted(theme: Option<&Theme>) -> Color {
     }
 }
 
+/// The ink `variant` paints a caption or a leading mark in: the label ink
+/// [`crate::badge`] resolves for the same variant, tier for tier (a test holds
+/// the two equal).
+fn resolve_tone(theme: Option<&Theme>, variant: BadgeVariant) -> Color {
+    let Some(theme) = theme else {
+        return match variant {
+            BadgeVariant::Success => TONE_SUCCESS,
+            BadgeVariant::Warning => TONE_WARNING,
+            BadgeVariant::Error => TONE_ERROR,
+            BadgeVariant::Info => TONE_INFO,
+            BadgeVariant::Neutral => MUTED_INK,
+            BadgeVariant::Accent => RING,
+        };
+    };
+    let scheme = theme.scheme();
+    let status = theme
+        .extension::<StatusPalette>()
+        .map(|s| s.colors(theme.brightness));
+    match variant {
+        BadgeVariant::Success => status.map_or(scheme.on_primary_container, |c| c.success),
+        BadgeVariant::Warning => status.map_or(scheme.on_primary_container, |c| c.warning),
+        BadgeVariant::Info => status.map_or(scheme.on_primary_container, |c| c.info),
+        BadgeVariant::Error => scheme.error,
+        BadgeVariant::Neutral => scheme.on_surface_variant,
+        BadgeVariant::Accent => scheme.primary,
+    }
+}
+
 fn resolve_hover(theme: Option<&Theme>) -> Color {
     match theme {
         Some(t) => t.scheme().surface_container_high,
@@ -414,7 +474,8 @@ pub struct PaletteItem {
     /// A leading glyph (a character run). [`icon`](Self::icon) wins when both
     /// are set.
     pub glyph: Option<String>,
-    /// A leading vector icon, filled in the muted ink.
+    /// A leading vector icon, filled in the muted ink or
+    /// [`mark_tone`](Self::mark_tone)'s.
     pub icon: Option<IconData>,
     /// Dim secondary text after the label.
     pub detail: Option<String>,
@@ -426,16 +487,26 @@ pub struct PaletteItem {
     pub hint_keys: Vec<String>,
     /// A disabled row dims, takes no press and is skipped by the highlight.
     pub enabled: bool,
+    /// The tone of the leading glyph or icon; `None` is the muted ink.
+    pub mark_tone: Option<BadgeVariant>,
+    /// The tone of the caption of the row's [`group`](Self::group); `None` is
+    /// the muted ink. The first row of a group (in `items` order) that sets one
+    /// decides.
+    pub group_tone: Option<BadgeVariant>,
+}
+
+/// Whether two optional icons are the same icon.
+fn same_icon(a: &Option<IconData>, b: &Option<IconData>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl PartialEq for PaletteItem {
     fn eq(&self, other: &Self) -> bool {
-        let same_icon = match (&self.icon, &other.icon) {
-            (Some(a), Some(b)) => a.same(b),
-            (None, None) => true,
-            _ => false,
-        };
-        same_icon
+        same_icon(&self.icon, &other.icon)
             && self.label == other.label
             && self.hint == other.hint
             && self.group == other.group
@@ -444,6 +515,8 @@ impl PartialEq for PaletteItem {
             && self.matches == other.matches
             && self.hint_keys == other.hint_keys
             && self.enabled == other.enabled
+            && self.mark_tone == other.mark_tone
+            && self.group_tone == other.group_tone
     }
 }
 
@@ -462,6 +535,8 @@ impl PaletteItem {
             matches: Vec::new(),
             hint_keys: Vec::new(),
             enabled: true,
+            mark_tone: None,
+            group_tone: None,
         }
     }
 
@@ -514,6 +589,21 @@ impl PaletteItem {
         self.enabled = enabled;
         self
     }
+
+    /// Paint the leading glyph or icon in a [`BadgeVariant`]'s ink (default
+    /// `None`, the muted ink).
+    pub fn mark_tone(mut self, tone: impl Into<Option<BadgeVariant>>) -> Self {
+        self.mark_tone = tone.into();
+        self
+    }
+
+    /// Paint the caption of the row's group in a [`BadgeVariant`]'s ink
+    /// (default `None`, the muted ink). One row of the group is enough; when
+    /// several set a tone, the first in `items` order decides.
+    pub fn group_tone(mut self, tone: impl Into<Option<BadgeVariant>>) -> Self {
+        self.group_tone = tone.into();
+        self
+    }
 }
 
 /// A view-held query-change callback.
@@ -551,6 +641,11 @@ pub struct CommandPaletteView<State: 'static> {
     width: Option<f64>,
     max_width: f64,
     preview_width: f64,
+    row_height: f64,
+    top_offset: Option<f64>,
+    section_dividers: bool,
+    prompt: String,
+    prompt_icon: Option<IconData>,
     footer: Option<AnyView<State>>,
     empty: Option<AnyView<State>>,
     preview: Option<AnyView<State>>,
@@ -588,6 +683,11 @@ where
         width: None,
         max_width: MAX_WIDTH,
         preview_width: DEFAULT_PREVIEW_WIDTH,
+        row_height: ROW_H,
+        top_offset: None,
+        section_dividers: false,
+        prompt: PROMPT.to_string(),
+        prompt_icon: None,
         footer: None,
         empty: None,
         preview: None,
@@ -680,6 +780,45 @@ impl<State: 'static> CommandPaletteView<State> {
     /// The preview pane's width (default [`DEFAULT_PREVIEW_WIDTH`]).
     pub fn preview_width(mut self, preview_width: f64) -> Self {
         self.preview_width = sane(preview_width, DEFAULT_PREVIEW_WIDTH);
+        self
+    }
+
+    /// Every result row's height, in logical px (default 34). A value too small
+    /// for the rows' text is raised to fit it; a non-finite one is the default.
+    pub fn row_height(mut self, row_height: f64) -> Self {
+        self.row_height = sane(row_height, ROW_H);
+        self
+    }
+
+    /// Put the panel's top edge this many logical px below the top of the
+    /// available area, moved up as far as needed to keep the whole panel
+    /// inside it. `None` (the default, and what a non-finite value means)
+    /// floats the panel 14 percent down the spare height.
+    pub fn top_offset(mut self, top_offset: impl Into<Option<f64>>) -> Self {
+        self.top_offset = top_offset.into().filter(|v| v.is_finite());
+        self
+    }
+
+    /// Draw a hairline above every group caption except the first (default
+    /// `false`). It takes no room of its own.
+    pub fn section_dividers(mut self, section_dividers: bool) -> Self {
+        self.section_dividers = section_dividers;
+        self
+    }
+
+    /// The text before the query field (default `">"`), replacing any
+    /// [`prompt_icon`](Self::prompt_icon). It is drawn on one line at its full
+    /// width, so keep it short; an empty one leaves no gap before the field.
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompt = prompt.into();
+        self.prompt_icon = None;
+        self
+    }
+
+    /// Lead the query field with a vector icon in the prompt's accent ink
+    /// instead of the [`prompt`](Self::prompt) text.
+    pub fn prompt_icon(mut self, icon: impl Into<IconData>) -> Self {
+        self.prompt_icon = Some(icon.into());
         self
     }
 
@@ -874,10 +1013,81 @@ pub fn show_command_palette<State, B, R>(
     );
 }
 
+/// A bounded run's layout, aligned to its own width so a right-to-left run
+/// does not start past the room the cut left over.
+fn hug(laid: TextLayout) -> TextLayout {
+    laid.aligned_to(laid.size().width as f32)
+}
+
+/// The size a run takes in its row: nothing when even a bare ellipsis is wider
+/// than the run's bound, in which case [`paint_run`] draws nothing.
+fn run_size(layout: &TextLayout) -> Size {
+    if layout.overflows_width() {
+        Size::ZERO
+    } else {
+        layout.size()
+    }
+}
+
+fn paint_run(layout: Option<&TextLayout>, origin: Point, scene: &mut dyn PaintScene) {
+    if let Some(layout) = layout.filter(|l| !l.overflows_width()) {
+        for run in layout.to_scene_runs(origin) {
+            scene.draw_glyph_run(run);
+        }
+    }
+}
+
+/// The room a row keeps for a label `label` wide: all of a short one, else
+/// [`LABEL_RESERVE`].
+fn label_reserve(label: f64) -> f64 {
+    label.min(LABEL_RESERVE)
+}
+
+/// What a row `room` wide shows at its trailing edge, given the natural widths
+/// of its label, hint and key caps: the hint's width bound (`None` leaves it
+/// whole) and whether the key caps show.
+///
+/// The hint gives up width before the key caps do, since the caps are the
+/// row's shortcut; caps that leave less than [`label_reserve`] go as well, and
+/// the hint then stays only if it fits whole in the room without them.
+fn fit_trailing(room: f64, label: f64, hint: f64, keys: f64) -> (Option<f32>, bool) {
+    let gap = |w: f64| if w > 0.0 { TRAIL_GAP + w } else { 0.0 };
+    let spare = room - label_reserve(label);
+    if gap(keys) > spare {
+        let whole = gap(hint) <= spare;
+        return (if whole { None } else { Some(0.0) }, keys <= 0.0);
+    }
+    let cut = gap(hint) > spare - gap(keys);
+    let hint_max = (spare - gap(keys) - TRAIL_GAP).max(0.0);
+    (cut.then_some(hint_max as f32), true)
+}
+
+/// The width bounds of a row's label and detail, given the `room` they share
+/// and their natural widths; `None` leaves a run unbounded.
+///
+/// The label keeps its natural width up to [`LABEL_SHARE`] of the room and the
+/// detail gets the rest; whatever one leaves unused of its share goes to the
+/// other. The detail yields when that share is under [`label_reserve`].
+fn share_width(room: f64, label: f64, detail: f64) -> (Option<f32>, Option<f32>) {
+    let mut label_max = (room * LABEL_SHARE).max(room - detail).max(0.0);
+    let mut detail_max = (room * (1.0 - LABEL_SHARE)).max(room - label).max(0.0);
+    let reserve = label_reserve(label);
+    if label_max < reserve {
+        label_max = reserve.min(room).max(0.0);
+        detail_max = (room - label_max).max(0.0);
+    }
+    (
+        (label > label_max).then_some(label_max as f32),
+        (detail > detail_max).then_some(detail_max as f32),
+    )
+}
+
 /// A minimal retained text run (mirrors `crate::alert`'s `GlyphLabel`).
 struct GlyphLabel {
     content: String,
     layout: Option<TextLayout>,
+    /// The width of the last unbounded layout.
+    natural_w: f64,
     guard: LayoutGuard,
 }
 
@@ -886,31 +1096,70 @@ impl GlyphLabel {
         Self {
             content: content.into(),
             layout: None,
+            natural_w: 0.0,
             guard: LayoutGuard::default(),
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle) -> Size {
+    /// The run's width in `style` when nothing bounds it. A run last laid out
+    /// bounded in the same style answers without being laid out again.
+    fn natural_width(&mut self, ctx: &mut LayoutCtx, style: &TextStyle) -> f64 {
+        let current = self
+            .layout
+            .as_ref()
+            .is_some_and(|l| self.guard.matches(style, l.max_width()));
+        if !current {
+            self.layout(ctx, style, None);
+        }
+        self.natural_w
+    }
+
+    /// Shape the run; with `max_width` it keeps to one line and ends in an
+    /// ellipsis when it overflows.
+    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
         if let Some(cached) = &self.layout
-            && self.guard.matches(style, None)
+            && self.guard.matches(style, max_width)
         {
-            return cached.size();
+            return run_size(cached);
         }
         let stamp = LayoutGuard::stamp(style);
         let text_ctx = ctx.text_context::<TextContext>();
-        let laid = text_ctx.layout(&self.content, style, None);
-        let size = laid.size();
+        let laid = if max_width.is_some() {
+            hug(text_ctx.layout_bounded(
+                &self.content,
+                style,
+                max_width,
+                Some(1),
+                TextOverflow::Ellipsis,
+            ))
+        } else {
+            let laid = text_ctx.layout(&self.content, style, None);
+            self.natural_w = laid.size().width;
+            laid
+        };
+        let size = run_size(&laid);
         self.layout = Some(laid);
-        self.guard.record(style, None, stamp);
+        self.guard.record(style, max_width, stamp);
         size
     }
 
+    /// Unbounded [`layout`](Self::layout) in `style`, recoloured to `tone`'s ink when set.
+    fn layout_toned(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        tone: Option<BadgeVariant>,
+    ) -> Size {
+        let Some(tone) = tone else {
+            return self.layout(ctx, style, None);
+        };
+        let mut toned = style.clone();
+        toned.color = resolve_tone(Theme::from_layout_ctx(ctx), tone);
+        self.layout(ctx, &toned, None)
+    }
+
     fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
-        if let Some(layout) = &self.layout {
-            for run in layout.to_scene_runs(origin) {
-                scene.draw_glyph_run(run);
-            }
-        }
+        paint_run(self.layout.as_ref(), origin, scene);
     }
 }
 
@@ -949,6 +1198,8 @@ struct RichLabel {
     content: String,
     emphasis: Vec<Range<usize>>,
     layout: Option<TextLayout>,
+    /// The width of the last unbounded layout.
+    natural_w: f64,
     guard: LayoutGuard,
     emphasis_ink: Option<Color>,
 }
@@ -959,19 +1210,39 @@ impl RichLabel {
             emphasis: sanitize_ranges(content, matches),
             content: content.to_string(),
             layout: None,
+            natural_w: 0.0,
             guard: LayoutGuard::default(),
             emphasis_ink: None,
         }
     }
 
-    /// Shape the label in `style`, its match ranges in `emphasis`'s colour.
-    fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, emphasis: Color) -> Size {
+    /// See [`GlyphLabel::natural_width`].
+    fn natural_width(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, emphasis: Color) -> f64 {
+        let current = self
+            .layout
+            .as_ref()
+            .is_some_and(|l| self.guard.matches(style, l.max_width()));
+        if !current {
+            self.layout(ctx, style, emphasis, None);
+        }
+        self.natural_w
+    }
+
+    /// Shape the label in `style`, its match ranges in `emphasis`'s colour,
+    /// bounded as [`GlyphLabel::layout`] is.
+    fn layout(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        emphasis: Color,
+        max_width: Option<f32>,
+    ) -> Size {
         let ink = (!self.emphasis.is_empty()).then_some(emphasis);
         if let Some(cached) = &self.layout
-            && self.guard.matches(style, None)
+            && self.guard.matches(style, max_width)
             && self.emphasis_ink == ink
         {
-            return cached.size();
+            return run_size(cached);
         }
         let stamp = LayoutGuard::stamp(style);
         let mut emph_style = style.clone();
@@ -988,20 +1259,23 @@ impl RichLabel {
         if at < self.content.len() || spans.is_empty() {
             spans.push(TextSpan::new(&self.content[at..], style));
         }
-        let laid = ctx.text_context::<TextContext>().layout_rich(&spans, None);
-        let size = laid.size();
+        let text_ctx = ctx.text_context::<TextContext>();
+        let laid = if max_width.is_some() {
+            hug(text_ctx.layout_rich_bounded(&spans, max_width, Some(1), TextOverflow::Ellipsis))
+        } else {
+            let laid = text_ctx.layout_rich(&spans, None);
+            self.natural_w = laid.size().width;
+            laid
+        };
+        let size = run_size(&laid);
         self.layout = Some(laid);
-        self.guard.record(style, None, stamp);
+        self.guard.record(style, max_width, stamp);
         self.emphasis_ink = ink;
         size
     }
 
     fn paint(&self, origin: Point, scene: &mut dyn PaintScene) {
-        if let Some(layout) = &self.layout {
-            for run in layout.to_scene_runs(origin) {
-                scene.draw_glyph_run(run);
-            }
-        }
+        paint_run(self.layout.as_ref(), origin, scene);
     }
 }
 
@@ -1025,9 +1299,30 @@ struct Row {
     hint: Option<GlyphLabel>,
     hint_size: Size,
     keys: Option<KbdCaps>,
+    /// Zero when the caps are left out of a narrow row.
     keys_size: Size,
     mark: Mark,
+    mark_tone: Option<BadgeVariant>,
     enabled: bool,
+}
+
+impl Row {
+    /// The tallest of the row's shaped runs.
+    fn text_height(&self) -> f64 {
+        let mark = match &self.mark {
+            Mark::Glyph { size, .. } => size.height,
+            Mark::Icon(_) => MARK_W,
+            Mark::None => 0.0,
+        };
+        [
+            self.label_size,
+            self.detail_size,
+            self.hint_size,
+            self.keys_size,
+        ]
+        .iter()
+        .fold(mark, |h, s| h.max(s.height))
+    }
 }
 
 /// One line of the result list, in display order.
@@ -1083,11 +1378,15 @@ pub struct CommandPaletteWidget {
     empty: Option<ChildPod>,
     preview: Option<ChildPod>,
     prompt: GlyphLabel,
+    /// Drawn instead of `prompt` when set, scaled into a [`MARK_W`] box.
+    prompt_icon: Option<BezPath>,
     prompt_size: Size,
     items: Vec<PaletteItem>,
     rows: Vec<Row>,
     captions: Vec<GlyphLabel>,
     caption_sizes: Vec<Size>,
+    /// Each caption's tone, parallel to `captions`.
+    caption_tones: Vec<Option<BadgeVariant>>,
     /// The result list in display order.
     lines: Vec<LineKind>,
     /// Item indices in display order (the highlight walks these).
@@ -1109,6 +1408,12 @@ pub struct CommandPaletteWidget {
     width: Option<f64>,
     max_width: f64,
     preview_width: f64,
+    /// The requested row height; `row_h` is what the last layout used, at
+    /// least the rows' text height.
+    row_height: f64,
+    row_h: f64,
+    top_offset: Option<f64>,
+    section_dividers: bool,
     dismissable: bool,
     on_close: Option<OnClose>,
     /// The shared back-press dismiss-signal cell (see the [module docs](self)'s
@@ -1157,6 +1462,21 @@ pub struct CommandPaletteWidget {
     scrim_captured: bool,
 }
 
+/// `icon`'s path scaled into a [`MARK_W`] box.
+fn icon_path(icon: &IconData) -> BezPath {
+    let (path, design) = icon.resolve();
+    let scale = if design > 0.0 { MARK_W / design } else { 1.0 };
+    Affine::scale(scale) * path
+}
+
+/// The tone of group `name`'s caption: the first one its rows set.
+fn caption_tone(items: &[PaletteItem], name: &str) -> Option<BadgeVariant> {
+    items
+        .iter()
+        .filter(|it| it.group.as_deref() == Some(name))
+        .find_map(|it| it.group_tone)
+}
+
 fn make_rows(items: &[PaletteItem]) -> Vec<Row> {
     items
         .iter()
@@ -1171,17 +1491,14 @@ fn make_rows(items: &[PaletteItem]) -> Vec<Row> {
                 .then(|| KbdCaps::new(it.hint_keys.clone(), GlyphKbdSize::Small, true)),
             keys_size: Size::ZERO,
             mark: match (&it.icon, &it.glyph) {
-                (Some(icon), _) => {
-                    let (path, design) = icon.resolve();
-                    let scale = if design > 0.0 { MARK_W / design } else { 1.0 };
-                    Mark::Icon(Affine::scale(scale) * path)
-                }
+                (Some(icon), _) => Mark::Icon(icon_path(icon)),
                 (None, Some(glyph)) => Mark::Glyph {
                     run: Box::new(GlyphLabel::new(glyph.clone())),
                     size: Size::ZERO,
                 },
                 (None, None) => Mark::None,
             },
+            mark_tone: it.mark_tone,
             enabled: it.enabled,
         })
         .collect()
@@ -1201,6 +1518,7 @@ impl CommandPaletteWidget {
             })
             .collect();
         self.lines = lines;
+        self.caption_tones = captions.iter().map(|c| caption_tone(items, c)).collect();
         self.caption_sizes = vec![Size::ZERO; captions.len()];
         self.captions = captions.into_iter().map(GlyphLabel::new).collect();
         self.has_marks = items
@@ -1237,12 +1555,14 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             footer: build(&self.footer, ctx),
             empty: build(&self.empty, ctx),
             preview: build(&self.preview, ctx),
-            prompt: GlyphLabel::new(PROMPT),
+            prompt: GlyphLabel::new(self.prompt.as_str()),
+            prompt_icon: self.prompt_icon.as_ref().map(icon_path),
             prompt_size: Size::ZERO,
             items: Vec::new(),
             rows: Vec::new(),
             captions: Vec::new(),
             caption_sizes: Vec::new(),
+            caption_tones: Vec::new(),
             lines: Vec::new(),
             display: Vec::new(),
             has_marks: false,
@@ -1263,6 +1583,10 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             width: self.width,
             max_width: self.max_width,
             preview_width: self.preview_width,
+            row_height: self.row_height,
+            row_h: self.row_height,
+            top_offset: self.top_offset,
+            section_dividers: self.section_dividers,
             dismissable: self.dismissable,
             on_close: self.on_close.clone(),
             last_seen_dismiss: self.dismiss_signal.as_ref().map(|s| s.get()).unwrap_or(0),
@@ -1374,6 +1698,20 @@ impl<State: 'static> View<State> for CommandPaletteView<State> {
             element.preview_width = self.preview_width;
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
+        if prev.row_height != self.row_height || prev.top_offset != self.top_offset {
+            element.row_height = self.row_height;
+            element.top_offset = self.top_offset;
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+        if prev.section_dividers != self.section_dividers {
+            element.section_dividers = self.section_dividers;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.prompt != self.prompt || !same_icon(&prev.prompt_icon, &self.prompt_icon) {
+            element.prompt = GlyphLabel::new(self.prompt.as_str());
+            element.prompt_icon = self.prompt_icon.as_ref().map(icon_path);
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
         element.dismissable = self.dismissable;
         element.on_select = frust::authoring::erase_callback_arg(&self.on_select);
         element.on_select_with = self
@@ -1438,7 +1776,7 @@ fn paint_row(
     theme: Option<&Theme>,
     scene: &mut dyn PaintScene,
 ) {
-    let mid = r.y0 + ROW_H / 2.0;
+    let mid = r.y0 + r.height() / 2.0;
     let mut x = r.x0 + ROW_PAD_X;
     if has_marks {
         match &row.mark {
@@ -1450,7 +1788,10 @@ fn paint_row(
             Mark::Icon(path) => scene.fill_path(
                 Point::new(x, mid - MARK_W / 2.0),
                 path,
-                &Brush::Solid(inks.muted),
+                &Brush::Solid(
+                    row.mark_tone
+                        .map_or(inks.muted, |tone| resolve_tone(theme, tone)),
+                ),
             ),
         }
         x += MARK_W + MARK_GAP;
@@ -1462,7 +1803,8 @@ fn paint_row(
         detail.paint(Point::new(dx, mid - row.detail_size.height / 2.0), scene);
     }
     let mut right = r.x1 - ROW_PAD_X;
-    let keys_at = row.keys.as_ref().map(|_| {
+    let keys = row.keys.as_ref().filter(|_| row.keys_size.width > 0.0);
+    let keys_at = keys.map(|_| {
         right -= row.keys_size.width;
         let at = Point::new(right, mid - row.keys_size.height / 2.0);
         right -= TRAIL_GAP;
@@ -1477,7 +1819,7 @@ fn paint_row(
             scene,
         );
     }
-    if let (Some(keys), Some(at)) = (&row.keys, keys_at) {
+    if let (Some(keys), Some(at)) = (keys, keys_at) {
         keys.paint(at, theme, scene);
     }
 }
@@ -1613,7 +1955,7 @@ impl CommandPaletteWidget {
         if n == 0 {
             return None;
         }
-        let per_page = ((self.viewport.height() / ROW_H).floor() as isize).max(1);
+        let per_page = ((self.viewport.height() / self.row_h).floor() as isize).max(1);
         let current = from.and_then(|i| self.display_pos(i)).map(|p| p as isize);
         let start = current.unwrap_or(if dir > 0 { 0 } else { n - 1 });
         let target = (start + dir * per_page).clamp(0, n - 1);
@@ -2033,34 +2375,23 @@ impl Widget for CommandPaletteWidget {
         }
         .max(0.0);
 
-        // Prompt glyph.
-        self.prompt_size = self.prompt.layout(ctx, &prompt_style);
+        // Prompt text or icon.
+        self.prompt_size = if self.prompt_icon.is_some() {
+            Size::new(MARK_W, MARK_W)
+        } else {
+            self.prompt.layout(ctx, &prompt_style, None)
+        };
+        let prompt_gap = if self.prompt_size.width > 0.0 {
+            PROMPT_GAP
+        } else {
+            0.0
+        };
 
         // Input field: fills the row minus the prompt + paddings.
-        let input_x = ROW_PAD_X + self.prompt_size.width + PROMPT_GAP;
+        let input_x = ROW_PAD_X + self.prompt_size.width + prompt_gap;
         let input_w = (panel_w - input_x - ROW_PAD_X).max(0.0);
         self.input
             .layout_child(ctx, &BoxConstraints::tight(Size::new(input_w, INPUT_ROW_H)));
-
-        // Result rows and captions.
-        for row in &mut self.rows {
-            row.label_size = row.label.layout(ctx, &label_style, accent);
-            row.detail_size = row
-                .detail
-                .as_mut()
-                .map_or(Size::ZERO, |d| d.layout(ctx, &detail_style));
-            row.hint_size = row
-                .hint
-                .as_mut()
-                .map_or(Size::ZERO, |h| h.layout(ctx, &hint_style));
-            row.keys_size = row.keys.as_mut().map_or(Size::ZERO, |k| k.measure(ctx));
-            if let Mark::Glyph { run, size } = &mut row.mark {
-                *size = run.layout(ctx, &detail_style);
-            }
-        }
-        for (caption, size) in self.captions.iter_mut().zip(&mut self.caption_sizes) {
-            *size = caption.layout(ctx, &caption_style);
-        }
 
         // Horizontal split: the list, then the preview pane when it fits.
         let inner_w = (panel_w - 2.0 * PANEL_PAD).max(0.0);
@@ -2072,6 +2403,72 @@ impl Widget for CommandPaletteWidget {
         } else {
             inner_w
         };
+
+        // Result rows and captions. The hint and key caps take what
+        // `fit_trailing` leaves them; the label and detail share the rest.
+        let mark_w = if self.has_marks {
+            MARK_W + MARK_GAP
+        } else {
+            0.0
+        };
+        for row in &mut self.rows {
+            let hint_w = row
+                .hint
+                .as_mut()
+                .map_or(0.0, |h| h.natural_width(ctx, &hint_style));
+            row.keys_size = row.keys.as_mut().map_or(Size::ZERO, |k| k.measure(ctx));
+            if let Mark::Glyph { run, size } = &mut row.mark {
+                *size = run.layout_toned(ctx, &detail_style, row.mark_tone);
+            }
+            let label_w = row.label.natural_width(ctx, &label_style, accent);
+            let row_w = list_w - 2.0 * ROW_PAD_X - mark_w;
+            let (hint_max, keys_shown) = fit_trailing(row_w, label_w, hint_w, row.keys_size.width);
+            row.hint_size = row
+                .hint
+                .as_mut()
+                .map_or(Size::ZERO, |h| h.layout(ctx, &hint_style, hint_max));
+            if !keys_shown {
+                row.keys_size = Size::ZERO;
+            }
+            let trailing: f64 = [row.hint_size.width, row.keys_size.width]
+                .iter()
+                .filter(|w| **w > 0.0)
+                .map(|w| TRAIL_GAP + w)
+                .sum();
+            let mut room = row_w - trailing;
+            let detail_w = row
+                .detail
+                .as_mut()
+                .map_or(0.0, |d| d.natural_width(ctx, &detail_style));
+            let (label_max, detail_max) =
+                if detail_w > 0.0 && room - DETAIL_GAP < label_reserve(label_w) {
+                    // Not even the gap before a detail fits beside the label.
+                    (share_width(room, label_w, 0.0).0, Some(0.0))
+                } else {
+                    if detail_w > 0.0 {
+                        room -= DETAIL_GAP;
+                    }
+                    share_width(room, label_w, detail_w)
+                };
+            row.label_size = row.label.layout(ctx, &label_style, accent, label_max);
+            row.detail_size = row
+                .detail
+                .as_mut()
+                .map_or(Size::ZERO, |d| d.layout(ctx, &detail_style, detail_max));
+        }
+        self.row_h = self
+            .rows
+            .iter()
+            .fold(self.row_height, |h, row| h.max(row.text_height()));
+        let row_h = self.row_h;
+        for ((caption, size), tone) in self
+            .captions
+            .iter_mut()
+            .zip(&mut self.caption_sizes)
+            .zip(&self.caption_tones)
+        {
+            *size = caption.layout_toned(ctx, &caption_style, *tone);
+        }
 
         // Vertical budget: the panel stops at `max_height`; the body scrolls.
         let footer_size = self.footer.as_mut().map(|p| {
@@ -2095,7 +2492,7 @@ impl Widget for CommandPaletteWidget {
             tops.push(content_h);
             content_h += match line {
                 LineKind::Caption(_) => CAPTION_H,
-                LineKind::Item(_) => ROW_H,
+                LineKind::Item(_) => row_h,
             };
         }
         let empty_size = if self.items.is_empty() {
@@ -2125,7 +2522,12 @@ impl Widget for CommandPaletteWidget {
 
         let panel_h = PANEL_PAD * 2.0 + INPUT_ROW_H + body_h + footer_h;
         let panel_x = ((area_w - panel_w) / 2.0).max(0.0);
-        let panel_y = ((area_h - panel_h) * TOP_FRACTION).max(0.0);
+        let panel_y = match self.top_offset {
+            // An unbounded area has no bottom edge to stay above.
+            Some(px) if !bounded_h => px.max(0.0),
+            Some(px) => px.clamp(0.0, (area_h - panel_h).max(0.0)),
+            None => ((area_h - panel_h) * TOP_FRACTION).max(0.0),
+        };
         self.panel = Rect::new(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h);
         self.input_rect = Rect::new(
             panel_x + PANEL_PAD,
@@ -2145,7 +2547,7 @@ impl Widget for CommandPaletteWidget {
         for (line, top) in self.lines.iter().zip(tops) {
             let (h, slot) = match *line {
                 LineKind::Caption(c) => (CAPTION_H, self.caption_rects.get_mut(c)),
-                LineKind::Item(i) => (ROW_H, self.row_rects.get_mut(i)),
+                LineKind::Item(i) => (row_h, self.row_rects.get_mut(i)),
             };
             if let Some(slot) = slot {
                 *slot = Rect::new(list_x0, body_top + top, list_x1, body_top + top + h);
@@ -2262,12 +2664,17 @@ impl Widget for CommandPaletteWidget {
             &Brush::Solid(with_alpha(resolve_ring(theme), RING_ALPHA)),
         );
 
-        // Prompt glyph, vertically centered in the input row.
+        // Prompt text or icon, vertically centered in the input row.
         let prompt_origin = Point::new(
             self.input_rect.x0 + ROW_PAD_X,
             self.input_rect.y0 + (INPUT_ROW_H - self.prompt_size.height) / 2.0,
         ) + origin_v;
-        self.prompt.paint(prompt_origin, scene);
+        match &self.prompt_icon {
+            Some(path) => {
+                scene.fill_path(prompt_origin, path, &Brush::Solid(resolve_ring(theme)));
+            }
+            None => self.prompt.paint(prompt_origin, scene),
+        }
 
         // The input field.
         self.input.paint_child(ctx, scene);
@@ -2279,9 +2686,9 @@ impl Widget for CommandPaletteWidget {
             scene.push_clip(ctx.origin() + vp.origin().to_vec2(), vp.size());
             let highlight = self.highlight();
             for line in &self.lines {
-                let (local, h) = match *line {
-                    LineKind::Caption(c) => (self.caption_rects.get(c), CAPTION_H),
-                    LineKind::Item(i) => (self.row_rects.get(i), ROW_H),
+                let local = match *line {
+                    LineKind::Caption(c) => self.caption_rects.get(c),
+                    LineKind::Item(i) => self.row_rects.get(i),
                 };
                 let Some(local) = local.copied() else {
                     continue;
@@ -2293,8 +2700,15 @@ impl Widget for CommandPaletteWidget {
                 let abs = r + origin_v;
                 match *line {
                     LineKind::Caption(c) => {
+                        if self.section_dividers && c > 0 {
+                            let line = Size::new(abs.width(), DIVIDER_W);
+                            scene.fill_rect(abs.origin(), line, inks.divider);
+                        }
                         let size = self.caption_sizes[c];
-                        let at = Point::new(abs.x0 + ROW_PAD_X, abs.y0 + (h - size.height) / 2.0);
+                        let at = Point::new(
+                            abs.x0 + ROW_PAD_X,
+                            abs.y0 + (CAPTION_H - size.height) / 2.0,
+                        );
                         self.captions[c].paint(at, scene);
                     }
                     LineKind::Item(i) => {
@@ -2581,7 +2995,7 @@ mod tests {
     use frust_core::RenderRoot;
     use frust_widgets::navigator;
     use std::any::Any;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     fn ft_ms(ms: f64) -> FrameTime {
         FrameTime::from_nanos((ms * 1_000_000.0) as u64)
@@ -2625,10 +3039,19 @@ mod tests {
         View::<AppState>::build(view, &mut BuildCtx::new(&mut counter))
     }
 
+    thread_local! {
+        /// The text context every [`layout`] and [`layout_in`] of a test shares.
+        ///
+        /// Font registration is process-wide and a new context picks up what is
+        /// registered when it is built, so a context per layout lets a sibling
+        /// test that registers the bundled faces change the face, and the width,
+        /// of the same text between two layouts of one test. A built context
+        /// keeps its faces.
+        static LAYOUT_TEXT: RefCell<TextContext> = RefCell::new(TextContext::new());
+    }
+
     fn layout(w: &mut CommandPaletteWidget) {
-        let mut tcx = TextContext::new();
-        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
-        w.layout(&mut lctx, &BoxConstraints::tight(Size::new(800.0, 600.0)));
+        layout_in(w, Size::new(800.0, 600.0));
     }
 
     fn dispatch(
@@ -3623,9 +4046,10 @@ mod tests {
     }
 
     fn layout_in(w: &mut CommandPaletteWidget, area: Size) {
-        let mut tcx = TextContext::new();
-        let mut lctx = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
-        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        LAYOUT_TEXT.with_borrow_mut(|tcx| {
+            let mut lctx = LayoutCtx::with_text_context(tcx as &mut dyn Any);
+            w.layout(&mut lctx, &BoxConstraints::tight(area));
+        });
     }
 
     /// A fixed-size leaf view for the footer, empty and preview slots.
@@ -4671,5 +5095,813 @@ mod tests {
         assert!(state.selected.is_empty(), "Alt+Enter selects nothing");
         root.event(&mut state, &key(NamedKey::Enter));
         assert_eq!(state.selected, vec![0]);
+    }
+
+    // -- Row height, top offset, section dividers, prompt and tones ------
+
+    const TONES: [BadgeVariant; 6] = [
+        BadgeVariant::Success,
+        BadgeVariant::Warning,
+        BadgeVariant::Error,
+        BadgeVariant::Info,
+        BadgeVariant::Neutral,
+        BadgeVariant::Accent,
+    ];
+
+    /// Records glyph-run and filled-path inks and every rect fill.
+    #[derive(Default)]
+    struct InkRecorder {
+        rects: Vec<(Point, Size, Color)>,
+        runs: Vec<Color>,
+        paths: Vec<(Point, Color)>,
+    }
+    impl PaintScene for InkRecorder {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.rects.push((o, s, c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            if let Brush::Solid(c) = &run.brush {
+                self.runs.push(*c);
+            }
+        }
+        fn fill_path(&mut self, o: Point, _p: &BezPath, brush: &Brush) {
+            if let Brush::Solid(c) = brush {
+                self.paths.push((o, *c));
+            }
+        }
+    }
+
+    /// Lay `w` out and paint it, settled, under `theme`.
+    fn ink_paint(w: &mut CommandPaletteWidget, theme: Option<&Theme>) -> InkRecorder {
+        let mut tcx = TextContext::new();
+        let area = Size::new(800.0, 600.0);
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        let mut rec = InkRecorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area);
+        if let Some(t) = theme {
+            pctx = pctx.with_theme(t);
+        }
+        w.paint(&mut pctx, &mut rec);
+        rec
+    }
+
+    /// The ink a real badge of `variant` paints its label in.
+    fn badge_ink(theme: Option<&Theme>, variant: BadgeVariant) -> Color {
+        let mut counter = 0u64;
+        let view = crate::badge::badge("x", variant);
+        let mut w = View::<()>::build(&view, &mut BuildCtx::new(&mut counter));
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        let size = w.layout(&mut lctx, &BoxConstraints::loose(Size::new(200.0, 50.0)));
+        let mut rec = InkRecorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, size);
+        if let Some(t) = theme {
+            pctx = pctx.with_theme(t);
+        }
+        w.paint(&mut pctx, &mut rec);
+        rec.runs[0]
+    }
+
+    fn rebuild_flags(
+        w: &mut CommandPaletteWidget,
+        prev: &CommandPaletteView<AppState>,
+        next: &CommandPaletteView<AppState>,
+    ) -> ChangeFlags {
+        let mut counter = 1000u64;
+        View::<AppState>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
+    }
+
+    #[test]
+    fn a_row_height_sizes_the_list_and_its_hit_targets() {
+        let mut w = build_widget(&palette(items(3)).row_height(44.0));
+        layout(&mut w);
+        for r in &w.row_rects {
+            assert_close!(r.height(), 44.0);
+        }
+        assert_close!(w.viewport.height(), 3.0 * 44.0);
+        // A press just inside a row's lower edge selects that row.
+        let mut state = AppState::default();
+        let row = w.row_rects[1];
+        let (x, y) = (row.center().x, row.y1 - 0.5);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, x, y));
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, x, y));
+        assert_eq!(state.selected, vec![1]);
+    }
+
+    #[test]
+    fn paging_and_scrolling_into_view_follow_the_row_height() {
+        let mut w = build_widget(&palette(items(40)).row_height(60.0).max_height(300.0));
+        layout(&mut w);
+        assert_close!(w.overflow, 40.0 * 60.0 - w.viewport.height());
+        let mut state = AppState::default();
+        dispatch(&mut w, &mut state, &key(NamedKey::PageDown));
+        let page = (w.viewport.height() / 60.0).floor() as usize;
+        assert_eq!(w.highlight(), Some(page));
+        let shown = w.scrolled(w.row_rects[page]);
+        assert!(shown.y0 >= w.viewport.y0 && shown.y1 <= w.viewport.y1 + 1e-9);
+    }
+
+    #[test]
+    fn a_row_height_under_the_text_is_raised_and_a_non_finite_one_is_the_default() {
+        for small in [0.0, -5.0, 3.0] {
+            let mut w = build_widget(&palette(items(2)).row_height(small));
+            layout(&mut w);
+            let text = w.rows[0].text_height();
+            assert!(text >= w.rows[0].label_size.height && text > 10.0);
+            assert_close!(w.row_rects[0].height(), text);
+            assert_close!(w.row_rects[1].y0, w.row_rects[0].y1);
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut w = build_widget(&palette(items(2)).row_height(bad));
+            layout(&mut w);
+            assert_close!(w.row_rects[0].height(), ROW_H);
+        }
+    }
+
+    #[test]
+    fn a_top_offset_places_the_panel_and_stays_inside_the_area() {
+        let top = |offset: Option<f64>| {
+            let mut w = build_widget(&palette(items(3)).top_offset(offset));
+            layout(&mut w);
+            (w.panel.y0, w.panel.y1, w.input_rect.y0)
+        };
+        let (y0, _, input) = top(Some(70.0));
+        assert_eq!((y0, input), (70.0, 70.0 + PANEL_PAD));
+        let (y0, y1, _) = top(Some(5000.0));
+        assert_close!(y1, 600.0, "a too-large offset ends at the area's bottom");
+        assert!(y0 > 0.0);
+        assert_eq!(top(Some(-20.0)).0, 0.0);
+        assert_eq!(top(Some(f64::NAN)), top(None));
+        assert_close!(top(None).0, (600.0 - 158.0) * TOP_FRACTION);
+        // A bare number works too.
+        let mut w = build_widget(&palette(items(3)).top_offset(12.0));
+        layout(&mut w);
+        assert_eq!(w.panel.y0, 12.0);
+    }
+
+    #[test]
+    fn section_dividers_sit_above_every_caption_but_the_first() {
+        let theme = Theme::neutral();
+        let hairlines = |w: &mut CommandPaletteWidget| -> Vec<(Point, Size)> {
+            ink_paint(w, Some(&theme))
+                .rects
+                .into_iter()
+                .filter(|r| r.1.height == DIVIDER_W)
+                .map(|(o, s, c)| {
+                    assert_eq!(c, theme.scheme().outline_variant);
+                    (o, s)
+                })
+                .collect()
+        };
+        let mut items = grouped_items();
+        items.push(PaletteItem::new("last").group("More"));
+        let mut plain = build_widget(&palette(items.clone()));
+        assert!(hairlines(&mut plain).is_empty(), "none by default");
+
+        let mut w = build_widget(&palette(items).section_dividers(true));
+        let lines = hairlines(&mut w);
+        assert_eq!(w.caption_rects.len(), 3);
+        let expected: Vec<(Point, Size)> = w.caption_rects[1..]
+            .iter()
+            .map(|r| (r.origin(), Size::new(r.width(), DIVIDER_W)))
+            .collect();
+        assert_eq!(lines, expected);
+        assert_eq!(w.caption_rects, plain.caption_rects, "they take no room");
+        assert_eq!(w.row_rects, plain.row_rects);
+    }
+
+    #[test]
+    fn a_custom_prompt_is_laid_out_and_the_field_starts_after_it() {
+        let field_x = |w: &CommandPaletteWidget| w.input.origin().x - w.input_rect.x0;
+        let mut plain = build_widget(&palette(items(1)));
+        layout(&mut plain);
+        assert_eq!(plain.prompt.content, ">");
+
+        let mut w = build_widget(&palette(items(1)).prompt("find:"));
+        layout(&mut w);
+        assert_eq!(w.prompt.content, "find:");
+        assert!(w.prompt_size.width > plain.prompt_size.width);
+        assert_close!(field_x(&w), ROW_PAD_X + w.prompt_size.width + PROMPT_GAP);
+
+        let mut w = build_widget(&palette(items(1)).prompt(""));
+        layout(&mut w);
+        assert_close!(field_x(&w), ROW_PAD_X, "no prompt, no gap");
+    }
+
+    #[test]
+    fn a_prompt_icon_replaces_the_prompt_text_in_the_accent_ink() {
+        let theme = Theme::neutral();
+        let icon = palette(Vec::new()).prompt_icon(frust::icons::REFRESH);
+        let mut w = build_widget(&icon);
+        let rec = ink_paint(&mut w, Some(&theme));
+        let at = Point::new(
+            w.input_rect.x0 + ROW_PAD_X,
+            w.input_rect.y0 + (INPUT_ROW_H - MARK_W) / 2.0,
+        );
+        assert_eq!(rec.paths, vec![(at, theme.scheme().primary)]);
+        assert!(!rec.runs.contains(&theme.scheme().primary), "no text");
+        assert_close!(
+            w.input.origin().x - w.input_rect.x0,
+            ROW_PAD_X + MARK_W + PROMPT_GAP
+        );
+        // The prompt text set last wins.
+        let mut w = build_widget(
+            &palette(Vec::new())
+                .prompt_icon(frust::icons::REFRESH)
+                .prompt("$"),
+        );
+        assert!(ink_paint(&mut w, Some(&theme)).paths.is_empty());
+    }
+
+    #[test]
+    fn a_tone_is_the_ink_a_badge_paints_for_that_variant() {
+        let mut bare = Theme::neutral();
+        bare.extensions = Default::default();
+        assert!(bare.extension::<StatusPalette>().is_none());
+        let light = Theme::neutral().with_brightness(frust::Brightness::Light);
+        let glyph = crate::baseline();
+        for theme in [None, Some(&glyph), Some(&light), Some(&bare)] {
+            for tone in TONES {
+                assert_eq!(
+                    resolve_tone(theme, tone),
+                    badge_ink(theme, tone),
+                    "{tone:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toned_captions_and_marks_paint_their_tone_and_the_rest_stays_muted() {
+        let light = Theme::neutral().with_brightness(frust::Brightness::Light);
+        let glyph = crate::baseline();
+        for theme in [None, Some(&glyph), Some(&light)] {
+            let warning = badge_ink(theme, BadgeVariant::Warning);
+            let error = badge_ink(theme, BadgeVariant::Error);
+            let info = badge_ink(theme, BadgeVariant::Info);
+            let muted = resolve_muted(theme);
+            let mut w = build_widget(&palette(vec![
+                PaletteItem::new("a")
+                    .icon(frust::icons::REFRESH)
+                    .mark_tone(BadgeVariant::Error),
+                PaletteItem::new("b").icon(frust::icons::REFRESH),
+                PaletteItem::new("c")
+                    .glyph("*")
+                    .mark_tone(BadgeVariant::Info)
+                    .group("One"),
+                // A later row may carry the tone; the first one set decides.
+                PaletteItem::new("d")
+                    .group("One")
+                    .group_tone(BadgeVariant::Warning),
+                PaletteItem::new("e")
+                    .group("One")
+                    .group_tone(BadgeVariant::Success),
+                PaletteItem::new("f").group("Two"),
+            ]));
+            assert_eq!(w.caption_tones, [Some(BadgeVariant::Warning), None]);
+            let rec = ink_paint(&mut w, theme);
+            let icons: Vec<Color> = rec.paths.iter().map(|p| p.1).collect();
+            assert_eq!(icons, [error, muted]);
+            let label = resolve_label(theme);
+            // From the rows on: the prompt and the field paint first.
+            assert!(
+                rec.runs.ends_with(&[
+                    label, label, warning, info, label, label, label, muted, label
+                ]),
+                "{:?}",
+                rec.runs
+            );
+        }
+    }
+
+    #[test]
+    fn changing_an_option_flags_the_pass_it_needs() {
+        let base = || palette(grouped_items());
+        let both = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        let toned = |f: fn(PaletteItem) -> PaletteItem| {
+            let mut items = grouped_items();
+            items[0] = f(items[0].clone());
+            palette(items)
+        };
+        for (next, expected) in [
+            (base(), ChangeFlags::NONE),
+            (base().row_height(44.0), both),
+            (base().top_offset(70.0), both),
+            (base().section_dividers(true), ChangeFlags::PAINT),
+            (base().prompt("$"), both),
+            (base().prompt_icon(frust::icons::REFRESH), both),
+            (toned(|it| it.mark_tone(BadgeVariant::Info)), both),
+            (toned(|it| it.group_tone(BadgeVariant::Info)), both),
+        ] {
+            let prev = base();
+            let mut w = build_widget(&prev);
+            layout(&mut w);
+            // The rebuilt widget lays out as a fresh one does.
+            assert_eq!(rebuild_flags(&mut w, &prev, &next), expected);
+            layout(&mut w);
+            let mut fresh = build_widget(&next);
+            layout(&mut fresh);
+            assert_eq!(w.panel, fresh.panel);
+            assert_eq!(w.row_rects, fresh.row_rects);
+            assert_eq!(w.input.origin(), fresh.input.origin());
+            assert_eq!(w.caption_tones, fresh.caption_tones);
+            assert_eq!(w.section_dividers, fresh.section_dividers);
+        }
+    }
+
+    /// A leaf reporting the width a narrow string takes in [`PROBE_FAMILY`],
+    /// else in the proportional system face.
+    #[cfg(feature = "bundled-fonts")]
+    struct FaceProbe(Rc<Cell<f64>>);
+    #[cfg(feature = "bundled-fonts")]
+    impl<S: 'static> View<S> for FaceProbe {
+        type Element = FaceProbe;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> FaceProbe {
+            FaceProbe(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, e: &mut FaceProbe, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            e.0 = self.0.clone();
+            ChangeFlags::LAYOUT
+        }
+    }
+    #[cfg(feature = "bundled-fonts")]
+    impl Widget for FaceProbe {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.0.set(probe_width(ctx.text_context::<TextContext>()));
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    /// A family only
+    /// [`a_registration_between_two_layouts_leaves_them_alike`] registers. As
+    /// long as "Space Mono", whose name it replaces in a bundled face.
+    #[cfg(feature = "bundled-fonts")]
+    const PROBE_FAMILY: &str = "Probe Face";
+
+    #[cfg(feature = "bundled-fonts")]
+    fn probe_width(tcx: &mut TextContext) -> f64 {
+        let family = FontFamily::stack_with_generic([PROBE_FAMILY], GenericSlot::SansSerif);
+        let style = TextStyle::new(20.0, Color::BLACK).with_family(family);
+        tcx.layout("iiiiiiii", &style, None).size().width
+    }
+
+    /// Registers a bundled Space Mono face process-wide as [`PROBE_FAMILY`].
+    #[cfg(feature = "bundled-fonts")]
+    fn register_probe_family() {
+        let utf16 = |name: &str| -> Vec<u8> {
+            let units = name.encode_utf16();
+            units.flat_map(u16::to_be_bytes).collect()
+        };
+        let (from, to) = (utf16("Space Mono"), utf16(PROBE_FAMILY));
+        assert_eq!(from.len(), to.len(), "the name table keeps its offsets");
+        let named = |face: &&&[u8]| face.windows(from.len()).any(|w| w == from);
+        let mut face = crate::font_data().iter().find(named).unwrap().to_vec();
+        for at in 0..=face.len() - from.len() {
+            if face[at..].starts_with(&from) {
+                face[at..at + to.len()].copy_from_slice(&to);
+            }
+        }
+        let families = TextContext::new().register_fonts(face).unwrap();
+        assert_eq!(families[0].name, PROBE_FAMILY);
+    }
+
+    /// The layouts of one test share one text context, so a registration
+    /// another test makes between them cannot change their faces.
+    ///
+    /// The registered family is this test's own: whatever the other tests
+    /// registered before, it is unknown at the first layout, and a context
+    /// built after the registration resolves it.
+    #[cfg(feature = "bundled-fonts")]
+    #[test]
+    fn a_registration_between_two_layouts_leaves_them_alike() {
+        let lay_out = || {
+            let width = Rc::new(Cell::new(0.0));
+            let view = palette(grouped_items()).footer(FaceProbe(width.clone()));
+            let mut w = build_widget(&view);
+            layout(&mut w);
+            (width.get(), w)
+        };
+        let (early_width, early) = lay_out();
+        register_probe_family();
+        let new_width = probe_width(&mut TextContext::new());
+        assert_ne!(new_width, early_width, "a new context takes the new face");
+        let (late_width, late) = lay_out();
+        assert_eq!(late_width, early_width, "the shared one keeps its own");
+        assert_eq!(late.prompt_size, early.prompt_size);
+        assert_eq!(late.input.origin(), early.input.origin());
+        assert_eq!(late.row_rects, early.row_rects);
+    }
+
+    // -- Long labels and details -----------------------------------------
+
+    const LONG: &str = "a very long piece of row text that keeps going well past the width of any \
+                        panel these tests lay out, and then some more";
+
+    /// The one row of `item`'s palette laid out in a panel `width` wide.
+    fn sized_row(item: PaletteItem, width: f64) -> CommandPaletteWidget {
+        let mut w = build_widget(&palette(vec![item]).width(width));
+        layout(&mut w);
+        w
+    }
+
+    /// The width row 0 leaves its label, detail and the gap between them.
+    fn text_room(w: &CommandPaletteWidget) -> f64 {
+        let row = &w.rows[0];
+        let mut room = w.row_rects[0].width() - 2.0 * ROW_PAD_X;
+        if w.has_marks {
+            room -= MARK_W + MARK_GAP;
+        }
+        for trailing in [row.hint_size.width, row.keys_size.width] {
+            if trailing > 0.0 {
+                room -= trailing + TRAIL_GAP;
+            }
+        }
+        room
+    }
+
+    fn label_cut(w: &CommandPaletteWidget) -> bool {
+        w.rows[0].label.layout.as_ref().unwrap().is_ellipsized()
+    }
+
+    fn detail_cut(w: &CommandPaletteWidget) -> bool {
+        let detail = w.rows[0].detail.as_ref().unwrap();
+        detail.layout.as_ref().unwrap().is_ellipsized()
+    }
+
+    /// The x of every painted glyph.
+    #[derive(Default)]
+    struct GlyphXs(Vec<f64>);
+    impl PaintScene for GlyphXs {
+        fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
+            let x = run.transform.translation().x;
+            self.0.extend(run.glyphs.iter().map(|g| x + f64::from(g.x)));
+        }
+    }
+
+    fn row_glyph_xs(w: &CommandPaletteWidget) -> Vec<f64> {
+        let ink = Color::BLACK;
+        let inks = Inks {
+            label: ink,
+            muted: ink,
+            hover: ink,
+            divider: ink,
+        };
+        let mut rec = GlyphXs::default();
+        paint_row(
+            &w.rows[0],
+            w.row_rects[0],
+            w.has_marks,
+            inks,
+            None,
+            &mut rec,
+        );
+        rec.0
+    }
+
+    #[test]
+    fn a_long_label_ends_before_the_hint_and_key_caps() {
+        let keys = || vec!["Ctrl".to_string(), "O".to_string()];
+        for item in [
+            PaletteItem::new(LONG),
+            PaletteItem::new(LONG).hint("recent"),
+            PaletteItem::new(LONG).hint_keys(keys()),
+            PaletteItem::new(LONG)
+                .glyph("*")
+                .hint("recent")
+                .hint_keys(keys()),
+        ] {
+            let natural = sized_row(item.clone(), 800.0).rows[0].hint_size;
+            let w = sized_row(item, 400.0);
+            let row = &w.rows[0];
+            assert!(label_cut(&w));
+            assert_eq!(row.hint_size, natural, "the hint is never cut");
+            let room = text_room(&w);
+            assert!(row.label_size.width <= room + 1e-3);
+            assert!(row.label_size.width > room - 20.0, "and fills its room");
+        }
+    }
+
+    #[test]
+    fn a_long_detail_ends_before_the_hint_and_leaves_a_short_label_whole() {
+        let w = sized_row(PaletteItem::new("open").detail(LONG).hint("recent"), 400.0);
+        let row = &w.rows[0];
+        assert!(!label_cut(&w) && detail_cut(&w));
+        let used = row.label_size.width + DETAIL_GAP + row.detail_size.width;
+        assert!(used <= text_room(&w) + 1e-3);
+        assert!(used > text_room(&w) - 20.0, "the detail takes the rest");
+    }
+
+    #[test]
+    fn a_long_label_and_detail_share_the_row_sixty_to_forty() {
+        let w = sized_row(PaletteItem::new(LONG).detail(LONG).hint("recent"), 500.0);
+        assert!(label_cut(&w) && detail_cut(&w));
+        let room = text_room(&w) - DETAIL_GAP;
+        for (size, share) in [(w.rows[0].label_size, 0.6), (w.rows[0].detail_size, 0.4)] {
+            assert!(size.width <= room * share + 1e-3);
+            assert!(size.width > room * share - 20.0);
+        }
+        // A short detail stays whole and its unused share goes to the label.
+        let w = sized_row(PaletteItem::new(LONG).detail("x").hint("recent"), 500.0);
+        assert!(label_cut(&w) && !detail_cut(&w));
+        assert!(w.rows[0].label_size.width > (text_room(&w) - DETAIL_GAP) * 0.8);
+    }
+
+    #[test]
+    fn widths_are_shared_only_when_the_row_overflows() {
+        assert_eq!(share_width(100.0, 70.0, 30.0), (None, None));
+        assert_eq!(share_width(100.0, 90.0, 20.0), (Some(80.0), None));
+        assert_eq!(share_width(100.0, 50.0, 90.0), (None, Some(50.0)));
+        assert_eq!(share_width(100.0, 90.0, 90.0), (Some(60.0), Some(40.0)));
+        assert_eq!(share_width(-5.0, 9.0, 0.0), (Some(0.0), None));
+    }
+
+    #[test]
+    fn matches_in_the_visible_part_of_a_cut_label_stay_highlighted() {
+        let theme = crate::baseline();
+        let len = LONG.len();
+        let long = |matches| vec![PaletteItem::new(LONG).hint("recent").matches(matches)];
+        let plain = accent_runs(long(Vec::new()), &theme);
+        let cut = accent_runs(long(vec![0..1, 7..11, len - 4..len]), &theme);
+        assert_eq!(cut, plain + 2, "the range past the cut paints nothing");
+        // A range the cut falls inside keeps its visible part highlighted.
+        let straddling = accent_runs(long(std::iter::once(2..len).collect()), &theme);
+        assert!(straddling > plain);
+    }
+
+    #[test]
+    fn a_panel_width_change_cuts_the_row_again() {
+        let item = || vec![PaletteItem::new(LONG).detail(LONG).hint("recent")];
+        let mut w = build_widget(&palette(item()));
+        let sizes = |w: &CommandPaletteWidget| (w.rows[0].label_size, w.rows[0].detail_size);
+        let mut seen = Vec::new();
+        for area_w in [500.0, 320.0, 500.0] {
+            layout_in(&mut w, Size::new(area_w, 600.0));
+            let mut fresh = build_widget(&palette(item()));
+            layout_in(&mut fresh, Size::new(area_w, 600.0));
+            assert_eq!(sizes(&w), sizes(&fresh), "at {area_w}");
+            seen.push(sizes(&w).0.width);
+        }
+        assert!(seen[1] < seen[0]);
+        assert_close!(seen[0], seen[2]);
+        // Wide enough again, a cut label comes back whole.
+        let mut w = build_widget(&palette(vec![PaletteItem::new("a moderately long label")]));
+        layout_in(&mut w, Size::new(120.0, 600.0));
+        assert!(label_cut(&w));
+        layout_in(&mut w, Size::new(500.0, 600.0));
+        assert!(!label_cut(&w));
+    }
+
+    #[test]
+    fn a_cut_right_to_left_label_starts_at_the_label_origin() {
+        let rtl = "שלום עולם זהו טקסט ארוך מאוד שלא נכנס בשורה אחת של הלוח";
+        let w = sized_row(PaletteItem::new(rtl).hint("recent"), 300.0);
+        assert!(label_cut(&w));
+        let first = row_glyph_xs(&w).into_iter().fold(f64::INFINITY, f64::min);
+        let origin = w.row_rects[0].x0 + ROW_PAD_X;
+        assert!((first - origin).abs() < 0.01, "{first} at {origin}");
+    }
+
+    // -- A label keeps a readable width ----------------------------------
+
+    fn many_keys() -> Vec<String> {
+        ["Ctrl", "Alt", "Shift", "Super", "Enter"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// How many paths row 0 strokes: one border per painted key cap.
+    fn caps_painted(w: &CommandPaletteWidget) -> usize {
+        #[derive(Default)]
+        struct Strokes(usize);
+        impl PaintScene for Strokes {
+            fn fill_rect(&mut self, _o: Point, _s: Size, _c: Color) {}
+            fn draw_text(&mut self, _o: Point, _t: &str) {}
+            fn stroke_path(&mut self, _o: Point, _p: &BezPath, _w: f64, _b: &Brush) {
+                self.0 += 1;
+            }
+        }
+        let ink = Color::BLACK;
+        let inks = Inks {
+            label: ink,
+            muted: ink,
+            hover: ink,
+            divider: ink,
+        };
+        let mut rec = Strokes::default();
+        paint_row(
+            &w.rows[0],
+            w.row_rects[0],
+            w.has_marks,
+            inks,
+            None,
+            &mut rec,
+        );
+        rec.0
+    }
+
+    /// Row 0 paints a label from its origin, and nothing it paints overlaps.
+    fn assert_label_reads(w: &CommandPaletteWidget) {
+        let row = &w.rows[0];
+        let width = row.label_size.width;
+        assert!(width >= LABEL_MIN_W, "the label is only {width} wide");
+        let mark = if w.has_marks { MARK_W + MARK_GAP } else { 0.0 };
+        let origin = w.row_rects[0].x0 + ROW_PAD_X + mark;
+        let xs = row_glyph_xs(w);
+        assert!(xs.iter().any(|x| (x - origin).abs() < 0.01), "{xs:?}");
+        assert!(width <= text_room(w) + 1e-3, "the label meets the trailing");
+    }
+
+    #[test]
+    fn a_hint_wider_than_the_panel_is_cut_and_the_label_still_paints() {
+        for width in [160.0, 240.0, 400.0] {
+            for item in [
+                PaletteItem::new(LONG).hint(LONG),
+                PaletteItem::new(LONG).detail(LONG).hint(LONG),
+                PaletteItem::new(LONG).hint(LONG).glyph("*"),
+            ] {
+                let w = sized_row(item, width);
+                assert_label_reads(&w);
+                let row = &w.rows[0];
+                assert!(row.hint_size.width > 0.0, "the hint shows its start");
+                assert!(
+                    row.hint
+                        .as_ref()
+                        .unwrap()
+                        .layout
+                        .as_ref()
+                        .unwrap()
+                        .is_ellipsized()
+                );
+                assert_eq!(row.detail_size, Size::ZERO, "the detail yields first");
+            }
+        }
+        // A hint that would exactly fill the row still leaves the label.
+        let item = PaletteItem::new(LONG)
+            .detail(LONG)
+            .hint("a hint nearly as wide as the row");
+        let hint_w = sized_row(item.clone(), 800.0).rows[0].hint_size.width;
+        let width = hint_w + 2.0 * (PANEL_PAD + ROW_PAD_X) + TRAIL_GAP;
+        assert_label_reads(&sized_row(item, width));
+    }
+
+    #[test]
+    fn a_short_label_stays_whole_beside_a_hint_wider_than_the_panel() {
+        let w = sized_row(PaletteItem::new("ab").hint(LONG), 240.0);
+        let row = &w.rows[0];
+        assert!(!label_cut(&w) && row.label_size.width > 0.0);
+        let left = text_room(&w) - row.label_size.width;
+        assert!((-1e-3..20.0).contains(&left), "the hint takes the rest");
+    }
+
+    #[test]
+    fn the_hint_gives_way_before_the_key_caps_do() {
+        let item = PaletteItem::new(LONG).hint(LONG).hint_keys(many_keys());
+        let keys_w = sized_row(item.clone(), 800.0).rows[0].keys_size.width;
+        let around = 2.0 * (PANEL_PAD + ROW_PAD_X) + TRAIL_GAP;
+        // Room for the caps and the label only.
+        let w = sized_row(item.clone(), around + keys_w + LABEL_RESERVE + 1.0);
+        assert_label_reads(&w);
+        assert_eq!(w.rows[0].hint_size, Size::ZERO);
+        assert_close!(w.rows[0].keys_size.width, keys_w);
+        assert_eq!(caps_painted(&w), many_keys().len());
+        // Too narrow for the caps as well: only the label is left.
+        let w = sized_row(item, around + keys_w + LABEL_RESERVE - 1.0);
+        assert_label_reads(&w);
+        assert_eq!(w.rows[0].hint_size, Size::ZERO);
+        assert_eq!(w.rows[0].keys_size, Size::ZERO);
+        assert_eq!(caps_painted(&w), 0);
+    }
+
+    #[test]
+    fn a_hint_is_fitted_again_once_the_key_caps_are_left_out() {
+        // The caps never fit; the hint does, with its gap, once they are gone.
+        assert_eq!(fit_trailing(150.0, 30.0, 40.0, 160.0), (None, false));
+        // Neither the caps nor any of the hint fits beside the label.
+        assert_eq!(fit_trailing(36.0, 30.0, 40.0, 160.0), (Some(0.0), false));
+
+        let item = PaletteItem::new("open")
+            .detail("a detail")
+            .hint("recent")
+            .hint_keys(many_keys());
+        let natural = sized_row(item.clone(), 800.0);
+        let natural = &natural.rows[0];
+        // Room for the label, the hint and part of the detail.
+        let row_w = natural.label_size.width
+            + DETAIL_GAP
+            + natural.detail_size.width / 2.0
+            + TRAIL_GAP
+            + natural.hint_size.width;
+        assert!(natural.keys_size.width > row_w, "the caps alone overflow");
+        let w = sized_row(item, row_w + 2.0 * (PANEL_PAD + ROW_PAD_X));
+        let row = &w.rows[0];
+        assert_eq!(caps_painted(&w), 0);
+        assert_eq!(row.hint_size, natural.hint_size, "the hint is whole");
+        assert!(!label_cut(&w) && detail_cut(&w), "the detail gives way");
+        let hint_x = w.row_rects[0].x1 - ROW_PAD_X - row.hint_size.width;
+        let xs = row_glyph_xs(&w);
+        assert!(xs.iter().any(|x| *x >= hint_x - 0.01), "{xs:?}");
+    }
+
+    #[test]
+    fn many_key_caps_on_a_narrow_panel_leave_the_label_painted() {
+        for width in [120.0, 160.0, 200.0, 240.0] {
+            for item in [
+                PaletteItem::new(LONG).hint_keys(many_keys()),
+                PaletteItem::new(LONG).detail("x").hint_keys(many_keys()),
+            ] {
+                assert_label_reads(&sized_row(item, width));
+            }
+        }
+    }
+
+    #[test]
+    fn rows_that_fit_keep_every_run_at_its_natural_place() {
+        let item = PaletteItem::new("open")
+            .detail("file")
+            .hint("recent")
+            .hint_keys(vec!["Ctrl".to_string(), "O".to_string()]);
+        let wide = sized_row(item.clone(), 800.0);
+        let sizes = |w: &CommandPaletteWidget| {
+            let r = &w.rows[0];
+            [r.label_size, r.detail_size, r.hint_size, r.keys_size]
+        };
+        let natural = sizes(&wide);
+        let used: f64 = natural.iter().map(|s| s.width).sum();
+        // The narrowest panel the row fits in.
+        let gaps = 2.0 * (PANEL_PAD + ROW_PAD_X + TRAIL_GAP) + DETAIL_GAP;
+        let tight = sized_row(item, used + gaps + 0.01);
+        assert_eq!(sizes(&tight), natural);
+        assert_close!(tight.row_rects[0].height(), wide.row_rects[0].height());
+        assert_close!(tight.row_rects[0].y0, wide.row_rects[0].y0);
+        assert_eq!(caps_painted(&tight), 2);
+    }
+
+    #[test]
+    fn hits_and_scrolling_ignore_what_a_row_had_to_cut() {
+        let list = |hint: &str| {
+            let items = (0..40)
+                .map(|i| {
+                    PaletteItem::new(format!("Item {i} {LONG}"))
+                        .hint(hint)
+                        .hint_keys(many_keys())
+                })
+                .collect();
+            let mut w = build_widget(&palette(items).width(200.0).max_height(300.0));
+            layout(&mut w);
+            w
+        };
+        let (mut cut, mut plain) = (list(LONG), list(""));
+        assert_eq!(cut.row_rects, plain.row_rects);
+        for w in [&mut cut, &mut plain] {
+            let mut state = AppState::default();
+            // The trailing edge of a row that dropped its hint still selects it.
+            let row = w.row_rects[1];
+            let (x, y) = (row.x1 - ROW_PAD_X, row.center().y);
+            dispatch(w, &mut state, &ev(PointerPhase::Down, x, y));
+            dispatch(w, &mut state, &ev(PointerPhase::Up, x, y));
+            assert_eq!(state.selected, vec![1]);
+            dispatch(w, &mut state, &key(NamedKey::End));
+            assert_eq!(w.highlight(), Some(39));
+            let shown = w.scrolled(w.row_rects[39]);
+            assert!(shown.y0 >= w.viewport.y0 && shown.y1 <= w.viewport.y1 + 1e-9);
+        }
+        assert_close!(cut.scroll_y, plain.scroll_y);
+    }
+
+    #[test]
+    fn a_panel_resize_cuts_and_restores_the_hint_and_key_caps() {
+        let item = || {
+            vec![
+                PaletteItem::new(LONG)
+                    .hint("a recent project")
+                    .hint_keys(many_keys()),
+            ]
+        };
+        let mut w = build_widget(&palette(item()));
+        let sizes = |w: &CommandPaletteWidget| {
+            let r = &w.rows[0];
+            (r.label_size, r.hint_size, r.keys_size)
+        };
+        let mut seen = Vec::new();
+        for area_w in [560.0, 330.0, 160.0, 560.0] {
+            layout_in(&mut w, Size::new(area_w, 600.0));
+            let mut fresh = build_widget(&palette(item()));
+            layout_in(&mut fresh, Size::new(area_w, 600.0));
+            assert_eq!(sizes(&w), sizes(&fresh), "at {area_w}");
+            assert_label_reads(&w);
+            seen.push(sizes(&w));
+        }
+        assert!(seen[1].1.width < seen[0].1.width, "the hint is cut first");
+        assert_eq!(seen[1].2, seen[0].2, "while the caps stay whole");
+        assert_eq!(seen[2].2, Size::ZERO);
+        assert_eq!(seen[3], seen[0]);
     }
 }

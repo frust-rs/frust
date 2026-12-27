@@ -80,8 +80,8 @@ use frust::{
 // The Glyph catalog's own authored toggle — not a baseline `frust`/
 // `frust-widgets` item, and not a themed stand-in for one either.
 use frust_glyph::{
-    GlyphKbdSize, fab, glyph_kbd, glyph_kbd_chord, glyph_kbd_for, glyph_search_field,
-    glyph_stepper, toggle,
+    GlyphKbdSize, SelectionTone, fab, glyph_kbd, glyph_kbd_chord, glyph_kbd_for,
+    glyph_search_field, glyph_stepper, radio as glyph_radio, toggle,
 };
 
 use crate::CatalogState;
@@ -111,6 +111,8 @@ struct ButtonsFormsState {
     checkbox_checked: RwSignal<bool>,
     /// The radio-pair demo's selected index (0 = Option A, 1 = Option B).
     radio_selected: RwSignal<usize>,
+    /// The Glyph radio pair's selected index.
+    glyph_radio_selected: RwSignal<usize>,
     /// The `toggle` demo's controlled on/off state.
     toggle_on: RwSignal<bool>,
     /// The `slider` demo's controlled value (`0.0..=1.0`), live-read out as a
@@ -144,6 +146,7 @@ impl Component for ButtonsFormsScreen {
             textarea_value: RwSignal::new(String::new()),
             checkbox_checked: RwSignal::new(true),
             radio_selected: RwSignal::new(0),
+            glyph_radio_selected: RwSignal::new(0),
             toggle_on: RwSignal::new(false),
             slider_value: RwSignal::new(0.4),
             disabled_input_value: RwSignal::new("Locked value".to_string()),
@@ -163,6 +166,7 @@ impl Component for ButtonsFormsScreen {
         let textarea_value = state.textarea_value.get();
         let checkbox_checked = state.checkbox_checked.get();
         let radio_selected = state.radio_selected.get();
+        let glyph_radio_selected = state.glyph_radio_selected.get();
         let toggle_on = state.toggle_on.get();
         let slider_value = state.slider_value.get();
         let disabled_input_value = state.disabled_input_value.get();
@@ -258,6 +262,35 @@ impl Component for ButtonsFormsScreen {
             .child(caption("Radio pair:"))
             .child(spacer(4.0))
             .child(radio_pair_row(radio_selected))
+            .child(spacer(12.0))
+            .child(caption(
+                "Glyph radios (frust_glyph::radio): the accent tone, the neutral tone, and a disabled one that keeps its mark.",
+            ))
+            .child(spacer(4.0))
+            .child(
+                row()
+                    .child(
+                        glyph_radio(glyph_radio_selected == 0, |s: &mut ButtonsFormsState| {
+                            s.glyph_radio_selected.set(0)
+                        })
+                        .label("Accent"),
+                    )
+                    .child(hspacer(16.0))
+                    .child(
+                        glyph_radio(glyph_radio_selected == 1, |s: &mut ButtonsFormsState| {
+                            s.glyph_radio_selected.set(1)
+                        })
+                        .label("Neutral")
+                        .selection_tone(SelectionTone::Neutral),
+                    )
+                    .child(hspacer(16.0))
+                    .child(
+                        glyph_radio(true, |_: &mut ButtonsFormsState| {})
+                            .label("Disabled")
+                            .disabled(true),
+                    )
+                    .cross_axis(CrossAxisAlignment::Center),
+            )
             .child(spacer(12.0))
             .child(caption(
                 "Toggle (frust_glyph::toggle — a spring-driven knob travel plus a fading track/border color, both independently timed — toggle it):",

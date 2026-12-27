@@ -9,7 +9,7 @@
 //! (`frust_glyph::docked_panel`) that pushes or overlays its row, the same
 //! docked panel pulled out by an edge-pan swipe from the leading edge, and
 //! two popover tiles (`frust_glyph::glyph_popover`) anchored to their own
-//! painted rect.
+//! painted rect, plus one with a scrim over a grid of actions.
 //!
 //! # Demo state lives outside `CatalogState` (deliberate)
 //!
@@ -30,15 +30,15 @@ use std::rc::Rc;
 
 use frust::authoring::{KeyEvent, Modifiers};
 use frust::{
-    Axis, ButtonStyle, Color, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
+    Axis, ButtonStyle, Color, Component, CrossAxisAlignment, EdgeInsets, FlexChild, FlexView, Get,
     GetUntracked, KeyEventResult, NavigatorController, Padding, PopResult, RwSignal, Set, SizedBox,
-    Theme, View, button, column, edge_pan, icons, inflexible, row, text, use_context,
+    Theme, View, button, column, component, edge_pan, icons, inflexible, row, text, use_context,
 };
 use frust_glyph::{
-    GlyphDockMode, GlyphDockSide, GlyphKbdSize, GlyphPopoverHandle, GlyphSheetSide, PaletteItem,
-    command_palette, glyph_dialog, glyph_docked, glyph_kbd, glyph_popover, glyph_sheet,
-    glyph_side_sheet, section_header, show_command_palette, show_glyph_dialog, show_glyph_popover,
-    show_glyph_sheet, show_glyph_side_sheet,
+    BadgeVariant, GlyphDockMode, GlyphDockSide, GlyphKbdSize, GlyphPopoverHandle, GlyphSheetSide,
+    PaletteItem, command_palette, glyph_dialog, glyph_docked, glyph_kbd, glyph_popover,
+    glyph_sheet, glyph_side_sheet, section_header, show_command_palette, show_glyph_dialog,
+    show_glyph_popover, show_glyph_sheet, show_glyph_side_sheet,
 };
 
 use super::anchor::{anchor_reporter, named_anchor};
@@ -86,6 +86,8 @@ struct OverlaysDemo {
     /// The grouped palette's controlled highlight (an index into its
     /// filtered items).
     grouped_highlight: RwSignal<usize>,
+    /// The roomy palette's controlled query text.
+    roomy_query: RwSignal<String>,
     /// Whether the inline docked panel is open.
     dock_open: RwSignal<bool>,
     /// Whether the docked panel overlays its row (else it pushes it).
@@ -125,6 +127,7 @@ fn demo_state() -> OverlaysDemo {
             caption: RwSignal::new(String::new()),
             grouped_query: RwSignal::new(String::new()),
             grouped_highlight: RwSignal::new(0),
+            roomy_query: RwSignal::new(String::new()),
             dock_open: RwSignal::new(true),
             dock_overlay: RwSignal::new(false),
             dock_leading: RwSignal::new(false),
@@ -830,6 +833,170 @@ fn open_sheet_button(
     }))
 }
 
+/// A button opening a dialog whose panel may grow to 640 px.
+struct WideDialogButton {
+    nav: NavigatorController<CatalogState>,
+}
+
+impl Component for WideDialogButton {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _: &mut ()) -> impl View<()> {
+        let nav = self.nav.clone();
+        button("Wide dialog", move |_: &mut ()| {
+            let close_nav = nav.clone();
+            show_glyph_dialog(
+                &nav,
+                move || {
+                    let close_nav = close_nav.clone();
+                    glyph_dialog()
+                        .max_width(640.0)
+                        .title("Release notes")
+                        .body(
+                            "This panel grows to 640 px before its text wraps, in place of the \
+                             default 480. A narrower window still wins, so on a phone it keeps \
+                             the usual margin.",
+                        )
+                        .action(button("Done", move |_: &mut CatalogState| close_nav.pop()).small())
+                },
+                |_: &mut CatalogState, _result: PopResult| {},
+            );
+        })
+    }
+}
+
+/// A button opening a palette with 44 px rows, a fixed top edge, dividers
+/// between sections, its own prompt, a toned caption and mark, and a title too
+/// long for its row.
+struct RoomyPaletteButton {
+    demo: OverlaysDemo,
+    nav: NavigatorController<CatalogState>,
+}
+
+impl Component for RoomyPaletteButton {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _: &mut ()) -> impl View<()> {
+        let demo = self.demo;
+        let nav = self.nav.clone();
+        button("Roomy palette", move |_: &mut ()| {
+            demo.roomy_query.set(String::new());
+            let select_nav = nav.clone();
+            show_command_palette(
+                &nav,
+                move || {
+                    let query = demo.roomy_query.get();
+                    let needle = query.to_lowercase();
+                    let mut items = vec![
+                        PaletteItem::new("Restart gateway")
+                            .group("Needs attention")
+                            .group_tone(BadgeVariant::Warning)
+                            .icon(icons::WARNING)
+                            .mark_tone(BadgeVariant::Warning),
+                        PaletteItem::new(
+                            "Compare the staging and production configuration of every service \
+                             that changed since the last release",
+                        )
+                        .group("Services")
+                        .icon(icons::DESCRIPTION)
+                        .hint("↵"),
+                        PaletteItem::new("Open logs")
+                            .group("Services")
+                            .icon(icons::SEARCH),
+                    ];
+                    items.retain(|item| item.label.to_lowercase().contains(&needle));
+                    let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
+                    let select_nav = select_nav.clone();
+                    command_palette(
+                        items,
+                        move |_: &mut CatalogState, next: String| demo.roomy_query.set(next),
+                        move |_: &mut CatalogState, index: usize| {
+                            if let Some(label) = labels.get(index) {
+                                select_nav.pop_with_result(PopResult::of(label.clone()));
+                            }
+                        },
+                    )
+                    .query(query)
+                    .placeholder("Find an action")
+                    .row_height(44.0)
+                    .top_offset(72.0)
+                    .section_dividers(true)
+                    .prompt("run")
+                },
+                move |_: &mut CatalogState, result: PopResult| {
+                    demo.caption.set(match result.take::<String>() {
+                        Some(label) => format!("Roomy palette: {label}"),
+                        None => "Roomy palette: dismissed".to_string(),
+                    });
+                },
+            );
+        })
+    }
+}
+
+/// The action popover's entries, row by row.
+const POPOVER_ACTIONS: [[&str; 2]; 3] =
+    [["Copy", "Share"], ["Rename", "Move"], ["Archive", "Export"]];
+
+/// A button opening a popover over a scrim, holding a two-column grid of
+/// actions.
+struct ActionGridButton {
+    demo: OverlaysDemo,
+    nav: NavigatorController<CatalogState>,
+}
+
+impl Component for ActionGridButton {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _: &mut ()) -> impl View<()> {
+        let demo = self.demo;
+        let nav = self.nav.clone();
+        let anchor = named_anchor("action-grid", 0);
+        let button_anchor = anchor.clone();
+        anchor_reporter(
+            button("Actions with scrim", move |_: &mut ()| {
+                let rect = button_anchor.get();
+                let cell_nav = nav.clone();
+                show_glyph_popover(
+                    &nav,
+                    move || {
+                        let cell = |label: &'static str| {
+                            let nav = cell_nav.clone();
+                            button(label, move |_: &mut CatalogState| {
+                                nav.pop_with_result(PopResult::of(label))
+                            })
+                            .style(ButtonStyle::Secondary)
+                        };
+                        let mut grid = column().gap(8.0);
+                        for [left, right] in POPOVER_ACTIONS {
+                            grid =
+                                grid.child(row().gap(8.0).flex(1, cell(left)).flex(1, cell(right)));
+                        }
+                        glyph_popover(rect, grid)
+                            .scrim(true)
+                            .max_width(260.0)
+                            .semantics_label("Actions popover")
+                    },
+                    move |_: &mut CatalogState, result: PopResult| {
+                        demo.caption.set(match result.take::<&'static str>() {
+                            Some(label) => format!("Action: {label}"),
+                            None => "Action: none".to_string(),
+                        });
+                    },
+                );
+            })
+            .style(ButtonStyle::Secondary),
+            anchor,
+        )
+    }
+}
+
 /// See the page-fn contract in [`crate::pages`].
 pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     let demo = demo_state();
@@ -852,12 +1019,19 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
         open_dialog_button(demo, nav.clone()),
         inflexible(SizedBox(None, Some(8.0))),
         open_titled_dialog_button(nav.clone()),
+        inflexible(SizedBox(None, Some(8.0))),
+        inflexible(component(WideDialogButton { nav: nav.clone() })),
         inflexible(SizedBox(None, Some(24.0))),
         inflexible(subhead("command palette")),
         inflexible(SizedBox(None, Some(8.0))),
         open_palette_button(demo, nav.clone()),
         inflexible(SizedBox(None, Some(8.0))),
         open_grouped_palette_button(demo, nav.clone()),
+        inflexible(SizedBox(None, Some(8.0))),
+        inflexible(component(RoomyPaletteButton {
+            demo,
+            nav: nav.clone(),
+        })),
         inflexible(SizedBox(None, Some(24.0))),
         inflexible(subhead("bottom sheet")),
         inflexible(SizedBox(None, Some(8.0))),
@@ -885,6 +1059,11 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
             0,
             "Details tile",
         )),
+        inflexible(SizedBox(None, Some(8.0))),
+        inflexible(component(ActionGridButton {
+            demo,
+            nav: nav_for_popover.clone(),
+        })),
     ];
 
     if !caption.is_empty() {
@@ -922,13 +1101,17 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
 mod tests {
     //! The edge-pan dock demo's pan is off while its panel is open, so a
     //! leading-zone drag on an open panel reaches the panel content.
+    //! Every page's overlay demo opens from its own control and shows its
+    //! entries.
 
     use std::any::Any;
 
     use frust::authoring::Point;
-    use frust::{AnyView, any};
+    use frust::{AnyView, any, navigator};
     use frust::{GetUntracked, Set};
-    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
+    use frust_core::{
+        FrameTime, InputEvent, PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot,
+    };
     use frust_reactive::ReactiveRuntime;
     use frust_text::TextContext;
     use kurbo::Size;
@@ -987,5 +1170,114 @@ mod tests {
     fn closed_panel_leading_drag_drives_progress() {
         let (_owner, _demo, panned) = drag_leading_zone(false);
         assert!(panned, "a closed panel's edge pan must claim the drag");
+    }
+
+    /// Paints nowhere: a paint pass is still what reports anchor rects and
+    /// advances enter transitions.
+    struct NullScene;
+
+    impl PaintScene for NullScene {
+        fn fill_rect(&mut self, _: Point, _: Size, _: peniko::Color) {}
+        fn draw_text(&mut self, _: Point, _: &str) {}
+    }
+
+    /// Mount `section` under a navigator, let `before` push a page of its own,
+    /// press each of `presses` in turn, then require every one of `expected`
+    /// to be on screen.
+    fn check_opens(
+        section: usize,
+        before: fn(&mut CatalogState),
+        presses: &[&str],
+        expected: &[&str],
+    ) {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let owner = Owner::new();
+        owner.set();
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let nav = state.nav.clone();
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        let mut logic = move |_: &mut CatalogState| {
+            let page_nav = nav.clone();
+            // erasure: keep the RenderRoot root type is AnyView, shared by every page test
+            any(navigator(&nav, move || {
+                let mut page_state = CatalogState::new();
+                page_state.nav = page_nav.clone();
+                crate::pages::current(section, &page_state)
+            }))
+        };
+        let mut t_ms = 0;
+        // Frames far enough apart that every transition lands. Returns the
+        // centre of the first node whose label or value contains a needle.
+        let mut settle = |root: &mut RenderRoot<CatalogState, AnyView<CatalogState>>,
+                          state: &mut CatalogState| {
+            for _ in 0..6 {
+                t_ms += 2_000;
+                root.rebuild(&mut logic, state);
+                let tcx_any: &mut dyn Any = &mut tcx;
+                root.layout_with_text(Size::new(900.0, 4000.0), tcx_any);
+                root.paint(&mut NullScene, FrameTime::from_nanos(t_ms * 1_000_000));
+            }
+            let nodes = root.semantics().nodes;
+            move |needle: &str| {
+                nodes.iter().find_map(|(_, n)| {
+                    let hit = n.label().is_some_and(|l| l.contains(needle))
+                        || n.value().is_some_and(|v| v.contains(needle));
+                    let b = n.bounds().filter(|_| hit)?;
+                    Some(Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))
+                })
+            }
+        };
+        let _ = settle(&mut root, &mut state);
+        before(&mut state);
+        let mut find = settle(&mut root, &mut state);
+        for press in presses {
+            let at = find(press).unwrap_or_else(|| panic!("nothing labelled {press:?}"));
+            root.event(&mut state, &pointer(PointerPhase::Down, at.x, at.y));
+            root.event(&mut state, &pointer(PointerPhase::Up, at.x, at.y));
+            find = settle(&mut root, &mut state);
+        }
+        for needle in expected {
+            assert!(find(needle).is_some(), "{presses:?} must show {needle:?}");
+        }
+    }
+
+    #[test]
+    fn overlay_option_demos_open() {
+        // The navigator listens for back presses, which other tests raise.
+        let _back = crate::tests::back_press_lock();
+        let here = |_: &mut CatalogState| {};
+        check_opens(5, here, &["Wide dialog"], &["Release notes"]);
+        check_opens(
+            5,
+            here,
+            &["Roomy palette"],
+            &["Restart gateway", "Compare the staging", "Open logs"],
+        );
+        check_opens(
+            5,
+            here,
+            &["Actions with scrim"],
+            &["Actions popover", "Copy", "Export"],
+        );
+        check_opens(
+            5,
+            here,
+            &["Actions with scrim", "Archive"],
+            &["Action: Archive"],
+        );
+        check_opens(2, here, &["3 problems"], &["Problems popover"]);
+        check_opens(
+            8,
+            here,
+            &["Current host, edge-1", "build-box"],
+            &["Current host, build-box"],
+        );
+        check_opens(
+            8,
+            crate::pages::appbar::open_overflow,
+            &["View options"],
+            &["Line numbers", "Minimap", "Sort by, Name"],
+        );
     }
 }

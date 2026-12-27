@@ -50,6 +50,11 @@
 //! [`crate::toggle`]'s knob keeps and `docs/WIDGETS_CODE_STANDARDS.md`'s
 //! Glyph accent-role-split precedent documents.
 //!
+//! [`RadioView::selection_tone`] picks which roles mark the selection. Under
+//! [`SelectionTone::Neutral`] the selected ring and the dot both use
+//! `on_surface`; the unselected ring and the label are the same under either
+//! tone.
+//!
 //! # Controlled component (never self-mutating)
 //!
 //! Like [`crate::toggle`]/[`crate::segmented`]/[`crate::tabs`], `radio`
@@ -60,16 +65,21 @@
 //! request, mirroring baseline `Radio`'s `on_select` (a radio group's own
 //! logic decides whether re-selecting the current option is a no-op).
 //!
-//! # No pressed, disabled, focus, or motion states in v1
+//! # States
 //!
-//! Mirrors [`crate::toggle`]'s documented v1 scope: a press is armed state
-//! only (nothing paints differently while captured), there is no disabled
-//! affordance, and the selection carries no transition — no Glyph source
-//! authors radio motion, so animating it would be an invented design fact
-//! rather than a transcribed one (`docs/CODE_STANDARDS.md`'s
-//! **Community-approximate** rule bars exactly this). A future disabled
-//! state should follow the baseline `Button`'s 0.38 disabled-opacity
-//! convention, the same note `toggle`'s docs leave for itself.
+//! - **Enabled** (the default), selected or unselected.
+//! - **Disabled** ([`RadioView::disabled`]): the ring, dot and label paint at
+//!   the baseline `Button`'s 0.38 disabled opacity, and the selection still
+//!   shows. Pointer events are ignored, a press in flight is dropped, and the
+//!   semantics node is marked disabled and offers no `Click`.
+//! - **No pressed, hover or focus state.** A press is armed state only
+//!   (nothing paints differently while captured), as in [`crate::toggle`].
+//!   The radio takes no keyboard focus and has no key activation, enabled or
+//!   disabled.
+//! - **No motion.** The selection carries no transition — no Glyph source
+//!   authors radio motion, so animating it would be an invented design fact
+//!   rather than a transcribed one (`docs/CODE_STANDARDS.md`'s
+//!   **Community-approximate** rule bars exactly this).
 
 use crate::badge::LayoutGuard;
 use std::rc::Rc;
@@ -86,6 +96,7 @@ use frust::{ShapeScale, Theme};
 use kurbo::{Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
+use crate::SelectionTone;
 use crate::press::presses;
 
 /// Outer ring diameter, logical px. See the [module docs](self) for why this
@@ -108,6 +119,10 @@ const PATH_TOLERANCE: f64 = 0.1;
 /// mobile-legibility floor every Glyph body-adjacent role lands on; see
 /// `crate::tokens::scales`' `GLYPH_BODY`).
 const LABEL_SIZE: f32 = 13.0;
+
+/// Alpha multiplier for every painted part of a disabled radio — the baseline
+/// `Button`'s disabled-opacity convention.
+const DISABLED_ALPHA: f32 = 0.38;
 
 // ---- Unthemed fallback constants (Glyph **dark** values) -------------------
 
@@ -143,37 +158,52 @@ struct RadioColors {
 }
 
 /// Resolve the palette from the theme, falling back to the literal Glyph
-/// **dark** constants with none threaded.
-fn resolve_radio_colors(theme: Option<&Theme>, selected: bool) -> RadioColors {
-    match theme {
+/// **dark** constants with none threaded. A disabled radio gets the same
+/// colors at [`DISABLED_ALPHA`].
+fn resolve_radio_colors(
+    theme: Option<&Theme>,
+    selected: bool,
+    tone: SelectionTone,
+    disabled: bool,
+) -> RadioColors {
+    let mut colors = match theme {
         Some(theme) => {
             let scheme = theme.scheme();
+            // Accent: ink for the ring (never a wash), the bright fill for the
+            // dot, never accent text/icon ink — the split
+            // `docs/WIDGETS_CODE_STANDARDS.md` documents and `crate::toggle`'s
+            // knob keeps.
+            let (ring_on, dot) = match tone {
+                SelectionTone::Neutral => (scheme.on_surface, scheme.on_surface),
+                _ => (scheme.primary, scheme.primary_container),
+            };
             RadioColors {
-                // Accent ink (never a wash) when selected; the pre-flattened
-                // `outline` role otherwise — see `crate::badge`'s Neutral
-                // variant for the same border-role precedent.
-                ring: if selected {
-                    scheme.primary
-                } else {
-                    scheme.outline
-                },
-                // Bright fill, never accent text/icon ink — the split
-                // `docs/WIDGETS_CODE_STANDARDS.md` documents and
-                // `crate::toggle`'s knob keeps.
-                dot: scheme.primary_container,
+                // The pre-flattened `outline` role when unselected — see
+                // `crate::badge`'s Neutral variant for the same border-role
+                // precedent.
+                ring: if selected { ring_on } else { scheme.outline },
+                dot,
                 label: scheme.on_surface,
             }
         }
-        None => RadioColors {
-            ring: if selected {
-                RADIO_ACCENT
-            } else {
-                RADIO_RING_OFF
-            },
-            dot: RADIO_ACCENT,
-            label: RADIO_LABEL_FG,
-        },
+        None => {
+            let mark = match tone {
+                SelectionTone::Neutral => RADIO_LABEL_FG,
+                _ => RADIO_ACCENT,
+            };
+            RadioColors {
+                ring: if selected { mark } else { RADIO_RING_OFF },
+                dot: mark,
+                label: RADIO_LABEL_FG,
+            }
+        }
+    };
+    if disabled {
+        colors.ring = colors.ring.multiply_alpha(DISABLED_ALPHA);
+        colors.dot = colors.dot.multiply_alpha(DISABLED_ALPHA);
+        colors.label = colors.label.multiply_alpha(DISABLED_ALPHA);
     }
+    colors
 }
 
 /// Ring radius — `shape.full` resolved against the ring's own (always
@@ -255,6 +285,8 @@ type OnSelect<State> = Rc<dyn Fn(&mut State)>;
 pub struct RadioView<State: 'static> {
     selected: bool,
     label: Option<String>,
+    tone: SelectionTone,
+    disabled: bool,
     on_select: OnSelect<State>,
 }
 
@@ -270,6 +302,8 @@ pub fn radio<State: 'static, F: Fn(&mut State) + 'static>(
     RadioView {
         selected,
         label: None,
+        tone: SelectionTone::default(),
+        disabled: false,
         on_select: Rc::new(on_select),
     }
 }
@@ -292,6 +326,22 @@ impl<State: 'static> RadioView<State> {
         self.label = Some(label.into());
         self
     }
+
+    /// Pick the color roles that mark the selection (default
+    /// [`SelectionTone::Accent`]). [`SelectionTone::Neutral`] paints the
+    /// selected ring and the dot in `on_surface`.
+    pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    /// Disable the radio while `disabled` is `true`: it dims, never calls
+    /// `on_select`, and reports disabled semantics with no `Click` action. The
+    /// selection still shows. See the [module docs](self)'s "States" section.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 /// The retained widget for a [`RadioView`].
@@ -303,6 +353,8 @@ pub struct RadioWidget {
     /// [`Self::label`]'s shaped-layout cache.
     label_text: Option<String>,
     label_size: Size,
+    tone: SelectionTone,
+    disabled: bool,
     /// Armed by a `Down` (alongside `capture_pointer`), cleared on
     /// `Up`/`Cancel`. Nothing paints differently while armed — Glyph authors
     /// no pressed state for this control either (see the module docs).
@@ -323,6 +375,8 @@ impl<State: 'static> View<State> for RadioView<State> {
             label: self.label.as_ref().map(GlyphLabel::new),
             label_text: self.label.clone(),
             label_size: Size::ZERO,
+            tone: self.tone,
+            disabled: self.disabled,
             captured: false,
             on_select: erase_callback(&self.on_select),
         }
@@ -342,6 +396,19 @@ impl<State: 'static> View<State> for RadioView<State> {
             // to retarget — see the module docs.
             element.selected = self.selected;
             flags |= ChangeFlags::PAINT;
+        }
+        if prev.tone != self.tone {
+            element.tone = self.tone;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.disabled != self.disabled {
+            element.disabled = self.disabled;
+            if self.disabled {
+                // A press in flight must not fire, nor survive a re-enable.
+                element.captured = false;
+            }
+            // The label's dimmed ink is baked in at layout.
+            flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         if prev.label != self.label {
             element.label_text = self.label.clone();
@@ -364,7 +431,8 @@ impl<State: 'static> View<State> for RadioView<State> {
 impl Widget for RadioWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let theme = Theme::from_layout_ctx(ctx);
-        let label_color = resolve_radio_colors(theme, self.selected).label;
+        let label_color =
+            resolve_radio_colors(theme, self.selected, self.tone, self.disabled).label;
         let label_style = label_style(theme, label_color);
         self.label_size = match &mut self.label {
             Some(label) => label.layout(ctx, &label_style),
@@ -378,7 +446,7 @@ impl Widget for RadioWidget {
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
-        let colors = resolve_radio_colors(theme, self.selected);
+        let colors = resolve_radio_colors(theme, self.selected, self.tone, self.disabled);
         let ring_size = Size::new(RING, RING);
         let radius = ring_radius(theme, ring_size);
 
@@ -419,6 +487,9 @@ impl Widget for RadioWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if self.disabled {
+            return EventResult::Ignored;
+        }
         let InputEvent::Pointer(p) = event else {
             return EventResult::Ignored;
         };
@@ -466,7 +537,11 @@ impl Widget for RadioWidget {
     fn semantics(&self, ctx: &mut SemanticsCtx) {
         ctx.push_node(Role::RadioButton, |node| {
             node.set_selected(self.selected);
-            node.add_action(Action::Click);
+            if self.disabled {
+                node.set_disabled();
+            } else {
+                node.add_action(Action::Click);
+            }
             if let Some(label) = &self.label_text {
                 node.set_label(label.as_str());
             }
@@ -527,6 +602,15 @@ mod tests {
     fn build(view: &RadioView<RadioState>) -> RadioWidget {
         let mut counter = 0u64;
         View::<RadioState>::build(view, &mut BuildCtx::new(&mut counter))
+    }
+
+    fn rebuild(
+        next: &RadioView<RadioState>,
+        prev: &RadioView<RadioState>,
+        w: &mut RadioWidget,
+    ) -> ChangeFlags {
+        let mut counter = 0u64;
+        View::<RadioState>::rebuild(next, prev, w, &mut BuildCtx::new(&mut counter))
     }
 
     fn layout_and_paint(w: &mut RadioWidget, theme: Option<&Theme>) -> Recorder {
@@ -796,6 +880,152 @@ mod tests {
             .expect("the radio contributes a Role::RadioButton node");
         assert_eq!(node.is_selected(), Some(false));
         assert_eq!(node.label(), None);
+    }
+
+    // ---- Selection tone ----------------------------------------------------
+
+    /// The baseline theme with `on_surface` and the accent roles replaced, so
+    /// a literal or a wrong role cannot pass.
+    fn recolored_theme() -> Theme {
+        let mut theme = crate::baseline();
+        for scheme in [&mut theme.light, &mut theme.dark] {
+            scheme.on_surface = Color::from_rgb8(0x12, 0x34, 0x56);
+            scheme.primary = Color::from_rgb8(0x65, 0x43, 0x21);
+            scheme.primary_container = Color::from_rgb8(0x21, 0x43, 0x65);
+        }
+        theme
+    }
+
+    #[test]
+    fn a_neutral_selected_radio_marks_ring_and_dot_with_on_surface() {
+        for theme in [
+            crate::baseline(),
+            crate::baseline().with_brightness(frust::Brightness::Light),
+            recolored_theme(),
+        ] {
+            let on_surface = theme.scheme().on_surface;
+            let mut w = build(&labelled(true).selection_tone(SelectionTone::Neutral));
+            let rec = layout_and_paint(&mut w, Some(&theme));
+            assert_eq!(rec.strokes, vec![on_surface]);
+            assert_eq!(rec.rrects[0].3, on_surface);
+            assert_eq!(rec.glyph_colors, vec![on_surface]);
+        }
+    }
+
+    #[test]
+    fn a_neutral_unselected_ring_stays_on_outline() {
+        let theme = recolored_theme();
+        let mut w = build(&labelled(false).selection_tone(SelectionTone::Neutral));
+        let rec = layout_and_paint(&mut w, Some(&theme));
+        assert_eq!(rec.strokes, vec![theme.scheme().outline]);
+        assert!(rec.rrects.is_empty());
+    }
+
+    #[test]
+    fn an_unthemed_neutral_radio_marks_with_the_foreground_fallback() {
+        let mut w = build(&labelled(true).selection_tone(SelectionTone::Neutral));
+        let rec = layout_and_paint(&mut w, None);
+        assert_eq!(rec.strokes, vec![RADIO_LABEL_FG]);
+        assert_eq!(rec.rrects[0].3, RADIO_LABEL_FG);
+    }
+
+    #[test]
+    fn a_tone_change_repaints_without_a_relayout() {
+        let prev = labelled(true);
+        let mut w = build(&prev);
+        let next = labelled(true).selection_tone(SelectionTone::Neutral);
+        let flags = rebuild(&next, &prev, &mut w);
+        assert_eq!(w.tone, SelectionTone::Neutral);
+        assert!(flags.needs_paint());
+        assert!(!flags.needs_layout());
+    }
+
+    // ---- Disabled ----------------------------------------------------------
+
+    #[test]
+    fn a_disabled_radio_dims_ring_dot_and_label_and_keeps_its_selection() {
+        let theme = recolored_theme();
+        let scheme = theme.scheme();
+        let mut w = build(&labelled(true).disabled(true));
+        let rec = layout_and_paint(&mut w, Some(&theme));
+        assert_eq!(
+            rec.strokes,
+            vec![scheme.primary.multiply_alpha(DISABLED_ALPHA)]
+        );
+        assert_eq!(rec.rrects.len(), 1, "the selection still shows");
+        assert_eq!(
+            rec.rrects[0].3,
+            scheme.primary_container.multiply_alpha(DISABLED_ALPHA)
+        );
+        assert_eq!(
+            rec.glyph_colors,
+            vec![scheme.on_surface.multiply_alpha(DISABLED_ALPHA)]
+        );
+    }
+
+    #[test]
+    fn a_disabled_radio_ignores_a_press_until_it_is_enabled_again() {
+        let prev = labelled(false).disabled(true);
+        let mut w = build(&prev);
+        let mut state = RadioState::default();
+        let slab = Size::new(200.0, 24.0);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let state_any: &mut dyn Any = &mut state;
+            let mut ctx = EventCtx::new(state_any, Point::ZERO, slab);
+            let result = w.event(&mut ctx, &ev(phase, 8.0, 8.0));
+            assert!(matches!(result, EventResult::Ignored));
+            assert!(!ctx.needs_redraw());
+        }
+        assert!(!w.captured);
+        assert_eq!(state.selects, 0);
+
+        let next = labelled(false);
+        let flags = rebuild(&next, &prev, &mut w);
+        assert!(flags.needs_layout(), "the label re-inks");
+        assert!(flags.needs_paint());
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 8.0, 8.0), slab);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, 8.0, 8.0), slab);
+        assert_eq!(state.selects, 1);
+    }
+
+    #[test]
+    fn disabling_mid_press_drops_the_press() {
+        let prev = labelled(false);
+        let mut w = build(&prev);
+        let mut state = RadioState::default();
+        let slab = Size::new(200.0, 24.0);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Down, 8.0, 8.0), slab);
+
+        let disabled = labelled(false).disabled(true);
+        rebuild(&disabled, &prev, &mut w);
+        assert!(!w.captured);
+        rebuild(&prev, &disabled, &mut w);
+        dispatch(&mut w, &mut state, &ev(PointerPhase::Up, 8.0, 8.0), slab);
+        assert_eq!(state.selects, 0);
+    }
+
+    #[test]
+    fn semantics_marks_a_disabled_radio_and_offers_no_click() {
+        fn logic(_s: &mut RadioState) -> RadioView<RadioState> {
+            labelled(true).disabled(true)
+        }
+        let mut root: frust_core::RenderRoot<RadioState, RadioView<RadioState>> =
+            frust_core::RenderRoot::new();
+        let mut state = RadioState::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(200.0, 200.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::RadioButton)
+            .expect("the radio contributes a Role::RadioButton node");
+        assert!(node.is_disabled());
+        assert!(!node.supports_action(Action::Click));
+        assert_eq!(node.is_selected(), Some(true));
+        assert_eq!(node.label(), Some("daily"));
     }
 
     // ---- Rebuild -----------------------------------------------------------

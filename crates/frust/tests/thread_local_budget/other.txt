@@ -16,6 +16,7 @@ plugins/beui/src/components/tooltip.rs LAST_HIDDEN plugin
 plugins/beui/src/overlay/modal.rs TYPED test
 plugins/charts/src/sparkline.rs REBUILDS test
 plugins/database/src/lib.rs TOKEN plugin
+plugins/glyph/src/command_palette.rs LAYOUT_TEXT test
 plugins/material/src/dropdown/field.rs SEEN test
 plugins/material/src/dropdown/mod.rs SEEN test
 plugins/material/src/dropdown/panel.rs SEEN test

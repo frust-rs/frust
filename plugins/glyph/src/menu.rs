@@ -109,6 +109,17 @@
 //! `label` and `icon` are independent slots that always render *together* when
 //! both are set, so the icon never replaces or hides the label.
 //!
+//! # Disabled, checked and trailing text
+//!
+//! [`MenuItem::enabled`] (`false`) keeps a row on screen but inert: its parts
+//! paint at [`DISABLED_ALPHA`], a press on it neither selects nor dismisses, and
+//! its semantics node is disabled and offers no [`Action::Click`].
+//! [`MenuItem::checked`] with `Some(..)` on any item gives every row one leading
+//! check column, so labels stay aligned; `Some(true)` draws the mark in the
+//! row's ink, and the state is published as toggled.
+//! [`MenuItem::trailing_text`] is dim text right-aligned in the row, before the
+//! shortcut caps when the item has both.
+//!
 //! # Typeface
 //!
 //! Every item label reads its family at layout from the live theme's
@@ -120,7 +131,7 @@
 //!
 //! The whole menu contributes one [`Role::Menu`] container node with the accesskit
 //! **modal** flag set; each non-separator item contributes a [`Role::Button`]
-//! child node (`Action::Click`), and a separator contributes nothing (it carries
+//! child node (`Action::Click` unless disabled), and a separator contributes nothing (it carries
 //! no interactive meaning). Per-item bounds would need `SemanticsCtx::descend`,
 //! crate-private to `frust-core` (there is no `ChildPod` here to descend through —
 //! items are painted internally, not built as real child widgets), so every button
@@ -140,8 +151,8 @@ use frust::authoring::text::{
 use frust::authoring::{Action, Role};
 use frust::authoring::{
     AppearFocus, BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, FocusScopeKey,
-    InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View,
-    Widget, any,
+    InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx,
+    Toggled, View, Widget, any,
 };
 use frust::{AnimationController, Curve, FrameTime};
 use kurbo::{Affine, Point, Rect, RoundedRect, Shape, Size, Vec2};
@@ -199,6 +210,13 @@ const MIN_WIDTH: f64 = 170.0;
 const MAX_WIDTH: f64 = 280.0;
 /// Gap between an item's label and its trailing shortcut caps, in logical px.
 const SHORTCUT_GAP: f64 = 12.0;
+/// The check column's box side, in logical px (the list rows' selected mark).
+const CHECK_BOX: f64 = 12.0;
+/// The check mark's stroke width, in logical px.
+const CHECK_WIDTH: f64 = 1.5;
+/// Opacity of a disabled row's parts (the baseline button's disabled content
+/// alpha).
+const DISABLED_ALPHA: f32 = 0.38;
 
 /// Item label font size (the design system: `.dd-item{font-size:11.5px}`).
 const ITEM_FONT_SIZE: f32 = 11.5;
@@ -409,6 +427,29 @@ fn icon_reserve(item: &MenuItem) -> f64 {
     }
 }
 
+/// The leading space every row reserves for the check column: none unless
+/// some item opted into [`MenuItem::checked`].
+fn check_reserve(rows: &[Row]) -> f64 {
+    let checkable = rows
+        .iter()
+        .any(|r| matches!(&r.entry, MenuEntry::Item(item) if item.checked.is_some()));
+    if checkable {
+        CHECK_BOX + ITEM_ICON_GAP
+    } else {
+        0.0
+    }
+}
+
+/// Stroke a check mark filling a [`CHECK_BOX`] square centred at `center`.
+fn draw_check(scene: &mut dyn PaintScene, center: Point, color: Color) {
+    let half = CHECK_BOX / 2.0;
+    let start = Point::new(center.x - half, center.y);
+    let knee = Point::new(center.x - half / 3.0, center.y + half * 2.0 / 3.0);
+    let end = Point::new(center.x + half, center.y - half * 2.0 / 3.0);
+    scene.stroke_line(start, knee, CHECK_WIDTH, color);
+    scene.stroke_line(knee, end, CHECK_WIDTH, color);
+}
+
 /// A header title's style: the muted caption ink at `label_small`.
 fn header_style(theme: Option<&Theme>) -> TextStyle {
     TextStyle::new(HEADER_FONT_SIZE, resolve_muted(theme))
@@ -425,8 +466,9 @@ pub enum MenuItemVariant {
     Danger,
 }
 
-/// One selectable menu item: a label, its [`MenuItemVariant`], and an
-/// optional leading icon (see the module docs' Leading icon slot section).
+/// One selectable menu item: a label, its [`MenuItemVariant`], and the
+/// optional parts of its row: a leading icon (see the module docs' Leading icon
+/// slot section), a check state, trailing text and shortcut caps.
 ///
 /// `icon` is compared via [`IconData::same`] rather than derived
 /// `PartialEq` (which [`IconData`] doesn't implement — a generated
@@ -441,6 +483,12 @@ pub struct MenuItem {
     pub icon: Option<IconData>,
     /// Trailing shortcut caps, one per part (see [`MenuItem::shortcut`]).
     pub shortcut: Option<Vec<String>>,
+    /// Whether the row can be selected (see [`MenuItem::enabled`]).
+    pub enabled: bool,
+    /// The check state, for an item that has one (see [`MenuItem::checked`]).
+    pub checked: Option<bool>,
+    /// Dim trailing text (see [`MenuItem::trailing_text`]).
+    pub trailing_text: Option<String>,
 }
 
 impl PartialEq for MenuItem {
@@ -448,6 +496,9 @@ impl PartialEq for MenuItem {
         self.label == other.label
             && self.variant == other.variant
             && self.shortcut == other.shortcut
+            && self.enabled == other.enabled
+            && self.checked == other.checked
+            && self.trailing_text == other.trailing_text
             && match (&self.icon, &other.icon) {
                 (Some(a), Some(b)) => a.same(b),
                 (None, None) => true,
@@ -466,6 +517,9 @@ impl MenuItem {
             variant: MenuItemVariant::Normal,
             icon: None,
             shortcut: None,
+            enabled: true,
+            checked: None,
+            trailing_text: None,
         }
     }
 
@@ -476,6 +530,9 @@ impl MenuItem {
             variant: MenuItemVariant::Danger,
             icon: None,
             shortcut: None,
+            enabled: true,
+            checked: None,
+            trailing_text: None,
         }
     }
 
@@ -497,6 +554,28 @@ impl MenuItem {
     /// `["Cmd", "K"]`).
     pub fn shortcut_parts(mut self, parts: Vec<String>) -> Self {
         self.shortcut = Some(parts);
+        self
+    }
+
+    /// Whether the item can be selected (default `true`). A disabled item
+    /// stays visible, dimmed, and ignores presses.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Give the item an on/off state (default `None`). `Some(true)` draws a
+    /// check mark in the leading check column; any `Some(..)` in a menu
+    /// reserves that column on every row.
+    pub fn checked(mut self, checked: impl Into<Option<bool>>) -> Self {
+        self.checked = checked.into();
+        self
+    }
+
+    /// Show `text` dimmed and right-aligned in the row, before any shortcut
+    /// caps.
+    pub fn trailing_text(mut self, text: impl Into<String>) -> Self {
+        self.trailing_text = Some(text.into());
         self
     }
 }
@@ -539,6 +618,33 @@ impl MenuEntry {
     pub fn shortcut_parts(mut self, parts: Vec<String>) -> Self {
         if let MenuEntry::Item(item) = &mut self {
             item.shortcut = Some(parts);
+        }
+        self
+    }
+
+    /// Set whether the item can be selected (see [`MenuItem::enabled`]) — a
+    /// no-op on a separator or header.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        if let MenuEntry::Item(item) = &mut self {
+            item.enabled = enabled;
+        }
+        self
+    }
+
+    /// Set the item's check state (see [`MenuItem::checked`]) — a no-op on a
+    /// separator or header.
+    pub fn checked(mut self, checked: impl Into<Option<bool>>) -> Self {
+        if let MenuEntry::Item(item) = &mut self {
+            item.checked = checked.into();
+        }
+        self
+    }
+
+    /// Attach dim trailing text (see [`MenuItem::trailing_text`]) — a no-op on
+    /// a separator or header.
+    pub fn trailing_text(mut self, text: impl Into<String>) -> Self {
+        if let MenuEntry::Item(item) = &mut self {
+            item.trailing_text = Some(text.into());
         }
         self
     }
@@ -782,6 +888,9 @@ struct Row {
     label_size: Size,
     /// The trailing shortcut caps, when the item has a shortcut.
     kbd: Option<KbdCaps>,
+    /// The dim trailing text, when the item has some.
+    trailing: Option<GlyphLabel>,
+    trailing_size: Size,
 }
 
 fn make_rows(entries: &[MenuEntry]) -> Vec<Row> {
@@ -804,6 +913,14 @@ fn make_rows(entries: &[MenuEntry]) -> Vec<Row> {
                 }
                 _ => None,
             },
+            trailing: match e {
+                MenuEntry::Item(MenuItem {
+                    trailing_text: Some(text),
+                    ..
+                }) => Some(GlyphLabel::new(text.clone())),
+                _ => None,
+            },
+            trailing_size: Size::ZERO,
         })
         .collect()
 }
@@ -943,15 +1060,25 @@ impl GlyphMenuWidget {
         }
     }
 
-    /// The item row index (into `rows`/`entries`) containing `pos` (local
-    /// space) — `None` for a separator row or outside every row.
+    /// The enabled item row index (into `rows`/`entries`) containing `pos`
+    /// (local space) — `None` for a disabled item, a header, a separator or
+    /// outside every row.
     fn item_at(&self, pos: Point) -> Option<usize> {
         self.row_rects.iter().enumerate().find_map(|(i, r)| {
-            if r.contains(pos) && matches!(self.rows[i].entry, MenuEntry::Item(_)) {
+            if r.contains(pos)
+                && matches!(&self.rows[i].entry, MenuEntry::Item(item) if item.enabled)
+            {
                 Some(i)
             } else {
                 None
             }
+        })
+    }
+
+    /// Whether `pos` (local space) is on a disabled item's row.
+    fn on_disabled_item(&self, pos: Point) -> bool {
+        self.row_rects.iter().zip(&self.rows).any(|(r, row)| {
+            r.contains(pos) && matches!(&row.entry, MenuEntry::Item(item) if !item.enabled)
         })
     }
 }
@@ -1039,11 +1166,16 @@ impl Widget for GlyphMenuWidget {
         };
 
         let head_style = header_style(Theme::from_layout_ctx(ctx));
+        let trailing_style = {
+            let theme = Theme::from_layout_ctx(ctx);
+            item_style(theme, resolve_muted(theme))
+        };
+        let check_w = check_reserve(&self.rows);
         let mut content_w: f64 = 0.0;
         for row in &mut self.rows {
             if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry) {
                 row.label_size = label.layout(ctx, &head_style, None);
-                content_w = content_w.max(row.label_size.width + 2.0 * PANEL_PAD);
+                content_w = content_w.max(check_w + row.label_size.width + 2.0 * PANEL_PAD);
             }
             if let (Some(label), MenuEntry::Item(item)) = (&mut row.label, &row.entry) {
                 let style = match item.variant {
@@ -1051,11 +1183,19 @@ impl Widget for GlyphMenuWidget {
                     MenuItemVariant::Danger => &danger_style,
                 };
                 row.label_size = label.layout(ctx, style, None);
-                let mut need = icon_reserve(item) + row.label_size.width;
+                let mut need = check_w + icon_reserve(item) + row.label_size.width;
+                let mut trailing_w = 0.0;
+                if let Some(trailing) = &mut row.trailing {
+                    row.trailing_size = trailing.layout(ctx, &trailing_style, None);
+                    trailing_w += SHORTCUT_GAP + row.trailing_size.width;
+                }
                 if let Some(kbd) = &mut row.kbd {
-                    // The caps sit inside the row (panel padding on both
-                    // sides), so a shortcut row also needs that padding.
-                    need += SHORTCUT_GAP + kbd.measure(ctx).width + 2.0 * PANEL_PAD;
+                    trailing_w += SHORTCUT_GAP + kbd.measure(ctx).width;
+                }
+                if trailing_w > 0.0 {
+                    // Trailing parts sit inside the row (panel padding on
+                    // both sides), so such a row also needs that padding.
+                    need += trailing_w + 2.0 * PANEL_PAD;
                 }
                 content_w = content_w.max(need);
             }
@@ -1065,31 +1205,42 @@ impl Widget for GlyphMenuWidget {
         let lower = MIN_WIDTH.min(area_w);
         let panel_w = (content_w + 2.0 * ITEM_PAD_X).clamp(lower, panel_max_w.max(lower));
 
-        // A row with a shortcut gives the label what the caps leave; a
-        // longer label ends in an ellipsis.
+        // A row with trailing parts gives the label what they leave; a longer
+        // label ends in an ellipsis. Trailing text too long for the row is
+        // ellipsised as well, keeping at least half of the room it shares
+        // with the label.
         for row in &mut self.rows {
-            if let (Some(label), MenuEntry::Item(item), Some(kbd)) =
-                (&mut row.label, &row.entry, &row.kbd)
-            {
-                let style = match item.variant {
-                    MenuItemVariant::Normal => &label_style,
-                    MenuItemVariant::Danger => &danger_style,
-                };
-                let avail = panel_w
-                    - 2.0 * PANEL_PAD
-                    - 2.0 * ITEM_PAD_X
-                    - icon_reserve(item)
-                    - SHORTCUT_GAP
-                    - kbd.size_measured().width;
-                let max_w = (row.label_size.width > avail).then(|| avail.max(0.0) as f32);
-                row.label_size = label.layout(ctx, style, max_w);
+            let (Some(label), MenuEntry::Item(item)) = (&mut row.label, &row.entry) else {
+                continue;
+            };
+            if row.kbd.is_none() && row.trailing.is_none() {
+                continue;
             }
+            let style = match item.variant {
+                MenuItemVariant::Normal => &label_style,
+                MenuItemVariant::Danger => &danger_style,
+            };
+            let mut avail =
+                panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X - check_w - icon_reserve(item);
+            if let Some(kbd) = &row.kbd {
+                avail -= SHORTCUT_GAP + kbd.size_measured().width;
+            }
+            if let Some(trailing) = &mut row.trailing {
+                avail -= SHORTCUT_GAP;
+                let cap = (avail - row.label_size.width).max(avail / 2.0).max(0.0);
+                if row.trailing_size.width > cap {
+                    row.trailing_size = trailing.layout(ctx, &trailing_style, Some(cap as f32));
+                }
+                avail -= row.trailing_size.width;
+            }
+            let max_w = (row.label_size.width > avail).then(|| avail.max(0.0) as f32);
+            row.label_size = label.layout(ctx, style, max_w);
         }
 
         // A header title ellipsises at the panel width. The sizing pass
         // reserved `2 * PANEL_PAD` beside the title, so a title that set
         // the panel width gets exactly its own width back here.
-        let head_avail = (panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X).max(0.0);
+        let head_avail = (panel_w - 2.0 * PANEL_PAD - 2.0 * ITEM_PAD_X - check_w).max(0.0);
         for row in &mut self.rows {
             if let (Some(label), MenuEntry::Header(_)) = (&mut row.label, &row.entry)
                 && row.label_size.width > head_avail
@@ -1216,6 +1367,7 @@ impl Widget for GlyphMenuWidget {
         // resolution `layout`'s label shaping already applied (see the
         // module docs' Leading icon slot section).
         let (label_c, danger_c) = (resolve_label(theme), resolve_danger(theme));
+        let check_w = check_reserve(&self.rows);
         let mut item_idx = 0usize;
         for (i, row) in self.rows.iter().enumerate() {
             let Some(r) = self.row_rects.get(i) else {
@@ -1232,7 +1384,7 @@ impl Widget for GlyphMenuWidget {
                     if let Some(label) = &row.label {
                         label.paint(
                             Point::new(
-                                r_origin.x + ITEM_PAD_X,
+                                r_origin.x + ITEM_PAD_X + check_w,
                                 r_origin.y + (r.size().height - row.label_size.height) / 2.0,
                             ),
                             scene,
@@ -1252,19 +1404,30 @@ impl Widget for GlyphMenuWidget {
                     }
                     let item_dy = ITEM_SLIDE_START * (1.0 - alpha as f64);
                     let row_origin = r_origin + Vec2::new(0.0, item_dy);
-                    scene.push_layer(row_origin, r.size(), alpha);
-                    if self.pressed_row == Some(i) {
+                    let dim = if item.enabled { 1.0 } else { DISABLED_ALPHA };
+                    scene.push_layer(row_origin, r.size(), alpha * dim);
+                    if item.enabled && self.pressed_row == Some(i) {
                         let wash = match item.variant {
                             MenuItemVariant::Normal => resolve_hover(theme),
                             MenuItemVariant::Danger => resolve_danger_hover(theme),
                         };
                         scene.fill_rounded_rect(row_origin, r.size(), item_radius, wash);
                     }
+                    let ink = match item.variant {
+                        MenuItemVariant::Normal => label_c,
+                        MenuItemVariant::Danger => danger_c,
+                    };
+                    if item.checked == Some(true) {
+                        draw_check(
+                            scene,
+                            Point::new(
+                                row_origin.x + ITEM_PAD_X + CHECK_BOX / 2.0,
+                                row_origin.y + r.size().height / 2.0,
+                            ),
+                            ink,
+                        );
+                    }
                     if let Some(icon_data) = &item.icon {
-                        let color = match item.variant {
-                            MenuItemVariant::Normal => label_c,
-                            MenuItemVariant::Danger => danger_c,
-                        };
                         let (path, design) = icon_data.resolve();
                         let scale = if design > 0.0 {
                             ITEM_ICON_SIZE / design
@@ -1273,17 +1436,33 @@ impl Widget for GlyphMenuWidget {
                         };
                         let scaled = Affine::scale(scale) * path;
                         let icon_origin = Point::new(
-                            row_origin.x + ITEM_PAD_X,
+                            row_origin.x + ITEM_PAD_X + check_w,
                             row_origin.y + (r.size().height - ITEM_ICON_SIZE) / 2.0,
                         );
-                        scene.fill_path(icon_origin, &scaled, &Brush::Solid(color));
+                        scene.fill_path(icon_origin, &scaled, &Brush::Solid(ink));
                     }
                     if let Some(label) = &row.label {
                         let label_origin = Point::new(
-                            row_origin.x + ITEM_PAD_X + icon_reserve(item),
+                            row_origin.x + ITEM_PAD_X + check_w + icon_reserve(item),
                             row_origin.y + (r.size().height - row.label_size.height) / 2.0,
                         );
                         label.paint(label_origin, scene);
+                    }
+                    if let Some(trailing) = &row.trailing {
+                        let caps_w = row
+                            .kbd
+                            .as_ref()
+                            .map_or(0.0, |kbd| SHORTCUT_GAP + kbd.size_measured().width);
+                        trailing.paint(
+                            Point::new(
+                                row_origin.x + r.size().width
+                                    - ITEM_PAD_X
+                                    - caps_w
+                                    - row.trailing_size.width,
+                                row_origin.y + (r.size().height - row.trailing_size.height) / 2.0,
+                            ),
+                            scene,
+                        );
                     }
                     if let Some(kbd) = &row.kbd {
                         let kbd_size = kbd.size_measured();
@@ -1336,6 +1515,11 @@ impl Widget for GlyphMenuWidget {
                 // from it. (The focus re-claim above stays button-agnostic:
                 // any `Down` bubbling no claim is a blur at the root.)
                 if !presses(p) {
+                    return EventResult::Handled;
+                }
+                // A disabled row swallows the press and arms nothing, so the
+                // release can neither select nor dismiss.
+                if self.on_disabled_item(p.position) {
                     return EventResult::Handled;
                 }
                 if let Some(i) = self.item_at(p.position) {
@@ -1402,14 +1586,24 @@ impl Widget for GlyphMenuWidget {
                     }
                     if let MenuEntry::Item(item) = &row.entry {
                         ctx.push_node(Role::Button, |node| {
-                            match &item.shortcut {
-                                Some(parts) if !parts.is_empty() => {
-                                    let text = format!("{}, {}", item.label, parts.join(" "));
-                                    node.set_label(text.as_str());
-                                }
-                                _ => node.set_label(item.label.as_str()),
+                            let mut text = item.label.clone();
+                            if let Some(trailing) = &item.trailing_text {
+                                text = format!("{text}, {trailing}");
                             }
-                            node.add_action(Action::Click);
+                            if let Some(parts) = &item.shortcut
+                                && !parts.is_empty()
+                            {
+                                text = format!("{text}, {}", parts.join(" "));
+                            }
+                            node.set_label(text.as_str());
+                            if let Some(checked) = item.checked {
+                                node.set_toggled(Toggled::from(checked));
+                            }
+                            if item.enabled {
+                                node.add_action(Action::Click);
+                            } else {
+                                node.set_disabled();
+                            }
                         });
                     }
                 }
@@ -1481,12 +1675,22 @@ mod tests {
         layers: Vec<(Point, Size, f32)>,
         layer_pops: u32,
         glyph_colors: Vec<Color>,
+        /// Each glyph run's first glyph position and ink.
+        glyph_starts: Vec<(Point, Color)>,
+        lines: Vec<(Point, Point, Color)>,
     }
     impl PaintScene for Recorder {
         fn draw_glyph_run(&mut self, run: frust::authoring::scene::GlyphRun) {
             if let Brush::Solid(c) = run.brush {
                 self.glyph_colors.push(c);
+                if let Some(g) = run.glyphs.first() {
+                    let at = run.transform * Point::new(f64::from(g.x), f64::from(g.y));
+                    self.glyph_starts.push((at, c));
+                }
             }
+        }
+        fn stroke_line(&mut self, p0: Point, p1: Point, _w: f64, color: Color) {
+            self.lines.push((p0, p1, color));
         }
         fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
             self.rects.push((o, s, c));
@@ -2747,5 +2951,237 @@ mod tests {
         let (before, after) = faces_across_a_live_swap(menu_of_three, Size::new(400.0, 600.0));
         assert_eq!(before, [Face::PlexMono; 3]);
         assert_eq!(after, [Face::SpaceMono; 3]);
+    }
+
+    // -- Disabled, checked and trailing text --------------------------------
+
+    /// Lay out `entries` under `theme` and paint them with the reveal settled.
+    fn painted(entries: Vec<MenuEntry>, theme: Option<&Theme>) -> (GlyphMenuWidget, Recorder) {
+        let area = Size::new(800.0, 600.0);
+        let items = entries
+            .iter()
+            .filter(|e| matches!(e, MenuEntry::Item(_)))
+            .count();
+        let view = glyph_menu(Rect::new(700.0, 40.0, 740.0, 80.0), entries);
+        let mut w = build(&view);
+        let mut tcx = TextContext::new();
+        let mut lctx =
+            LayoutCtx::with_resources(Some(&mut tcx as &mut dyn Any), theme.map(|t| t as &dyn Any));
+        w.layout(&mut lctx, &BoxConstraints::tight(area));
+        w.phase = Phase::Shown;
+        w.stagger = build_stagger(items);
+        w.stagger.advance(ft_ms(0.0));
+        w.stagger.advance(ft_ms(10_000.0));
+        let mut rec = Recorder::default();
+        let mut pctx = PaintCtx::new(Point::ZERO, area);
+        if let Some(t) = theme {
+            pctx = pctx.with_theme(t);
+        }
+        w.paint(&mut pctx, &mut rec);
+        (w, rec)
+    }
+
+    fn mixed_items() -> Vec<MenuEntry> {
+        vec![menu_item("Paste").enabled(false), menu_item("Copy")]
+    }
+
+    #[test]
+    fn a_press_on_a_disabled_row_does_nothing_and_an_enabled_row_still_selects() {
+        let area = Size::new(800.0, 600.0);
+        let mut w = laid_out(mixed_items(), area);
+        let off = w.row_rects[0].center();
+        assert_eq!(w.item_at(off), None);
+
+        dispatch(&mut w, &ev(PointerPhase::Down, off.x, off.y), area);
+        assert_eq!(w.pressed_row, None);
+        assert!(!w.scrim_captured);
+        dispatch(&mut w, &ev(PointerPhase::Up, off.x, off.y), area);
+        assert_eq!(w.phase, Phase::Enter, "the menu stays open");
+
+        // Nor does a press that leaves the panel before it lifts.
+        dispatch(&mut w, &ev(PointerPhase::Down, off.x, off.y), area);
+        dispatch(&mut w, &ev(PointerPhase::Up, 5.0, 500.0), area);
+        assert_eq!(w.phase, Phase::Enter, "the menu stays open");
+
+        let on = w.row_rects[1].center();
+        dispatch(&mut w, &ev(PointerPhase::Down, on.x, on.y), area);
+        dispatch(&mut w, &ev(PointerPhase::Up, on.x, on.y), area);
+        assert_eq!(w.phase, Phase::Exit);
+        assert_eq!(w.pending_result, Some(1));
+    }
+
+    #[test]
+    fn a_disabled_row_paints_dimmed_and_shows_no_pressed_wash() {
+        let (mut w, rec) = painted(mixed_items(), None);
+        assert!((rec.layers[0].2 - DISABLED_ALPHA).abs() < 1e-3);
+        assert!((rec.layers[1].2 - 1.0).abs() < 1e-3);
+
+        // A row disabled while it was held loses its wash.
+        w.pressed_row = Some(0);
+        let mut rec = Recorder::default();
+        w.paint(
+            &mut PaintCtx::new(Point::ZERO, Size::new(800.0, 600.0)),
+            &mut rec,
+        );
+        assert_eq!(rec.rrects.len(), 1, "only the panel fill");
+    }
+
+    #[test]
+    fn disabled_and_checked_rows_report_their_state() {
+        fn logic(_s: &mut ()) -> GlyphMenuView {
+            glyph_menu(
+                Rect::new(360.0, 10.0, 392.0, 42.0),
+                vec![
+                    menu_item("Paste").enabled(false),
+                    menu_item("Wrap").checked(true),
+                    menu_item("Ruler").checked(false),
+                    menu_item("Zoom").trailing_text("100%"),
+                ],
+            )
+        }
+        let mut root: RenderRoot<(), GlyphMenuView> = RenderRoot::new();
+        let mut state = ();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(400.0, 600.0), &mut tcx as &mut dyn Any);
+        let update = root.semantics();
+        let find = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .map(|(_, n)| n)
+                .expect("node")
+        };
+        let paste = find("Paste");
+        assert!(paste.is_disabled());
+        assert!(!paste.supports_action(Action::Click));
+        assert_eq!(paste.toggled(), None);
+        let wrap = find("Wrap");
+        assert!(!wrap.is_disabled());
+        assert!(wrap.supports_action(Action::Click));
+        assert_eq!(wrap.toggled(), Some(Toggled::True));
+        assert_eq!(find("Ruler").toggled(), Some(Toggled::False));
+        assert_eq!(find("Zoom, 100%").toggled(), None);
+    }
+
+    #[test]
+    fn one_checkable_item_shifts_every_label_by_the_check_column() {
+        let entries = |checked: Option<bool>| {
+            vec![
+                menu_item("Alpha").checked(checked),
+                menu_item("Beta"),
+                menu_item_danger("Gamma"),
+            ]
+        };
+        let (plain_w, plain) = painted(entries(None), None);
+        let (w, rec) = painted(entries(Some(true)), None);
+        assert!(plain.lines.is_empty());
+
+        // Offsets from each panel's left edge, which moves with its width.
+        let xs = |rec: &Recorder, w: &GlyphMenuWidget| -> Vec<f64> {
+            rec.glyph_starts
+                .iter()
+                .map(|(p, _)| p.x - w.panel.x0)
+                .collect()
+        };
+        let (before, after) = (xs(&plain, &plain_w), xs(&rec, &w));
+        assert_eq!(after.len(), 3);
+        for (a, b) in after.iter().zip(&before) {
+            assert!((a - b - CHECK_BOX - ITEM_ICON_GAP).abs() < 1e-3, "{a} {b}");
+            assert!((a - after[0]).abs() < 1e-3, "labels share one x");
+        }
+
+        // Two strokes, both inside the first row, in the row's ink.
+        assert_eq!(rec.lines.len(), 2);
+        for (p0, p1, color) in &rec.lines {
+            assert!(w.row_rects[0].contains(*p0) && w.row_rects[0].contains(*p1));
+            assert_eq!(*color, resolve_label(None));
+        }
+    }
+
+    #[test]
+    fn an_unchecked_item_reserves_the_column_and_draws_nothing() {
+        let (w, rec) = painted(vec![menu_item("Alpha").checked(false)], None);
+        assert!(rec.lines.is_empty());
+        assert!(check_reserve(&w.rows) > 0.0);
+    }
+
+    #[test]
+    fn trailing_text_is_right_aligned_muted_and_sits_before_the_caps() {
+        let theme = Theme::neutral();
+        let (w, rec) = painted(
+            vec![
+                menu_item("Zoom").trailing_text("100%"),
+                menu_item("Find").trailing_text("all").shortcut("K"),
+            ],
+            Some(&theme),
+        );
+        let muted = theme.scheme().on_surface_variant;
+        // Runs in row order: label, trailing text, then any cap.
+        let (zoom, find) = (rec.glyph_starts[1], rec.glyph_starts[3]);
+        assert_eq!(zoom.1, muted);
+        assert_eq!(find.1, muted);
+        let right = |row: usize| w.row_rects[row].x1 - ITEM_PAD_X;
+        assert!((zoom.0.x + w.rows[0].trailing_size.width - right(0)).abs() < 1e-3);
+        let caps = w.rows[1].kbd.as_ref().unwrap().size_measured().width;
+        assert!(
+            (find.0.x + w.rows[1].trailing_size.width - (right(1) - caps - SHORTCUT_GAP)).abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn a_long_label_ellipsises_before_the_trailing_text() {
+        let long = "An extremely long menu label that keeps going and going past the cap";
+        let w = laid_out(
+            vec![menu_item(long).trailing_text("on")],
+            Size::new(1200.0, 600.0),
+        );
+        let room = w.panel.width() - 2.0 * (PANEL_PAD + ITEM_PAD_X) - SHORTCUT_GAP;
+        let (label, trailing) = (w.rows[0].label_size.width, w.rows[0].trailing_size.width);
+        assert!(
+            label + trailing <= room + 1e-6,
+            "{label} + {trailing} <= {room}"
+        );
+    }
+
+    #[test]
+    fn overlong_trailing_text_stays_inside_the_row() {
+        let long = "a value far too long to fit beside any label in a menu".repeat(2);
+        let w = laid_out(
+            vec![menu_item("Branch").trailing_text(long)],
+            Size::new(1200.0, 600.0),
+        );
+        let room = w.panel.width() - 2.0 * (PANEL_PAD + ITEM_PAD_X) - SHORTCUT_GAP;
+        let (label, trailing) = (w.rows[0].label_size.width, w.rows[0].trailing_size.width);
+        assert!(label > 0.0);
+        assert!(
+            label + trailing <= room + 1e-6,
+            "{label} + {trailing} <= {room}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_item_still_counts_in_the_reveal_stagger() {
+        let mut w = build(&glyph_menu(Rect::ZERO, mixed_items()));
+        let one_item = GlyphStagger::glyph().total_duration(1);
+        w.stagger.advance(ft_ms(0.0));
+        w.stagger.advance(ft_ms(one_item));
+        assert!(
+            w.stagger.value_clamped() < 1.0,
+            "the cascade is sized for both items"
+        );
+    }
+
+    #[test]
+    fn equality_sees_the_state_and_trailing_text() {
+        let base = MenuItem::new("Open");
+        assert_ne!(base, base.clone().enabled(false));
+        assert_ne!(base, base.clone().checked(false));
+        assert_ne!(base, base.clone().trailing_text("x"));
+        assert_eq!(base, base.clone().enabled(true).checked(None));
+        assert_eq!(menu_separator().enabled(false), MenuEntry::Separator);
+        assert_eq!(menu_header("h").checked(true), menu_header("h"));
     }
 }

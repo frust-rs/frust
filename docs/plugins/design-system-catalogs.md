@@ -34,8 +34,8 @@ extension seams.
   so a press on the trailing view never toggles the group. The tag takes `leading(view)` (a
   decoration that receives no events) and `secondary(text)`. The dialog takes
   `title_trailing(view)` (the title then ellipsizes on one line) and `semantics_label(text)`. The
-  `stat_card` builders are `delta`, `value_size`, `padding`, `label_color`, `value_color` and
-  `background`. `glyph_list_row` also takes
+  `stat_card` takes `delta`, `value_size`, `padding`, `label_color`, `value_color`, `background`
+  and `sub_color`, besides those under *Glyph component options* below. `glyph_list_row` also takes
   `fill(GlyphRowFill)` (`Surface`, the default, or `None`), `corner_radius` and
   `selected_style(GlyphRowSelected)` (`Check`, the default, `Filled` or `Tinted`), and `glyph_card`
   takes `radius`.
@@ -73,6 +73,32 @@ extension seams.
   `list_footer` (pinned under the list) and passes `row_fill`, `row_corner_radius` and
   `row_selected_style` to its list rows. A filter field with a custom height and radius is
   `glyph_search_field(..).height(..).corner_radius(..)`.
+
+- **Glyph selection tone.** `SelectionTone::Accent` (the default) marks selection with the primary
+  roles; `Neutral` uses the foreground roles, leaving the accent for a screen's one primary action.
+  `tab_chips`, `tabs`, `radio` and `segmented_control` take `selection_tone(..)`, each documenting
+  which of its parts change; a new selectable Glyph component takes the same option.
+- **Glyph disabled state.** `radio` and `segmented_control` take `disabled(bool)`, and a menu entry
+  takes `enabled(false)`: painted at 0.38 alpha, inert, and disabled in semantics.
+- **Glyph component options**, contracts in rustdoc:
+  - Menu entries: `checked` (a check mark) and `trailing_text`.
+  - Popover: `scrim`.
+  - Command palette: `row_height`, `top_offset`, `section_dividers`, `prompt` / `prompt_icon`,
+    tones through `PaletteItem::mark_tone` / `group_tone`; a long label or detail is cut with an
+    ellipsis before the hint and key caps.
+  - App bar: `on_title_press` makes the title a button.
+  - Stat card: `sub`, a `trailing` view slot, `chevron` and `on_press`.
+  - Section header: `caption_size`, `color` and `min_height`.
+  - Status segment: `on_press_at` also receives the segment's window rectangle, to anchor on.
+  - Card: `padding` and `slot_gap`. Progress: `fill_color` and `track_color`.
+  - Dialog: `max_width`. List row: `matches` emphasizes byte ranges of the title.
+- **Compose these in the app**; Glyph deliberately offers no component option for them:
+  - a one-line banner with lead, detail and action;
+  - a strip of several stats;
+  - a row with a bold name beside a dim detail;
+  - a multi-column action grid (put it inside a popover with a scrim);
+  - scrolling a given child into view in a sheet (use a keyed `ListView` or an `ItemStrip` with
+    `ScrollController::scroll_to_item`).
 
 - **Which Glyph toast API.** For a simple message use the string queue (`toast_host` with
   `show`): one toast at a time, a fixed 2.4 s hold, no input, an append-only list. For a duration,
