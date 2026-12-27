@@ -200,23 +200,14 @@ fn counter() -> RwSignal<u64> {
 ///
 /// # Panics
 ///
-/// Panics if called off the UI thread (see the module docs' thread contract).
-/// A call before [`ReactiveRuntime::init`] does **not** panic — it is dropped
-/// with a logged warning (see the module docs).
+/// A call before [`ReactiveRuntime::init`] does **not** panic, on any thread —
+/// it is dropped with a logged warning (see the module docs). After `init`,
+/// panics if called off the UI thread (see the module docs' thread contract).
 ///
 /// With the `test-support` feature, a press is observed only by back consumers
 /// on the thread that pushed it, so tests running on separate threads do not
 /// see each other's presses (two testers on one thread still share a press).
 pub fn push_back_press() {
-    if !is_ui_thread() {
-        panic!(
-            "frust-reactive: push_back_press was called off the UI thread. Back presses can \
-             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
-             is a wiring bug: route the platform delivery through the UI thread before pushing, \
-             the same contract `push_deep_link`/`Executor::spawn_local` enforce."
-        );
-    }
-
     if ReactiveRuntime::get().is_none() {
         eprintln!(
             "frust-reactive: push_back_press() dropped — ReactiveRuntime::init has not run \
@@ -224,6 +215,15 @@ pub fn push_back_press() {
              not normal operation (the shell wires the back callback only after init)."
         );
         return;
+    }
+
+    if !is_ui_thread() {
+        panic!(
+            "frust-reactive: push_back_press was called off the UI thread. Back presses can \
+             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
+             is a wiring bug: route the platform delivery through the UI thread before pushing, \
+             the same contract `push_deep_link`/`Executor::spawn_local` enforce."
+        );
     }
 
     counter().update(|c| *c += 1);

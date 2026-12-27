@@ -147,20 +147,11 @@ fn slot() -> &'static RwSignal<Option<MenuEvent>> {
 ///
 /// # Panics
 ///
-/// Panics if called off the UI thread (see the module docs' thread contract). A
-/// call before [`ReactiveRuntime::init`] does **not** panic — it is dropped with
-/// a logged warning (see the module docs).
+/// A call before [`ReactiveRuntime::init`] does **not** panic, on any thread —
+/// it is dropped with a logged warning (see the module docs). After `init`,
+/// panics if called off the UI thread (see the module docs' thread contract).
 pub fn push_menu_event(id: impl Into<String>) {
     let id = id.into();
-
-    if !is_ui_thread() {
-        panic!(
-            "frust-reactive: push_menu_event was called off the UI thread. Menu events can \
-             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
-             is a wiring bug: drain the platform menu queue from the shell's own event loop, \
-             the same contract `Executor::spawn_local` enforces."
-        );
-    }
 
     if ReactiveRuntime::get().is_none() {
         eprintln!(
@@ -169,6 +160,15 @@ pub fn push_menu_event(id: impl Into<String>) {
              reaching this indicates an odd init-ordering race, not normal operation."
         );
         return;
+    }
+
+    if !is_ui_thread() {
+        panic!(
+            "frust-reactive: push_menu_event was called off the UI thread. Menu events can \
+             only be pushed from the UI thread (the one `ReactiveRuntime::init` ran on) — this \
+             is a wiring bug: drain the platform menu queue from the shell's own event loop, \
+             the same contract `Executor::spawn_local` enforces."
+        );
     }
 
     slot().update(|latest| {
