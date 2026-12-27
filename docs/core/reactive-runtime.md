@@ -56,9 +56,10 @@ per-thread state.
   order, under the owner that made the queue. The queue ends once every sender is dropped and the
   waiting updates are applied, or when that owner is cleaned up, which drops them. A backgrounded
   phone app services the queue only occasionally, so updates can pile up, unbounded, until it
-  returns. One queue applies at most 1024 waiting updates and then pauses briefly so a frame can
-  be drawn. The bound is per queue and is a guard, not a hard per-frame limit; a sender that
-  outpaces `apply` should coalesce.
+  returns, and are then cleared a batch at a time. One queue applies at most 1024 waiting updates
+  and then pauses briefly so a frame can be drawn. The bound is per queue and is a guard, not a
+  hard per-frame limit. A queue thus drains about 1024 updates per pause and pump, so a sender
+  faster than that should coalesce even when `apply` is cheap.
 - **`LongTask::on_change`.** The callback reports a `LongTaskChange` (the first stop request, or a
   new grant) on the thread that made the change: any thread, possibly while the app is in the
   background; a stop requested before registration runs it at once, on the registering thread. It
