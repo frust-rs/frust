@@ -86,7 +86,7 @@
 //! before the hint and key caps. On a row too narrow for all of them the label
 //! keeps a readable width: the detail gives way first, then the hint is cut and
 //! at last left out, and the key caps go only when the label does not fit
-//! beside them.
+//! beside them. Without the caps, a hint that fits whole shows again.
 //! [`section_dividers`](CommandPaletteView::section_dividers)
 //! draws a hairline above every caption but the first.
 //!
@@ -1048,12 +1048,14 @@ fn label_reserve(label: f64) -> f64 {
 /// whole) and whether the key caps show.
 ///
 /// The hint gives up width before the key caps do, since the caps are the
-/// row's shortcut; caps that leave less than [`label_reserve`] go as well.
+/// row's shortcut; caps that leave less than [`label_reserve`] go as well, and
+/// the hint then stays only if it fits whole in the room without them.
 fn fit_trailing(room: f64, label: f64, hint: f64, keys: f64) -> (Option<f32>, bool) {
     let gap = |w: f64| if w > 0.0 { TRAIL_GAP + w } else { 0.0 };
     let spare = room - label_reserve(label);
     if gap(keys) > spare {
-        return (Some(0.0), keys <= 0.0);
+        let whole = gap(hint) <= spare;
+        return (if whole { None } else { Some(0.0) }, keys <= 0.0);
     }
     let cut = gap(hint) > spare - gap(keys);
     let hint_max = (spare - gap(keys) - TRAIL_GAP).max(0.0);
@@ -5412,19 +5414,85 @@ mod tests {
         }
     }
 
-    /// The interleaving that made a rebuilt palette differ from a fresh one:
-    /// a sibling test registers the bundled faces process-wide between the two
-    /// layouts, and the unthemed prompt names one of them.
+    /// A leaf reporting the width a narrow string takes in [`PROBE_FAMILY`],
+    /// else in the proportional system face.
+    #[cfg(feature = "bundled-fonts")]
+    struct FaceProbe(Rc<Cell<f64>>);
+    #[cfg(feature = "bundled-fonts")]
+    impl<S: 'static> View<S> for FaceProbe {
+        type Element = FaceProbe;
+        fn build(&self, _c: &mut BuildCtx<'_>) -> FaceProbe {
+            FaceProbe(self.0.clone())
+        }
+        fn rebuild(&self, _p: &Self, e: &mut FaceProbe, _c: &mut BuildCtx<'_>) -> ChangeFlags {
+            e.0 = self.0.clone();
+            ChangeFlags::LAYOUT
+        }
+    }
+    #[cfg(feature = "bundled-fonts")]
+    impl Widget for FaceProbe {
+        fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            self.0.set(probe_width(ctx.text_context::<TextContext>()));
+            bc.constrain(Size::new(10.0, 10.0))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+
+    /// A family only
+    /// [`a_registration_between_two_layouts_leaves_them_alike`] registers. As
+    /// long as "Space Mono", whose name it replaces in a bundled face.
+    #[cfg(feature = "bundled-fonts")]
+    const PROBE_FAMILY: &str = "Probe Face";
+
+    #[cfg(feature = "bundled-fonts")]
+    fn probe_width(tcx: &mut TextContext) -> f64 {
+        let family = FontFamily::stack_with_generic([PROBE_FAMILY], GenericSlot::SansSerif);
+        let style = TextStyle::new(20.0, Color::BLACK).with_family(family);
+        tcx.layout("iiiiiiii", &style, None).size().width
+    }
+
+    /// Registers a bundled Space Mono face process-wide as [`PROBE_FAMILY`].
+    #[cfg(feature = "bundled-fonts")]
+    fn register_probe_family() {
+        let utf16 = |name: &str| -> Vec<u8> {
+            let units = name.encode_utf16();
+            units.flat_map(u16::to_be_bytes).collect()
+        };
+        let (from, to) = (utf16("Space Mono"), utf16(PROBE_FAMILY));
+        assert_eq!(from.len(), to.len(), "the name table keeps its offsets");
+        let named = |face: &&&[u8]| face.windows(from.len()).any(|w| w == from);
+        let mut face = crate::font_data().iter().find(named).unwrap().to_vec();
+        for at in 0..=face.len() - from.len() {
+            if face[at..].starts_with(&from) {
+                face[at..at + to.len()].copy_from_slice(&to);
+            }
+        }
+        let families = TextContext::new().register_fonts(face).unwrap();
+        assert_eq!(families[0].name, PROBE_FAMILY);
+    }
+
+    /// The layouts of one test share one text context, so a registration
+    /// another test makes between them cannot change their faces.
+    ///
+    /// The registered family is this test's own: whatever the other tests
+    /// registered before, it is unknown at the first layout, and a context
+    /// built after the registration resolves it.
     #[cfg(feature = "bundled-fonts")]
     #[test]
     fn a_registration_between_two_layouts_leaves_them_alike() {
-        let view = palette(grouped_items());
-        let mut early = build_widget(&view);
-        layout(&mut early);
-        // Registers every bundled Glyph face process-wide.
-        let _registered = crate::badge::typeface_probe::text_context();
-        let mut late = build_widget(&view);
-        layout(&mut late);
+        let lay_out = || {
+            let width = Rc::new(Cell::new(0.0));
+            let view = palette(grouped_items()).footer(FaceProbe(width.clone()));
+            let mut w = build_widget(&view);
+            layout(&mut w);
+            (width.get(), w)
+        };
+        let (early_width, early) = lay_out();
+        register_probe_family();
+        let new_width = probe_width(&mut TextContext::new());
+        assert_ne!(new_width, early_width, "a new context takes the new face");
+        let (late_width, late) = lay_out();
+        assert_eq!(late_width, early_width, "the shared one keeps its own");
         assert_eq!(late.prompt_size, early.prompt_size);
         assert_eq!(late.input.origin(), early.input.origin());
         assert_eq!(late.row_rects, early.row_rects);
@@ -5710,6 +5778,36 @@ mod tests {
         assert_eq!(w.rows[0].hint_size, Size::ZERO);
         assert_eq!(w.rows[0].keys_size, Size::ZERO);
         assert_eq!(caps_painted(&w), 0);
+    }
+
+    #[test]
+    fn a_hint_is_fitted_again_once_the_key_caps_are_left_out() {
+        // The caps never fit; the hint does, with its gap, once they are gone.
+        assert_eq!(fit_trailing(150.0, 30.0, 40.0, 160.0), (None, false));
+        // Neither the caps nor any of the hint fits beside the label.
+        assert_eq!(fit_trailing(36.0, 30.0, 40.0, 160.0), (Some(0.0), false));
+
+        let item = PaletteItem::new("open")
+            .detail("a detail")
+            .hint("recent")
+            .hint_keys(many_keys());
+        let natural = sized_row(item.clone(), 800.0);
+        let natural = &natural.rows[0];
+        // Room for the label, the hint and part of the detail.
+        let row_w = natural.label_size.width
+            + DETAIL_GAP
+            + natural.detail_size.width / 2.0
+            + TRAIL_GAP
+            + natural.hint_size.width;
+        assert!(natural.keys_size.width > row_w, "the caps alone overflow");
+        let w = sized_row(item, row_w + 2.0 * (PANEL_PAD + ROW_PAD_X));
+        let row = &w.rows[0];
+        assert_eq!(caps_painted(&w), 0);
+        assert_eq!(row.hint_size, natural.hint_size, "the hint is whole");
+        assert!(!label_cut(&w) && detail_cut(&w), "the detail gives way");
+        let hint_x = w.row_rects[0].x1 - ROW_PAD_X - row.hint_size.width;
+        let xs = row_glyph_xs(&w);
+        assert!(xs.iter().any(|x| *x >= hint_x - 0.01), "{xs:?}");
     }
 
     #[test]
