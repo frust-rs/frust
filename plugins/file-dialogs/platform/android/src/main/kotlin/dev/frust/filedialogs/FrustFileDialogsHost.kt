@@ -62,11 +62,12 @@ import java.util.concurrent.Executors
  * | Rust to Kotlin | `isTreeWritable(uri: String): Boolean` | whether a persisted write grant covers `uri` |
  * | Rust to Kotlin | `releaseTree(uri: String)` | nothing; drops the persisted grant, read and write |
  * | Rust to Kotlin | `releaseNewTree(requestId: Long, uri: String)` | nothing; drops only the access the answer to `requestId` newly took |
+ * | Rust to Kotlin | `releaseTreeAccess(uri: String, access: Int)` | nothing; drops only the `FLAG_GRANT_*` bits in `access` |
  * | Rust to Kotlin | `mimesForExtensions(extensions: Array<String>): Array<String>` | the MIME types to filter by |
  * | Rust to Kotlin | `mimeForName(name: String): String` | the MIME type for a new document of that name |
  * | Rust to Kotlin | `cacheRoot(): String?` | the app cache directory |
  * | Kotlin to Rust | `nativeOnPaths(requestId: Long, paths: Array<String>)` | the copies; an empty array means dismissed |
- * | Kotlin to Rust | `nativeOnTree(requestId: Long, uri: String?)` | the persisted tree URI; null means dismissed |
+ * | Kotlin to Rust | `nativeOnTree(requestId: Long, uri: String?, held: Int)` | the persisted tree URI, null when dismissed; `held` is the `FLAG_GRANT_*` access the app had persisted for it before the pick |
  * | Kotlin to Rust | `nativeOnListing(requestId: Long, names: Array<String>, relativePaths: Array<String>, sizes: LongArray, modified: LongArray, uris: Array<String>)` | the listed files, parallel arrays with [NO_VALUE] for unknown |
  * | Kotlin to Rust | `nativeOnCode(requestId: Long, code: Int)` | [SAVED], [DISMISSED], [CANCELLED], [ERROR], [ACCESS_LOST], [TOO_LARGE], [LAUNCH_FAILED], [NO_ACTIVITY], [GRANT_FAILED] or [NOT_WRITABLE] |
  * | Kotlin to Rust | `nativeOnProgress(requestId: Long, done: Int, items: Int, fraction: Double)` | copy progress, never an answer |
@@ -523,6 +524,16 @@ object FrustFileDialogsHost {
         releaseAccess(ctx, Uri.parse(uri), grant.access)
     }
 
+    /**
+     * Drop only the `FLAG_GRANT_*` bits in [access] from the persisted grant on [uri],
+     * keeping any other access it holds; 0 drops nothing. Any thread.
+     */
+    @JvmStatic
+    fun releaseTreeAccess(uri: String, access: Int) {
+        val ctx = appContext ?: return
+        releaseAccess(ctx, Uri.parse(uri), access)
+    }
+
     @Synchronized
     private fun takeNewTreeGrant(requestId: Long, uri: String): TreeGrant? {
         val grant = newTreeGrant ?: return null
@@ -595,11 +606,12 @@ object FrustFileDialogsHost {
     external fun nativeOnPaths(requestId: Long, paths: Array<String>)
 
     /**
-     * Answers [pickTree] with the persisted tree URI; null means dismissed. Also the
-     * string answer of [treeDisplayName] and [writeDocument].
+     * Answers [pickTree] with the persisted tree URI; null means dismissed. [held] is the
+     * `FLAG_GRANT_*` access the app had persisted for that tree before the pick. Also the
+     * string answer of [treeDisplayName] and [writeDocument], with [held] 0.
      */
     @JvmStatic
-    external fun nativeOnTree(requestId: Long, uri: String?)
+    external fun nativeOnTree(requestId: Long, uri: String?, held: Int)
 
     /** Answers [listTree] with parallel arrays, one element per file. */
     @JvmStatic
@@ -632,9 +644,9 @@ object FrustFileDialogsHost {
         }
     }
 
-    private fun notifyTree(requestId: Long, uri: String?) {
+    private fun notifyTree(requestId: Long, uri: String?, held: Int = 0) {
         try {
-            nativeOnTree(requestId, uri)
+            nativeOnTree(requestId, uri, held)
         } catch (e: Throwable) {
             Log.w(TAG, "frust-file-dialogs: nativeOnTree unavailable", e)
         }
@@ -903,7 +915,7 @@ object FrustFileDialogsHost {
         answer(flight, cleanup = { releaseAccess(ctx, uri, newlyTaken) }) {
             if (persisted) {
                 recordNewTreeGrant(if (newlyTaken != 0) TreeGrant(requestId, text, newlyTaken) else null)
-                notifyTree(requestId, text)
+                notifyTree(requestId, text, alreadyHeld)
             } else {
                 notifyCode(requestId, GRANT_FAILED)
             }

@@ -26,6 +26,8 @@
 //! - a folder write creates a document, returns the provider's name for it and
 //!   removes it on a cancel or failure, waits for that removal, and neither
 //!   writes nor removes a document outside the granted tree;
+//! - `releaseTreeAccess` drops only the bits it is passed, and a pick's answer
+//!   carries the access held before it;
 //! - a write or export that stops early removes its document before the stream
 //!   closes, and one that finished its copy is kept through a later cancel.
 
@@ -189,7 +191,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
 
     for decl in [
         "external fun nativeOnPaths(requestId: Long, paths: Array<String>)",
-        "external fun nativeOnTree(requestId: Long, uri: String?)",
+        "external fun nativeOnTree(requestId: Long, uri: String?, held: Int)",
         "external fun nativeOnCode(requestId: Long, code: Int)",
         "external fun nativeOnProgress(requestId: Long, done: Int, items: Int, fraction: Double)",
         "external fun nativeOnListing(\n        requestId: Long,\n        names: Array<String>,\n        relativePaths: Array<String>,\n        sizes: LongArray,\n        modified: LongArray,\n        uris: Array<String>,\n    )",
@@ -208,7 +210,7 @@ fn jni_names_match_the_kotlin_package_and_object() {
         ),
         (
             "nativeOnTree",
-            &["request_id: jlong,", "uri: JString<'local>,"],
+            &["request_id: jlong,", "uri: JString<'local>,", "held: jint,"],
         ),
         (
             "nativeOnListing",
@@ -328,6 +330,11 @@ fn rust_calls_match_the_kotlin_declarations() {
             "releaseNewTree",
             "(JLjava/lang/String;)V",
             "fun releaseNewTree(requestId: Long, uri: String)",
+        ),
+        (
+            "releaseTreeAccess",
+            "(Ljava/lang/String;I)V",
+            "fun releaseTreeAccess(uri: String, access: Int)",
         ),
         (
             "mimesForExtensions",
@@ -905,6 +912,49 @@ fn a_cancel_race_releases_only_a_grant_the_request_newly_took() {
     assert!(
         take.contains("grant.requestId != requestId || grant.uri != uri"),
         "only the request that took the grant may release it"
+    );
+}
+
+#[test]
+fn releasing_added_access_drops_only_the_bits_the_pick_took() {
+    let kotlin = read(KOTLIN_HOST);
+    let rust = code(&read(RUST_ANDROID));
+    let release = function(&kotlin, "fun releaseTreeAccess(");
+    assert!(
+        release.contains("releaseAccess(ctx, Uri.parse(uri), access)")
+            && !release.contains("persistedAccess("),
+        "only the passed bits are released, never everything persisted"
+    );
+    assert!(
+        function(&kotlin, "private fun releaseAccess(")
+            .contains("releasePersistableUriPermission(tree, access)")
+    );
+
+    let tree = function(&kotlin, "private fun onTree(");
+    assert!(
+        tree.contains("takePersistableUriPermission(uri, access)"),
+        "a pick still persists its access"
+    );
+    assert!(
+        tree.contains("notifyTree(requestId, text, alreadyHeld)"),
+        "the pick's own answer carries the access held before it"
+    );
+    assert!(
+        function(&kotlin, "private fun notifyTree(").contains("nativeOnTree(requestId, uri, held)")
+    );
+
+    let pick = function(&rust, "fn pick_tree(");
+    assert!(pick.contains("grant_for(uri, added_access(requested, held))"));
+    assert!(
+        function(&rust, "pub(crate) fn restore_folder(").contains("grant_for(token.to_owned(), 0)"),
+        "a restored grant has nothing added"
+    );
+    let added = function(&rust, "pub(crate) fn release_added(");
+    assert!(
+        added.contains("if state.added != 0 {")
+            && added.contains("release_tree_access(token, state.added)")
+            && !added.contains("release_tree("),
+        "nothing added releases nothing"
     );
 }
 

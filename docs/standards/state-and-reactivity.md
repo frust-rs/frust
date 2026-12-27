@@ -17,7 +17,7 @@ untracked read.
   listed under `crates/frust/tests/thread_local_budget/`, within budget.
 - **Local state lives in the retained `Component` element, not signals, unless it needs cross-tree
   reactivity.** `Component::State` is plain data `ComponentWidget` retains across rebuilds — reach
-  for an `RwSignal` field only when something outside the component's own `build` (a background
+  for an `RwSignal` field only when something outside the component's own `build` (a UI-thread
   task, a sibling, a nested component) needs to observe a write.
 - **Teardown disposes the component's `Owner`; register cleanup via `on_cleanup`, not `Drop`.**
   `ComponentWidget::teardown` tears down the child element, then disposes the owner (running every
@@ -38,6 +38,14 @@ untracked read.
   stalls until `frust_resume`'s next pump. `use_task` composes `AsyncValue<T>` over this routing: a
   UI-thread coordinator hands work to `spawn`/`spawn_blocking` and is the sole signal writer; owner
   cleanup aborts it and its `JoinHandle`.
+- **Write signals only on the UI thread, and read them there.** A read takes a signal's lock without
+  waiting, so a UI-thread read that meets another thread's write can panic with a message saying the
+  signal was disposed. `set` and `update` wait for readers. An untracked write does not: when it
+  meets a read, `try_update_untracked` drops the change and `update_untracked` panics. From a
+  worker, use `use_task` for one result per job, or `frust::ui_queue` for a stream of updates (make
+  it on the UI thread, move its `UiSender` to the worker, and write the signal in `apply`). The
+  value of an `RwSignal::new_local` is pinned to the thread that made it: the handle can move, but
+  touching the value on another thread panics at runtime.
 - **`Component::State` holds `RwSignal`s directly; app code depends on the `frust` facade only,
   never `reactive_graph`/`any_spawner`/`frust-reactive` directly.** A reactive field is typed
   `RwSignal<T>`, read/written through the facade's `Get`/`Set`/`Update` traits.

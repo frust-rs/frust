@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frust::accesskit::{Action, ActionData, Role};
-use frust::authoring::{PaintCtx, PaintScene};
+use frust::authoring::{PaintCtx, PaintScene, SemanticsUpdate};
 use frust::testing::{Tester, find};
 use frust::{GestureDetector, SizedBox, button, canvas, semantics};
 use kurbo::Size;
@@ -188,4 +188,75 @@ fn custom_action_without_data_is_ignored() {
     let outcome = tester.perform_action(find::label(Role::Group, "Row"), Action::CustomAction);
     assert!(!outcome.handled);
     assert_eq!((tester.state().taps, tester.state().clicks), (0, 0));
+}
+
+/// The expanded state of the node a labelled button wrapper publishes, after `configure`.
+fn published_expanded(
+    configure: fn(frust::SemanticsView<Taps>) -> frust::SemanticsView<Taps>,
+) -> Option<bool> {
+    let tester = Tester::new(
+        Taps::default(),
+        move |_: &mut Taps| {
+            configure(
+                semantics(SizedBox::<Taps>(Some(120.0), Some(48.0)))
+                    .button()
+                    .label("Details"),
+            )
+        },
+        Size::new(400.0, 300.0),
+    );
+    details_expanded(&tester.semantics())
+}
+
+/// The expanded state of the node labelled "Details".
+fn details_expanded(update: &SemanticsUpdate) -> Option<bool> {
+    let (_, node) = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Details"))
+        .expect("the wrapper's node");
+    node.is_expanded()
+}
+
+#[test]
+fn expanded_publishes_the_state() {
+    assert_eq!(published_expanded(|v| v.expanded(true)), Some(true));
+    assert_eq!(published_expanded(|v| v.expanded(false)), Some(false));
+    assert_eq!(published_expanded(|v| v.expanded(Some(true))), Some(true));
+}
+
+#[test]
+fn a_wrapper_is_not_a_disclosure_unless_told() {
+    assert_eq!(published_expanded(|v| v), None);
+    assert_eq!(published_expanded(|v| v.expanded(None)), None);
+    assert_eq!(
+        published_expanded(|v| v.expanded(true).expanded(None)),
+        None
+    );
+}
+
+#[test]
+fn a_changed_expanded_value_updates_the_published_node() {
+    struct Section {
+        open: Option<bool>,
+    }
+    let mut tester = Tester::new(
+        Section { open: Some(false) },
+        |s: &mut Section| {
+            semantics(SizedBox::<Section>(Some(120.0), Some(48.0)))
+                .button()
+                .label("Details")
+                .expanded(s.open)
+                .on_click(|s: &mut Section| s.open = s.open.map(|open| !open))
+        },
+        Size::new(400.0, 300.0),
+    );
+    let row = find::label(Role::Button, "Details");
+    assert_eq!(details_expanded(&tester.semantics()), Some(false));
+
+    for open in [Some(true), Some(false)] {
+        tester.perform_action(&row, Action::Click);
+        tester.pump(Duration::from_millis(16));
+        assert_eq!(details_expanded(&tester.semantics()), open);
+    }
 }

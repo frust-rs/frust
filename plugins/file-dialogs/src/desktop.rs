@@ -84,6 +84,9 @@ pub(crate) fn resolve_entry(
 
 pub(crate) fn release_folder(_state: GrantState, _token: &str) {}
 
+/// A path grant holds nothing to give back.
+pub(crate) fn release_added(_state: GrantState, _token: &str) {}
+
 /// Refuses a bad `source` before asking the user anything, then copies it to the
 /// chosen destination. The copy runs in chunks, checks the token between them and reports
 /// progress.
@@ -239,6 +242,17 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "a.txt");
         grant.release();
+    }
+
+    #[test]
+    fn releasing_the_added_access_leaves_the_folder_usable() {
+        let dir = TestDir::new();
+        dir.write("a.txt", b"a");
+        let token = dir.path().to_str().unwrap();
+        let older = FolderGrant::restore(token).unwrap();
+        FolderGrant::restore(token).unwrap().release_added();
+        assert_eq!(older.list(&ListOptions::new()).unwrap().len(), 1);
+        assert!(FolderGrant::restore(token).is_ok());
     }
 
     #[test]

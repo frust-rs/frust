@@ -16,7 +16,8 @@
 //! [`TrackedScope`]'s dirty path, lets a shell ask synchronously and cheaply
 //! once per frame "did any tracked signal change since I last asked" — the
 //! reactive input to the mobile frame gate. [`RepaintScope`] is the subscriber that trips
-//! neither: a change only runs its callback (the facade's repaint bridge).
+//! neither: a change only runs its callback (the facade's repaint bridge). [`ui_queue`]
+//! carries updates from a worker to the UI thread, the only thread that writes signals.
 //!
 //! The [`thread_policy`] module is the shells' scheduling shim: it states
 //! which side of the frame a framework thread is on (the render thread, or
@@ -42,6 +43,7 @@ pub mod thread_policy;
 mod thread_state;
 pub mod time;
 mod tracked;
+mod ui_queue;
 
 pub use app_lifecycle::{
     AppExitResponse, AppLifecycle, AppLifecycleListener, AppLifecycleState, MemoryPressure,
@@ -58,8 +60,8 @@ pub use background_task::{
 };
 pub use deep_link::{DeepLink, DeepLinks, deep_links, push_deep_link};
 pub use long_task::{
-    LongTask, LongTaskBackend, LongTaskGrant, LongTaskRequest, LongTaskState, LongTaskStop,
-    install_long_task_backend, set_long_task_backend,
+    LongTask, LongTaskBackend, LongTaskChange, LongTaskGrant, LongTaskRequest, LongTaskState,
+    LongTaskStop, install_long_task_backend, set_long_task_backend,
 };
 pub use menu::{MenuEvent, MenuEvents, menu_events, push_menu_event};
 pub use owner_id::OwnerId;
@@ -68,6 +70,7 @@ pub use runtime::{FrameWaker, ReactiveRuntime, spawn_blocking};
 pub use task::{AsyncValue, TaskError, UseTask, use_task};
 pub use time::{Timer, sleep, spawn_local_scoped};
 pub use tracked::TrackedScope;
+pub use ui_queue::{UiSender, ui_queue};
 
 pub use reactive_graph::owner::{Owner, on_cleanup, provide_context, use_context};
 pub use reactive_graph::signal::RwSignal;

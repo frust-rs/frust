@@ -66,7 +66,9 @@ impl Axis {
 pub enum CrossAxisAlignment {
     /// Pack each child at the cross-axis start (top for a Row, left for a Column).
     Start,
-    /// Center each child on the cross axis.
+    /// Center each child within the flex's final cross extent: the largest
+    /// child, or the incoming cross minimum when that is greater (a tight
+    /// height on a Row, a tight width on a Column).
     Center,
     /// Stretch each child to fill the cross axis (tight cross constraint).
     Stretch,
@@ -603,7 +605,8 @@ impl Widget for FlexWidget {
         } else {
             0.0
         };
-        // Cross extent fills under stretch, else shrink-wraps to the widest child.
+        // Cross extent fills under stretch, else shrink-wraps to the widest child,
+        // raised to the incoming cross minimum (a baseline row excepted).
         let (mut max_ascent, mut max_descent) = (0.0f64, 0.0f64);
         let baseline_row = axis == Axis::Horizontal && self.cross == CrossAxisAlignment::Baseline;
         if baseline_row {
@@ -618,8 +621,17 @@ impl Widget for FlexWidget {
             max_cross
         } else if baseline_row {
             max_child_cross.max(max_ascent + max_descent)
-        } else {
+        } else if stretch {
             max_child_cross
+        } else {
+            // Raised before positioning so `Center` sees the extent the flex is
+            // returned at, not only the one its children ask for.
+            let min_cross = axis.cross_of(bc.min());
+            if min_cross.is_finite() {
+                max_child_cross.max(min_cross)
+            } else {
+                max_child_cross
+            }
         };
 
         // Position children sequentially along the main axis: `leading` before the

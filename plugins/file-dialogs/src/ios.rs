@@ -969,6 +969,11 @@ pub(crate) fn release_folder(state: GrantState, _token: &str) {
     drop(state);
 }
 
+/// Each grant holds its own security scope, so giving back what a pick added is leaving it.
+pub(crate) fn release_added(state: GrantState, token: &str) {
+    release_folder(state, token);
+}
+
 pub(crate) fn export_file(
     request: Request,
     source: &Path,

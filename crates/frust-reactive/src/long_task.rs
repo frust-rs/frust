@@ -11,8 +11,9 @@
 //! UI thread (they panic off it once [`ReactiveRuntime::init`](crate::ReactiveRuntime::init)
 //! has run). The other methods, and dropping the task, work on any thread.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::ReactiveRuntime;
 use crate::executor::is_ui_thread;
@@ -85,6 +86,60 @@ impl LongTaskStop {
     }
 }
 
+/// What changed on a live [`LongTask`], as told to [`LongTask::on_change`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongTaskChange {
+    /// The task now has this protection.
+    Grant(LongTaskGrant),
+    /// The app was asked to stop: tell the work to end. The worker then finishes the task
+    /// as failed, once it has stopped.
+    Stop(LongTaskStop),
+}
+
+type ChangeFn = dyn Fn(LongTaskChange) + Send + Sync;
+
+/// Run app code whose caller may be a platform frame that must not be unwound, and return the
+/// message of a panic in it. The payload is app code too: it is dropped under a second guard,
+/// and what that catches is leaked, since dropping it could panic again.
+fn catch_panic(app_code: impl FnOnce()) -> Option<String> {
+    let payload = catch_unwind(AssertUnwindSafe(app_code)).err()?;
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string payload")
+        .to_owned();
+    if let Err(nested) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        std::mem::forget(nested);
+    }
+    Some(message)
+}
+
+/// Run the app's callback, then drop this reference to it. Guarded separately, because a
+/// panic in the drop while the run unwinds would abort: the run, the drop (the last one, if
+/// the task ended or the callback was replaced meanwhile) and the drop of a panic's payload.
+fn report(callback: Arc<ChangeFn>, change: LongTaskChange) {
+    if let Some(message) = catch_panic(|| callback(change)) {
+        log::error!(
+            "frust-reactive: a LongTask::on_change callback panicked on {change:?} \
+             ({message}); the panic was caught and later changes are still reported"
+        );
+    }
+    drop_callback(callback);
+}
+
+/// Drop a reference to the app's callback. The last one also drops what the callback
+/// captured, so a panic there is logged and ends here. Call it with the slot lock released.
+fn drop_callback(callback: Arc<ChangeFn>) {
+    if let Some(message) = catch_panic(move || drop(callback)) {
+        log::error!(
+            "frust-reactive: dropping a LongTask::on_change callback panicked ({message}); \
+             the panic was caught"
+        );
+    }
+}
+
 /// What a [`LongTask`] is, as told to the platform.
 #[derive(Debug, Clone)]
 pub struct LongTaskRequest {
@@ -130,6 +185,14 @@ pub struct LongTaskState {
     grant: AtomicU8,
     stop: AtomicU8,
     ended: AtomicBool,
+    /// The [`LongTask::on_change`] callback, gone once the task ended. Changes are made
+    /// under this lock, so each one meets the callback or its registration, never neither
+    /// or both. The callback is called and dropped only after the lock is released.
+    ///
+    /// Every drop that can be the last goes through [`drop_callback`]. Dropping the state
+    /// needs no guard on any thread: a [`LongTask`] ends its state before letting go of it,
+    /// which empties this slot for good.
+    on_change: Mutex<Option<Arc<ChangeFn>>>,
 }
 
 impl LongTaskState {
@@ -138,25 +201,81 @@ impl LongTaskState {
             grant: AtomicU8::new(grant.code()),
             stop: AtomicU8::new(0),
             ended: AtomicBool::new(false),
+            on_change: Mutex::new(Option::None),
         }
     }
 
-    /// Record the protection this task really has.
-    pub fn set_grant(&self, grant: LongTaskGrant) {
-        self.grant.store(grant.code(), Ordering::SeqCst);
+    fn on_change_slot(&self) -> MutexGuard<'_, Option<Arc<ChangeFn>>> {
+        self.on_change.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Ask the app to stop. The first value wins.
+    /// Record the protection this task really has. A new value runs the app's
+    /// [`on_change`](LongTask::on_change) callback on this thread before returning, so call
+    /// this with no lock held that a [`LongTaskBackend`] method takes.
+    pub fn set_grant(&self, grant: LongTaskGrant) {
+        let callback = {
+            let slot = self.on_change_slot();
+            let changed = self.grant.swap(grant.code(), Ordering::SeqCst) != grant.code();
+            slot.clone().filter(|_| changed)
+        };
+        if let Some(callback) = callback {
+            report(callback, LongTaskChange::Grant(grant));
+        }
+    }
+
+    /// Ask the app to stop. The first value wins, and runs the app's
+    /// [`on_change`](LongTask::on_change) callback on this thread before returning, so call
+    /// this with no lock held that a [`LongTaskBackend`] method takes.
     pub fn request_stop(&self, stop: LongTaskStop) {
-        let _ = self
-            .stop
-            .compare_exchange(0, stop.code(), Ordering::SeqCst, Ordering::SeqCst);
+        let callback = {
+            let slot = self.on_change_slot();
+            let won = self
+                .stop
+                .compare_exchange(0, stop.code(), Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            slot.clone().filter(|_| won)
+        };
+        if let Some(callback) = callback {
+            report(callback, LongTaskChange::Stop(stop));
+        }
     }
 
     /// Claim the single right to end the platform task. Returns `true` for the first
-    /// caller only; whoever gets `true` must perform the platform end.
+    /// caller only; whoever gets `true` must perform the platform end. Later changes are
+    /// recorded but no longer reported, so request a stop before claiming the end.
+    ///
+    /// This drops the app's [`on_change`](LongTask::on_change) callback on this thread, so
+    /// call it with no lock held that a [`LongTaskBackend`] method takes. A panic from that
+    /// drop is caught and logged.
     pub fn mark_ended(&self) -> bool {
-        !self.ended.swap(true, Ordering::SeqCst)
+        let (first, callback) = {
+            let mut slot = self.on_change_slot();
+            (!self.ended.swap(true, Ordering::SeqCst), slot.take())
+        };
+        if let Some(callback) = callback {
+            drop_callback(callback);
+        }
+        first
+    }
+
+    fn set_on_change(&self, callback: Arc<ChangeFn>) {
+        let (stop, replaced) = {
+            let mut slot = self.on_change_slot();
+            let replaced = if self.ended() {
+                Option::None
+            } else {
+                slot.replace(callback.clone())
+            };
+            (self.stop(), replaced)
+        };
+        // `callback` is the last reference if the task ended, before this call or during it.
+        match stop {
+            Some(stop) => report(callback, LongTaskChange::Stop(stop)),
+            Option::None => drop_callback(callback),
+        }
+        if let Some(replaced) = replaced {
+            drop_callback(replaced);
+        }
     }
 
     fn grant(&self) -> LongTaskGrant {
@@ -176,6 +295,12 @@ impl LongTaskState {
 ///
 /// A backend that ends a platform task on its own (an expiry handler, say) first claims
 /// [`LongTaskState::mark_ended`]; the task then sends it nothing further.
+///
+/// [`LongTaskState::set_grant`] and [`LongTaskState::request_stop`] run app code, the
+/// [`LongTask::on_change`] callback, before they return. Call them with no backend lock
+/// held: that code may call [`available`](Self::available),
+/// [`set_progress`](Self::set_progress), [`set_text`](Self::set_text) and
+/// [`finish`](Self::finish). A panic in it does not reach the backend.
 pub trait LongTaskBackend: Send + Sync + 'static {
     /// The grant a task begun now can expect. Runs on the UI thread.
     fn available(&self) -> LongTaskGrant;
@@ -371,6 +496,32 @@ impl LongTask {
         self.state.stop()
     }
 
+    /// Call `f` once when the task is asked to stop, and each time its grant changes, until
+    /// it ends. A second call replaces `f`. If a stop was already requested, `f` runs with
+    /// it before this returns; for an earlier grant change, read [`grant`](Self::grant).
+    ///
+    /// `f` runs on the thread that made the change: any thread, possibly while the app is
+    /// in the background. Never write a signal in it: send through a
+    /// [`ui_queue`](crate::ui_queue()) made earlier on the UI thread.
+    ///
+    /// Signal the work and return quickly, without waiting for another thread: platform code
+    /// is waiting. Where panics unwind, one in `f`, or in dropping `f`, is caught and logged,
+    /// and later changes are still reported.
+    ///
+    /// `f` may read the task, report progress or text, and finish or drop it: no lock those
+    /// need is held. [`available`](Self::available) keeps its own rule: it panics off the UI
+    /// thread, where `f` may well run. On a stop, prefer to let the worker finish the task
+    /// once it has stopped, because finishing ends the protection the worker still needs.
+    ///
+    /// Let `f` capture only what it signals, such as a cancel token, or a
+    /// [`Weak`](std::sync::Weak) to the task. The task owns `f`, so an `Arc` of the task in
+    /// `f` keeps both alive: dropping your own `Arc` then no longer ends the task.
+    ///
+    /// A change made on another thread just as the task ends may still be reported.
+    pub fn on_change(&self, f: impl Fn(LongTaskChange) + Send + Sync + 'static) {
+        self.state.set_on_change(Arc::new(f));
+    }
+
     /// End the task, telling the platform whether the work succeeded.
     pub fn finish(self, success: bool) {
         self.end(success);
@@ -398,7 +549,6 @@ impl Drop for LongTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::MutexGuard;
 
     fn setup() -> MutexGuard<'static, ()> {
         let g = crate::WAKER_TEST_LOCK
@@ -590,6 +740,303 @@ mod tests {
         assert_eq!(t.grant(), LongTaskGrant::None);
         f.state().set_grant(LongTaskGrant::ShortGrace);
         assert_eq!(t.grant(), LongTaskGrant::ShortGrace);
+    }
+
+    /// Registers a callback on `t` that records what it is told.
+    fn record_changes(t: &LongTask) -> Arc<Mutex<Vec<LongTaskChange>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| write.lock().unwrap().push(change));
+        seen
+    }
+
+    fn begin_with_fake() -> (LongTask, Arc<LongTaskState>) {
+        let f = Fake::arc();
+        set_long_task_backend(f.clone());
+        let t = LongTask::begin(&request());
+        (t, f.state())
+    }
+
+    #[test]
+    fn on_change_reports_the_first_stop_once_on_the_requesting_thread() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| {
+            let on = std::thread::current().id();
+            write.lock().unwrap().push((change, on));
+        });
+        let requester = std::thread::spawn(move || {
+            state.request_stop(LongTaskStop::UserCancelled);
+            state.request_stop(LongTaskStop::Expired);
+        });
+        let on = requester.thread().id();
+        requester.join().unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(LongTaskChange::Stop(LongTaskStop::UserCancelled), on)]
+        );
+    }
+
+    #[test]
+    fn on_change_reports_a_grant_only_when_it_differs() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = record_changes(&t);
+        state.set_grant(LongTaskGrant::Long);
+        assert!(seen.lock().unwrap().is_empty());
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.set_grant(LongTaskGrant::Long);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                LongTaskChange::Grant(LongTaskGrant::ShortGrace),
+                LongTaskChange::Grant(LongTaskGrant::Long),
+            ]
+        );
+    }
+
+    #[test]
+    fn on_change_registered_after_a_stop_is_called_at_once() {
+        let _g = setup();
+        // The second task was also ended by the platform, as an expiry does.
+        for platform_ended in [false, true] {
+            let (t, state) = begin_with_fake();
+            state.request_stop(LongTaskStop::Expired);
+            if platform_ended {
+                state.mark_ended();
+            }
+            let seen = record_changes(&t);
+            let expired = [LongTaskChange::Stop(LongTaskStop::Expired)];
+            assert_eq!(*seen.lock().unwrap(), expired);
+            state.request_stop(LongTaskStop::UserCancelled);
+            assert_eq!(*seen.lock().unwrap(), expired);
+        }
+    }
+
+    #[test]
+    fn a_stop_that_races_the_registration_is_reported_exactly_once() {
+        let _g = setup();
+        for _ in 0..200 {
+            let (t, state) = begin_with_fake();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let ready = start.clone();
+            let requester = std::thread::spawn(move || {
+                ready.wait();
+                state.request_stop(LongTaskStop::Expired);
+            });
+            start.wait();
+            let seen = record_changes(&t);
+            requester.join().unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_second_on_change_replaces_and_drops_the_first() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let old = record_changes(&t);
+        let new = record_changes(&t);
+        assert_eq!(Arc::strong_count(&old), 1);
+        state.set_grant(LongTaskGrant::None);
+        state.request_stop(LongTaskStop::Expired);
+        assert!(old.lock().unwrap().is_empty());
+        assert_eq!(new.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_on_change_callback_may_call_back_into_the_task() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let t = Arc::new(t);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (task, write) = (Arc::downgrade(&t), seen.clone());
+        t.on_change(move |_| {
+            let task = task.upgrade().expect("the test holds the task");
+            let now = (task.stop_requested(), task.grant());
+            write.lock().unwrap().push(now);
+            if now.0.is_some() {
+                // Takes the callback lock, so this hangs if the caller still holds it.
+                task.on_change(|_| {});
+            }
+        });
+        state.set_grant(LongTaskGrant::ShortGrace);
+        state.request_stop(LongTaskStop::Expired);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (Option::None, LongTaskGrant::ShortGrace),
+                (Some(LongTaskStop::Expired), LongTaskGrant::ShortGrace),
+            ]
+        );
+    }
+
+    /// Registers a callback on `t` that records each change, then panics on a stop.
+    fn panic_on_stop(t: &LongTask) -> Arc<Mutex<Vec<LongTaskChange>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| {
+            write.lock().unwrap().push(change);
+            if let LongTaskChange::Stop(stop) = change {
+                panic!("a test panic on {stop:?}");
+            }
+        });
+        seen
+    }
+
+    #[test]
+    fn a_callback_that_panics_on_a_stop_does_not_unwind_the_backend_or_lose_the_state() {
+        let _g = setup();
+        // Registered before the stop, or after it, when registering replays the stop.
+        for replayed in [false, true] {
+            let f = Fake::arc();
+            set_long_task_backend(f.clone());
+            let t = LongTask::begin(&request());
+            let seen = if replayed {
+                f.state().request_stop(LongTaskStop::Expired);
+                panic_on_stop(&t)
+            } else {
+                let seen = panic_on_stop(&t);
+                f.state().request_stop(LongTaskStop::Expired);
+                seen
+            };
+            assert_eq!(t.stop_requested(), Some(LongTaskStop::Expired));
+            f.state().set_grant(LongTaskGrant::ShortGrace);
+            assert_eq!(t.grant(), LongTaskGrant::ShortGrace);
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    LongTaskChange::Stop(LongTaskStop::Expired),
+                    LongTaskChange::Grant(LongTaskGrant::ShortGrace),
+                ]
+            );
+            t.finish(false);
+            assert_eq!(f.take().last(), Some(&Call::Finish(7, false)));
+        }
+    }
+
+    #[test]
+    fn a_callback_that_panics_on_a_grant_does_not_unwind_the_backend_or_lose_the_state() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let write = seen.clone();
+        t.on_change(move |change| {
+            write.lock().unwrap().push(change);
+            assert!(!matches!(change, LongTaskChange::Grant(_)), "a test panic");
+        });
+        state.set_grant(LongTaskGrant::ShortGrace);
+        assert_eq!(t.grant(), LongTaskGrant::ShortGrace);
+        state.request_stop(LongTaskStop::Expired);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                LongTaskChange::Grant(LongTaskGrant::ShortGrace),
+                LongTaskChange::Stop(LongTaskStop::Expired),
+            ]
+        );
+    }
+
+    /// A captured value whose drop is counted and panics. The payload panics when dropped too.
+    struct PanicOnDrop(Arc<AtomicU8>);
+
+    struct PanickingPayload;
+
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("a test panic from dropping a payload");
+        }
+    }
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::panic::panic_any(PanickingPayload);
+        }
+    }
+
+    impl PanicOnDrop {
+        fn new() -> (PanicOnDrop, Arc<AtomicU8>) {
+            let drops = Arc::new(AtomicU8::new(0));
+            (PanicOnDrop(drops.clone()), drops)
+        }
+    }
+
+    /// Runs `f`, which must not unwind. The payload is leaked: the test harness would drop it
+    /// and hang.
+    fn contained<R>(f: impl FnOnce() -> R) -> R {
+        catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+            std::mem::forget(payload);
+            panic!("a panic left the call");
+        })
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_dropped_does_not_unwind_the_call_that_ends_the_task() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        assert!(contained(|| state.mark_ended()));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(!state.mark_ended());
+        t.finish(true);
+
+        // Ended by the app instead, the backend is still told.
+        let f = Fake::arc();
+        set_long_task_backend(f.clone());
+        let t = LongTask::begin(&request());
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        contained(|| t.finish(true));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(f.take().last(), Some(&Call::Finish(7, true)));
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_dropped_can_be_replaced() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        t.on_change(move |_| assert_eq!(value.0.load(Ordering::SeqCst), 0));
+        let seen = contained(|| record_changes(&t));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        state.request_stop(LongTaskStop::Expired);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [LongTaskChange::Stop(LongTaskStop::Expired)]
+        );
+    }
+
+    #[test]
+    fn a_callback_that_panics_when_run_and_again_when_dropped_is_contained() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let (value, drops) = PanicOnDrop::new();
+        let ending = state.clone();
+        t.on_change(move |_| {
+            // Leaves the running call with the last reference to this callback.
+            ending.mark_ended();
+            std::panic::panic_any(PanicOnDrop(value.0.clone()));
+        });
+        contained(|| state.request_stop(LongTaskStop::Expired));
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert_eq!(t.stop_requested(), Some(LongTaskStop::Expired));
+    }
+
+    #[test]
+    fn on_change_is_not_called_after_finish_and_is_dropped() {
+        let _g = setup();
+        let (t, state) = begin_with_fake();
+        let seen = record_changes(&t);
+        t.finish(true);
+        assert_eq!(Arc::strong_count(&seen), 1);
+        state.set_grant(LongTaskGrant::None);
+        state.request_stop(LongTaskStop::Expired);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]

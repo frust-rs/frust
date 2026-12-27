@@ -14,6 +14,23 @@ const DEFAULT_MAX_DEPTH: u32 = 8;
 const DEFAULT_MAX_ENTRIES: u32 = 10_000;
 const MAX_UNIQUE_NAME_ATTEMPTS: u32 = 1024;
 
+/// Android's `Intent.FLAG_GRANT_READ_URI_PERMISSION`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) const ACCESS_READ: u8 = 1;
+/// Android's `Intent.FLAG_GRANT_WRITE_URI_PERMISSION`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) const ACCESS_WRITE: u8 = 2;
+
+/// The access a folder pick newly took: what it `requested`, less what the app already `held`
+/// on the folder, both as [`ACCESS_READ`] and [`ACCESS_WRITE`] bits.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn added_access(requested: u8, held: i32) -> u8 {
+    [ACCESS_READ, ACCESS_WRITE]
+        .into_iter()
+        .filter(|bit| requested & bit != 0 && held & i32::from(*bit) == 0)
+        .fold(0, |added, bit| added | bit)
+}
+
 /// Access to a user-chosen folder, from
 /// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder),
 /// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing) or
@@ -135,6 +152,8 @@ impl FolderGrant {
     ///   folder returns a writable grant. [Releasing](Self::release) any grant on the folder
     ///   ends write access for it: another grant made earlier still answers `true` here, but
     ///   its `write_file` fails with [`FileDialogError::AccessLost`].
+    ///   [`release_added`](Self::release_added) does the same when that grant's pick is the
+    ///   one that took the write access.
     pub fn is_writable(&self) -> bool {
         backend::is_writable(self)
     }
@@ -200,6 +219,33 @@ impl FolderGrant {
     /// held elsewhere in the app), so their tokens stop being honoured.
     pub fn release(self) {
         backend::release_folder(self.state, &self.token);
+    }
+
+    /// Gives up only the access the pick that made this grant newly took, so a grant the app
+    /// already held on the same folder keeps working.
+    ///
+    /// Use it after a one-off export into a folder picked with
+    /// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing);
+    /// use [`release`](Self::release) to forget the folder entirely.
+    ///
+    /// On Android the app holds one persisted permission per folder, shared by every grant on
+    /// it. This drops the read and write access that was not there before the pick:
+    ///
+    /// - both, for a folder the app held nothing on, which leaves no permission behind;
+    /// - write access only, for a folder already picked for reading;
+    /// - nothing, for a folder already picked for writing, or for a grant from
+    ///   [`restore`](Self::restore), which adds no access.
+    ///
+    /// A grant made on the folder after this pick shares the access this pick took, and loses
+    /// it here. Android caps the persisted permissions per app and drops the oldest beyond the
+    /// cap, so an app that keeps the grant of every one-off export can lose a folder it still
+    /// needs.
+    ///
+    /// On iOS and desktop this is exactly [`release`](Self::release): those platforms hold no
+    /// persisted permission for grants to share. Call this explicitly: dropping a grant does
+    /// not give up an Android permission.
+    pub fn release_added(self) {
+        backend::release_added(self.state, &self.token);
     }
 }
 
@@ -723,6 +769,37 @@ mod tests {
             modified_unix_ms: None,
             location: EntryLocation::Path(path),
         }
+    }
+
+    #[test]
+    fn a_pick_adds_only_the_access_not_already_held() {
+        const BOTH: u8 = ACCESS_READ | ACCESS_WRITE;
+        for (requested, held, added) in [
+            (BOTH, 0, BOTH),
+            (BOTH, ACCESS_READ, ACCESS_WRITE),
+            (BOTH, ACCESS_WRITE, ACCESS_READ),
+            (BOTH, BOTH, 0),
+            (ACCESS_READ, 0, ACCESS_READ),
+            (ACCESS_READ, ACCESS_READ, 0),
+            (ACCESS_READ, ACCESS_WRITE, ACCESS_READ),
+            (ACCESS_READ, BOTH, 0),
+            // A restore requests nothing.
+            (0, 0, 0),
+            (0, BOTH, 0),
+        ] {
+            assert_eq!(
+                added_access(requested, i32::from(held)),
+                added,
+                "requested {requested}, held {held}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_access_bits_are_never_added() {
+        assert_eq!(added_access(0xff, 0), ACCESS_READ | ACCESS_WRITE);
+        assert_eq!(added_access(0xff, !0), 0);
+        assert_eq!(added_access(ACCESS_READ, 0x40), ACCESS_READ);
     }
 
     #[test]

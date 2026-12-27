@@ -26,7 +26,8 @@
 //!
 //! The launch handler runs off the main thread; the task it delivers is configured there,
 //! handed over once, and from then on messaged only on the main thread. The lock is never
-//! held across a [`Platform`] call.
+//! held across a [`Platform`] call, nor while the app's `on_change` callback runs or is
+//! dropped, because that may call back into this backend.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -148,6 +149,10 @@ struct Live {
     may_resubmit: bool,
     /// Its launch timeout has passed, so a late launch is still welcome.
     overdue: bool,
+    /// Decided, but not yet given to `state` by [`LongTasks::report_grant`].
+    new_grant: Option<LongTaskGrant>,
+    /// A thread is in [`LongTasks::report_grant`] for this task.
+    reporting: bool,
 }
 
 struct Inner<T> {
@@ -265,6 +270,34 @@ impl<P: Platform> LongTasks<P> {
         }
     }
 
+    /// Give the state of the live task `id` the grant last decided under the lock.
+    ///
+    /// Setting a grant runs app code, so the lock is released first. The fallback on the
+    /// main thread and a late launch on another may both have one to report: whichever
+    /// comes second leaves its grant to the first, so that no older grant is set last.
+    fn report_grant(&self, id: u64) {
+        let mut mine = false;
+        loop {
+            let (state, grant) = {
+                let mut inner = self.inner();
+                let Some(live) = inner.live.as_mut().filter(|live| live.id == id) else {
+                    return;
+                };
+                if live.reporting && !mine {
+                    return;
+                }
+                let grant = live.new_grant.take();
+                mine = grant.is_some();
+                live.reporting = mine;
+                let Some(grant) = grant else {
+                    return;
+                };
+                (live.state.clone(), grant)
+            };
+            state.set_grant(grant);
+        }
+    }
+
     /// Protect the live task `id` with a background assertion. Main thread.
     fn fall_back(&self, id: u64) {
         let Some(name) = self
@@ -285,7 +318,7 @@ impl<P: Platform> LongTasks<P> {
             let Inner { system, live, .. } = &mut *inner;
             match live.as_mut().filter(|live| live.id == id) {
                 Some(live) if !system.runs(id) => {
-                    live.state.set_grant(match assertion {
+                    live.new_grant = Some(match assertion {
                         Some(_) => LongTaskGrant::ShortGrace,
                         None => LongTaskGrant::None,
                     });
@@ -299,12 +332,13 @@ impl<P: Platform> LongTasks<P> {
         if let Some(assertion) = unused {
             self.platform.end_assertion(assertion);
         }
+        self.report_grant(id);
     }
 
     /// The assertion of task `id` ran out. UIKit calls this on the main thread and kills
     /// an app that still holds the assertion when it returns.
     fn assertion_expired(&self, id: u64) {
-        let assertion = {
+        let (assertion, stopped) = {
             let mut inner = self.inner();
             let Some(live) = inner.live.as_mut().filter(|live| live.id == id) else {
                 return;
@@ -313,15 +347,20 @@ impl<P: Platform> LongTasks<P> {
                 return;
             };
             // A task that has launched late no longer needs the assertion.
-            if !inner.system.runs(id) {
-                if let Some(live) = inner.live.take() {
-                    live.state.request_stop(LongTaskStop::Expired);
-                    live.state.mark_ended();
-                }
+            let stopped = if inner.system.runs(id) {
+                None
+            } else {
                 inner.end(id, false);
-            }
-            assertion
+                inner.live.take()
+            };
+            (assertion, stopped)
         };
+        // The app's callback runs here, with the assertion still held. If it finishes the
+        // task, `finish` finds no live task and leaves the assertion to this call.
+        if let Some(live) = stopped {
+            live.state.request_stop(LongTaskStop::Expired);
+            live.state.mark_ended();
+        }
         self.platform.end_assertion(assertion);
     }
 
@@ -357,11 +396,12 @@ impl<P: Platform> LongTasks<P> {
             inner.system = System::Launching { id, finished };
             let live = inner.live.as_mut().filter(|live| live.id == id);
             let state = live.map(|live| {
-                live.state.set_grant(LongTaskGrant::Long);
+                live.new_grant = Some(LongTaskGrant::Long);
                 live.state.clone()
             });
             (id, state)
         };
+        self.report_grant(id);
         if let Some(state) = state {
             self.platform.watch_expiry(&task, state);
         }
@@ -503,6 +543,7 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
         let id = {
             let mut inner = self.inner();
             if inner.live.is_some() {
+                drop(inner);
                 state.set_grant(LongTaskGrant::None);
                 return 0;
             }
@@ -510,7 +551,6 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
             let restart = inner
                 .completed_at
                 .is_some_and(|at| at.elapsed() < RESTART_WINDOW);
-            state.set_grant(LongTaskGrant::Long);
             inner.live = Some(Live {
                 id: inner.last_id,
                 name: request.name().to_owned(),
@@ -525,9 +565,13 @@ impl<P: Platform> LongTaskBackend for LongTasks<P> {
                 assertion: None,
                 may_resubmit: restart,
                 overdue: false,
+                new_grant: None,
+                reporting: false,
             });
             inner.last_id
         };
+        // Before the submit, so that no launch or fallback has set a grant yet.
+        state.set_grant(LongTaskGrant::Long);
         if !self.submit(id) {
             self.fall_back(id);
         }
@@ -800,7 +844,9 @@ mod ios {
 
 #[cfg(test)]
 mod tests {
-    use frust_reactive::{LongTask, set_long_task_backend};
+    use std::sync::mpsc;
+
+    use frust_reactive::{LongTask, LongTaskChange, set_long_task_backend};
 
     use super::*;
 
@@ -1694,6 +1740,164 @@ mod tests {
         assert_eq!(
             rig.pump(),
             [Call::BeginAssertion(1), Call::EndAssertion(101)]
+        );
+    }
+
+    /// The three places that report a change to the app, with what each reports.
+    #[derive(Clone, Copy, Debug)]
+    enum Notice {
+        Fallback,
+        LateLaunch,
+        Expiry,
+    }
+
+    impl Notice {
+        const ALL: [Notice; 3] = [Notice::Fallback, Notice::LateLaunch, Notice::Expiry];
+
+        fn change(self) -> LongTaskChange {
+            match self {
+                Notice::Fallback => LongTaskChange::Grant(LongTaskGrant::ShortGrace),
+                Notice::LateLaunch => LongTaskChange::Grant(LongTaskGrant::Long),
+                Notice::Expiry => LongTaskChange::Stop(LongTaskStop::Expired),
+            }
+        }
+
+        /// Begin a task whose next change is this one.
+        fn prepare(self, rig: &Rig) -> LongTask {
+            let task = begin();
+            if !matches!(self, Notice::Fallback) {
+                rig.time_out();
+            }
+            rig.pump();
+            task
+        }
+
+        /// Make the change on another thread, and fail if that deadlocks.
+        fn give(self, rig: &Rig) {
+            let tasks = rig.tasks.clone();
+            let (done, returned) = mpsc::channel();
+            std::thread::spawn(move || {
+                match self {
+                    Notice::Fallback => tasks.run(Job::LaunchTimeout(1)),
+                    Notice::LateLaunch => tasks.deliver(1),
+                    Notice::Expiry => tasks.assertion_expired(1),
+                }
+                let _ = done.send(());
+            });
+            returned
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("{self:?} did not return: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_callback_may_update_the_task_and_ask_what_is_available() {
+        for notice in Notice::ALL {
+            let rig = Rig::new(Script::default());
+            let task = Arc::new(notice.prepare(&rig));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (weak, write) = (Arc::downgrade(&task), seen.clone());
+            task.on_change(move |change| {
+                let task = weak.upgrade().expect("the test holds the task");
+                task.set_progress(1, 3);
+                task.set_text("From the callback", None);
+                write.lock().unwrap().push((change, LongTask::available()));
+            });
+            notice.give(&rig);
+            let expected = [(notice.change(), LongTaskGrant::Long)];
+            assert_eq!(*seen.lock().unwrap(), expected);
+            let text = Call::Text(1, "From the callback".into(), None);
+            let calls = match notice {
+                Notice::Fallback => vec![Call::BeginAssertion(1)],
+                Notice::LateLaunch => vec![
+                    Call::Watch(1),
+                    text,
+                    Call::Progress(1, 1, 3),
+                    Call::EndAssertion(101),
+                ],
+                Notice::Expiry => vec![Call::EndAssertion(101)],
+            };
+            assert_eq!(rig.pump(), calls, "{notice:?}");
+        }
+    }
+
+    #[test]
+    fn a_callback_may_finish_the_task() {
+        for notice in Notice::ALL {
+            let rig = Rig::new(Script::default());
+            let held = slot(Some(notice.prepare(&rig)));
+            let weak = Arc::downgrade(&held);
+            held.lock().unwrap().as_ref().unwrap().on_change(move |_| {
+                let held = weak.upgrade().expect("the test holds the slot");
+                take(&held).finish(false);
+            });
+            notice.give(&rig);
+            assert!(held.lock().unwrap().is_none());
+            let mut calls = rig.pump();
+            if !matches!(notice, Notice::LateLaunch) {
+                rig.tasks.deliver(1);
+                calls.extend(rig.pump());
+            }
+            let expected = match notice {
+                Notice::Fallback => vec![
+                    Call::BeginAssertion(1),
+                    Call::EndAssertion(101),
+                    Call::Complete(1, false),
+                ],
+                Notice::LateLaunch => vec![
+                    Call::EndAssertion(101),
+                    Call::Watch(1),
+                    Call::Complete(1, false),
+                ],
+                Notice::Expiry => vec![Call::EndAssertion(101), Call::Complete(1, false)],
+            };
+            assert_eq!(calls, expected, "{notice:?}");
+        }
+    }
+
+    #[test]
+    fn a_callback_that_panics_leaves_the_backend_working() {
+        for notice in Notice::ALL {
+            let rig = Rig::new(Script::default());
+            let task = notice.prepare(&rig);
+            task.on_change(|change| panic!("a test panic on {change:?}"));
+            notice.give(&rig);
+            task.finish(false);
+            // Dropping the rig checks that the assertion was ended.
+            rig.pump();
+            assert_eq!(LongTask::available(), LongTaskGrant::Long);
+        }
+    }
+
+    #[test]
+    fn a_launch_while_the_fallback_is_reported_is_reported_after_it() {
+        let rig = Rig::new(Script::default());
+        let task = begin();
+        rig.pump();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (tasks, write) = (rig.tasks.clone(), seen.clone());
+        task.on_change(move |change| {
+            if change == Notice::Fallback.change() {
+                let tasks = tasks.clone();
+                std::thread::spawn(move || tasks.deliver(1)).join().unwrap();
+            }
+            write.lock().unwrap().push(change);
+        });
+        Notice::Fallback.give(&rig);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Notice::Fallback.change(), Notice::LateLaunch.change()]
+        );
+        assert_eq!(task.grant(), LongTaskGrant::Long);
+        task.finish(true);
+        assert_eq!(
+            rig.pump(),
+            [
+                Call::BeginAssertion(1),
+                Call::Watch(1),
+                Call::EndAssertion(101),
+                Call::Complete(1, true)
+            ]
         );
     }
 

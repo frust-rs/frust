@@ -32,6 +32,7 @@
 mod align;
 pub mod authoring;
 mod baseline;
+mod bounds_probe;
 mod button;
 mod canvas;
 mod checkbox;
@@ -51,6 +52,7 @@ mod grid;
 mod icon;
 mod icon_button;
 pub mod icons;
+mod ignore_pointer;
 mod image;
 mod indexed_stack;
 pub mod item_strip;
@@ -97,6 +99,7 @@ use std::hash::{Hash, Hasher};
 
 pub use align::{Align, AlignView, AlignWidget, Alignment};
 pub use baseline::{BaselineView, BaselineWidget, with_baseline};
+pub use bounds_probe::{BoundsProbe, BoundsProbeView, BoundsProbeWidget, bounds_probe};
 pub use button::{Button, ButtonStyle, ButtonView, ButtonWidget, button};
 pub use canvas::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
 pub use checkbox::{Checkbox, CheckboxView, CheckboxWidget, checkbox};
@@ -142,6 +145,7 @@ pub use icon::{
     IconWidget, StrokedIconSource, icon,
 };
 pub use icon_button::{IconButton, IconButtonView, IconButtonWidget, icon_button};
+pub use ignore_pointer::{IgnorePointerView, IgnorePointerWidget, ignore_pointer};
 pub use image::{Image, ImageError, ImageFit, ImageSource, ImageView, ImageWidget};
 pub use indexed_stack::{IndexedStack, IndexedStackView, IndexedStackWidget, indexed_stack};
 pub use item_strip::{ItemSnap, ItemStrip, ItemStripWidget, item_strip};

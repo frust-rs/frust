@@ -77,6 +77,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   under reduced motion. The `IosPush` layers no longer carry a dim, and the navigator paints the
   scrim and shadow only for the `IosPush` preset itself, so a `PageTransition::Custom` that reuses
   those layers gets neither. Update any screenshot tests that capture these frames.
+- `frust-widgets`: a `Row` or `Column` with `CrossAxisAlignment::Center` now centres its children
+  within a cross minimum (a tight height on a `Row`, a tight width on a `Column`). This changes
+  layouts: children that sat at the start under a tight cross size move to the centre. The size of
+  the `Row` or `Column` itself is unchanged. To keep children at the cross start, use
+  `CrossAxisAlignment::Start`, which puts every child there, so a shorter child of a `Row` (a
+  narrower one of a `Column`) is no longer centred on its larger siblings. A `Row` or `Column` that
+  only shrink-wraps across, with no cross minimum, is unaffected.
 
 ### Added
 
@@ -188,6 +195,41 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `scripts/testing/android-foldable-poses.sh`: walks a running Android emulator through fold,
   rotation, density and split-screen steps, checks that the app was not relaunched, and takes the
   foldable screenshots Google Play asks for ([guide](docs/testing/android-emulator-lab.md)).
+- `frust` / `frust-reactive`: `ui_queue` and `UiSender`, the route from a worker thread to a
+  signal. Make the queue on the UI thread, send from any thread, and the updates are applied on the
+  UI thread in send order. A send wakes the shell. The queue ends when its senders are dropped or
+  its owner is cleaned up. One queue applies at most 1024 waiting updates and then pauses briefly so
+  a frame can be drawn, and the rest follow in order. The bound is per queue: it is a guard, not a
+  hard limit on the work per frame. A queue drains about 1024 updates per pause and pump, so a
+  sender faster than that should coalesce even when `apply` is cheap. On a phone, updates can wait
+  until the app returns from the background, and that backlog is cleared a batch at a time.
+- `frust` / `frust-reactive`: `LongTask::on_change` and `LongTaskChange` report the first request to
+  stop and each change of grant, so work that waits need not poll `stop_requested`. The callback
+  runs on the thread that made the change: write no signal in it (send through a `ui_queue`) and
+  return quickly. It may report progress or text, and finish or drop the task. Read `grant()` there,
+  not `LongTask::available()`, which works only on the UI thread. Let it capture a cancel token or a
+  `Weak` to the task, never the task itself. Where panics unwind, a panic in it is caught and
+  logged.
+- `frust-file-dialogs`: `FolderGrant::release_added` gives back only the access the folder pick
+  newly took, so on Android an older grant on the same folder keeps working. On iOS and desktop it
+  does what `release` does.
+- `frust-widgets`: `semantics(..).expanded(..)` publishes whether a row or button that opens a
+  section in place is expanded or collapsed. iOS (18 or later) and Windows announce the state;
+  Android, macOS and Linux do not yet. On Windows such a node offers expand and collapse in place of
+  invoke, and the wrapper does not answer those two requests.
+- `frust` / `frust-widgets`: `bounds_probe(probe, child)` records a view's window rectangle on every
+  paint, read with `BoundsProbe::rect`, for example to anchor a share sheet to the tapped button.
+  `on_first_paint` waits for a paint with a non-zero area inside the scrolling viewports around the
+  view, then runs once, one frame after that paint. It means painted, not seen. A subtree holding a
+  probe is painted live whenever its page paints, never replayed from a retained page
+  (`repaint_boundary` or a page transition).
+- `frust` / `frust-widgets`: `ignore_pointer(child)` keeps a control visible but inert to the
+  pointer while `.ignoring(true)` (the default). Input passes to what is painted beneath, or is
+  consumed with `.absorb(true)`. Keyboard input and accessibility actions a widget answers itself
+  still reach the child, but an accessibility Focus, or a Click it does not answer, is a synthesized
+  tap and is withheld, so also mark the control disabled for assistive technology. The wrapper stops
+  pointer input only and is not a way to prevent re-submission: the handler or the control's own
+  disabled state does that.
 
 ### Fixed
 
@@ -224,6 +266,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Android: a frame that could not be presented because the surface was being reconfigured or was
   not ready is now followed by another frame. Before, the screen could keep stale or blank content
   until the next input.
+- `frust-reactive`: `push_back_press` and `push_menu_event` drop a call made before the reactive
+  runtime is initialized, with a warning on stderr, instead of panicking.
 
 ## 0.6.10 — 2026-12-21
 

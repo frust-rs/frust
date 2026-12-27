@@ -626,6 +626,18 @@ pub use frust_widgets::{
     EdgePanEdge, EdgePanEnd, EdgePanUpdate, EdgePanView, EdgePanWidget, edge_pan,
 };
 
+/// The window rectangle of a view, for app code: [`bounds_probe`] wraps the view without changing
+/// it, and [`BoundsProbe::rect`] answers where it was last painted, so a tap handler can hand the
+/// tapped button's rectangle to a popover or share sheet. The view's `.on_first_paint(..)` runs
+/// once when the wrapped view first becomes visible. Neither is reactive; see [`bounds_probe`].
+pub use frust_widgets::{BoundsProbe, BoundsProbeView, BoundsProbeWidget, bounds_probe};
+
+/// A control that stays visible but takes no pointer input: [`ignore_pointer`] wraps it, and
+/// `.ignoring(..)` turns the effect on and off. Input over the wrapper goes to what is painted
+/// beneath, or to nothing with `.absorb(true)`. Keyboard focus and accessibility actions are not
+/// blocked; see [`ignore_pointer`] for marking the control disabled as well.
+pub use frust_widgets::{IgnorePointerView, IgnorePointerWidget, ignore_pointer};
+
 /// A transparent two-contact pinch wrapper over one child. [`pinch_detector`]
 /// hands the child the gesture's first contact unchanged, so a single-finger
 /// drag or scroll inside it behaves as if the wrapper were absent; once a pinch
@@ -2473,7 +2485,8 @@ pub use frust_reactive::{
 /// `LongTask::begin(&LongTaskRequest::new("export", "Exporting"))` on the UI thread, move
 /// the task to the work, check [`LongTask::stop_requested`] as it goes (every
 /// [`LongTaskStop`] means stop and `finish(false)`), and end with `finish(success)`.
-pub use frust_reactive::{LongTask, LongTaskGrant, LongTaskRequest, LongTaskStop};
+/// [`LongTask::on_change`] reports a stop or a new grant at once, as a [`LongTaskChange`].
+pub use frust_reactive::{LongTask, LongTaskChange, LongTaskGrant, LongTaskRequest, LongTaskStop};
 
 /// The Android back-press source (`frust-reactive`'s
 /// process-wide back source — see its `back` module docs). A mobile shell
@@ -2634,6 +2647,11 @@ pub fn spawn_local(fut: impl std::future::Future<Output = ()> + 'static) {
 /// Use it, not [`spawn_local`], when the future reads context or must die
 /// with its component. Panics off the UI thread, like [`spawn_local`].
 pub use frust_reactive::spawn_local_scoped;
+
+/// The route from a worker thread to a signal: [`ui_queue`] applies what a
+/// [`UiSender`] sends, on the UI thread and in order. Never write a signal
+/// from [`spawn`] or [`spawn_blocking`] directly.
+pub use frust_reactive::{UiSender, ui_queue};
 
 /// Main-thread timers under Dart's names: [`time::sleep`] is `Future.delayed`
 /// and [`time::Timer`] is `Timer`. Two differences from Dart: dropping a

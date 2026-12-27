@@ -101,6 +101,8 @@ struct Published {
     /// Only a positive, finite step is kept.
     step: Option<f64>,
     disabled: bool,
+    /// `None` for a node that is not a disclosure.
+    expanded: Option<bool>,
     /// `(id, label)` in call order, ids unique.
     custom_actions: Vec<(i32, String)>,
 }
@@ -172,6 +174,9 @@ impl Published {
         if let Some(level) = self.level {
             node.set_level(level);
         }
+        if let Some(expanded) = self.expanded {
+            node.set_expanded(expanded);
+        }
     }
 
     fn add_actions(&self, node: &mut Node) {
@@ -234,6 +239,7 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             numeric: None,
             step: None,
             disabled: false,
+            expanded: None,
             custom_actions: Vec::new(),
         },
         on_click: None,
@@ -475,6 +481,27 @@ impl<State: 'static> SemanticsView<State> {
     /// anyway falls back to a tap at its centre, so disable the child as well.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.props.disabled = disabled;
+        self
+    }
+
+    /// Publish whether the node is an expanded or collapsed disclosure: a row
+    /// or button that opens a section in place. `Some(true)` (or `true`) means
+    /// expanded and `Some(false)` collapsed; `None`, the default, means the
+    /// node is not a disclosure and nothing is published.
+    ///
+    /// Only the state is published: it changes neither the role nor merging,
+    /// and does not open or close anything. Set it on a wrapper that is an
+    /// element in its own right, such as `button().label(..)`, and pass the
+    /// new value on each rebuild.
+    ///
+    /// Through the pinned accessibility adapters iOS and Windows announce the
+    /// state today; Android, macOS and Linux do not yet. An app that needs it
+    /// spoken there can also set a [`value`](Self::value) string.
+    ///
+    /// On Windows a node with this state offers expand and collapse in place
+    /// of invoke, and this wrapper does not answer those two requests.
+    pub fn expanded(mut self, expanded: impl Into<Option<bool>>) -> Self {
+        self.props.expanded = expanded.into();
         self
     }
 
