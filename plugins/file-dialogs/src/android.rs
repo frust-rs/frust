@@ -30,6 +30,7 @@
 //! | `isTreeWritable` | `(String uri) -> boolean` | whether a persisted write grant covers `uri` |
 //! | `releaseTree` | `(String uri) -> void` | nothing; drops the persisted grant, read and write |
 //! | `releaseNewTree` | `(long requestId, String uri) -> void` | nothing; drops only the access the answer to `requestId` newly took |
+//! | `releaseTreeAccess` | `(String uri, int access) -> void` | nothing; drops only the `FLAG_GRANT_*` bits in `access` |
 //! | `mimesForExtensions` | `(String[] extensions) -> String[]` | the MIME types to filter by (`*/*` when any extension is unknown) |
 //! | `mimeForName` | `(String name) -> String` | the MIME type for a new document of that name |
 //! | `cacheRoot` | `() -> String` | the app cache directory, or null before initialisation |
@@ -38,8 +39,10 @@
 //!
 //! - `nativeOnPaths(requestId: jlong, paths: String[])`: the app-private copies; an empty
 //!   array means the user dismissed the dialog.
-//! - `nativeOnTree(requestId: jlong, uri: String)`: the persisted tree URI; null means the
-//!   user dismissed the dialog. Also the string answer of `treeDisplayName` and `writeDocument`.
+//! - `nativeOnTree(requestId: jlong, uri: String, held: jint)`: the persisted tree URI; null
+//!   means the user dismissed the dialog. `held` is the `FLAG_GRANT_*` access the app had
+//!   persisted for that tree before the pick. Also the string answer of `treeDisplayName` and
+//!   `writeDocument`, with `held` 0.
 //! - `nativeOnListing(requestId: jlong, names: String[], relativePaths: String[], sizes: long[],
 //!   modified: long[], uris: String[])`: parallel arrays, with [`NO_VALUE`] for an unknown size or time.
 //! - `nativeOnCode(requestId: jlong, code: jint)`: every other outcome.
@@ -104,7 +107,9 @@
 //! persisted grants per app and silently drops the oldest beyond the cap.
 //! Only [`pick_folder_for_writing`] persists write access. The token is the same
 //! either way: whether a grant is writable is asked of the persisted permission
-//! when it is picked or restored, and kept in [`GrantState`]. [`write_file`]
+//! when it is picked or restored, and kept in [`GrantState`]. So is the access a
+//! pick newly took, which [`release_added`] gives back; the pick's own answer
+//! carries what was held before it, so a later pick cannot replace it. [`write_file`]
 //! creates a document in the tree's root folder and returns the name the provider
 //! reports for it, since providers pick a free name in their own way. The system
 //! picker refuses the storage root, `Download`, `Android/data` and `Android/obb`
@@ -130,6 +135,7 @@ use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 use crate::cancel::ProgressThrottle;
 use crate::export::io_error;
+use crate::folder::{ACCESS_READ, ACCESS_WRITE, added_access};
 use crate::{
     CallOptions, CancelToken, EntryLocation, ExportOutcome, FileDialogError, FileProgress,
     FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
@@ -215,8 +221,9 @@ enum CancelEnd {
 enum Answer {
     /// `nativeOnPaths`: the copies (empty when dismissed).
     Paths(Vec<String>),
-    /// `nativeOnTree`: the persisted tree URI (`None` when dismissed), or a name.
-    Tree(Option<String>),
+    /// `nativeOnTree`: the persisted tree URI (`None` when dismissed) and the access the app
+    /// held on it before the pick, or a name.
+    Tree { text: Option<String>, held: jint },
     /// `nativeOnListing`: the listed files.
     Listing(Vec<HostEntry>),
     /// `nativeOnCode`: every other outcome.
@@ -238,6 +245,8 @@ struct HostEntry {
 /// folder was picked or restored.
 pub(crate) struct GrantState {
     writable: bool,
+    /// The access this pick newly took: 0 for a restored grant.
+    added: u8,
 }
 
 /// The crate root's dialog arm: opens one or many documents.
@@ -343,8 +352,18 @@ fn pick_tree(request: Request, write: bool) -> Result<Option<FolderGrant>, FileD
         })
     })?;
     match answer {
-        Answer::Tree(Some(uri)) => grant_for(uri).map(Some),
-        Answer::Tree(None) => Ok(None),
+        Answer::Tree {
+            text: Some(uri),
+            held,
+        } => {
+            let requested = if write {
+                ACCESS_READ | ACCESS_WRITE
+            } else {
+                ACCESS_READ
+            };
+            grant_for(uri, added_access(requested, held)).map(Some)
+        }
+        Answer::Tree { text: None, .. } => Ok(None),
         other => Err(failure(other)),
     }
 }
@@ -400,7 +419,9 @@ pub(crate) fn write_file(
     })?;
     match answer {
         // Even when the token fired meanwhile: the host keeps the document it named.
-        Answer::Tree(Some(name)) => {
+        Answer::Tree {
+            text: Some(name), ..
+        } => {
             report_finished(throttle.as_ref(), 1);
             Ok(WrittenFile { name })
         }
@@ -425,7 +446,7 @@ pub(crate) fn restore_folder(token: &str) -> Result<FolderGrant, FileDialogError
         })
     })?;
     if granted {
-        grant_for(token.to_owned())
+        grant_for(token.to_owned(), 0)
     } else {
         Err(FileDialogError::AccessLost)
     }
@@ -533,7 +554,7 @@ pub(crate) fn folder_display_name(grant: &FolderGrant) -> Result<Option<String>,
         })
     })?;
     match answer {
-        Answer::Tree(name) => Ok(name.filter(|name| !name.trim().is_empty())),
+        Answer::Tree { text: name, .. } => Ok(name.filter(|name| !name.trim().is_empty())),
         other => Err(failure(other)),
     }
 }
@@ -541,6 +562,13 @@ pub(crate) fn folder_display_name(grant: &FolderGrant) -> Result<Option<String>,
 /// Gives up the persisted grant. Never blocks on the user, so any thread may call it.
 pub(crate) fn release_folder(_state: GrantState, token: &str) {
     release_tree(token);
+}
+
+/// Gives up only the access this grant's pick newly took. Any thread, like [`release_folder`].
+pub(crate) fn release_added(state: GrantState, token: &str) {
+    if state.added != 0 {
+        release_tree_access(token, state.added);
+    }
 }
 
 /// Copies `source` to a document the user creates.
@@ -725,7 +753,10 @@ fn run_request(
     // export: once the host reported `SAVED` the document exists, so that stays
     // the outcome (as on iOS).
     if cancel.is_some_and(CancelToken::is_cancelled) && !matches!(answer, Answer::Code(SAVED)) {
-        if let Answer::Tree(Some(uri)) = &answer {
+        if let Answer::Tree {
+            text: Some(uri), ..
+        } = &answer
+        {
             // Only access this request newly took: a re-picked folder keeps
             // what an older `FolderGrant` holds.
             release_new_tree(request_id, uri);
@@ -903,7 +934,7 @@ fn failure(answer: Answer) -> FileDialogError {
     match answer {
         Answer::Code(code) => error_for(code),
         Answer::Cancelled => FileDialogError::Cancelled,
-        Answer::Paths(_) | Answer::Tree(_) | Answer::Listing(_) => {
+        Answer::Paths(_) | Answer::Tree { .. } | Answer::Listing(_) => {
             log::warn!("frust-file-dialogs: the host answered with the wrong result kind");
             FileDialogError::Platform
         }
@@ -946,13 +977,14 @@ fn error_for(code: jint) -> FileDialogError {
     }
 }
 
-/// The grant on the tree URI `token`, writable when its persisted permission is.
-fn grant_for(token: String) -> Result<FolderGrant, FileDialogError> {
+/// The grant on the tree URI `token`, writable when its persisted permission is. `added` is
+/// the access its pick newly took.
+fn grant_for(token: String, added: u8) -> Result<FolderGrant, FileDialogError> {
     let writable = is_tree_writable(&token)?;
     Ok(FolderGrant {
         token,
         local_path: None,
-        state: GrantState { writable },
+        state: GrantState { writable, added },
     })
 }
 
@@ -1245,6 +1277,25 @@ fn release_new_tree(request_id: u64, uri: &str) {
     }
 }
 
+/// Drops only the `access` bits from the persisted grant on `uri`; a failure is only logged.
+fn release_tree_access(uri: &str, access: u8) {
+    let released = with_host(|env, class| {
+        run_jni(env, "FrustFileDialogsHost.releaseTreeAccess", |env| {
+            let uri = env.new_string(uri)?;
+            env.call_static_method(
+                class,
+                jni_str!("releaseTreeAccess"),
+                jni_sig!("(Ljava/lang/String;I)V"),
+                &[JValue::Object(&uri), JValue::Int(jint::from(access))],
+            )?
+            .v()
+        })
+    });
+    if let Err(err) = released {
+        log::warn!("frust-file-dialogs: releasing the added folder access failed: {err}");
+    }
+}
+
 /// A `String[]` holding `values`.
 fn string_array<'local>(
     env: &mut Env<'local>,
@@ -1360,20 +1411,25 @@ pub extern "system" fn Java_dev_frust_filedialogs_FrustFileDialogsHost_nativeOnP
     .resolve::<LogErrorAndDefault>();
 }
 
-/// `nativeOnTree`: the persisted tree URI for `request_id` (null = dismissed), or a name.
+/// `nativeOnTree`: the persisted tree URI for `request_id` (null = dismissed) and the access
+/// held on it before the pick, or a name.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_frust_filedialogs_FrustFileDialogsHost_nativeOnTree<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     request_id: jlong,
     uri: JString<'local>,
+    held: jint,
 ) {
     env.with_env(|env| {
         let answer = if uri.is_null() {
-            Answer::Tree(None)
+            Answer::Tree { text: None, held }
         } else {
             match uri.try_to_string(env) {
-                Ok(uri) => Answer::Tree(Some(uri)),
+                Ok(uri) => Answer::Tree {
+                    text: Some(uri),
+                    held,
+                },
                 Err(err) => unreadable(env, err),
             }
         };

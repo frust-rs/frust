@@ -59,6 +59,8 @@ pub(crate) fn resolve_entry(
 
 pub(crate) fn release_folder(_state: GrantState, _token: &str) {}
 
+pub(crate) fn release_added(_state: GrantState, _token: &str) {}
+
 pub(crate) fn export_file(
     _request: Request,
     _source: &Path,
