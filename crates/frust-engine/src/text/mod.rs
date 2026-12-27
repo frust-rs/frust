@@ -810,6 +810,7 @@ fn font_units_per_em(font: &FontData) -> u16 {
 
 /// Where `index`'s table directory starts inside `data`, or `None` when the
 /// blob is not a font file this index names one in.
+// A deliberate copy of `frust-coretext`'s `sfnt` reader: both must accept the same bytes.
 fn table_directory(data: &[u8], index: u32) -> Option<usize> {
     let tag: [u8; 4] = data.get(0..4)?.try_into().ok()?;
 

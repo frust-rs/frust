@@ -281,6 +281,8 @@ pub(super) mod tests {
         assert_eq!(truncated("short"), "short");
     }
 
+    /// Off Apple the refusal is the unsupported target, before any table is
+    /// read.
     #[test]
     fn a_blob_without_a_head_table_is_refused_once_per_name() {
         let broken = handle(sfnt(&[(HVGL_TAG, vec![0; 8])]), Some("PingFangSC-Medium"));
@@ -339,7 +341,6 @@ pub(super) mod tests {
     #[test]
     fn a_churn_of_refusals_never_evicts_an_open_face() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let live = FontHandle::new(font).with_identity(Some(Arc::from("PingFangSC-Medium")), false);
@@ -371,10 +372,26 @@ pub(super) mod tests {
 
     /// The blob the macOS cases read: the variable `hvgl` face of the system
     /// PingFang collection that `PingFangSC-Medium` is (it opens under that
-    /// name; else the first variable `hvgl` face), or `None` when the
-    /// collection is not installed.
+    /// name; else the first variable `hvgl` face), or `None`, printing that the
+    /// case is skipped, when the collection is not installed or has no such
+    /// face. `FRUST_REQUIRE_SYSTEM_HAN=1` fails the case instead.
     #[cfg(target_os = "macos")]
     pub(in super::super) fn system_pingfang_sc() -> Option<FontData> {
+        let font = pingfang_collection_face();
+        if font.is_none() {
+            let required =
+                std::env::var_os("FRUST_REQUIRE_SYSTEM_HAN").is_some_and(|set| set == "1");
+            assert!(
+                !required,
+                "skipped: PingFangUI.ttc is not installed, with FRUST_REQUIRE_SYSTEM_HAN=1"
+            );
+            eprintln!("skipped: PingFangUI.ttc is not installed");
+        }
+        font
+    }
+
+    #[cfg(target_os = "macos")]
+    fn pingfang_collection_face() -> Option<FontData> {
         let data = [
             "/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved/PingFangUI.ttc",
             "/System/Library/Fonts/PingFangUI.ttc",
@@ -420,7 +437,6 @@ pub(super) mod tests {
     #[test]
     fn a_face_whose_bytes_disagree_with_coretext_is_counted_once_and_refused() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let name = Some(Arc::from("PingFangSC-Medium"));
@@ -448,7 +464,6 @@ pub(super) mod tests {
     #[test]
     fn a_face_coretext_resolves_differently_is_counted_once_and_refused() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let handle = FontHandle::new(font)

@@ -369,11 +369,10 @@ mod tests {
 
     thread_local! {
         /// Whether every instance asked for on this thread comes back
-        /// contradicted, as from a skewed read-back.
-        static READ_BACK_SKEW: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-        /// Whether every instance copied on this thread comes back unverified,
-        /// as from a read-back reporting no axis.
-        static READ_BACK_DROPPED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// contradicted.
+        static FORCE_CONTRADICTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Whether every instance copied on this thread comes back unverified.
+        static FORCE_UNVERIFIED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         /// How many refusal warnings were logged on this thread.
         pub(super) static REFUSAL_WARNINGS: core::cell::Cell<u32> =
             const { core::cell::Cell::new(0) };
@@ -388,7 +387,7 @@ mod tests {
     pub(super) fn instance_hook(
         made: Result<Instance, Contradicted>,
     ) -> Result<Instance, Contradicted> {
-        if READ_BACK_SKEW.get() {
+        if FORCE_CONTRADICTED.get() {
             return Err(Contradicted {
                 instance: "forced".to_owned(),
                 why: "forced".to_owned(),
@@ -403,7 +402,7 @@ mod tests {
             instance: "forced".to_owned(),
             unreported: "wght".to_owned(),
         });
-        if READ_BACK_DROPPED.get() {
+        if FORCE_UNVERIFIED.get() {
             return Some(&FORCED);
         }
         unverified
@@ -481,7 +480,6 @@ mod tests {
     #[test]
     fn pingfang_outlines_follow_the_requested_weight() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let (wght, axes) = weight_axis(&font);
@@ -555,28 +553,26 @@ mod tests {
             .with_identity(Some(Arc::from("PingFangSC-Medium")), false)
     }
 
-    /// A read-back that contradicts the values asked for refuses the
-    /// instance: counted once, warned once, its glyphs unavailable, nothing
+    /// A contradicted instance is refused: counted once, warned once, its glyphs unavailable, nothing
     /// cached under its key, and the default instance still drawn.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_forced_read_back_mismatch_refuses_the_instance_without_caching() {
+    fn a_contradicted_instance_is_refused_without_caching() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let name = Some(Arc::from("PingFangSC-Medium"));
         let heavy = pingfang_at(&font, 3276);
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        READ_BACK_SKEW.set(true);
+        FORCE_CONTRADICTED.set(true);
         for _ in 0..3 {
             assert!(matches!(
                 outlines.outline(&heavy, 289),
                 GlyphOutline::Unavailable
             ));
         }
-        READ_BACK_SKEW.set(false);
+        FORCE_CONTRADICTED.set(false);
         assert_eq!(outlines.variation_mismatches(), 1, "counted once");
         assert_eq!(REFUSAL_WARNINGS.get() - warned, 1, "warned once");
         assert_eq!(outlines.variation_unverified(), 0);
@@ -613,26 +609,24 @@ mod tests {
         assert_eq!(fresh.variation_mismatches(), 0);
     }
 
-    /// A copy whose read-back reports none of its axes contradicts nothing:
-    /// the instance is drawn from it as before the read-back existed, counted
-    /// once as unverified and warned about once, not refused.
+    /// An unverified instance is drawn from its copy, counted once as
+    /// unverified and warned about once, not refused.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_read_back_reporting_no_axis_draws_the_instance_unverified() {
+    fn an_unverified_instance_is_drawn_from_its_copy() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let heavy = pingfang_at(&font, 3276);
         let semibold = pingfang_at(&font, 2000);
         let mut outlines = HvglOutlines::default();
         let warned = UNVERIFIED_WARNINGS.get();
-        READ_BACK_DROPPED.set(true);
+        FORCE_UNVERIFIED.set(true);
         let drawn = (0..3)
             .map(|_| matches!(outlines.outline(&heavy, 289), GlyphOutline::Path { .. }))
             .collect::<Vec<_>>();
         let other = matches!(outlines.outline(&semibold, 289), GlyphOutline::Path { .. });
-        READ_BACK_DROPPED.set(false);
+        FORCE_UNVERIFIED.set(false);
         assert_eq!(drawn, [true; 3], "drawn from the copy");
         assert!(other, "a second unverified instance draws too");
         assert_eq!(
@@ -660,7 +654,6 @@ mod tests {
     #[test]
     fn many_refused_instances_of_one_face_warn_once() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let refused = MAX_INSTANCES_PER_FACE as u32 + 2;
@@ -669,13 +662,13 @@ mod tests {
             .collect();
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        READ_BACK_SKEW.set(true);
+        FORCE_CONTRADICTED.set(true);
         let unavailable = instances
             .iter()
             .chain(instances.first())
             .filter(|handle| matches!(outlines.outline(handle, 289), GlyphOutline::Unavailable))
             .count();
-        READ_BACK_SKEW.set(false);
+        FORCE_CONTRADICTED.set(false);
         assert_eq!(unavailable, instances.len() + 1);
         assert_eq!(
             outlines.variation_mismatches(),
