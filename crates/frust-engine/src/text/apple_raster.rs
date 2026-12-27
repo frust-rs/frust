@@ -45,8 +45,8 @@
 //! # Thread safety
 //!
 //! Apple documents every Core Text function as thread-safe and CTFont objects
-//! as usable from several threads at once (the rationale `hvgl/ffi.rs` relies
-//! on). Nothing is shared here regardless: each call opens its own `CTFont`
+//! as usable from several threads at once (the rationale `frust-coretext`
+//! relies on). Nothing is shared here regardless: each call opens its own `CTFont`
 //! and draws into its own `CGBitmapContext`, so concurrent calls from any
 //! thread touch no common mutable state.
 
