@@ -77,6 +77,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   under reduced motion. The `IosPush` layers no longer carry a dim, and the navigator paints the
   scrim and shadow only for the `IosPush` preset itself, so a `PageTransition::Custom` that reuses
   those layers gets neither. Update any screenshot tests that capture these frames.
+- `frust-widgets`: a `Row` or `Column` with `CrossAxisAlignment::Center` now centres its children
+  within a cross minimum (a tight height on a `Row`, a tight width on a `Column`). This changes
+  layouts: children that sat at the start under a tight cross size move to the centre. The size of
+  the `Row` or `Column` itself is unchanged. To keep children at the cross start, use
+  `CrossAxisAlignment::Start`, which puts every child there, so a shorter child of a `Row` (a
+  narrower one of a `Column`) is no longer centred on its larger siblings. A `Row` or `Column` that
+  only shrink-wraps across, with no cross minimum, is unaffected.
 
 ### Added
 
@@ -206,10 +213,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust` / `frust-widgets`: `bounds_probe(probe, child)` records a view's window rectangle on every
   paint, read with `BoundsProbe::rect`, for example to anchor a share sheet to the tapped button.
   `on_first_paint` runs once, one frame after the view is first painted with a visible area. A
-  subtree holding a probe is painted again on every frame, never replayed from a retained page.
+  subtree holding a probe is painted live whenever its page paints, never replayed from a retained
+  page (`repaint_boundary` or a page transition).
 - `frust` / `frust-widgets`: `ignore_pointer(child)` keeps a control visible but inert to the
   pointer while `.ignoring(true)` (the default). Input passes to what is painted beneath, or is
-  consumed with `.absorb(true)`. Keyboard focus and accessibility actions still reach the child.
+  consumed with `.absorb(true)`. Keyboard input and accessibility actions a widget answers itself
+  still reach the child, but an accessibility Focus, or a Click it does not answer, is a synthesized
+  tap and is withheld, so also mark the control disabled for assistive technology.
 
 ### Fixed
 
@@ -246,12 +256,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - Android: a frame that could not be presented because the surface was being reconfigured or was
   not ready is now followed by another frame. Before, the screen could keep stale or blank content
   until the next input.
-- `frust-widgets`: a `Row` or `Column` with `CrossAxisAlignment::Center` now centres its children
-  within a cross minimum (a tight height on a `Row`, a tight width on a `Column`). This changes
-  layouts: children that sat at the start under a tight cross size move to the centre. The size of
-  the `Row` or `Column` itself is unchanged.
 - `frust-reactive`: `push_back_press` and `push_menu_event` drop a call made before the reactive
-  runtime is initialized, with a logged warning, instead of panicking.
+  runtime is initialized, with a warning on stderr, instead of panicking.
 
 ## 0.6.10 — 2026-12-21
 
