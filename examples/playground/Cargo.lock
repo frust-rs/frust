@@ -1875,6 +1875,7 @@ dependencies = [
 name = "frust-text-raster"
 version = "0.6.10"
 dependencies = [
+ "frust-coretext",
  "frust-scene",
  "frust-text",
  "glifo",
