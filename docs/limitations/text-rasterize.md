@@ -30,19 +30,19 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 **Evidence**: `has_drawable_glyphs` in `crates/frust-text-raster/src/lib.rs`; its tests `bitmap_color_glyphs_are_counted_as_skipped`, `a_face_is_drawn_by_the_tables_it_has` and `colr_glyphs_draw_in_color`; the `vello_cpu_oracle` row in the root `Cargo.toml`.
 
-### `text-rasterize-no-hvgl-faces` — some Apple system Han fonts are not drawn, so register a font for Chinese and Japanese
+### `text-rasterize-hvgl-apple-only` — fonts with outlines only in `hvgl` are drawn on Apple platforms alone
 
-**Observed**: a run whose face has its outlines only in an `hvgl` table is not drawn. Every glyph of that run is added to `RasterizedText::skipped_glyphs`, and its place in the image stays empty. Some Apple system Han fonts (PingFang) are such faces, so Chinese and Japanese text that falls back to one cannot be drawn yet. Which system font answers differs by platform and version: on macOS 27.2.1 Chinese in the system font came out empty, and on an iPhone 13 mini with iOS 27.3 the system font drew it (2026-12-25). The same text in a window is drawn, because the engine asks CoreText for the outlines.
+**Observed**: a run whose face has its outlines only in an `hvgl` table, as some Apple system Han fonts (PingFang) do, is drawn only on Apple platforms and only when the system confirms the face: it has a PostScript name, and CoreText opens a face of that name whose glyph count, units per em, variation axes and character-map sample match the font's bytes. Otherwise every glyph of the run is added to `RasterizedText::skipped_glyphs`, and its place in the image stays empty. Faux bold and faux oblique are not applied to such a face. Its sizes and positions follow the version of the font the system has installed.
 
-**Applies to**: iOS and macOS, where the system font that answers is such a face.
+**Applies to**: every platform for fonts with outlines only in `hvgl`; on Apple platforms, the system fonts of that kind.
 
 **Workaround**: register a font that covers the scripts with `TextContext::register_fonts` and name its family in the style. Read `skipped_glyphs` when the text may hold Chinese or Japanese.
 
-**Why accepted**: `glifo`, the glyph renderer, cannot read `hvgl` and draws nothing without saying so; the count makes the gap visible. Reading the outlines through CoreText is separate work.
+**Why accepted**: only CoreText reads that format, and the rule is the same as on screen.
 
-**Trigger for removal**: the rasteriser draws `hvgl` faces through CoreText.
+**Trigger for removal**: a Rust reader for `hvgl` in the font stack.
 
-**Evidence**: `has_drawable_glyphs` in `crates/frust-text-raster/src/lib.rs`; its tests `a_face_is_drawn_by_the_tables_it_has` and `text_of_only_skipped_glyphs_is_a_transparent_image`; the module docs of `crates/frust-engine/src/text/hvgl/mod.rs`.
+**Evidence**: `draw_hvgl_run` in `crates/frust-text-raster/src/lib.rs` and `crates/frust-text-raster/src/hvgl.rs`; `Face::open` in `crates/frust-coretext/src/face.rs`; the tests in `crates/frust-text-raster/tests/apple_system_han.rs`.
 
 ### `text-rasterize-no-decorations` — underline and line-through are not drawn
 

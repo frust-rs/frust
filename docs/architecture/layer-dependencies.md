@@ -4,7 +4,8 @@ The dependency rules that bind more than one unit: leaf crates, scene-layer puri
 isolation, the facade/plugin boundary and the GPU-substrate boundary.
 
 Owning crates: workspace-wide (`frust-core`, `frust-scene`, `frust-reactive`, `frust-paths`,
-`frust-assets`, `frust-text-raster`, `frust-gpu`, `frust-engine`, `frust-hotpatch`, tooling crates)
+`frust-assets`, `frust-coretext`, `frust-text-raster`, `frust-gpu`, `frust-engine`,
+`frust-hotpatch`, tooling crates)
 
 Read when: adding or changing a crate dependency edge, or checking which side of a layer boundary a
 crate sits on.
@@ -26,12 +27,15 @@ crate sits on.
 - **`frust-assets` leaf** — its only `frust-*` dependency is `frust-paths`; it also takes `log`, and
   `ndk`/`ndk-sys` on Android and the `wasm-bindgen` family on wasm32. Consumed by the `frust` facade
   (as `frust::assets`) and by `frust-shell-android`, which installs the asset manager.
+- **`frust-coretext` leaf** — CoreText glyph outlines for `hvgl`-only fonts. No `frust-*`
+  dependency; it takes `kurbo`, `peniko` and, on Apple targets, `objc2-core-foundation`,
+  `objc2-core-graphics` and `objc2-core-text`. Consumed by `frust-engine` and `frust-text-raster`.
 - **`frust-text-raster` leaf** — draws a styled string into pixels on the CPU. Its only `frust-*`
-  dependencies are `frust-text` and `frust-scene`; it also takes `vello_cpu`, `glifo`, `read-fonts`,
-  `kurbo`, `peniko` and `thiserror`. It never depends on `wgpu`, `frust-gpu`, `frust-engine` or
-  `frust-render`, so it runs with no GPU and no window. It is the only crate outside `frust-testing`
-  that names `vello_cpu`. Its one consumer is the facade, through an optional edge behind the
-  non-default `text-raster` feature (as `frust::text_raster`).
+  dependencies are `frust-text`, `frust-scene` and `frust-coretext`; it also takes `vello_cpu`,
+  `glifo`, `read-fonts`, `kurbo`, `peniko` and `thiserror`. It never depends on `wgpu`, `frust-gpu`,
+  `frust-engine` or `frust-render`, so it runs with no GPU and no window. It is the only crate
+  outside `frust-testing` that names `vello_cpu`. Its one consumer is the facade, through an
+  optional edge behind the non-default `text-raster` feature (as `frust::text_raster`).
 - **Tooling isolation** — `frust-cli`, `frust-drive`, `frust-tui`, `frust-mcp`, and `frust-dap`
   depend on NO framework crate EXCEPT the `frust-devtools-protocol` leaf (`serde`/`serde_json`
   only); otherwise they only shell out to `cargo`/platform toolchains. `frust-mcp` is a fourth
@@ -63,13 +67,13 @@ crate sits on.
   (`ash`, `ndk-sys`, `android_system_properties` on Android; `objc2*` on Apple). It owns
   the device/surface foundation (adapter/device creation, surface lifecycle, pipeline-cache framing)
   that `frust-render` re-exports under its own names so no shell file has to know where any of it
-  moved to; `frust-engine` depends on `frust-gpu` + `frust-scene` for the scene-to-strip compiler
-  and GPU pipelines; nothing above RENDER depends on either. The one sanctioned exception: the
-  facade's non-default `gpu` feature adds an optional `frust-gpu` edge, re-exported flat as
-  `frust::gpu`, forwarded by the three shell crates so `frust::gpu::with_context` can read back a
-  shell-published device handle (plus `frust::gpu::headless`, the offscreen renderer an app
-  golden-tests its own pass with) — see [RENDER_ARCHITECTURE.md](../RENDER_ARCHITECTURE.md)'s GPU
-  Seam.
+  moved to; `frust-engine` depends on `frust-gpu`, `frust-scene` and `frust-coretext` for the
+  scene-to-strip compiler and GPU pipelines; nothing above RENDER depends on either. The one
+  sanctioned exception: the facade's non-default `gpu` feature adds an optional `frust-gpu` edge,
+  re-exported flat as `frust::gpu`, forwarded by the three shell crates so
+  `frust::gpu::with_context` can read back a shell-published device handle (plus
+  `frust::gpu::headless`, the offscreen renderer an app golden-tests its own pass with) — see
+  [RENDER_ARCHITECTURE.md](../RENDER_ARCHITECTURE.md)'s GPU Seam.
 - **Hot-patch edges** — `frust-core → frust-hotpatch` and `frust-shell-common → frust-hotpatch`
   exist only under the opt-in `hotpatch` feature (Debug hot runs; never default); detail in
   [CORE](../CORE_ARCHITECTURE.md), [SHELLS](../SHELLS_ARCHITECTURE.md),
@@ -94,6 +98,8 @@ frust-scene/frust-text ──► frust-core ──► frust-widgets/frust-theme 
 
 frust-scene/frust-text ──► frust-text-raster ──► vello_cpu (no wgpu)
                                   └──► frust (facade), optional: feature `text-raster`
+
+frust-coretext (leaf) ──► frust-engine, frust-text-raster
 ```
 
 Desktop tier: `frust` target-gates all three of `frust-shell-{macos,windows,linux}` (each depends on
