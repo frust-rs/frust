@@ -52,6 +52,7 @@ mod grid;
 mod icon;
 mod icon_button;
 pub mod icons;
+mod ignore_pointer;
 mod image;
 mod indexed_stack;
 pub mod item_strip;
@@ -144,6 +145,7 @@ pub use icon::{
     IconWidget, StrokedIconSource, icon,
 };
 pub use icon_button::{IconButton, IconButtonView, IconButtonWidget, icon_button};
+pub use ignore_pointer::{IgnorePointerView, IgnorePointerWidget, ignore_pointer};
 pub use image::{Image, ImageError, ImageFit, ImageSource, ImageView, ImageWidget};
 pub use indexed_stack::{IndexedStack, IndexedStackView, IndexedStackWidget, indexed_stack};
 pub use item_strip::{ItemSnap, ItemStrip, ItemStripWidget, item_strip};

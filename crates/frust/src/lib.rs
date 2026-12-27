@@ -632,6 +632,12 @@ pub use frust_widgets::{
 /// once when the wrapped view first becomes visible. Neither is reactive; see [`bounds_probe`].
 pub use frust_widgets::{BoundsProbe, BoundsProbeView, BoundsProbeWidget, bounds_probe};
 
+/// A control that stays visible but takes no pointer input: [`ignore_pointer`] wraps it, and
+/// `.ignoring(..)` turns the effect on and off. Input over the wrapper goes to what is painted
+/// beneath, or to nothing with `.absorb(true)`. Keyboard focus and accessibility actions are not
+/// blocked; see [`ignore_pointer`] for marking the control disabled as well.
+pub use frust_widgets::{IgnorePointerView, IgnorePointerWidget, ignore_pointer};
+
 /// A transparent two-contact pinch wrapper over one child. [`pinch_detector`]
 /// hands the child the gesture's first contact unchanged, so a single-finger
 /// drag or scroll inside it behaves as if the wrapper were absent; once a pinch
