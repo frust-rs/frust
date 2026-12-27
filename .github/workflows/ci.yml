@@ -440,10 +440,11 @@ jobs:
         run: cargo test -p frust-text-raster --locked every_machine
       - name: frust-coretext (system font outlines)
         if: steps.scope.outputs.run == 'true'
-        run: cargo test -p frust-coretext --locked
+        # --nocapture: a case that skips for want of the font says so in the log.
+        run: cargo test -p frust-coretext --locked -- --nocapture
       - name: frust-text-raster (system Han font)
         if: steps.scope.outputs.run == 'true'
-        run: cargo test -p frust-text-raster --locked --test apple_system_han
+        run: cargo test -p frust-text-raster --locked --test apple_system_han -- --nocapture
       - name: frust-engine hvgl provider
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-engine --test hvgl_provider --locked
