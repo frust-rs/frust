@@ -289,9 +289,19 @@ spawn(async move {
 - The callback runs on the thread that made the change. It may be any thread, and the
   app may be in the background. Write signals only from the UI thread: make a
   `ui_queue` there first and send to it from the callback.
-- Signal the work and return. The callback may read `grant()` and `stop_requested()`,
-  but must not call `set_progress`, `set_text` or `finish`, drop the task, or wait for
-  a thread that does: on iOS that can deadlock.
+- Signal the work and return quickly, without waiting for another thread: platform code
+  is waiting, and on iOS it may be the main thread with the last of the grace running out.
+- The callback may read `grant()` and `stop_requested()`, call `set_progress`,
+  `set_text` and `finish`, and drop the task. `LongTask::available()` still works only on
+  the UI thread and panics elsewhere, so read `grant()` instead. On a `Stop`, let the
+  worker call `finish(false)` once it has stopped, as above: finishing ends the protection
+  the worker still needs.
+- Capture only what you signal, such as a cancel token, or a `Weak` to the task. The task
+  owns its callback, so a callback holding an `Arc` of the task keeps both alive, and
+  dropping your own `Arc` no longer ends the platform task.
+- A panic in the callback is caught and logged, and later changes are still reported.
+  The release profile of a scaffolded app sets `panic = "abort"`; there a panic ends the
+  app, as anywhere else.
 
 ### Grants
 
@@ -334,7 +344,7 @@ Center that the app cannot remove.
 - Report progress regularly.
 - Do the work, and call `finish`, off the UI thread.
 - When `stop_requested()` returns a value or `on_change` reports `Stop`, stop the
-  work and call `finish(false)`.
+  work, then call `finish(false)` from the worker.
 
 | `stop_requested()` | Reported on |
 |---|---|
