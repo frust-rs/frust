@@ -244,6 +244,14 @@ class FrustSurfaceView(
         private const val KEY_ACTION_MODIFIERS = 2
         private const val KEY_ACTION_CANCEL = 3
 
+        /** `nativeOnContact`'s tool codes: DO NOT renumber without changing `app/input.rs`. */
+        private const val CONTACT_TOOL_FINGER = 0
+        private const val CONTACT_TOOL_PEN = 1
+        private const val CONTACT_TOOL_ERASER = 2
+
+        /** `nativeOnContact`'s "no pressure reported": any negative value. */
+        private const val CONTACT_NO_PRESSURE = -1f
+
         /**
          * `nativeOnMouseButton`'s `phase` and `button` ABI, decoded on the Rust
          * side by `frust_shell_common::mouse_pointer::mouse_phase_from_code` and
@@ -479,6 +487,22 @@ class FrustSurfaceView(
     // (`MotionEvent.getX/getY(index)`); the Rust side divides by the display
     // density to get logical coordinates.
     private external fun nativeOnTouch(handle: Long, action: Int, pointerId: Int, x: Float, y: Float)
+
+    // [nativeOnTouch] plus what the contact reports; the touch path sends every
+    // contact here. `tool` is a `CONTACT_TOOL_*` code (DO NOT renumber without
+    // changing `app/input.rs`), `pressure` 0..1 or negative for "not reported",
+    // `tilt`/`orientation` radians or NaN for "not reported".
+    private external fun nativeOnContact(
+        handle: Long,
+        action: Int,
+        pointerId: Int,
+        x: Float,
+        y: Float,
+        tool: Int,
+        pressure: Float,
+        tilt: Float,
+        orientation: Float,
+    )
 
     // Mouse and trackpad delivery, hand-written in `jni_glue.rs`; see
     // [dispatchGenericMotionEvent], [onGenericMotionEvent] and
@@ -2087,12 +2111,15 @@ class FrustSurfaceView(
         if (isMouseContact(event)) {
             return dispatchMouseContact(event)
         }
+        // FLAG_CANCELED marks a rejected (palm) lift. It is an inlined constant
+        // that nothing sets below API 33, so no SDK_INT guard is needed.
+        val liftCanceled = (event.flags and MotionEvent.FLAG_CANCELED) != 0
         // Map Android's masked action to our fixed 0..3 ABI (see `nativeOnTouch`)
         // and forward every active contact, not just the primary one:
         // ACTION_DOWN/ACTION_POINTER_DOWN and ACTION_UP/ACTION_POINTER_UP each
         // carry exactly one changed pointer (`event.actionIndex`); ACTION_MOVE
         // reports every currently-down pointer in the one `MotionEvent`, so it
-        // is forwarded as one `nativeOnTouch` call per pointer; ACTION_CANCEL
+        // is forwarded as one [forwardContact] call per pointer; ACTION_CANCEL
         // ends every pointer still down, forwarded the same way.
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -2105,21 +2132,19 @@ class FrustSurfaceView(
                     lastSentMetaState = event.metaState
                     nativeOnKey(handle, KEY_ACTION_MODIFIERS, 0, 0, 0, event.metaState, 0)
                 }
-                val index = event.actionIndex
-                nativeOnTouch(handle, 0, event.getPointerId(index), event.getX(index), event.getY(index))
+                forwardContact(event, 0, event.actionIndex)
             }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.pointerCount) {
-                    nativeOnTouch(handle, 1, event.getPointerId(i), event.getX(i), event.getY(i))
+                    forwardContact(event, 1, i)
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val index = event.actionIndex
-                nativeOnTouch(handle, 2, event.getPointerId(index), event.getX(index), event.getY(index))
+                forwardContact(event, if (liftCanceled) 3 else 2, event.actionIndex)
             }
             MotionEvent.ACTION_CANCEL -> {
                 for (i in 0 until event.pointerCount) {
-                    nativeOnTouch(handle, 3, event.getPointerId(i), event.getX(i), event.getY(i))
+                    forwardContact(event, 3, i)
                 }
             }
             else -> return false
@@ -2133,11 +2158,36 @@ class FrustSurfaceView(
         // lasted less than the long-press timeout. A scroll, drag, long press
         // or multi-touch gesture never does.
         val isTap = event.actionMasked == MotionEvent.ACTION_UP &&
+            !liftCanceled &&
             gestureIsTap &&
             event.eventTime - tapDownTime < ViewConfiguration.getLongPressTimeout()
         if (event.actionMasked == MotionEvent.ACTION_UP) gestureIsTap = false
         pollImeAfterDispatch(touchUp = isTap)
         return true
+    }
+
+    /**
+     * Send pointer [index] of [event] to the tree with touch [action] code and
+     * the tool it reports; only a pen or eraser reports pressure and angles.
+     */
+    private fun forwardContact(event: MotionEvent, action: Int, index: Int) {
+        val tool = when (event.getToolType(index)) {
+            MotionEvent.TOOL_TYPE_STYLUS -> CONTACT_TOOL_PEN
+            MotionEvent.TOOL_TYPE_ERASER -> CONTACT_TOOL_ERASER
+            else -> CONTACT_TOOL_FINGER
+        }
+        val pen = tool != CONTACT_TOOL_FINGER
+        nativeOnContact(
+            handle,
+            action,
+            event.getPointerId(index),
+            event.getX(index),
+            event.getY(index),
+            tool,
+            if (pen) event.getPressure(index).coerceIn(0f, 1f) else CONTACT_NO_PRESSURE,
+            if (pen) event.getAxisValue(MotionEvent.AXIS_TILT, index) else Float.NaN,
+            if (pen) event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index) else Float.NaN,
+        )
     }
 
     /**

@@ -291,14 +291,14 @@ fn mouse_tool_contacts_are_diverted_before_the_touch_path() {
         &touch,
         "if (isMouseContact(event)) { return dispatchMouseContact(event) }",
     );
-    let first_touch = at(&touch, "nativeOnTouch(handle, ");
+    let first_touch = at(&touch, "forwardContact(event, ");
     assert!(
         bypass < divert,
         "a mouse click still honours the platform-view bypass"
     );
     assert!(
         divert < first_touch,
-        "a mouse contact never reaches nativeOnTouch"
+        "a mouse contact never reaches the touch entries"
     );
     let contact = squash(block(&code(KOTLIN), "private fun isMouseContact("));
     assert_has(
@@ -308,7 +308,9 @@ fn mouse_tool_contacts_are_diverted_before_the_touch_path() {
     );
     let dispatch = squash(block(&code(KOTLIN), "private fun dispatchMouseContact("));
     assert!(
-        !dispatch.contains("nativeOnTouch"),
+        !["nativeOnTouch", "nativeOnContact", "forwardContact"]
+            .iter()
+            .any(|entry| dispatch.contains(entry)),
         "the mouse contact never forwards a touch"
     );
     assert_has(
@@ -324,14 +326,20 @@ fn the_finger_touch_path_and_its_bypass_are_unchanged() {
     for line in [
         "platformViewForwardTarget = platformViewHost?.interactiveTargetAt(event.x, event.y)",
         "platformViewForwardTarget = null",
-        "nativeOnTouch(handle, 0, event.getPointerId(index), event.getX(index), event.getY(index))",
-        "nativeOnTouch(handle, 1, event.getPointerId(i), event.getX(i), event.getY(i))",
-        "nativeOnTouch(handle, 2, event.getPointerId(index), event.getX(index), event.getY(index))",
-        "nativeOnTouch(handle, 3, event.getPointerId(i), event.getX(i), event.getY(i))",
+        "forwardContact(event, 0, event.actionIndex)",
+        "forwardContact(event, 1, i)",
+        "forwardContact(event, if (liftCanceled) 3 else 2, event.actionIndex)",
+        "forwardContact(event, 3, i)",
         "pollImeAfterDispatch(touchUp = isTap)",
     ] {
         assert_has(&touch, line, "touch path");
     }
+    assert_has(
+        &squash(block(&code(KOTLIN), "private fun forwardContact(")),
+        "nativeOnContact( handle, action, event.getPointerId(index), event.getX(index), \
+         event.getY(index),",
+        "each contact carries its own id and position",
+    );
 }
 
 #[test]

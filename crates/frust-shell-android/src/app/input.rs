@@ -3,8 +3,8 @@
 //! loop's resampled drain — runs under.
 
 use frust_core::event::{
-    EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerEvent, PointerId, PointerPhase,
+    EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PenTilt, PointerButton,
+    PointerDetails, PointerEvent, PointerId, PointerPhase, PointerTool,
 };
 use frust_reactive::ReactiveRuntime;
 use frust_shell_common::hardware_key::{
@@ -22,6 +22,29 @@ use kurbo::Point;
 use crate::ffi_support::{TouchPhase, hosted_point_logical};
 
 use super::AndroidAppHandle;
+
+/// `nativeOnContact`'s tool codes, Kotlin's `CONTACT_TOOL_*`: DO NOT renumber
+/// without changing both sides. Finger is `0`, and so is any unknown code.
+const CONTACT_TOOL_PEN: i32 = 1;
+const CONTACT_TOOL_ERASER: i32 = 2;
+
+/// What `nativeOnContact`'s arguments report. A finger reports nothing; for a
+/// pen or eraser a negative pressure and a NaN angle mean "not reported".
+fn contact_details(tool: i32, pressure: f32, tilt: f32, orientation: f32) -> PointerDetails {
+    let tool = match tool {
+        CONTACT_TOOL_PEN => PointerTool::Pen,
+        CONTACT_TOOL_ERASER => PointerTool::Eraser,
+        _ => return PointerDetails::new(PointerTool::Finger),
+    };
+    let mut details = PointerDetails::new(tool);
+    if pressure >= 0.0 {
+        details = details.with_pressure(pressure);
+    }
+    if !tilt.is_nan() && !orientation.is_nan() {
+        details = details.with_tilt(PenTilt { tilt, orientation });
+    }
+    details
+}
 
 /// Run one **event pass** under the reactive runtime's root
 /// [`Owner`](frust_reactive::Owner), so `use_context` resolves from inside a
@@ -66,7 +89,7 @@ impl AndroidAppHandle {
     /// in — the same `sanitize_scale` value `frame()` uses, so hit-testing and
     /// layout never disagree.
     ///
-    /// The Kotlin side forwards every active contact (one `nativeOnTouch` call
+    /// The Kotlin side forwards every active contact (one `nativeOnContact` call
     /// per pointer — see `FrustSurfaceView.onTouchEvent`), each carrying its own
     /// Android `MotionEvent.pointerId` in `android_pointer_id`. That id is
     /// stable for a contact's lifetime but platform-chosen and not small, so
@@ -75,18 +98,20 @@ impl AndroidAppHandle {
     /// freed on `Up`/`Cancel`, with the gesture's first contact always landing
     /// on slot `0` (the primary-sequence latch `frust_core`'s multi-contact
     /// contract keys capture off). Every contact is a
-    /// [`PointerButton::Primary`] event, delivered as an
-    /// [`InputEvent::PointerContact`]. The redraw the
+    /// [`PointerButton::Primary`] event. A finger is delivered as an
+    /// [`InputEvent::PointerContact`], resampled; a pen or eraser (`details`) at
+    /// once as an [`InputEvent::PointerContactDetailed`]. The redraw the
     /// tree requests is implicit here — the Choreographer loop already posts a
     /// frame every vsync, so the mutated state is picked up on the next
     /// `frame()` without an explicit schedule (contrast the desktop shell's
     /// `request_redraw`).
-    pub(crate) fn dispatch_touch(
+    fn dispatch_touch(
         &mut self,
         phase: TouchPhase,
         android_pointer_id: i32,
         x: f32,
         y: f32,
+        details: PointerDetails,
     ) {
         let scale = sanitize_scale(self.scale);
         let position = Point::new(x as f64 / scale, y as f64 / scale);
@@ -146,10 +171,12 @@ impl AndroidAppHandle {
         // losslessly. When the kill switch disabled the resampler, deliver
         // directly instead — pre-resampling behavior verbatim.
         //
-        // Travels as an identified `PointerContact` so the root's multi-contact
-        // contract (and the resampler's per-contact lane) apply to it.
+        // Travels as an identified contact so the root's multi-contact contract
+        // (and, for a finger, the resampler's per-contact lane) apply to it. A
+        // stylus never enters a lane: every phase is sent at once.
         let pointer_id = PointerId::touch(slot);
-        if self.resampler.is_enabled() {
+        let stylus = details.tool != PointerTool::Finger;
+        if self.resampler.is_enabled() && !stylus {
             let time_nanos = self.resample_clock.elapsed().as_nanos() as u64;
             self.resampler.push(RawPointerSample {
                 pointer_id,
@@ -159,17 +186,41 @@ impl AndroidAppHandle {
                 time_nanos,
             });
         } else {
-            let event = InputEvent::PointerContact {
-                pointer_id,
-                event: PointerEvent {
-                    phase: core_phase,
-                    position,
-                    button: PointerButton::Primary,
-                },
+            let event = PointerEvent {
+                phase: core_phase,
+                position,
+                button: PointerButton::Primary,
+            };
+            let event = if stylus {
+                InputEvent::PointerContactDetailed {
+                    pointer_id,
+                    event,
+                    details,
+                }
+            } else {
+                InputEvent::PointerContact { pointer_id, event }
             };
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// [`Self::dispatch_touch`] for `nativeOnContact`'s arguments: `tool` is
+    /// `0` finger, `1` pen or `2` eraser; see [`contact_details`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_contact(
+        &mut self,
+        phase: TouchPhase,
+        android_pointer_id: i32,
+        x: f32,
+        y: f32,
+        tool: i32,
+        pressure: f32,
+        tilt: f32,
+        orientation: f32,
+    ) {
+        let details = contact_details(tool, pressure, tilt, orientation);
+        self.dispatch_touch(phase, android_pointer_id, x, y, details);
     }
 
     /// Deliver one touch on hosted surface `surface_id`'s view
@@ -539,5 +590,41 @@ impl frust_shell_common::devtools::DevtoolsUi for AndroidAppHandle {
     /// `applied` probe line, which a refused apply must not log.
     fn request_frame(&mut self) {
         self.events_since_last_frame = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pen_reports_its_pressure_and_both_angles_unchanged() {
+        let pen = contact_details(1, 0.25, 0.5, -1.5);
+        assert_eq!(pen.tool, PointerTool::Pen);
+        assert_eq!(pen.pressure, Some(0.25));
+        assert_eq!(
+            pen.tilt,
+            Some(PenTilt {
+                tilt: 0.5,
+                orientation: -1.5
+            })
+        );
+        assert_eq!(contact_details(2, 0.5, 0.0, 0.0).tool, PointerTool::Eraser);
+    }
+
+    #[test]
+    fn unreported_values_are_absent_and_pressure_is_clamped() {
+        assert_eq!(contact_details(1, -1.0, 0.0, 0.0).pressure, None);
+        assert_eq!(contact_details(1, 1.5, 0.0, 0.0).pressure, Some(1.0));
+        assert_eq!(contact_details(1, 0.5, f32::NAN, 0.0).tilt, None);
+        assert_eq!(contact_details(1, 0.5, 0.0, f32::NAN).tilt, None);
+    }
+
+    #[test]
+    fn a_finger_ignores_the_other_arguments() {
+        assert_eq!(
+            contact_details(0, 0.5, 0.5, 0.5),
+            PointerDetails::new(PointerTool::Finger)
+        );
     }
 }

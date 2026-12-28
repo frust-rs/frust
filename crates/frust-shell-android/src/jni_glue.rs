@@ -2887,7 +2887,33 @@ pub fn native_on_touch(handle: jlong, action: jint, pointer_id: jint, x: jfloat,
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
             let phase = crate::ffi_support::touch_phase_from_action(action);
-            app.dispatch_touch(phase, pointer_id, x, y);
+            // A finger with nothing reported.
+            app.dispatch_contact(phase, pointer_id, x, y, 0, -1.0, f32::NAN, f32::NAN);
+        }
+    });
+}
+
+/// `nativeOnContact`: [`native_on_touch`] plus the contact's tool (`0` finger,
+/// `1` pen, `2` eraser), pressure and tilt, mapped by
+/// [`AndroidAppHandle::dispatch_contact`].
+#[allow(clippy::too_many_arguments)]
+pub fn native_on_contact(
+    handle: jlong,
+    action: jint,
+    pointer_id: jint,
+    x: jfloat,
+    y: jfloat,
+    tool: jint,
+    pressure: jfloat,
+    tilt: jfloat,
+    orientation: jfloat,
+) {
+    guard("nativeOnContact", (), || {
+        pump_reactive_runtime();
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        if let Some(app) = unsafe { handle_mut(handle) } {
+            let phase = crate::ffi_support::touch_phase_from_action(action);
+            app.dispatch_contact(phase, pointer_id, x, y, tool, pressure, tilt, orientation);
         }
     });
 }
