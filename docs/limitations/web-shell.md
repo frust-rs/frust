@@ -199,3 +199,15 @@ not gated at all.
 
 **Trigger for removal**: nothing in frust closes it — the gate belongs to
 the browser.
+
+### `web-pen-is-the-mouse` — a pen on the web is the mouse, with no pressure
+
+**Observed**: the pinned winit sends only `pointerType` `"touch"` as a touch event, so a pen takes the mouse path: a widget reads `PointerTool::Mouse`, and its pressure is not read. A `pointercancel` is forwarded for touch only, so a cancelled pen press sends no `Cancel`.
+
+**Applies to**: the web shell.
+
+**Why accepted**: the shell takes its pointer input from winit.
+
+**Trigger for removal**: winit or the shell reads `pointerType` and pressure.
+
+**Evidence**: winit 0.30.13's `web_sys/pointer.rs`; `crates/frust-shell-web/src/app_handler.rs`. From source, not run with a pen.

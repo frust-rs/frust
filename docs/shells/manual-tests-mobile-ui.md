@@ -5,8 +5,8 @@ multi-contact pinch and pan-zoom.
 
 Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-desktop`
 
-Read when: changing insets, keyboard avoidance, back routing, touch contact routing, the desktop
-scale-gesture mapping, the iOS IME reconcile or the accessibility wrapper.
+Read when: changing insets, keyboard avoidance, back routing, touch contact routing, pen input, the
+desktop scale-gesture mapping, the iOS IME reconcile or the accessibility wrapper.
 
 ## Safe-area / keyboard / back manual test (Android + iOS)
 
@@ -101,6 +101,53 @@ iOS, a list's scroll direction, a context-menu target, touch exploration speech.
   touch exploration still announces what the finger passes over.
 - **Android surface loss:** hold a button, send the app to the background and return: nothing
   reads pressed and no click fired.
+
+## Pen input manual test (Android and iOS)
+
+No pen device has been available, and none of this has been run.
+
+A device gate for pen contacts ([input-and-pointer.md](input-and-pointer.md)), on the **Pen area**
+of the playground's Pointer page: an iPad with an Apple Pencil, and an Android tablet with a stylus.
+The area reads one contact at a time, and the page scrolls: keep strokes short or sideways, since
+the page's scroll view can take over a vertical drag, which cancels the contact.
+
+- [ ] **Finger:** UNCHECKED. A finger shows `Tool: Finger`, `Pressure: none` and `Tilt: none`.
+- [ ] **Pressure:** UNCHECKED. A pen shows `Tool: Pen`, and the pressure rises with force, on the
+  first and last events of a stroke too (read the history).
+- [ ] **Tilt:** UNCHECKED. Tilt reads near 0 with the pen upright and rises as it leans.
+- [ ] **Orientation:** UNCHECKED. It is the direction the tip points along the screen, from the cap
+  end toward the tip, positive clockwise. With the cap end toward the bottom edge (a hand below the
+  contact holding the pen) it reads near 0; toward the left edge, near 90; toward the top edge,
+  near 180 or -180; toward the right edge, near -90. These expectations are derived from the
+  formulas and the platform documentation and have not been seen on a device.
+- [ ] **Eraser (Android):** UNCHECKED. The eraser end shows `Tool: Eraser`.
+- [ ] **Palm (Android API 33 or later):** UNCHECKED. With the pen away, rest a palm that starts
+  inside the area, long enough for the system to reject it. The page cannot show a `Cancel` (the
+  canvas fires nothing for one), so check that no lift is shown: after the palm leaves, the
+  history has no `Up` line for it and the dot stays drawn. The palm must stay inside the area
+  until it lifts, since a release outside it shows no `Up` either. A takeover by scrolling looks
+  the same, so the page must not have scrolled.
+- [ ] **Same angles:** UNCHECKED. The same poses give the same tilt and orientation on the iPad and
+  the Android tablet.
+
+Unverified on hardware, iOS:
+
+- [ ] UNCHECKED. A real Pencil reports `.pencil`.
+- [ ] UNCHECKED. The force scale, including the force on the first and last sample.
+- [ ] UNCHECKED. Tilt and orientation values, direction and wrap.
+- [ ] UNCHECKED. The accuracy of estimated force and azimuth (later updates are not read, as in
+  Flutter).
+
+Unverified on hardware, Android:
+
+- [ ] UNCHECKED. Real stylus pressure, tilt and orientation.
+- [ ] UNCHECKED. Eraser detection. Frust reads the eraser's tilt too, where Flutter's embedding
+  sends `0.0` for it.
+- [ ] UNCHECKED. A real palm on API 33 or later sets `FLAG_CANCELED`. The Android reference lists
+  the flag for `ACTION_POINTER_UP` and `ACTION_CANCEL`; the code also tests `ACTION_UP`.
+
+Also not run when this was written: an iOS-simulator clippy, any Swift build, and the iOS-gated and
+Android-gated unit tests of each shell's `app/input.rs` (type-checked only).
 
 ## Accessibility wrapper spoken pass (Android + iOS)
 
