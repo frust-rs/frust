@@ -6,14 +6,14 @@ use std::any::Any;
 use kurbo::{Point, Size, Vec2};
 
 use super::contact::{
-    current_pointer_id, current_pointer_press_seq, note_capture_released, note_contacts_requested,
-    under_contact_captor,
+    current_pointer_details, current_pointer_id, current_pointer_press_seq, note_capture_released,
+    note_contacts_requested, under_contact_captor,
 };
 use super::ime::ImeState;
 use super::ime::PlatformTextInput;
 use super::key::{EditCommand, Modifiers};
 use super::pass::{current_input_time, current_modifiers, current_platform_text_input};
-use super::pointer::{CursorIcon, PointerId};
+use super::pointer::{CursorIcon, PointerDetails, PointerId};
 use crate::anim::FrameTime;
 use crate::overlay::OverlayKey;
 use crate::thread_state;
@@ -97,6 +97,7 @@ pub struct EventCtx<'a> {
     contacts_requested: bool,
     capture_released: bool,
     pointer_id: PointerId,
+    pointer_details: PointerDetails,
     focus_requested: bool,
     focus_released: bool,
     has_focus: bool,
@@ -130,6 +131,7 @@ impl<'a> EventCtx<'a> {
             // The running root pass's contact, so a context built mid-pass (a component's inner
             // one) reports the same id; the mouse outside any pass.
             pointer_id: current_pointer_id(),
+            pointer_details: current_pointer_details(),
             focus_requested: false,
             focus_released: false,
             has_focus: false,
@@ -219,9 +221,15 @@ impl<'a> EventCtx<'a> {
     }
 
     /// Which pointer contact this event comes from: [`PointerId::MOUSE`] unless the root unwrapped
-    /// an [`InputEvent::PointerContact`](crate::event::InputEvent::PointerContact).
+    /// a plain or detailed [`InputEvent::PointerContact`](crate::event::InputEvent::PointerContact).
     pub fn pointer_id(&self) -> PointerId {
         self.pointer_id
+    }
+
+    /// The contact's tool, pressure and tilt: a plain contact reads [`PointerDetails::for_pointer`]
+    /// of its id; outside any contact pass, the mouse's.
+    pub fn pointer_details(&self) -> PointerDetails {
+        self.pointer_details
     }
 
     /// The pointer `Down`s (any button or contact, swallowed ones included) root dispatches on this
@@ -542,7 +550,7 @@ impl<'a> EventCtx<'a> {
     }
 
     /// A sub-context for a child at `origin`/`size` over the same state: request flags start
-    /// clear; hover epoch, root identity and pointer id thread down. Folded back by `absorb_child`.
+    /// clear; hover epoch, root identity and the contact thread down. Folded back by `absorb_child`.
     pub(crate) fn child_ctx(
         &mut self,
         origin: Point,
@@ -560,6 +568,7 @@ impl<'a> EventCtx<'a> {
             contacts_requested: false,
             capture_released: false,
             pointer_id: self.pointer_id,
+            pointer_details: self.pointer_details,
             focus_requested: false,
             focus_released: false,
             has_focus: focused,

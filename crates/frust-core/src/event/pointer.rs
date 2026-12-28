@@ -20,7 +20,8 @@ pub enum PointerPhase {
     Cancel,
 }
 
-/// One pointer event: three fields — phase, position, button — and no pointer-kind axis.
+/// One pointer event: phase, position, button; tool, pressure and tilt ride beside it, in
+/// [`EventCtx::pointer_details`](crate::event::EventCtx::pointer_details).
 /// `position` is logical pixels in the receiving widget's local space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerEvent {
@@ -29,7 +30,8 @@ pub struct PointerEvent {
     pub button: PointerButton,
 }
 
-/// The kind of device a pointer contact comes from — one half of a [`PointerId`].
+/// The kind of device a pointer contact comes from — one half of a [`PointerId`]. A pen is
+/// `Touch`; read its tool from [`EventCtx::pointer_details`](crate::event::EventCtx::pointer_details).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointerSource {
     Mouse,
@@ -58,6 +60,75 @@ impl PointerId {
             source: PointerSource::Touch,
             slot,
         }
+    }
+}
+
+/// What is touching. `#[non_exhaustive]`: an out-of-tree `match` needs a wildcard arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PointerTool {
+    Finger,
+    Pen,
+    /// The other end of a pen. Only Android reports it.
+    Eraser,
+    Mouse,
+}
+
+/// How a pen is held, in radians — the convention Flutter and Android use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenTilt {
+    /// The angle from the perpendicular to the screen: `0.0` is upright, `PI/2` lies flat on the
+    /// screen.
+    pub tilt: f32,
+    /// Where the pen points, projected on the screen, in `(-PI, PI]`: `0.0` is up the screen from
+    /// the contact point, `PI/4` up and right, `-PI/2` left, `PI` down.
+    pub orientation: f32,
+}
+
+/// What a contact reports beside its [`PointerEvent`]; see
+/// [`InputEvent::PointerContactDetailed`](crate::event::InputEvent::PointerContactDetailed).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PointerDetails {
+    pub tool: PointerTool,
+    /// `0.0..=1.0`. `None`: no pressure is reported (a finger, the mouse), neither zero nor one.
+    pub pressure: Option<f32>,
+    /// How a pen is held; `None` when the contact reports no tilt.
+    pub tilt: Option<PenTilt>,
+}
+
+impl PointerDetails {
+    /// A contact made by `tool`, with no pressure and no tilt.
+    pub const fn new(tool: PointerTool) -> PointerDetails {
+        PointerDetails {
+            tool,
+            pressure: None,
+            tilt: None,
+        }
+    }
+
+    /// The same contact reporting `pressure`, clamped to `0.0..=1.0`; a NaN reports none.
+    pub fn with_pressure(self, pressure: f32) -> PointerDetails {
+        PointerDetails {
+            pressure: (!pressure.is_nan()).then(|| pressure.clamp(0.0, 1.0)),
+            ..self
+        }
+    }
+
+    /// The same contact reporting `tilt`.
+    pub fn with_tilt(self, tilt: PenTilt) -> PointerDetails {
+        PointerDetails {
+            tilt: Some(tilt),
+            ..self
+        }
+    }
+
+    /// What a contact known only by its id is: `Mouse` or `Finger`, no pressure, no tilt.
+    pub const fn for_pointer(pointer_id: PointerId) -> PointerDetails {
+        PointerDetails::new(match pointer_id.source {
+            PointerSource::Mouse => PointerTool::Mouse,
+            PointerSource::Touch => PointerTool::Finger,
+        })
     }
 }
 

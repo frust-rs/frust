@@ -34,8 +34,9 @@ mod tests;
 
 pub(crate) use contact::{
     ContactFrame, ContactFrameState, ContactPass, ContactPassState, SecondaryWalkFrame,
-    current_pointer_id, in_secondary_contact_pass, note_secondary_delivered, run_secondary_walk,
-    secondary_walk_carrier, secondary_walk_event, without_secondary_walk,
+    current_pointer_details, current_pointer_id, in_secondary_contact_pass,
+    note_secondary_delivered, run_secondary_walk, secondary_walk_carrier, secondary_walk_event,
+    without_secondary_walk,
 };
 pub use ctx::{EventCtx, EventOutcome, EventResult};
 pub use flags::{
@@ -58,6 +59,6 @@ pub(crate) use pass::{
 #[cfg(test)]
 pub(crate) use pass::{clear_cursor_request, take_cursor_request};
 pub use pointer::{
-    CursorIcon, PointerButton, PointerEvent, PointerId, PointerPhase, PointerSource, ScaleEvent,
-    ScalePhase, ScrollDelta,
+    CursorIcon, PenTilt, PointerButton, PointerDetails, PointerEvent, PointerId, PointerPhase,
+    PointerSource, PointerTool, ScaleEvent, ScalePhase, ScrollDelta,
 };
