@@ -93,6 +93,7 @@ advisory macOS text job (`text-oracle-macos`) also runs `cargo test -p frust-tex
 be the ones checked in. It also runs
 `cargo test -p frust-coretext --locked -- --nocapture`,
 `cargo test -p frust-text-raster --locked --test apple_system_han -- --nocapture`,
+`cargo test -p frust-text-raster --locked --lib hvgl -- --nocapture`,
 `cargo test -p frust-engine --test hvgl_provider --locked -- --nocapture` and
 `cargo test -p frust-engine --lib --locked hvgl -- --nocapture`. Like the rest of that job, it runs
 only when a change touches one of the paths in the job's scope step (`crates/frust-text-raster` is

@@ -445,6 +445,9 @@ jobs:
       - name: frust-text-raster (system Han font)
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-text-raster --locked --test apple_system_han -- --nocapture
+      - name: frust-text-raster (hvgl unit tests)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo test -p frust-text-raster --locked --lib hvgl -- --nocapture
       - name: frust-engine hvgl provider
         if: steps.scope.outputs.run == 'true'
         run: cargo test -p frust-engine --test hvgl_provider --locked -- --nocapture

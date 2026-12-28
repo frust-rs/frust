@@ -50,12 +50,12 @@ these skips into a failure; CI does not set it.
 
 The advisory `text-oracle-macos` and `text-oracle-windows` CI legs (`.github/workflows/ci.yml`; not
 in `ci-ok`) run `cargo test -p frust-text --locked`. The macOS leg also runs the `frust-coretext`
-tests, the `frust-text-raster` `every_machine` and `apple_system_han` tests, and the engine's
-`hvgl_provider` and `hvgl` unit tests. A leg runs only when a change touches `Cargo.lock`,
-`Cargo.toml`, `rust-toolchain.toml`, `frust-text`, `frust-engine`, `frust-scene`, `frust-paths`,
-`frust-gpu`, `testing/fonts`, `crates/frust-text/tests/fonts` or `ci.yml` (the macOS leg also
-`frust-text-raster` or `frust-coretext`). A leg that does not run writes `SKIPPED (scope: <reason>)`
-to the job summary.
+tests, the `frust-text-raster` `every_machine`, `apple_system_han` and `hvgl` unit tests, and the
+engine's `hvgl_provider` and `hvgl` unit tests. A leg runs only when a change touches `Cargo.lock`,
+`Cargo.toml`, `rust-toolchain.toml`, `frust-text`, `frust-engine`, `frust-coretext`, `frust-scene`,
+`frust-paths`, `frust-gpu`, `testing/fonts`, `crates/frust-text/tests/fonts` or `ci.yml` (the macOS
+leg also `frust-text-raster`). A leg that does not run writes `SKIPPED (scope: <reason>)` to the job
+summary.
 
 ### Windows x64 host
 
