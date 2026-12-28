@@ -69,6 +69,12 @@
 //!   update, and [`DragEndDetails`] carries the chord at the `Up`. On desktop
 //!   ctrl (Cmd on macOS) plus wheel is turned into Scale by the shell, so wheel
 //!   chords meant for app use should be Alt or Shift.
+//! - **Pointer details.** Every details struct carries a `pointer` field, the
+//!   tool, pressure and tilt ([`EventCtx::pointer_details`]) of the contact at
+//!   the event the struct reports, sampled per event like the modifiers. The
+//!   one struct reporting an earlier event than the one that produced it, a
+//!   [`DragStartDetails`] under [`DragStartBehavior::Down`], carries the
+//!   `Down`'s. No recognizer filters by tool.
 //! - **Exclusivity.** Moving past [`TOUCH_SLOP`] disarms tap, long-press and
 //!   hold-progress exactly as before, even when no drag slop has been crossed
 //!   yet; a drag recognizer can still start later in the same press. A
@@ -400,7 +406,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use frust_core::event::{OverlayEvent, OverlayEventKind, PointerId};
+use frust_core::event::{OverlayEvent, OverlayEventKind, PointerDetails, PointerId, PointerTool};
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, CursorIcon, EventCtx, EventResult,
     FrameTime, InputEvent, LayoutCtx, Modifiers, PaintCtx, PaintScene, PointerPhase, SemanticsCtx,
@@ -458,6 +464,10 @@ pub struct DragStartDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the event `position` reports: the
+    /// crossing `Move`, or the `Down` under [`DragStartBehavior::Down`].
+    pub pointer: PointerDetails,
 }
 
 /// What a drag `update` callback receives for one `Move`.
@@ -479,6 +489,9 @@ pub struct DragUpdateDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at this `Move`.
+    pub pointer: PointerDetails,
 }
 
 /// What a drag `end` callback receives on release.
@@ -495,6 +508,9 @@ pub struct DragEndDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the `Up`.
+    pub pointer: PointerDetails,
 }
 
 /// What an `on_tap_down` callback receives: where the press began.
@@ -508,6 +524,9 @@ pub struct TapDownDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the `Down`.
+    pub pointer: PointerDetails,
 }
 
 /// What an `on_tap_up` callback receives: where the press was released.
@@ -521,6 +540,9 @@ pub struct TapUpDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the `Up`.
+    pub pointer: PointerDetails,
 }
 
 /// What an `on_secondary_tap` callback receives: where the secondary button
@@ -535,6 +557,10 @@ pub struct SecondaryTapDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the `Up`; the mouse's from
+    /// [`new`](Self::new).
+    pub pointer: PointerDetails,
 }
 
 impl SecondaryTapDetails {
@@ -543,12 +569,21 @@ impl SecondaryTapDetails {
     /// callbacks with the same shape `GestureDetector` reports.
     ///
     /// `local_position` is the release position in that widget's own
-    /// coordinates; `modifiers` are those held at the release.
+    /// coordinates; `modifiers` are those held at the release. The
+    /// [`pointer`](Self::pointer) details are the mouse's; a widget that has
+    /// its event's own passes them to [`with_pointer`](Self::with_pointer).
     pub fn new(local_position: Point, modifiers: Modifiers) -> Self {
         Self {
             local_position,
             modifiers,
+            pointer: PointerDetails::new(PointerTool::Mouse),
         }
+    }
+
+    /// The same details reporting `pointer`, normally
+    /// [`EventCtx::pointer_details`] at the release.
+    pub fn with_pointer(self, pointer: PointerDetails) -> Self {
+        Self { pointer, ..self }
     }
 }
 
@@ -564,6 +599,9 @@ pub struct DoubleTapDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the second tap's `Up`.
+    pub pointer: PointerDetails,
 }
 
 /// What an `on_long_press_move_update` callback receives for one `Move` of a
@@ -586,6 +624,9 @@ pub struct LongPressMoveDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at this `Move`.
+    pub pointer: PointerDetails,
 }
 
 /// What an `on_long_press_end` callback receives when the press whose
@@ -603,6 +644,9 @@ pub struct LongPressEndDetails {
 
     /// The modifier chord held at the event that produced this callback.
     pub modifiers: Modifiers,
+
+    /// The contact's tool, pressure and tilt at the `Up`.
+    pub pointer: PointerDetails,
 }
 
 /// Milliseconds from `earlier` to `now` on the paint clock, `0.0` if `now` is
@@ -1237,6 +1281,9 @@ pub struct GestureDetectorWidget {
     press_active: bool,
     /// Where the active press began, for the tap-cancel slop check.
     press_origin: Point,
+    /// The contact's details at the arming `Down`, for a drag start reported
+    /// there ([`DragStartBehavior::Down`]).
+    down_pointer: PointerDetails,
     /// A `Cancel` ended an active press, whose `on_tap_cancel` is owed to the
     /// next state-bearing pass (see the [module docs](self)).
     owed_tap_cancel: bool,
@@ -1737,6 +1784,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             secondary_down: None,
             press_active: false,
             press_origin: Point::ZERO,
+            down_pointer: PointerDetails::new(PointerTool::Mouse),
             owed_tap_cancel: false,
             primary: None,
             on_double_tap: self.on_double_tap.as_ref().map(erase_callback_arg),
@@ -1921,6 +1969,7 @@ impl Widget for GestureDetectorWidget {
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         if let InputEvent::Pointer(p) = event {
             let modifiers = ctx.modifiers();
+            let pointer = ctx.pointer_details();
             // A `Cancel` that ended a started drag owes its `cancel` callback;
             // any other pointer phase carries real state, so pay it first.
             if p.phase != PointerPhase::Cancel {
@@ -1974,11 +2023,13 @@ impl Widget for GestureDetectorWidget {
                                 TapDownDetails {
                                     local_position: p.position,
                                     modifiers,
+                                    pointer,
                                 },
                             );
                             ctx.request_redraw();
                         }
                     }
+                    self.down_pointer = pointer;
                     self.state = Recognizer::Pressed {
                         down_pos: p.position,
                         elapsed: false,
@@ -2028,6 +2079,7 @@ impl Widget for GestureDetectorWidget {
                                     global_position: global,
                                     offset_from_origin: p.position - origin,
                                     modifiers,
+                                    pointer,
                                 },
                             );
                         }
@@ -2137,6 +2189,11 @@ impl Widget for GestureDetectorWidget {
                                 };
                                 self.child.event_child(ctx, event);
                                 let from_down = self.drag_start_behavior == DragStartBehavior::Down;
+                                let start_pointer = if from_down {
+                                    self.down_pointer
+                                } else {
+                                    pointer
+                                };
                                 let callbacks = self.drag_callbacks(axis);
                                 if let Some(cb) = callbacks.start.as_mut() {
                                     cb(
@@ -2144,6 +2201,7 @@ impl Widget for GestureDetectorWidget {
                                         DragStartDetails {
                                             position: if from_down { down_pos } else { p.position },
                                             modifiers,
+                                            pointer: start_pointer,
                                         },
                                     );
                                 }
@@ -2157,6 +2215,7 @@ impl Widget for GestureDetectorWidget {
                                             delta,
                                             primary_delta,
                                             modifiers,
+                                            pointer,
                                         },
                                     );
                                 }
@@ -2182,6 +2241,7 @@ impl Widget for GestureDetectorWidget {
                                         delta,
                                         primary_delta,
                                         modifiers,
+                                        pointer,
                                     },
                                 );
                             }
@@ -2229,7 +2289,8 @@ impl Widget for GestureDetectorWidget {
                                 && !outside(p.position, ctx.size())
                                 && let Some(cb) = self.on_secondary_tap.as_mut()
                             {
-                                cb(ctx, SecondaryTapDetails::new(p.position, modifiers));
+                                let details = SecondaryTapDetails::new(p.position, modifiers);
+                                cb(ctx, details.with_pointer(pointer));
                                 ctx.request_redraw();
                             }
                             return result;
@@ -2299,6 +2360,7 @@ impl Widget for GestureDetectorWidget {
                             TapUpDetails {
                                 local_position: p.position,
                                 modifiers,
+                                pointer,
                             },
                         );
                         ctx.request_redraw();
@@ -2323,6 +2385,7 @@ impl Widget for GestureDetectorWidget {
                                 DoubleTapDetails {
                                     local_position: p.position,
                                     modifiers,
+                                    pointer,
                                 },
                             );
                             ctx.request_redraw();
@@ -2345,6 +2408,7 @@ impl Widget for GestureDetectorWidget {
                                 local_position: p.position,
                                 global_position: self.window_origin + p.position.to_vec2(),
                                 modifiers,
+                                pointer,
                             },
                         );
                         ctx.request_redraw();
@@ -2360,6 +2424,7 @@ impl Widget for GestureDetectorWidget {
                                     velocity,
                                     primary_velocity,
                                     modifiers,
+                                    pointer,
                                 },
                             );
                         }
@@ -6108,5 +6173,251 @@ mod tests {
         let details = SecondaryTapDetails::new(Point::new(3.0, 4.0), Modifiers::ALT);
         assert_eq!(details.local_position, Point::new(3.0, 4.0));
         assert_eq!(details.modifiers, Modifiers::ALT);
+    }
+
+    // --- Pointer details -------------------------------------------------------
+
+    #[derive(Default)]
+    struct PenState {
+        seen: Vec<(&'static str, PointerDetails)>,
+        taps: u32,
+    }
+
+    impl PenState {
+        fn take(&mut self) -> Vec<(&'static str, PointerDetails)> {
+            std::mem::take(&mut self.seen)
+        }
+    }
+
+    const TILT: frust_core::event::PenTilt = frust_core::event::PenTilt {
+        tilt: 0.5,
+        orientation: -1.0,
+    };
+
+    fn pen(pressure: f32) -> PointerDetails {
+        PointerDetails::new(PointerTool::Pen)
+            .with_pressure(pressure)
+            .with_tilt(TILT)
+    }
+
+    fn finger() -> PointerDetails {
+        PointerDetails::new(PointerTool::Finger)
+    }
+
+    fn mouse() -> PointerDetails {
+        PointerDetails::new(PointerTool::Mouse)
+    }
+
+    fn primary(phase: PointerPhase, x: f64, y: f64) -> frust_core::PointerEvent {
+        frust_core::PointerEvent {
+            phase,
+            position: Point::new(x, y),
+            button: frust_core::PointerButton::Primary,
+        }
+    }
+
+    fn pen_ev(phase: PointerPhase, x: f64, y: f64, pressure: f32) -> InputEvent {
+        InputEvent::PointerContactDetailed {
+            pointer_id: PointerId::touch(0),
+            event: primary(phase, x, y),
+            details: pen(pressure),
+        }
+    }
+
+    fn finger_ev(phase: PointerPhase, x: f64, y: f64) -> InputEvent {
+        InputEvent::PointerContact {
+            pointer_id: PointerId::touch(0),
+            event: primary(phase, x, y),
+        }
+    }
+
+    type PenRoot = RenderRoot<PenState, GestureDetectorView<PenState>>;
+
+    fn pen_root(
+        mut logic: impl FnMut(&mut PenState) -> GestureDetectorView<PenState>,
+    ) -> (PenRoot, PenState) {
+        let mut root = RenderRoot::new();
+        let mut state = PenState::default();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(100.0, 100.0));
+        (root, state)
+    }
+
+    fn pen_pan_logic(behavior: DragStartBehavior) -> GestureDetectorView<PenState> {
+        GestureDetector::<PenState, _>(Blank)
+            .drag_start_behavior(behavior)
+            .on_pan_start(|s: &mut PenState, d| s.seen.push(("start", d.pointer)))
+            .on_pan_update(|s: &mut PenState, d| s.seen.push(("update", d.pointer)))
+            .on_pan_end(|s: &mut PenState, d| s.seen.push(("end", d.pointer)))
+    }
+
+    #[test]
+    fn a_pen_pan_reports_each_events_pressure_and_tilt() {
+        let (mut root, mut state) = pen_root(|_| pen_pan_logic(DragStartBehavior::Start));
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.3));
+        root.event(&mut state, &pen_ev(PointerPhase::Move, 10.0, 60.0, 0.7));
+        root.event(&mut state, &pen_ev(PointerPhase::Move, 10.0, 70.0, 0.8));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 70.0, 0.1));
+        assert_eq!(
+            state.take(),
+            vec![("start", pen(0.7)), ("update", pen(0.8)), ("end", pen(0.1))]
+        );
+    }
+
+    #[test]
+    fn a_start_reported_at_the_down_carries_the_downs_details() {
+        let (mut root, mut state) = pen_root(|_| pen_pan_logic(DragStartBehavior::Down));
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.3));
+        root.event(&mut state, &pen_ev(PointerPhase::Move, 10.0, 60.0, 0.7));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 60.0, 0.1));
+        assert_eq!(
+            state.take(),
+            vec![("start", pen(0.3)), ("update", pen(0.7)), ("end", pen(0.1))]
+        );
+    }
+
+    #[test]
+    fn a_finger_pan_reports_no_pressure_or_tilt() {
+        let (mut root, mut state) = pen_root(|_| pen_pan_logic(DragStartBehavior::Start));
+        root.event(&mut state, &finger_ev(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &finger_ev(PointerPhase::Move, 10.0, 60.0));
+        root.event(&mut state, &finger_ev(PointerPhase::Move, 10.0, 70.0));
+        root.event(&mut state, &finger_ev(PointerPhase::Up, 10.0, 70.0));
+        assert_eq!(
+            state.take(),
+            vec![("start", finger()), ("update", finger()), ("end", finger())]
+        );
+    }
+
+    fn taps_logic(_: &mut PenState) -> GestureDetectorView<PenState> {
+        GestureDetector::<PenState, _>(Blank)
+            .on_tap(|s: &mut PenState| s.taps += 1)
+            .on_tap_down(|s: &mut PenState, d| s.seen.push(("down", d.pointer)))
+            .on_tap_up(|s: &mut PenState, d| s.seen.push(("up", d.pointer)))
+            .on_double_tap(|s: &mut PenState, d| s.seen.push(("double", d.pointer)))
+    }
+
+    #[test]
+    fn a_double_tap_reports_the_second_taps_up() {
+        let (mut root, mut state) = pen_root(taps_logic);
+        let mut sink = NullScene;
+        root.paint(&mut sink, ft(0.0));
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.2));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 10.0, 0.4));
+        root.paint(&mut sink, ft(100.0));
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.5));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 10.0, 0.6));
+        assert_eq!(
+            state.take(),
+            vec![
+                ("down", pen(0.2)),
+                ("up", pen(0.4)),
+                ("down", pen(0.5)),
+                ("up", pen(0.6)),
+                ("double", pen(0.6)),
+            ]
+        );
+        assert_eq!(state.taps, 0);
+    }
+
+    #[test]
+    fn a_delayed_tap_follows_the_details_of_its_own_up() {
+        let (mut root, mut state) = pen_root(taps_logic);
+        let mut sink = NullScene;
+        root.paint(&mut sink, ft(0.0));
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.2));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 10.0, 0.4));
+        root.paint(&mut sink, ft(400.0));
+        root.rebuild(&mut taps_logic, &mut state);
+        assert_eq!(state.taps, 1, "the window lapsed");
+        assert_eq!(state.take(), vec![("down", pen(0.2)), ("up", pen(0.4))]);
+    }
+
+    #[test]
+    fn a_tap_flushed_by_another_contact_leaves_each_contacts_details_apart() {
+        fn logic(_: &mut PenState) -> GestureDetectorView<PenState> {
+            GestureDetector::<PenState, _>(Blank)
+                .on_tap(|s: &mut PenState| {
+                    let last = s.seen.last().expect("an up came first").1;
+                    s.seen.push(("tap", last));
+                })
+                .on_tap_down(|s: &mut PenState, d| s.seen.push(("down", d.pointer)))
+                .on_tap_up(|s: &mut PenState, d| s.seen.push(("up", d.pointer)))
+                .on_double_tap(|_: &mut PenState, _| {})
+        }
+        let (mut root, mut state) = pen_root(logic);
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.2));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 10.0, 10.0, 0.4));
+        // A mouse press past the double-tap slop pays the held tap first.
+        root.event(&mut state, &ev(PointerPhase::Down, 90.0, 90.0));
+        assert_eq!(
+            state.take(),
+            vec![
+                ("down", pen(0.2)),
+                ("up", pen(0.4)),
+                ("tap", pen(0.4)),
+                ("down", mouse()),
+            ]
+        );
+    }
+
+    #[test]
+    fn long_press_move_and_end_report_their_own_events() {
+        fn logic(_: &mut PenState) -> GestureDetectorView<PenState> {
+            GestureDetector::<PenState, _>(Blank)
+                .on_long_press_move_update(|s: &mut PenState, d| s.seen.push(("move", d.pointer)))
+                .on_long_press_end(|s: &mut PenState, d| s.seen.push(("end", d.pointer)))
+        }
+        let (mut root, mut state) = pen_root(logic);
+        let mut sink = NullScene;
+        root.event(&mut state, &pen_ev(PointerPhase::Down, 10.0, 10.0, 0.3));
+        root.paint(&mut sink, ft(0.0));
+        root.paint(&mut sink, ft(600.0));
+        root.rebuild(&mut logic, &mut state);
+        root.event(&mut state, &pen_ev(PointerPhase::Move, 12.0, 10.0, 0.7));
+        root.event(&mut state, &pen_ev(PointerPhase::Up, 12.0, 10.0, 0.1));
+        assert_eq!(state.take(), vec![("move", pen(0.7)), ("end", pen(0.1))]);
+    }
+
+    #[test]
+    fn a_mouse_press_reports_the_mouse() {
+        let (mut root, mut state) = pen_root(taps_logic);
+        root.event(&mut state, &ev(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &ev(PointerPhase::Up, 10.0, 10.0));
+        assert_eq!(state.take(), vec![("down", mouse()), ("up", mouse())]);
+    }
+
+    #[test]
+    fn a_secondary_tap_reports_its_contact() {
+        fn logic(_: &mut PenState) -> GestureDetectorView<PenState> {
+            GestureDetector::<PenState, _>(Blank)
+                .on_secondary_tap(|s: &mut PenState, d| s.seen.push(("secondary", d.pointer)))
+        }
+        let (mut root, mut state) = pen_root(logic);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let event = frust_core::PointerEvent {
+                button: frust_core::PointerButton::Secondary,
+                ..primary(phase, 10.0, 10.0)
+            };
+            root.event(
+                &mut state,
+                &InputEvent::PointerContactDetailed {
+                    pointer_id: PointerId::touch(0),
+                    event,
+                    details: pen(0.5),
+                },
+            );
+        }
+        assert_eq!(state.take(), vec![("secondary", pen(0.5))]);
+    }
+
+    #[test]
+    fn secondary_tap_details_are_the_mouses_until_replaced() {
+        let details = SecondaryTapDetails::new(Point::new(3.0, 4.0), Modifiers::ALT);
+        assert_eq!(details.pointer, mouse());
+        let replaced = details.with_pointer(pen(0.5));
+        assert_eq!(replaced.pointer, pen(0.5));
+        assert_eq!(replaced.local_position, details.local_position);
+        assert_eq!(replaced.modifiers, details.modifiers);
     }
 }

@@ -545,7 +545,7 @@ pub use frust_widgets::{PlatformViewView, ShieldView, platform_view, shield};
 /// frust::app!(Clock);
 /// # fn main() {}
 /// ```
-pub use frust_widgets::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
+pub use frust_widgets::{CanvasContact, CanvasSemantics, CanvasView, CanvasWidget, canvas};
 
 /// A leaf drawing an externally rendered scene texture — a video frame, a
 /// camera preview, a 3D view — by the id its producer registered it under
