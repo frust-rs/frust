@@ -1,11 +1,12 @@
-//! Every CoreText and CoreGraphics call the `hvgl` provider makes, and the
-//! provider's only `unsafe`: [`CtFace`], one face opened in CoreText,
-//! read-only. On a target without CoreText it is uninhabited and opens
-//! nothing, so every `hvgl` glyph there is counted as skipped.
+//! Every CoreText and CoreGraphics call this crate makes, and the crate's
+//! only `unsafe`: [`CtFace`], one face opened in CoreText, read-only. On a
+//! target without CoreText it is uninhabited and opens nothing.
 //!
 //! Each target's half is one `platform` module; their items are
 //! `pub(in super::super)` so the re-export at the bottom hands them to the
-//! `hvgl` module and no further.
+//! crate and no further.
+
+#![allow(unsafe_code)]
 
 #[cfg(target_vendor = "apple")]
 mod platform {
@@ -45,9 +46,8 @@ mod platform {
     // `CTFontCopyVariationAxes`, `variation_values`' `CTFontCopyVariation`,
     // `glyphs_for`'s `CTFontGetGlyphsForCharacters` into buffers the call
     // owns, and the getters), and the `CFRetained` release on drop is
-    // `CFRelease`, which is thread-safe too. `SceneCompiler`, which holds
-    // these, is `Send + Sync`, and the published renderer types that hold it
-    // keep both.
+    // `CFRelease`, which is thread-safe too. `Face` and `Instance`, which hold
+    // these, are `Send + Sync`, as the renderer types that keep them require.
     unsafe impl Send for CtFace {}
     // SAFETY: as above — shared access is only ever the immutable reads named
     // there, on a font object Apple documents as usable from several threads

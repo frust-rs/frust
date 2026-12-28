@@ -25,46 +25,25 @@
 //!
 //! # Opening the face in CoreText
 //!
-//! By the PostScript name the run's handle carries
+//! `frust-coretext` opens and checks the face ([`frust_coretext::Face::open`]),
+//! by the PostScript name the run's handle carries
 //! ([`FontHandle::postscript_name`](frust_scene::FontHandle::postscript_name)):
-//! the text tier's font oracle already resolved which face a run draws with,
-//! so this module does not re-derive the name from the blob. The two routes
-//! that would open the bytes themselves do not work for the face this exists
-//! for: `CTFontManagerCreateFontDescriptorsFromData` returns no descriptor at
-//! all for `PingFangUI.ttc`, and the file-URL route expands named instances, so
-//! its indices are not the collection's. A handle with no name cannot be
-//! opened, and neither can one whose name CoreText does not honour: its glyphs
-//! are counted in
+//! the text tier's font oracle already resolved which face a run draws with.
+//! A handle with no name cannot be opened, and neither can one whose name
+//! CoreText does not honour: its glyphs are counted in
 //! [`CompiledFrame::skipped_glyphs`](crate::compile::CompiledFrame::skipped_glyphs),
 //! as are all of them on a target without CoreText.
 //!
 //! # Drawability
 //!
 //! A run's glyph ids index the face the shaper chose, so they are drawn only
-//! from that face. The face CoreText hands back must carry exactly the
-//! PostScript name asked for; a substitute (a hidden, dot-prefixed face
-//! CoreText cannot resolve by name comes back as another font) is a refusal,
+//! from that face: one CoreText substitutes another face for is a refusal,
 //! cached like a face, warned once with the names escaped and counted
 //! ([`HvglOutlines::identity_mismatches`]). A nameless handle is refused the
-//! same way ([`HvglOutlines::nameless_faces`]). A hidden handle therefore
-//! draws only when CoreText honours its name.
-//!
-//! A name is not enough on its own: an app can register its own copy of a
-//! face under a system face's PostScript name, and a copy whose glyph ids
-//! differ from the installed face's would pass by name and draw the installed
-//! outlines under the wrong ids. So before a face opened by name is used, the
-//! handle's bytes and the CoreText face must agree on their glyph count
-//! (`maxp.numGlyphs` against `CTFontGetGlyphCount`), their `unitsPerEm` and
-//! their `fvar` axis tags, in order (`FaceShape`), and on the glyph each of
-//! a sample of the bytes' `cmap` codepoints maps to (the middle codepoint of
-//! `CMAP_SAMPLES` ranges spread over the best Unicode subtable, against
-//! `CTFontGetGlyphsForCharacters`; `cmap_disagreement`). A disagreement is a
-//! refusal like the others, warned once with the name escaped (a codepoint as
-//! `U+XXXX`) and counted ([`HvglOutlines::bytes_mismatches`]). The handle does
-//! not say whether its bytes are a registered copy or the installed file the
-//! oracle mapped the name to, so every face is checked when it is first
-//! opened: two getters, one copy of the installed face's `fvar` table and one
-//! character-map lookup, once per open.
+//! same way ([`HvglOutlines::nameless_faces`]), and so is a face whose bytes
+//! disagree with the face the name opens ([`HvglOutlines::bytes_mismatches`];
+//! `frust-coretext` names the fields compared). A hidden handle therefore draws
+//! only when CoreText honours its name.
 //!
 //! Refusals are remembered apart from the open faces, in a set of at most
 //! `MAX_REFUSED_FACES` (oldest out), so no refusal evicts a live face. One
@@ -73,80 +52,51 @@
 //!
 //! # Variation instances
 //!
-//! PingFang's faces are variable (`wght`, plus Apple's `WDTH` and `HGHT`), and
-//! a run carries the normalized coordinates its shaper chose
-//! ([`FontHandle::normalized_coords`](frust_scene::FontHandle::normalized_coords)).
-//! Those are F2Dot14 values after the face's `avar` mapping, one per `fvar`
-//! axis; CoreText wants user values (`wght` 600). So each is mapped back
-//! through the inverse of the axis's `avar` segment map, then denormalized
-//! against the axis's `fvar` minimum, default and maximum (`user_value`),
-//! and the face is copied with a `kCTFontVariationAttribute` dictionary naming
-//! every axis (axis tag to user value). The copy carries no failure signal, so
-//! the instance is read back from it (`CTFontCopyVariation`, which may leave
-//! out an axis CoreText holds at its default) and each axis asked for is
-//! classified (`read_back`), within the axis's precision: *applied* when
-//! CoreText reports the value asked, or reports nothing for an axis asked at
-//! its default (CoreText's own, `CTFontCopyVariationAxes`, else the bytes'
-//! `fvar` default); *contradicted* when CoreText reports another value — a
-//! request it clamped included; *unreported* otherwise. A contradicted axis,
-//! or a copy CoreText does not make, refuses the instance — counted
-//! ([`HvglOutlines::variation_mismatches`]), its glyphs unavailable and
-//! nothing cached under its key — never drawn from another instance. An
-//! instance with an unreported axis and no contradicted one is drawn from the
-//! copy as made, and counted ([`HvglOutlines::variation_unverified`]). Each
-//! kind is warned about once per open face, the name escaped and the axes as
-//! escaped tags with their values. Each face keeps its few most recently used
+//! A run carries the normalized coordinates its shaper chose
+//! ([`FontHandle::normalized_coords`](frust_scene::FontHandle::normalized_coords));
+//! [`frust_coretext::Face::instance`] copies the face at them and reads the copy
+//! back. A refused instance is counted
+//! ([`HvglOutlines::variation_mismatches`]), its glyphs unavailable and nothing
+//! cached under its key — never drawn from another instance. An unverified one
+//! is drawn from the copy as made, and counted
+//! ([`HvglOutlines::variation_unverified`]). Each kind is warned about once per
+//! open face, the name escaped. Each face keeps its few most recently used
 //! instances open ([`MAX_INSTANCES_PER_FACE`]) and remembers as many refused
 //! ones. A run with no coordinates — every non-variable face, and a variable
-//! one at its default — draws from the face as opened, exactly as before.
+//! one at its default — draws from the face as opened.
 //!
 //! # The cache
 //!
 //! Outlines are retained in a least-recently-used cache bounded by entry count
-//! ([`MAX_CACHED_OUTLINES`]), keyed by the open face (one per PostScript name, blob
-//! id and face index) plus the glyph id and a [`VariationKey`] built
-//! from the run's coordinates, so one instance's outline is never served for
+//! ([`MAX_CACHED_OUTLINES`]), keyed by the open face (one per PostScript name,
+//! blob id and face index) plus the glyph id and a
+//! [`VariationKey`](frust_coretext::VariationKey) built from the run's
+//! coordinates, so one instance's outline is never served for
 //! another's. A glyph CoreText cannot supply is remembered as missing too, so a
 //! refusal is paid for once.
 //!
 //! # Layout
 //!
 //! This file is the public surface: the draw entry points, [`HvglOutlines`]
-//! and its counters, every capacity and [`VariationKey`]. `face` decides which
-//! face a run's glyph ids are drawn from (opened by name, the checks of its
-//! bytes against CoreText's face, the refusals). `outline` holds what is drawn
-//! from it — each face's variation instances and the outline cache — and the
-//! one bounded least-recently-used map ([`outline::Lru`]) those two and the
-//! open faces are kept in; the refusals stay first in, first out. `ffi` is
-//! every CoreText and CoreGraphics call and this module's only `unsafe`:
-//! `CtFace`'s `Send` and `Sync` rest on Apple's documented Core Text thread
-//! safety, as their SAFETY notes say, and on a target without CoreText it is
-//! uninhabited. Its bindings are the `objc2` 0.3 pins shared with
-//! `plugins/native-widgets` (PLUGINS_DEVELOPMENT.md).
+//! and its counters, and every capacity. `face` decides which face a run's
+//! glyph ids are drawn from and keeps the refusals. `outline` holds what is
+//! drawn from it — each face's variation instances and the outline cache — and
+//! the one bounded least-recently-used map ([`outline::Lru`]) those two and the
+//! open faces are kept in; the refusals stay first in, first out. Every CoreText
+//! call is made by the `frust-coretext` crate.
 
 mod face;
-mod ffi;
 mod outline;
 
+use frust_coretext::{Outline, VariationKey};
 use frust_scene::{FontHandle, GlyphRun};
 use glifo::DrawSink as _;
 use kurbo::{Affine, BezPath};
 use peniko::FontData;
 
 use self::face::FaceTable;
-use self::outline::{Fetched, OutlineCache, OutlineKey, VariationCounts, fetch};
+use self::outline::{OutlineCache, OutlineKey, VariationCounts};
 use super::backend::EngineGlyphSink;
-use super::{table_directory, table_record};
-
-/// `hvgl`, as a table record's tag reads.
-const HVGL_TAG: [u8; 4] = *b"hvgl";
-/// The outline tables `skrifa` reads: a face carrying any of them is one
-/// `glifo` can draw on its own.
-const OUTLINE_TAGS: [[u8; 4]; 3] = [*b"glyf", *b"CFF ", *b"CFF2"];
-/// One F2Dot14 unit: a normalized coordinate of 1.0.
-const F2DOT14_ONE: f64 = 16384.0;
-/// One 16.16 `Fixed` unit.
-const FIXED_ONE: f64 = 65536.0;
 
 /// How many glyph outlines the cache keeps.
 ///
@@ -172,49 +122,6 @@ const MAX_REFUSED_FACES: usize = 256;
 /// copied from the face again.
 pub(crate) const MAX_INSTANCES_PER_FACE: usize = 8;
 
-/// Which variation instance of a face an outline belongs to, derived from a
-/// run's normalized coordinates.
-///
-/// Up to three coordinates — every face this module exists for: PingFang has
-/// `WDTH`, `wght` and `HGHT` — are packed exactly, with their count, so two
-/// distinct instances never share a key. A face with more axes keys on a
-/// 64-bit hash of its coordinates, tagged by the top bit so it cannot collide
-/// with a packed key. Coordinates that are all zero name the default instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) struct VariationKey(u64);
-
-impl VariationKey {
-    /// The face's default instance — no variation coordinates.
-    pub(crate) const DEFAULT: Self = Self(0);
-
-    /// The coordinates packed exactly when there are at most this many.
-    const PACKED_AXES: usize = 3;
-
-    /// The key for `coords`, normalized F2Dot14 values in `fvar` axis order.
-    pub(crate) fn of(coords: &[i16]) -> Self {
-        let coords = match coords.iter().rposition(|coord| *coord != 0) {
-            Some(last) => &coords[..=last],
-            None => return Self::DEFAULT,
-        };
-        if coords.len() <= Self::PACKED_AXES {
-            let packed = coords.iter().fold(0_u64, |packed, coord| {
-                (packed << 16) | u64::from(coord.cast_unsigned())
-            });
-            // The count (1..=3) sits above the 48 coordinate bits, so the key
-            // is never zero and never has the hash tag bit.
-            return Self(((coords.len() as u64) << 48) | packed);
-        }
-        // FNV-1a over the coordinates' bytes.
-        let hash = coords
-            .iter()
-            .flat_map(|coord| coord.to_be_bytes())
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-            });
-        Self(hash | (1 << 63))
-    }
-}
-
 /// What [`HvglOutlines::outline`] answers for one glyph.
 #[derive(Debug)]
 pub(crate) enum GlyphOutline<'a> {
@@ -235,13 +142,7 @@ pub(crate) enum GlyphOutline<'a> {
 /// Whether `font`'s face keeps its outlines only in an `hvgl` table, so its
 /// glyphs must come from this module rather than from `glifo`.
 pub(crate) fn font_needs_hvgl_provider(font: &FontData) -> bool {
-    let data = font.data.data();
-    table_directory(data, font.index).is_some_and(|directory| {
-        table_record(data, directory, HVGL_TAG).is_some()
-            && OUTLINE_TAGS
-                .iter()
-                .all(|tag| table_record(data, directory, *tag).is_none())
-    })
+    frust_coretext::is_hvgl_only(font)
 }
 
 /// The draw transform of one glyph of an `hvgl` run: the run's device
@@ -473,8 +374,8 @@ impl HvglOutlines {
         let Some(face) = faces.open(handle) else {
             return GlyphOutline::Unavailable;
         };
-        let units_per_em = face.units_per_em;
-        let variation = if face.axes.is_empty() {
+        let units_per_em = face.ct.units_per_em();
+        let variation = if face.ct.axes().is_empty() {
             VariationKey::DEFAULT
         } else {
             VariationKey::of(coords)
@@ -486,13 +387,12 @@ impl HvglOutlines {
         };
         let fetched = outlines.get_or_fetch(key, || {
             let name = handle.postscript_name().unwrap_or_default();
-            face.instance(variation, coords, name, variations)
-                .map(|instance| fetch(instance, glyph_id))
+            face.outline(variation, coords, glyph_id, name, variations)
         });
         match fetched {
-            Some(Fetched::Path(path)) => GlyphOutline::Path { path, units_per_em },
-            Some(Fetched::Empty) => GlyphOutline::Empty,
-            Some(Fetched::Missing) | None => GlyphOutline::Unavailable,
+            Some(Outline::Path(path)) => GlyphOutline::Path { path, units_per_em },
+            Some(Outline::Empty) => GlyphOutline::Empty,
+            Some(Outline::Missing) | None => GlyphOutline::Unavailable,
         }
     }
 }
@@ -504,25 +404,7 @@ pub(crate) fn truncated_name(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::face::tests::{font, head, sfnt};
     use super::*;
-
-    #[test]
-    fn only_an_hvgl_face_without_another_outline_table_needs_the_provider() {
-        let hvgl_only = font(sfnt(&[(*b"head", head(1000)), (HVGL_TAG, vec![0; 8])]));
-        assert!(font_needs_hvgl_provider(&hvgl_only));
-        for tag in OUTLINE_TAGS {
-            let both = font(sfnt(&[
-                (*b"head", head(1000)),
-                (HVGL_TAG, vec![0; 8]),
-                (tag, vec![0; 8]),
-            ]));
-            assert!(!font_needs_hvgl_provider(&both), "{tag:?}");
-        }
-        let plain = font(sfnt(&[(*b"head", head(1000)), (*b"glyf", vec![0; 8])]));
-        assert!(!font_needs_hvgl_provider(&plain));
-        assert!(!font_needs_hvgl_provider(&font(b"not a font".to_vec())));
-    }
 
     #[test]
     fn unavailable_glyphs_accumulate_and_saturate() {
@@ -533,33 +415,6 @@ mod tests {
         outlines.unavailable = u64::MAX;
         outlines.note_unavailable(1);
         assert_eq!(outlines.unavailable_glyphs(), u64::MAX);
-    }
-
-    #[test]
-    fn variation_keys_separate_every_instance_and_fold_the_default() {
-        assert_eq!(VariationKey::of(&[]), VariationKey::DEFAULT);
-        assert_eq!(VariationKey::of(&[0, 0, 0]), VariationKey::DEFAULT);
-        // Trailing zeros are default axes: the same instance.
-        assert_eq!(VariationKey::of(&[0, 100]), VariationKey::of(&[0, 100, 0]));
-        let keys = [
-            VariationKey::of(&[100]),
-            VariationKey::of(&[0, 100]),
-            VariationKey::of(&[0, 0, 100]),
-            VariationKey::of(&[-100]),
-            VariationKey::of(&[0, -9830, 0]),
-            VariationKey::of(&[0, 16384, 0]),
-            VariationKey::of(&[1, 2, 3, 4]),
-            VariationKey::of(&[1, 2, 3, 5]),
-        ];
-        for (index, key) in keys.iter().enumerate() {
-            assert_ne!(*key, VariationKey::DEFAULT, "{index}");
-            for other in &keys[index + 1..] {
-                assert_ne!(key, other);
-            }
-        }
-        // Packed keys never carry the hashed keys' tag bit.
-        assert_eq!(VariationKey::of(&[-1, -1, -1]).0 >> 63, 0);
-        assert_eq!(VariationKey::of(&[1, 2, 3, 4]).0 >> 63, 1);
     }
 
     #[test]

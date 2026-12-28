@@ -3,7 +3,8 @@
 Which crates RENDER depends on, where `wgpu` and the text engine are confined, and the deliberate
 public seams.
 
-Owning crates: `frust-render`, `frust-gpu`, `frust-engine`, `frust-text`, `frust-text-raster`
+Owning crates: `frust-render`, `frust-gpu`, `frust-engine`, `frust-coretext`, `frust-text`,
+`frust-text-raster`
 
 Read when: adding a dependency to a RENDER crate or exposing a `wgpu` or `parley_engine` type from a
 public API.
@@ -41,8 +42,12 @@ The scene-layer purity boundary these confinement rules enforce against `frust-s
 is a cross-unit rule; see [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 `frust-gpu` sits outside that graph: it depends on `wgpu`/`kurbo`/`peniko` only, not on
-`frust-scene`/`frust-render`/`frust-text`. `frust-engine` depends on `frust-gpu` + `frust-scene`,
-plus `glifo` (exact-pinned) for glyph outline fetch/scale/cache — `frust-engine::text` is its sole
-adapter onto that dependency (see above); nothing above RENDER depends on any of the three — the
-same GPU-substrate layer boundary [ARCHITECTURE.md](../ARCHITECTURE.md) records at the cross-unit
-level.
+`frust-scene`/`frust-render`/`frust-text`. `frust-engine` depends on `frust-gpu` + `frust-scene` +
+`frust-coretext`, plus `glifo` (exact-pinned) for glyph outline fetch/scale/cache —
+`frust-engine::text` is its sole adapter onto that dependency (see above); nothing above RENDER
+depends on `frust-gpu` (bar the facade's optional `gpu` seam) or `frust-engine` — the same
+GPU-substrate layer boundary [ARCHITECTURE.md](../ARCHITECTURE.md) records at the cross-unit level.
+
+`frust-coretext` is a leaf with no `frust-*` dependency: `kurbo`, `peniko` and, on Apple targets,
+`objc2-core-foundation`, `objc2-core-graphics` and `objc2-core-text`. `frust-engine` and
+`frust-text-raster` depend on it.

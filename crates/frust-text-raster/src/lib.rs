@@ -11,10 +11,11 @@
 //!
 //! # Fonts that cannot be drawn
 //!
-//! [`RasterizedText::skipped_glyphs`] counts glyphs whose face has nothing to
-//! draw, such as one with outlines only in an `hvgl` table. Some Apple system
-//! fonts for Chinese are of that kind: register a font that covers the scripts
-//! you draw ([`TextContext::register_fonts`]) to be sure they are drawn.
+//! [`RasterizedText::skipped_glyphs`] counts glyphs that cannot be drawn. Some
+//! Apple system fonts for Chinese have outlines only in an `hvgl` table: Apple
+//! platforms draw them through CoreText, and elsewhere they are skipped.
+//! Register a font that covers the scripts you draw
+//! ([`TextContext::register_fonts`]) to be sure they are drawn.
 //!
 //! A face that does not parse is skipped too. The glyphs *inside* one that does
 //! are not checked: a font built to be malicious can make drawing panic, hang or
@@ -23,14 +24,17 @@
 //!
 //! The guide is `docs/render/text-rasterize.md` in the repository.
 
+mod hvgl;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 
+use frust_coretext::Outline;
 use frust_scene::GlyphRun;
 use frust_text::{TextContext, TextStyle};
 use glifo::FontEmbolden;
-use kurbo::{Affine, Diagonal2, Point, Rect, Vec2};
+use kurbo::{Affine, Diagonal2, Point, Rect, Shape as _, Vec2};
 use peniko::{Brush, FontData};
 use read_fonts::model::pen::OutlinePen;
 use read_fonts::ps::cff::CffFontRef;
@@ -42,6 +46,7 @@ use read_fonts::types::{F2Dot14, Fixed, GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use vello_cpu_oracle as vello_cpu;
 
+use hvgl::{Hvgl, placement};
 use vello_cpu::{Glyph, Level, PixmapMut, RenderContext, RenderSettings, Resources};
 
 /// The widest image drawn, in pixels; no option raises it. Measured for
@@ -90,6 +95,13 @@ pub struct RasterizedText {
     /// How many glyphs were left out because their face cannot be drawn: it
     /// does not parse, has no outlines (`glyf`, `CFF `, `CFF2`) and no `COLR`
     /// table, or draws from bitmaps first, as many emoji fonts do.
+    ///
+    /// On Apple platforms a face with outlines only in `hvgl` is drawn through
+    /// CoreText, without synthetic bold or slant, when the system confirms the
+    /// face (same name, glyph count, units, axes and a sample of its character
+    /// map); a glyph it has no outline for is counted. The face is counted on
+    /// other systems and when the system cannot confirm it, and so is a run
+    /// when the system reports another variation than the one asked for.
     ///
     /// The rule is per run, so two kinds of glyph **draw nothing** and are not
     /// counted: one that is only a bitmap in a face that has outlines, and one
@@ -263,13 +275,14 @@ fn rasterize_at(
     let runs = layout.to_scene_runs(Point::ZERO);
 
     let em = runs.iter().fold(0.0, |em: f32, run| em.max(run.font_size));
-    let (ink, approximate_bounds) = ink_bounds(&runs, Affine::scale(scale));
+    let mut hvgl = Hvgl::default();
+    let (ink, approximate_bounds) = ink_bounds(&runs, &mut hvgl, Affine::scale(scale));
     let canvas = Canvas::new(bare, ink, (f64::from(em) * scale).ceil() as u32, options);
     let mut rgba = transparent_pixels(canvas.width, canvas.height)?;
     let origin = (f64::from(canvas.origin_x), f64::from(canvas.origin_y));
     let to_image = Affine::translate(origin) * Affine::scale(scale);
     let (width, height) = (canvas.width, canvas.height);
-    let skipped_glyphs = draw_runs(&runs, to_image, width, height, level, &mut rgba)?;
+    let skipped_glyphs = draw_runs(&runs, &mut hvgl, to_image, width, height, level, &mut rgba)?;
     unpremultiply(&mut rgba);
 
     Ok(RasterizedText {
@@ -378,9 +391,13 @@ const MAX_COMPONENT_DEPTH: u32 = 32;
 /// It comes from the outlines' points in plain `f64`, never from drawn pixels:
 /// whether a faint edge pixel rounds to zero depends on the CPU, and the size
 /// of the image must not. It may be a little larger than the ink.
-fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> (Option<Rect>, bool) {
+fn ink_bounds(runs: &[GlyphRun], hvgl: &mut Hvgl, to_pixels: Affine) -> (Option<Rect>, bool) {
     let (mut ink, mut approximate) = (Ink::default(), false);
     for run in runs {
+        if hvgl.is_hvgl_only(run.font.font()) {
+            ink.add_rect(hvgl_ink(run, hvgl, to_pixels * run.transform));
+            continue;
+        }
         let Some((face, units_per_em)) = drawable_face(run.font.font()) else {
             continue;
         };
@@ -411,6 +428,19 @@ fn ink_bounds(runs: &[GlyphRun], to_pixels: Affine) -> (Option<Rect>, bool) {
     }
     let ink = ink.0.map(|ink| ink.inflate(INK_MARGIN, INK_MARGIN));
     (ink, approximate)
+}
+
+/// The box around the outlines of an `hvgl` run, mapped by `to_run`.
+fn hvgl_ink(run: &GlyphRun, hvgl: &mut Hvgl, to_run: Affine) -> Option<Rect> {
+    let (instance, units_per_em) = hvgl.instance(run)?;
+    let mut ink = Ink::default();
+    for glyph in &run.glyphs {
+        if let Outline::Path(path) = hvgl.outline(instance, glyph.id) {
+            let to_glyph = to_run * placement(glyph, run.font_size, units_per_em);
+            ink.add_rect(Some(to_glyph.transform_rect_bbox(path.bounding_box())));
+        }
+    }
+    ink.0
 }
 
 /// The box around the points added so far.
@@ -752,6 +782,7 @@ fn transparent_pixels(width: u16, height: u16) -> Result<Vec<u8>, RasterizeError
 /// returns how many glyphs were skipped.
 fn draw_runs(
     runs: &[GlyphRun],
+    hvgl: &mut Hvgl,
     to_image: Affine,
     width: u16,
     height: u16,
@@ -766,10 +797,8 @@ fn draw_runs(
     let mut resources = Resources::new();
     let mut skipped = 0u32;
     for run in runs {
-        if !draw_run(&mut cx, &mut resources, run, to_image) {
-            let glyphs = u32::try_from(run.glyphs.len()).unwrap_or(u32::MAX);
-            skipped = skipped.saturating_add(glyphs);
-        }
+        let left_out = draw_run(&mut cx, &mut resources, hvgl, run, to_image);
+        skipped = skipped.saturating_add(u32::try_from(left_out).unwrap_or(u32::MAX));
     }
     cx.flush();
     // Unreachable (the buffer was sized for this image), so no error of its own.
@@ -781,20 +810,26 @@ fn draw_runs(
     Ok(skipped)
 }
 
-/// Draws one run, or returns `false` when it cannot be drawn.
+/// Draws one run and returns how many of its glyphs were left out.
 fn draw_run(
     cx: &mut RenderContext,
     resources: &mut Resources,
+    hvgl: &mut Hvgl,
     run: &GlyphRun,
     to_image: Affine,
-) -> bool {
-    let font = run.font.font();
-    let Some((_, units_per_em)) = drawable_face(font) else {
-        return false;
-    };
+) -> usize {
+    let all = run.glyphs.len();
     // Unreachable from a layout, which paints every run in its style's colour.
     let Brush::Solid(color) = &run.brush else {
-        return false;
+        return all;
+    };
+    let font = run.font.font();
+    if hvgl.is_hvgl_only(font) {
+        cx.set_paint(*color);
+        return draw_hvgl_run(cx, hvgl, run, to_image * run.transform);
+    }
+    let Some((_, units_per_em)) = drawable_face(font) else {
+        return all;
     };
     cx.set_transform(to_image * run.transform);
     cx.set_paint(*color);
@@ -813,7 +848,27 @@ fn draw_run(
         x: glyph.x,
         y: glyph.y,
     }));
-    true
+    0
+}
+
+/// Fills an `hvgl` run's outlines with the context's paint and its non-zero
+/// fill rule, the default, and returns how many glyphs have none.
+fn draw_hvgl_run(cx: &mut RenderContext, hvgl: &mut Hvgl, run: &GlyphRun, to_run: Affine) -> usize {
+    let Some((instance, units_per_em)) = hvgl.instance(run) else {
+        return run.glyphs.len();
+    };
+    let mut missing = 0;
+    for glyph in &run.glyphs {
+        match hvgl.outline(instance, glyph.id) {
+            Outline::Path(path) => {
+                cx.set_transform(to_run * placement(glyph, run.font_size, units_per_em));
+                cx.fill_path(path);
+            }
+            Outline::Empty => {}
+            Outline::Missing => missing += 1,
+        }
+    }
+    missing
 }
 
 /// `font`'s face and units per em, or `None` when the face must not reach
@@ -891,6 +946,7 @@ fn unpremultiply(rgba: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust_coretext::is_hvgl_only;
     use frust_text::{
         FontFamily, FontStyle, FontWeight, LineHeight, RenderCapabilities, TextAlign, TextLayout,
     };
@@ -1652,8 +1708,8 @@ mod tests {
                     let runs = [run];
                     let mut rgba = transparent_pixels(1200, 1200).expect("allocates");
                     let level = Level::baseline();
-                    draw_runs(&runs, Affine::IDENTITY, 1200, 1200, level, &mut rgba)
-                        .expect("draws");
+                    let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+                    draw_runs(&runs, &mut hvgl, to, 1200, 1200, level, &mut rgba).expect("draws");
                     let mut drawn = Ink::default();
                     for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
                         if pixel[3] != 0 {
@@ -1661,7 +1717,7 @@ mod tests {
                         }
                     }
                     let Some(drawn) = drawn.0 else { continue };
-                    let ink = ink_bounds(&runs, Affine::IDENTITY).0.expect("ink");
+                    let ink = ink_bounds(&runs, &mut hvgl, to).0.expect("ink");
                     let ink = Rect::new(ink.x0.floor(), ink.y0.floor(), ink.x1, ink.y1);
                     assert!(
                         ink.contains_rect(drawn),
@@ -1686,7 +1742,7 @@ mod tests {
         let boxed = cx.layout("😀", &style, None).to_scene_runs(Point::ZERO);
         let mut whole = boxed.clone();
         whole[0].font = frust_scene::FontHandle::new(FontData::new(Blob::from(font), 0));
-        let ink = |runs: &[GlyphRun]| ink_bounds(runs, Affine::IDENTITY);
+        let ink = |runs: &[GlyphRun]| ink_bounds(runs, &mut Hvgl::default(), Affine::IDENTITY);
         let ((whole, guessed), (boxed, known)) = (ink(&whole), ink(&boxed));
         assert!(guessed && !known);
         let (whole, boxed) = (whole.expect("ink"), boxed.expect("ink"));
@@ -1705,8 +1761,9 @@ mod tests {
         font[offset + operator.expect("a CID-keyed font") + 1] = 0xff;
 
         let (known, guessed) = (run_of(CJK.to_vec()), run_of(font));
-        assert!(!ink_bounds(&[known], Affine::IDENTITY).1);
-        let (bounds, approximate) = ink_bounds(std::slice::from_ref(&guessed), Affine::IDENTITY);
+        let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+        assert!(!ink_bounds(&[known], &mut hvgl, to).1);
+        let (bounds, approximate) = ink_bounds(std::slice::from_ref(&guessed), &mut hvgl, to);
         assert!(approximate && bounds.is_some_and(|bounds| bounds.area() > 0.0));
         let (skipped, rgba) = draw_glyphs(&[guessed]);
         assert!(skipped == 0 && rgba.iter().any(|byte| *byte != 0));
@@ -1823,6 +1880,7 @@ mod tests {
         let to_right = Affine::translate((f64::from(MAX_WIDTH) - width.ceil(), 0.0));
         draw_runs(
             &runs,
+            &mut Hvgl::default(),
             to_right,
             image_width,
             image_height,
@@ -1971,6 +2029,91 @@ mod tests {
     }
 
     #[test]
+    fn an_hvgl_face_without_a_name_is_skipped_and_never_opened() {
+        let run = run_of(sfnt(LATIN, &[b"glyf", b"loca"], &[(*b"hvgl", vec![0; 8])]));
+        assert!(is_hvgl_only(run.font.font()) && run.font.postscript_name().is_none());
+        let mut rgba = transparent_pixels(32, 32).expect("allocates");
+        let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+        let runs = [run];
+        assert_eq!(ink_bounds(&runs, &mut hvgl, to).0, None);
+        let level = Level::baseline();
+        let skipped = draw_runs(&runs, &mut hvgl, to, 32, 32, level, &mut rgba).expect("draws");
+        assert_eq!(skipped, 3);
+        assert!(hvgl.faces_asked() == 0 && rgba.iter().all(|byte| *byte == 0));
+    }
+
+    /// A named `hvgl` face the system does not confirm (none has this name, and
+    /// off Apple every face is refused): skipped whole, refused once for both runs.
+    #[test]
+    fn a_refused_hvgl_face_is_skipped_and_asked_for_once() {
+        let mut run = run_of(sfnt(LATIN, &[b"glyf", b"loca"], &[(*b"hvgl", vec![0; 8])]));
+        let name = std::sync::Arc::from("FrustNoSuchFace-Regular");
+        run.font = run.font.with_identity(Some(name), false);
+        let runs = [run.clone(), run];
+        let mut rgba = transparent_pixels(32, 32).expect("allocates");
+        let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+        assert_eq!(ink_bounds(&runs, &mut hvgl, to).0, None);
+        let level = Level::baseline();
+        let skipped = draw_runs(&runs, &mut hvgl, to, 32, 32, level, &mut rgba).expect("draws");
+        assert_eq!(skipped, 6);
+        assert_eq!(hvgl.faces_asked(), 1);
+        assert!(rgba.iter().all(|byte| *byte == 0));
+    }
+
+    /// `text`'s runs in the system's Han face, or `None`, printing why, where
+    /// that face's tables are not `hvgl`-only. `FRUST_REQUIRE_SYSTEM_HAN=1`
+    /// fails the case instead.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn system_han_runs(text: &str) -> Option<Vec<GlyphRun>> {
+        let style = TextStyle::new(32.0, RED).with_locale(Some("zh-Hans"));
+        let layout = TextContext::new().layout(text, &style, None);
+        let runs = layout.to_scene_runs(Point::ZERO);
+        assert!(!runs.is_empty());
+        for run in &runs {
+            let font = run.font.font();
+            let face = FontRef::from_index(font.data.data(), font.index).expect("the face parses");
+            let has = |tag: &[u8; 4]| face.table_data(Tag::new(tag)).is_some();
+            let name = run.font.postscript_name();
+            if !has(b"hvgl") || has(b"glyf") || has(b"CFF ") || has(b"CFF2") {
+                let why = format!("system Han face is {name:?}, not `hvgl`-only");
+                let required = std::env::var_os("FRUST_REQUIRE_SYSTEM_HAN");
+                assert!(required.is_none_or(|set| set != "1"), "skipped: {why}");
+                eprintln!("skipped: {why}");
+                return None;
+            }
+            assert!(
+                name.is_some_and(|name| name.starts_with("PingFang")),
+                "the system `hvgl` Han face is {name:?}, not a PingFang"
+            );
+        }
+        Some(runs)
+    }
+
+    /// A glyph CoreText has no outline for is counted, and its neighbours draw.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_hvgl_glyph_is_counted_and_the_others_draw() {
+        let Some(mut runs) = system_han_runs("\u{6837}\u{7247}\u{4e2d}") else {
+            return;
+        };
+        assert_eq!((runs.len(), runs[0].glyphs.len()), (1, 3));
+        let draw = |runs: &[GlyphRun]| {
+            let mut rgba = transparent_pixels(128, 64).expect("allocates");
+            let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+            let level = Level::baseline();
+            let skipped = draw_runs(runs, &mut hvgl, to, 128, 64, level, &mut rgba);
+            (skipped.expect("draws"), rgba)
+        };
+        runs[0].glyphs[1].id = u32::MAX;
+        let (skipped, rgba) = draw(&runs);
+        assert_eq!(skipped, 1);
+        runs[0].glyphs.remove(1);
+        let (rest_skipped, rest) = draw(&runs);
+        assert_eq!(rest_skipped, 0);
+        assert!(rest.iter().any(|byte| *byte != 0) && rest == rgba);
+    }
+
+    #[test]
     fn unparsable_font_data_is_skipped() {
         for data in [
             Vec::new(),
@@ -2060,8 +2203,9 @@ mod tests {
     /// Draws `runs` into 32 x 32 pixels; also how many glyphs were skipped.
     fn draw_glyphs(runs: &[GlyphRun]) -> (u32, Vec<u8>) {
         let mut rgba = transparent_pixels(32, 32).expect("allocates");
-        let skipped =
-            draw_runs(runs, Affine::IDENTITY, 32, 32, Level::baseline(), &mut rgba).expect("draws");
+        let (mut hvgl, to) = (Hvgl::default(), Affine::IDENTITY);
+        let level = Level::baseline();
+        let skipped = draw_runs(runs, &mut hvgl, to, 32, 32, level, &mut rgba).expect("draws");
         (skipped, rgba)
     }
 

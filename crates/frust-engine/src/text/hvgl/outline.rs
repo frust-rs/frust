@@ -1,16 +1,16 @@
-//! What is drawn from an open face: the variation instances CoreText copies
-//! of it ([`Face::instance`]), the bounded outline cache ([`OutlineCache`]),
-//! and the one bounded least-recently-used map ([`Lru`]) both are kept in, as
-//! are the open faces (`super::face`).
+//! What is drawn from an open face: the engine's [`Face`] (a
+//! [`frust_coretext::Face`] with the variation instances copied from it), the
+//! bounded outline cache ([`OutlineCache`]), and the one bounded
+//! least-recently-used map ([`Lru`]) both are kept in, as are the open faces
+//! (`super::face`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::Hash;
 
-use kurbo::{BezPath, PathEl};
+use frust_coretext::{Contradicted, Instance, Outline, Unverified, VariationKey};
 
-use super::face::{Axis, tag_list, truncated};
-use super::ffi::CtFace;
-use super::{F2DOT14_ONE, FIXED_ONE, MAX_INSTANCES_PER_FACE, VariationKey};
+use super::MAX_INSTANCES_PER_FACE;
+use super::face::truncated;
 
 /// One cached outline's identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,19 +21,6 @@ pub(super) struct OutlineKey {
     pub(super) glyph_id: u32,
     /// The variation instance the outline was fetched at.
     pub(super) variation: VariationKey,
-}
-
-/// What the provider learned about one glyph.
-#[derive(Debug)]
-pub(super) enum Fetched {
-    /// Its outline, in font units with y up.
-    Path(BezPath),
-    /// A glyph with no ink — a space. Drawn as nothing and not counted as
-    /// skipped, exactly as an outline glyph with no ink is on `glifo`'s route.
-    Empty,
-    /// An inked glyph CoreText returned no outline for, or a glyph id outside
-    /// the face.
-    Missing,
 }
 
 /// A map of at most `capacity` entries that evicts its least recently used
@@ -151,7 +138,7 @@ impl<K: Clone + Eq + Hash, V> Lru<K, V> {
 #[derive(Debug)]
 pub(super) struct OutlineCache {
     /// Outline per glyph, least recently used evicted first.
-    entries: Lru<OutlineKey, Fetched>,
+    entries: Lru<OutlineKey, Outline>,
     /// Fetch calls answered from the cache, saturating.
     pub(super) hits: u64,
     /// Fetch calls that asked CoreText and got an answer for the glyph — an
@@ -190,8 +177,8 @@ impl OutlineCache {
     pub(super) fn get_or_fetch(
         &mut self,
         key: OutlineKey,
-        fetch: impl FnOnce() -> Option<Fetched>,
-    ) -> Option<&Fetched> {
+        fetch: impl FnOnce() -> Option<Outline>,
+    ) -> Option<&Outline> {
         if self.entries.touch(&key) {
             self.hits = self.hits.saturating_add(1);
             return self.entries.newest_mut().map(|fetched| &*fetched);
@@ -203,32 +190,18 @@ impl OutlineCache {
 }
 
 /// One face open in CoreText, with the variation instances copied from it.
-///
-/// Built field by field where it is opened (`super::face`), not through a
-/// constructor: on a target without CoreText a `Face` is uninhabited, and code
-/// after a call returning one would be flagged unreachable.
 pub(super) struct Face {
     /// A process-unique id, which the outline cache keys on. A face evicted
     /// and opened again is a new id; its old outlines age out of the cache.
     pub(super) id: u64,
-    /// The CoreText face, opened at `units_per_em` points so its outlines are
-    /// in font units — the face's default instance.
-    pub(super) ct: CtFace,
-    /// The face's `head.unitsPerEm`.
-    pub(super) units_per_em: f64,
-    /// The face's variation axes, in `fvar` order; empty for a face that does
-    /// not vary.
-    pub(super) axes: Vec<Axis>,
+    /// The CoreText face, checked against the bytes it stands for.
+    pub(super) ct: frust_coretext::Face,
     /// The variation instances copied from `ct`, least recently used evicted
     /// first, at most [`MAX_INSTANCES_PER_FACE`].
-    pub(super) instances: Lru<VariationKey, CtFace>,
+    pub(super) instances: Lru<VariationKey, Instance>,
     /// The instances refused (CoreText made no copy, or its copy contradicts
     /// a value asked for), oldest first, at most [`MAX_INSTANCES_PER_FACE`].
     pub(super) refused: VecDeque<VariationKey>,
-    /// CoreText's own axis defaults for `ct`, read on the first instance
-    /// copied: an axis a copy does not report is applied when it was asked
-    /// at its default ([`read_back`]).
-    pub(super) coretext_defaults: Option<Vec<(u32, f64)>>,
     /// Whether a refused instance of this face has been warned about: one
     /// warning per open face, however many instances are refused.
     pub(super) refusal_warned: bool,
@@ -243,63 +216,74 @@ pub(super) struct Face {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct VariationCounts {
     /// Instances refused: CoreText made no copy, or its copy reports an axis
-    /// at another value than asked ([`ReadBack::Contradicted`]).
+    /// at another value than asked ([`Contradicted`]).
     pub(super) mismatches: u32,
     /// Instances drawn from a copy that contradicts nothing but does not
-    /// report an axis asked off its default ([`ReadBack::Unverified`]).
+    /// report an axis asked off its default ([`Unverified`]).
     pub(super) unverified: u32,
 }
 
 impl Face {
-    /// The CoreText face to read `variation`'s outlines from: the face as
-    /// opened for the default instance, else a copy at the user values
-    /// `coords` maps to, copied on first use — or `None` when that copy is
-    /// refused.
+    /// `ct` under `id`, with no instance copied yet.
+    pub(super) fn new(id: u64, ct: frust_coretext::Face) -> Self {
+        Self {
+            id,
+            ct,
+            instances: Lru::new(MAX_INSTANCES_PER_FACE),
+            refused: VecDeque::new(),
+            refusal_warned: false,
+            unverified_warned: false,
+        }
+    }
+
+    /// `glyph_id`'s outline at `variation`: from the face as opened for the
+    /// default instance, else from a copy at the instance `coords` names,
+    /// copied on first use — or `None` when that copy is refused.
     ///
-    /// A copy is checked against the instance CoreText reads back from it
-    /// ([`read_back`]). One that reports an axis at another value than asked
-    /// is refused — drawing from it would cache another instance's outlines
-    /// under this one's key — as is a copy CoreText does not make: counted in
-    /// `counts.mismatches`, remembered while the face stays open, and warned
-    /// about once per open face (the face's `name` escaped). One that
-    /// contradicts nothing but leaves an axis asked off its default
-    /// unreported is drawn as copied, unverified: counted in
-    /// `counts.unverified` and warned about once per open face.
-    pub(super) fn instance(
+    /// A copy CoreText refuses ([`frust_coretext::Face::instance`]) is counted
+    /// in `counts.mismatches`, remembered while the face stays open, and warned
+    /// about once per open face (the face's `name` escaped). One that is
+    /// unverified is drawn as copied: counted in `counts.unverified` and warned
+    /// about once per open face.
+    pub(super) fn outline(
         &mut self,
         variation: VariationKey,
         coords: &[i16],
+        glyph_id: u32,
         name: &str,
         counts: &mut VariationCounts,
-    ) -> Option<&CtFace> {
+    ) -> Option<Outline> {
         if variation == VariationKey::DEFAULT {
-            return Some(&self.ct);
+            // No coordinates: a face with no axes has none to vary, whatever
+            // the run carries. The default instance is never refused.
+            return Some(self.ct.instance(&[]).ok()?.outline(glyph_id));
         }
         if self.instances.touch(&variation) {
-            return self.instances.newest_mut().map(|varied| &*varied);
+            return self
+                .instances
+                .newest_mut()
+                .map(|instance| instance.outline(glyph_id));
         }
         if self.refused.contains(&variation) {
             return None;
         }
-        let values = user_values(&self.axes, coords);
-        let Some(varied) = self.ct.varied(&values, self.units_per_em) else {
-            self.refuse(variation, name, &values, "CoreText made no copy", counts);
-            return None;
-        };
-        let defaults = self
-            .coretext_defaults
-            .get_or_insert_with(|| self.ct.axis_defaults());
-        match read_back(&self.axes, &values, defaults, &reported_variation(&varied)) {
-            ReadBack::Applied => {}
-            ReadBack::Unverified(unreported) => {
-                self.draw_unverified(name, &values, &unreported, counts);
-            }
-            ReadBack::Contradicted(axis) => {
-                self.refuse(variation, name, &values, &axis.to_string(), counts);
+        let made = self.ct.instance(coords);
+        #[cfg(test)]
+        let made = tests::instance_hook(made);
+        let instance = match made {
+            Ok(instance) => instance,
+            Err(contradicted) => {
+                self.refuse(variation, name, &contradicted, counts);
                 return None;
             }
+        };
+        let unverified = instance.unverified();
+        #[cfg(test)]
+        let unverified = tests::unverified_hook(unverified);
+        if let Some(unverified) = unverified {
+            Self::draw_unverified(&mut self.unverified_warned, name, unverified, counts);
         }
-        Some(&*self.instances.insert(variation, varied))
+        Some(self.instances.insert(variation, instance).outline(glyph_id))
     }
 
     /// Remembers `variation` as refused (oldest refusal out at the cap),
@@ -308,8 +292,7 @@ impl Face {
         &mut self,
         variation: VariationKey,
         name: &str,
-        values: &[(u32, f64)],
-        why: &str,
+        contradicted: &Contradicted,
         counts: &mut VariationCounts,
     ) {
         if self.refused.len() >= MAX_INSTANCES_PER_FACE {
@@ -324,243 +307,36 @@ impl Face {
         tests::REFUSAL_WARNINGS.set(tests::REFUSAL_WARNINGS.get() + 1);
         log::warn!(
             "frust-engine: hvgl face {:?} at [{}] refused: CoreText's copy is another instance \
-             ({why}); its glyphs at that instance are counted as skipped (warned once per open \
+             ({}); its glyphs at that instance are counted as skipped (warned once per open \
              face)",
             truncated(name),
-            instance_list(values),
+            contradicted.instance,
+            contradicted.why,
         );
     }
 
-    /// Counts an instance drawn from a copy whose read-back leaves the axes
-    /// `unreported` (`(axis tag, user value asked)`) unconfirmed, warning once
-    /// per open face.
+    /// Counts an instance drawn from a copy whose read-back leaves an axis
+    /// unconfirmed, warning once per open face (`warned`).
     fn draw_unverified(
-        &mut self,
+        warned: &mut bool,
         name: &str,
-        values: &[(u32, f64)],
-        unreported: &[(u32, f64)],
+        unverified: &Unverified,
         counts: &mut VariationCounts,
     ) {
         counts.unverified = counts.unverified.saturating_add(1);
-        if core::mem::replace(&mut self.unverified_warned, true) {
+        if core::mem::replace(warned, true) {
             return;
         }
         #[cfg(test)]
         tests::UNVERIFIED_WARNINGS.set(tests::UNVERIFIED_WARNINGS.get() + 1);
-        let tags: Vec<u32> = unreported.iter().map(|(tag, _)| *tag).collect();
         log::warn!(
             "frust-engine: hvgl face {:?} at [{}] drawn unverified: CoreText's copy does not \
              report {}; its glyphs at that instance are drawn from the copy as made (warned \
              once per open face)",
             truncated(name),
-            instance_list(values),
-            tag_list(&tags),
+            unverified.instance,
+            unverified.unreported,
         );
-    }
-}
-
-/// The axes CoreText reports for `varied` (`CTFontCopyVariation`), as `(axis
-/// tag, user value)`. CoreText may leave out an axis it holds at its default.
-fn reported_variation(varied: &CtFace) -> Vec<(u32, f64)> {
-    let reported = varied.variation_values();
-    #[cfg(test)]
-    let reported = tests::read_back_hook(reported);
-    reported
-}
-
-/// How CoreText's copy carries one axis asked for, read back from it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum AxisReadBack {
-    /// Reported within the axis's precision of the value asked for, or not
-    /// reported and asked at its default.
-    Applied,
-    /// Reported at the value held, outside the axis's precision of the one
-    /// asked for — CoreText clamping an out-of-range request included.
-    Contradicted(f64),
-    /// Not reported, and asked off its default: the copy may carry it or not.
-    Unreported,
-}
-
-/// How the copy carries `asked` on `axis`: `reported` is the value CoreText
-/// reports for the axis, if any, and `default` the axis's default — both
-/// compared with `asked` within the axis's precision ([`axis_precision`]).
-fn classify_axis(axis: &Axis, asked: f64, reported: Option<f64>, default: f64) -> AxisReadBack {
-    let within = |value: f64| (value - asked).abs() <= axis_precision(axis, asked) + f64::EPSILON;
-    match reported {
-        Some(value) if within(value) => AxisReadBack::Applied,
-        Some(value) => AxisReadBack::Contradicted(value),
-        None if within(default) => AxisReadBack::Applied,
-        None => AxisReadBack::Unreported,
-    }
-}
-
-/// One axis CoreText's copy reports at another value than asked.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ContradictedAxis {
-    /// The axis tag.
-    tag: u32,
-    /// The user value asked for.
-    asked: f64,
-    /// The user value CoreText reports.
-    reported: f64,
-}
-
-impl core::fmt::Display for ContradictedAxis {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "{} read back as {}, asked {}",
-            tag_list(&[self.tag]),
-            self.reported,
-            self.asked
-        )
-    }
-}
-
-/// What the read-back of a copy says of the whole instance asked for.
-#[derive(Debug, Clone, PartialEq)]
-enum ReadBack {
-    /// Every axis applied ([`AxisReadBack::Applied`]).
-    Applied,
-    /// No axis contradicted, but these (`(axis tag, user value asked)`) are
-    /// unreported ([`AxisReadBack::Unreported`]).
-    Unverified(Vec<(u32, f64)>),
-    /// The first axis CoreText reports at another value than asked.
-    Contradicted(ContradictedAxis),
-}
-
-/// How the copy whose read-back is `reported` carries `asked` (`(axis tag,
-/// user value)`, every axis of `axes`). An axis's default is CoreText's own
-/// (`defaults`, read from the face the copy was made from) when it lists the
-/// axis, else the bytes' `fvar` default. Only what CoreText reports is
-/// compared with the value asked: an axis it leaves out is never filled in.
-fn read_back(
-    axes: &[Axis],
-    asked: &[(u32, f64)],
-    defaults: &[(u32, f64)],
-    reported: &[(u32, f64)],
-) -> ReadBack {
-    let value_of = |list: &[(u32, f64)], tag: u32| {
-        list.iter()
-            .find(|(listed, _)| *listed == tag)
-            .map(|(_, value)| *value)
-    };
-    let mut unreported = Vec::new();
-    for ((tag, asked), axis) in asked.iter().zip(axes) {
-        let default = value_of(defaults, *tag).unwrap_or(axis.default);
-        match classify_axis(axis, *asked, value_of(reported, *tag), default) {
-            AxisReadBack::Applied => {}
-            AxisReadBack::Contradicted(reported) => {
-                return ReadBack::Contradicted(ContradictedAxis {
-                    tag: *tag,
-                    asked: *asked,
-                    reported,
-                });
-            }
-            AxisReadBack::Unreported => unreported.push((*tag, *asked)),
-        }
-    }
-    if unreported.is_empty() {
-        ReadBack::Applied
-    } else {
-        ReadBack::Unverified(unreported)
-    }
-}
-
-/// The finest user-value distinction `axis` makes at `value`: one F2Dot14
-/// step of the normalized range on that side of the default (the resolution
-/// of a run's coordinates), and no finer than one 16.16 `Fixed` unit (the
-/// resolution of `fvar` itself).
-fn axis_precision(axis: &Axis, value: f64) -> f64 {
-    let side = if value < axis.default {
-        axis.default - axis.min
-    } else {
-        axis.max - axis.default
-    };
-    (side.abs() / F2DOT14_ONE).max(1.0 / FIXED_ONE)
-}
-
-/// `values` as `tag=value` pairs, for a log line.
-fn instance_list(values: &[(u32, f64)]) -> String {
-    values
-        .iter()
-        .map(|(tag, value)| format!("{}={value}", tag_list(&[*tag])))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Every axis of `coords`'s instance as `(axis tag, user value)`: each
-/// coordinate mapped back through its axis's `avar`, then denormalized
-/// against the axis's range. An axis `coords` stops short of sits at its
-/// default, so the instance is absolute rather than relative to the face's
-/// own named instance.
-fn user_values(axes: &[Axis], coords: &[i16]) -> Vec<(u32, f64)> {
-    axes.iter()
-        .enumerate()
-        .map(|(index, axis)| {
-            let coord = coords.get(index).copied().unwrap_or(0);
-            (axis.tag, user_value(axis, f64::from(coord) / F2DOT14_ONE))
-        })
-        .collect()
-}
-
-/// The user value an `avar`-mapped normalized coordinate stands for on `axis`.
-pub(super) fn user_value(axis: &Axis, normalized: f64) -> f64 {
-    let normalized = unmap_avar(&axis.avar, normalized.clamp(-1.0, 1.0));
-    if normalized < 0.0 {
-        axis.default + normalized * (axis.default - axis.min)
-    } else {
-        axis.default + normalized * (axis.max - axis.default)
-    }
-}
-
-/// The pre-`avar` coordinate `mapped` came from, through the inverse of the
-/// segment map `map` (`(from, to)` pairs, ascending in both): linear between
-/// the two pairs whose `to` values bracket it. A map with fewer than two
-/// pairs is the identity, as the `avar` spec treats it. Where several `from`
-/// values share a `to` (a flat segment), the first is answered.
-fn unmap_avar(map: &[(f64, f64)], mapped: f64) -> f64 {
-    if map.len() < 2 {
-        return mapped;
-    }
-    for pair in map.windows(2) {
-        let [(from0, to0), (from1, to1)] = [pair[0], pair[1]];
-        if mapped >= to0 && mapped <= to1 {
-            if to1 - to0 <= f64::EPSILON {
-                return from0;
-            }
-            return from0 + (mapped - to0) * (from1 - from0) / (to1 - to0);
-        }
-    }
-    mapped
-}
-
-/// What CoreText supplies for `glyph_id` of `face`.
-pub(super) fn fetch(face: &CtFace, glyph_id: u32) -> Fetched {
-    if !face.contains(glyph_id) {
-        return Fetched::Missing;
-    }
-    match face.path(glyph_id) {
-        Some(elements) => checked_path(elements),
-        // CoreText answers no path both for a glyph with no outline (a space)
-        // and for one it cannot draw; the glyph's bounding box tells them
-        // apart.
-        None if face.has_ink(glyph_id) => Fetched::Missing,
-        None => Fetched::Empty,
-    }
-}
-
-/// A CoreText path, from the path elements it applied: missing when it does
-/// not begin with a move (which `kurbo` requires of a path), empty when it
-/// applied none.
-fn checked_path(mut elements: Vec<PathEl>) -> Fetched {
-    match elements.first() {
-        None => Fetched::Empty,
-        Some(PathEl::MoveTo(_)) => {
-            elements.shrink_to_fit();
-            Fetched::Path(BezPath::from_vec(elements))
-        }
-        Some(_) => Fetched::Missing,
     }
 }
 
@@ -575,20 +351,28 @@ mod tests {
     #[cfg(target_os = "macos")]
     use super::super::face::tests::system_pingfang_sc;
     #[cfg(target_os = "macos")]
-    use super::super::face::variation_axes;
-    #[cfg(target_os = "macos")]
     use super::super::{GlyphOutline, HvglOutlines};
     use super::*;
+
+    /// The index of PingFang SC's `wght` axis among its `fvar` axes, and how
+    /// many axes it has.
     #[cfg(target_os = "macos")]
-    use crate::text::table_directory;
+    fn weight_axis(font: &peniko::FontData) -> (usize, usize) {
+        let face = frust_coretext::Face::open(font, "PingFangSC-Medium").expect("installed");
+        let wght = face
+            .axes()
+            .iter()
+            .position(|axis| axis.tag == u32::from_be_bytes(*b"wght"))
+            .expect("PingFang SC varies its weight");
+        (wght, face.axes().len())
+    }
 
     thread_local! {
-        /// Added to every user value CoreText reports on this thread, so a
-        /// case can force a contradicted read-back.
-        static READ_BACK_SKEW: core::cell::Cell<f64> = const { core::cell::Cell::new(0.0) };
-        /// Whether every axis CoreText reports on this thread is dropped, so a
-        /// case can force an unreported read-back.
-        static READ_BACK_DROPPED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Whether every instance asked for on this thread comes back
+        /// contradicted.
+        static FORCE_CONTRADICTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Whether every instance copied on this thread comes back unverified.
+        static FORCE_UNVERIFIED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         /// How many refusal warnings were logged on this thread.
         pub(super) static REFUSAL_WARNINGS: core::cell::Cell<u32> =
             const { core::cell::Cell::new(0) };
@@ -597,17 +381,31 @@ mod tests {
             const { core::cell::Cell::new(0) };
     }
 
-    /// The read-back hook: `reported` with this thread's skew added, or
-    /// nothing when this thread drops it.
-    pub(super) fn read_back_hook(reported: Vec<(u32, f64)>) -> Vec<(u32, f64)> {
-        if READ_BACK_DROPPED.get() {
-            return Vec::new();
+    /// `made`, or a refusal when this thread forces one. The read-back that
+    /// decides it is `frust-coretext`'s and tested there; these cases are about
+    /// what the engine does with its answer.
+    pub(super) fn instance_hook(
+        made: Result<Instance, Contradicted>,
+    ) -> Result<Instance, Contradicted> {
+        if FORCE_CONTRADICTED.get() {
+            return Err(Contradicted {
+                instance: "forced".to_owned(),
+                why: "forced".to_owned(),
+            });
         }
-        let skew = READ_BACK_SKEW.get();
-        reported
-            .into_iter()
-            .map(|(tag, value)| (tag, value + skew))
-            .collect()
+        made
+    }
+
+    /// `unverified`, or a forced one when this thread asks for it.
+    pub(super) fn unverified_hook(unverified: Option<&Unverified>) -> Option<&Unverified> {
+        static FORCED: std::sync::LazyLock<Unverified> = std::sync::LazyLock::new(|| Unverified {
+            instance: "forced".to_owned(),
+            unreported: "wght".to_owned(),
+        });
+        if FORCE_UNVERIFIED.get() {
+            return Some(&FORCED);
+        }
+        unverified
     }
 
     fn key(glyph_id: u32) -> OutlineKey {
@@ -622,18 +420,18 @@ mod tests {
     fn the_outline_cache_evicts_the_least_recently_used_entry_at_its_cap() {
         let mut cache = OutlineCache::new(3);
         for glyph in 0..3 {
-            cache.get_or_fetch(key(glyph), || Some(Fetched::Empty));
+            cache.get_or_fetch(key(glyph), || Some(Outline::Empty));
         }
         assert_eq!((cache.hits, cache.misses), (0, 3));
         // Touch glyph 0, so glyph 1 is now the oldest.
         let mut fetched = false;
         cache.get_or_fetch(key(0), || {
             fetched = true;
-            Some(Fetched::Missing)
+            Some(Outline::Missing)
         });
         assert!(!fetched, "a cached glyph is not fetched again");
         assert_eq!((cache.hits, cache.misses), (1, 3));
-        cache.get_or_fetch(key(3), || Some(Fetched::Empty));
+        cache.get_or_fetch(key(3), || Some(Outline::Empty));
         assert_eq!((cache.hits, cache.misses), (1, 4));
         assert_eq!(cache.entries.len(), 3);
         assert_eq!(cache.entries.order.len(), 3);
@@ -652,7 +450,7 @@ mod tests {
         let mut cache = OutlineCache::new(3);
         for _ in 0..5 {
             for glyph in 0..4 {
-                cache.get_or_fetch(key(glyph), || Some(Fetched::Empty));
+                cache.get_or_fetch(key(glyph), || Some(Outline::Empty));
             }
         }
         assert_eq!((cache.hits, cache.misses), (0, 20), "every fetch thrashes");
@@ -660,7 +458,7 @@ mod tests {
         let mut cache = OutlineCache::new(3);
         for _ in 0..5 {
             for glyph in 0..3 {
-                cache.get_or_fetch(key(glyph), || Some(Fetched::Empty));
+                cache.get_or_fetch(key(glyph), || Some(Outline::Empty));
             }
         }
         assert_eq!((cache.hits, cache.misses), (12, 3));
@@ -671,80 +469,9 @@ mod tests {
         let mut cache = OutlineCache::new(2);
         cache.hits = u64::MAX;
         cache.misses = u64::MAX;
-        cache.get_or_fetch(key(0), || Some(Fetched::Empty));
-        cache.get_or_fetch(key(0), || Some(Fetched::Empty));
+        cache.get_or_fetch(key(0), || Some(Outline::Empty));
+        cache.get_or_fetch(key(0), || Some(Outline::Empty));
         assert_eq!((cache.hits, cache.misses), (u64::MAX, u64::MAX));
-    }
-
-    #[test]
-    fn a_coretext_path_must_begin_with_a_move() {
-        assert!(matches!(checked_path(Vec::new()), Fetched::Empty));
-        assert!(matches!(
-            checked_path(vec![PathEl::LineTo((1.0, 1.0).into())]),
-            Fetched::Missing
-        ));
-        assert!(matches!(
-            checked_path(vec![
-                PathEl::MoveTo((0.0, 0.0).into()),
-                PathEl::LineTo((1.0, 1.0).into()),
-                PathEl::ClosePath,
-            ]),
-            Fetched::Path(_)
-        ));
-    }
-
-    fn axis(tag: &[u8; 4], min: f64, default: f64, max: f64) -> Axis {
-        Axis {
-            tag: u32::from_be_bytes(*tag),
-            min,
-            default,
-            max,
-            avar: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn a_normalized_coordinate_denormalizes_against_its_axis_range() {
-        let wght = axis(b"wght", 100.0, 500.0, 600.0);
-        assert_eq!(user_value(&wght, 0.0), 500.0);
-        assert_eq!(user_value(&wght, -1.0), 100.0);
-        assert_eq!(user_value(&wght, -0.5), 300.0);
-        assert_eq!(user_value(&wght, 1.0), 600.0);
-        assert_eq!(user_value(&wght, 2.0), 600.0, "clamped to the axis");
-        let values = user_values(&[axis(b"WDTH", 1.0, 500.0, 1000.0), wght], &[0]);
-        assert_eq!(
-            values,
-            vec![
-                (u32::from_be_bytes(*b"WDTH"), 500.0),
-                (u32::from_be_bytes(*b"wght"), 500.0)
-            ],
-            "an axis past the coordinates sits at its default"
-        );
-    }
-
-    #[test]
-    fn an_avar_mapped_coordinate_is_mapped_back_before_denormalizing() {
-        // PingFang SC's `wght` map (macOS 27): the light half is bent, and
-        // the heavy half maps 0..1 onto 0..0.2 with a jump to 1.0 at the end.
-        let map = [
-            (-1.0, -1.0),
-            (-0.5, -0.6),
-            (0.0, 0.0),
-            (1.0, 0.2),
-            (1.0, 1.0),
-        ];
-        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(close(unmap_avar(&map, -0.6), -0.5));
-        assert!(close(unmap_avar(&map, -0.8), -0.75));
-        assert!(close(unmap_avar(&map, 0.1), 0.5));
-        assert!(close(unmap_avar(&map, 0.2), 1.0));
-        assert!(close(unmap_avar(&map, 0.6), 1.0), "the flat top is the max");
-        assert!(close(unmap_avar(&map, 1.0), 1.0));
-        assert!(close(unmap_avar(&[], 0.3), 0.3), "no map is the identity");
-        let mut wght = axis(b"wght", 100.0, 500.0, 600.0);
-        wght.avar = map.to_vec();
-        assert!(close(user_value(&wght, -0.6), 300.0));
-        assert!(close(user_value(&wght, 0.2), 600.0));
     }
 
     /// The light and semibold instances of PingFang SC's `中` have different
@@ -753,21 +480,15 @@ mod tests {
     #[test]
     fn pingfang_outlines_follow_the_requested_weight() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
-        let data = font.data.data();
-        let axes = variation_axes(data, table_directory(data, font.index).unwrap());
-        let wght = axes
-            .iter()
-            .position(|axis| axis.tag == u32::from_be_bytes(*b"wght"))
-            .expect("PingFang SC varies its weight");
+        let (wght, axes) = weight_axis(&font);
         // Glyph 289 is `中` in this face (CoreText's own character map, as in
         // the integration tests); any inked glyph shows the same.
         let glyph = 289;
         let mut outlines = HvglOutlines::default();
         let mut bounds_at = |normalized: i16| {
-            let mut coords = vec![0_i16; axes.len()];
+            let mut coords = vec![0_i16; axes];
             coords[wght] = normalized;
             let handle = FontHandle::new(font.clone())
                 .with_normalized_coords(&coords)
@@ -792,131 +513,9 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_is_applied_only_within_each_axis_precision() {
-        let axes = [
-            axis(b"wght", 100.0, 500.0, 600.0),
-            axis(b"WDTH", 1.0, 500.0, 1000.0),
-        ];
-        let [wght, wdth] = [axes[0].tag, axes[1].tag];
-        let asked = [(wght, 300.0), (wdth, 500.0)];
-        let defaults = [(wght, 500.0), (wdth, 500.0)];
-        assert_eq!(
-            read_back(&axes, &asked, &defaults, &asked),
-            ReadBack::Applied
-        );
-        // One F2Dot14 step below the default is 400 / 16384 user units.
-        let step = 400.0 / F2DOT14_ONE;
-        assert_eq!(axis_precision(&axes[0], 300.0), step);
-        assert_eq!(axis_precision(&axes[0], 550.0), 100.0 / F2DOT14_ONE);
-        let close = [(wght, 300.0 + step), (wdth, 500.0)];
-        assert_eq!(
-            read_back(&axes, &asked, &defaults, &close),
-            ReadBack::Applied,
-            "within a step"
-        );
-        let off = [(wdth, 500.0), (wght, 300.0 + 2.0 * step)];
-        assert_eq!(
-            read_back(&axes, &asked, &defaults, &off),
-            ReadBack::Contradicted(ContradictedAxis {
-                tag: wght,
-                asked: 300.0,
-                reported: 300.0 + 2.0 * step
-            }),
-            "matched by tag, not by position"
-        );
-        let ReadBack::Contradicted(contradicted) =
-            read_back(&axes, &asked, &defaults, &[(wght, 500.0), (wdth, 500.0)])
-        else {
-            panic!("the default weight contradicts 300");
-        };
-        assert_eq!(contradicted.to_string(), "wght read back as 500, asked 300");
-        // A degenerate axis still allows one `Fixed` unit.
-        assert_eq!(
-            axis_precision(&axis(b"flat", 5.0, 5.0, 5.0), 5.0),
-            1.0 / FIXED_ONE
-        );
-        assert_eq!(instance_list(&asked), "wght=300 WDTH=500");
-    }
-
-    #[test]
-    fn each_axis_reads_back_applied_contradicted_or_unreported() {
-        let wght = axis(b"wght", 100.0, 500.0, 600.0);
-        let step = 400.0 / F2DOT14_ONE;
-        let classify = |reported, default| classify_axis(&wght, 300.0, reported, default);
-        assert_eq!(classify(Some(300.0), 500.0), AxisReadBack::Applied);
-        assert_eq!(classify(Some(300.0 + step), 500.0), AxisReadBack::Applied);
-        assert_eq!(
-            classify(Some(300.0 + 2.0 * step), 500.0),
-            AxisReadBack::Contradicted(300.0 + 2.0 * step)
-        );
-        assert_eq!(classify(None, 500.0), AxisReadBack::Unreported);
-        assert_eq!(
-            classify(None, 300.0),
-            AxisReadBack::Applied,
-            "not reported, asked at the default"
-        );
-        // CoreText clamping a request past the axis is a contradiction.
-        assert_eq!(
-            classify_axis(&wght, 700.0, Some(600.0), 500.0),
-            AxisReadBack::Contradicted(600.0)
-        );
-    }
-
-    #[test]
-    fn an_axis_coretext_leaves_out_is_compared_with_nothing_but_its_default() {
-        let axes = [
-            axis(b"wght", 100.0, 500.0, 600.0),
-            axis(b"WDTH", 1.0, 500.0, 1000.0),
-            axis(b"HGHT", 1.0, 500.0, 1000.0),
-        ];
-        let [wght, wdth, hght] = [axes[0].tag, axes[1].tag, axes[2].tag];
-        let defaults = [(wght, 500.0), (wdth, 500.0), (hght, 500.0)];
-        let asked = [(wght, 300.0), (wdth, 500.0), (hght, 500.0)];
-        // CoreText reports only the axis off its default.
-        assert_eq!(
-            read_back(&axes, &asked, &defaults, &[(wght, 300.0)]),
-            ReadBack::Applied,
-            "an omitted default-valued axis is applied"
-        );
-        assert_eq!(
-            read_back(&axes, &asked, &defaults, &[]),
-            ReadBack::Unverified(vec![(wght, 300.0)]),
-            "an omitted axis asked off its default is unreported, not a mismatch"
-        );
-        // With no CoreText defaults, the bytes' `fvar` default stands in.
-        assert_eq!(
-            read_back(&axes, &asked, &[], &[(wght, 300.0)]),
-            ReadBack::Applied
-        );
-        assert_eq!(
-            read_back(&axes, &asked, &[], &[]),
-            ReadBack::Unverified(vec![(wght, 300.0)])
-        );
-        // CoreText's own default wins over the bytes' where it lists the axis.
-        assert_eq!(
-            read_back(&axes, &asked, &[(wdth, 400.0)], &[(wght, 300.0)]),
-            ReadBack::Unverified(vec![(wdth, 500.0)])
-        );
-        // One contradicted axis refuses, whatever else is unreported.
-        let wide = [(wght, 300.0), (wdth, 800.0), (hght, 500.0)];
-        assert_eq!(
-            read_back(&axes, &wide, &defaults, &[(wdth, 800.0)]),
-            ReadBack::Unverified(vec![(wght, 300.0)])
-        );
-        assert_eq!(
-            read_back(&axes, &wide, &defaults, &[(wdth, 700.0)]),
-            ReadBack::Contradicted(ContradictedAxis {
-                tag: wdth,
-                asked: 800.0,
-                reported: 700.0
-            })
-        );
-    }
-
-    #[test]
     fn a_refused_fetch_caches_nothing_and_evicts_nothing() {
         let mut cache = OutlineCache::new(1);
-        cache.get_or_fetch(key(0), || Some(Fetched::Empty));
+        cache.get_or_fetch(key(0), || Some(Outline::Empty));
         assert!(cache.get_or_fetch(key(1), || None).is_none());
         assert_eq!(cache.entries.len(), 1);
         assert!(cache.entries.contains_key(&key(0)), "nothing evicted");
@@ -938,124 +537,15 @@ mod tests {
         );
         assert!(asked, "an uncached key is fetched again");
         assert_eq!((cache.hits, cache.misses), (0, 1));
-        cache.get_or_fetch(key(0), || Some(Fetched::Missing));
+        cache.get_or_fetch(key(0), || Some(Outline::Missing));
         assert_eq!((cache.hits, cache.misses), (1, 1));
-    }
-
-    /// The F2Dot14 coordinate a shaper hands a run of `axis` at the user
-    /// value `user`: normalized against the axis range, then through its
-    /// `avar` map (the first segment holding the value, as a shaper reads it).
-    #[cfg(target_os = "macos")]
-    fn normalized(axis: &Axis, user: f64) -> i16 {
-        let user = user.clamp(axis.min, axis.max);
-        let mut normalized = if user < axis.default {
-            (user - axis.default) / (axis.default - axis.min)
-        } else if axis.max > axis.default {
-            (user - axis.default) / (axis.max - axis.default)
-        } else {
-            0.0
-        };
-        if let Some(pair) = axis
-            .avar
-            .windows(2)
-            .find(|pair| normalized >= pair[0].0 && normalized <= pair[1].0)
-        {
-            let [(from0, to0), (from1, to1)] = [pair[0], pair[1]];
-            normalized = to0 + (normalized - from0) * (to1 - to0) / (from1 - from0);
-        }
-        (normalized * F2DOT14_ONE).round() as i16
-    }
-
-    /// A known answer from CoreText itself: PingFang SC's named instances
-    /// (`PingFangSC-Light`, `-Semibold`) report their user values through
-    /// `CTFontCopyVariation`. Those values, turned into the coordinates a
-    /// shaper hands a run, map back to the same user values, and the outline
-    /// drawn at them from `PingFangSC-Medium` is the named instance's own.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn pingfang_coordinates_draw_coretexts_named_instance() {
-        let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
-            return;
-        };
-        let data = font.data.data();
-        let axes = variation_axes(data, table_directory(data, font.index).unwrap());
-        let glyph = 289;
-        let mut outlines = HvglOutlines::default();
-        for named in ["PingFangSC-Light", "PingFangSC-Semibold"] {
-            let (instance, resolved) = CtFace::open(named, 1000.0).expect("installed");
-            assert_eq!(resolved, named);
-            // CoreText lists the axes off their defaults; the rest are at
-            // CoreText's own defaults.
-            let reported = instance.variation_values();
-            let defaults = instance.axis_defaults();
-            let user = |tag: u32| {
-                reported
-                    .iter()
-                    .chain(&defaults)
-                    .find(|(reported, _)| *reported == tag)
-                    .map(|(_, value)| *value)
-                    .expect("CoreText knows every axis")
-            };
-            let coords: Vec<i16> = axes
-                .iter()
-                .map(|axis| normalized(axis, user(axis.tag)))
-                .collect();
-            assert!(
-                coords.iter().any(|coord| *coord != 0),
-                "{named} is not the default"
-            );
-            for (axis, (tag, value)) in axes.iter().zip(user_values(&axes, &coords)) {
-                let expected = user(tag);
-                assert!(
-                    (value - expected).abs() <= axis_precision(axis, expected),
-                    "{named}: {value} for {expected}"
-                );
-            }
-            let handle = FontHandle::new(font.clone())
-                .with_normalized_coords(&coords)
-                .with_identity(Some(Arc::from("PingFangSC-Medium")), false);
-            let GlyphOutline::Path { path, .. } = outlines.outline(&handle, glyph) else {
-                panic!("{named}: no outline");
-            };
-            let expected = instance.path(glyph).expect("the named instance's outline");
-            assert_eq!(path.elements().len(), expected.len(), "{named}");
-            let farthest = path
-                .elements()
-                .iter()
-                .zip(&expected)
-                .flat_map(|(drawn, named)| {
-                    let points = |el: &PathEl| match *el {
-                        PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
-                        PathEl::QuadTo(a, b) => vec![a, b],
-                        PathEl::CurveTo(a, b, c) => vec![a, b, c],
-                        PathEl::ClosePath => Vec::new(),
-                    };
-                    assert_eq!(points(drawn).len(), points(named).len());
-                    points(drawn)
-                        .into_iter()
-                        .zip(points(named))
-                        .map(|(a, b)| (a - b).hypot())
-                        .collect::<Vec<_>>()
-                })
-                .fold(0.0_f64, f64::max);
-            assert!(
-                farthest < 0.01,
-                "{named}: a point {farthest} font units off"
-            );
-        }
-        assert_eq!(outlines.variation_mismatches(), 0);
     }
 
     /// PingFang SC's `wght` axis index, and a handle on its `PingFangSC-Medium`
     /// face at `wght`'s normalized coordinate `normalized`.
     #[cfg(target_os = "macos")]
     fn pingfang_at(font: &peniko::FontData, normalized: i16) -> FontHandle {
-        let data = font.data.data();
-        let wght = variation_axes(data, table_directory(data, font.index).unwrap())
-            .iter()
-            .position(|axis| axis.tag == u32::from_be_bytes(*b"wght"))
-            .expect("PingFang SC varies its weight");
+        let (wght, _) = weight_axis(font);
         let mut coords = vec![0_i16; wght + 1];
         coords[wght] = normalized;
         FontHandle::new(font.clone())
@@ -1063,28 +553,26 @@ mod tests {
             .with_identity(Some(Arc::from("PingFangSC-Medium")), false)
     }
 
-    /// A read-back that contradicts the values asked for refuses the
-    /// instance: counted once, warned once, its glyphs unavailable, nothing
-    /// cached under its key, and the default instance still drawn.
+    /// A contradicted instance is refused: counted once, warned once, its glyphs
+    /// unavailable, nothing cached under its key, and the default instance still drawn.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_forced_read_back_mismatch_refuses_the_instance_without_caching() {
+    fn a_contradicted_instance_is_refused_without_caching() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let name = Some(Arc::from("PingFangSC-Medium"));
         let heavy = pingfang_at(&font, 3276);
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        READ_BACK_SKEW.set(1.0);
+        FORCE_CONTRADICTED.set(true);
         for _ in 0..3 {
             assert!(matches!(
                 outlines.outline(&heavy, 289),
                 GlyphOutline::Unavailable
             ));
         }
-        READ_BACK_SKEW.set(0.0);
+        FORCE_CONTRADICTED.set(false);
         assert_eq!(outlines.variation_mismatches(), 1, "counted once");
         assert_eq!(REFUSAL_WARNINGS.get() - warned, 1, "warned once");
         assert_eq!(outlines.variation_unverified(), 0);
@@ -1112,7 +600,7 @@ mod tests {
         );
         assert_eq!(outlines.variation_mismatches(), 1);
         assert_eq!(outlines.cached_outlines(), 1, "the default instance only");
-        // Without the skew the same instance draws on a fresh provider.
+        // Without the forced refusal the same instance draws on a fresh provider.
         let mut fresh = HvglOutlines::default();
         assert!(matches!(
             fresh.outline(&heavy, 289),
@@ -1121,26 +609,24 @@ mod tests {
         assert_eq!(fresh.variation_mismatches(), 0);
     }
 
-    /// A copy whose read-back reports none of its axes contradicts nothing:
-    /// the instance is drawn from it as before the read-back existed, counted
-    /// once as unverified and warned about once, not refused.
+    /// An unverified instance is drawn from its copy, counted once as
+    /// unverified and warned about once, not refused.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_read_back_reporting_no_axis_draws_the_instance_unverified() {
+    fn an_unverified_instance_is_drawn_from_its_copy() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let heavy = pingfang_at(&font, 3276);
         let semibold = pingfang_at(&font, 2000);
         let mut outlines = HvglOutlines::default();
         let warned = UNVERIFIED_WARNINGS.get();
-        READ_BACK_DROPPED.set(true);
+        FORCE_UNVERIFIED.set(true);
         let drawn = (0..3)
             .map(|_| matches!(outlines.outline(&heavy, 289), GlyphOutline::Path { .. }))
             .collect::<Vec<_>>();
         let other = matches!(outlines.outline(&semibold, 289), GlyphOutline::Path { .. });
-        READ_BACK_DROPPED.set(false);
+        FORCE_UNVERIFIED.set(false);
         assert_eq!(drawn, [true; 3], "drawn from the copy");
         assert!(other, "a second unverified instance draws too");
         assert_eq!(
@@ -1168,7 +654,6 @@ mod tests {
     #[test]
     fn many_refused_instances_of_one_face_warn_once() {
         let Some(font) = system_pingfang_sc() else {
-            println!("skipped: PingFangUI.ttc is not installed");
             return;
         };
         let refused = MAX_INSTANCES_PER_FACE as u32 + 2;
@@ -1177,13 +662,13 @@ mod tests {
             .collect();
         let mut outlines = HvglOutlines::default();
         let warned = REFUSAL_WARNINGS.get();
-        READ_BACK_SKEW.set(1.0);
+        FORCE_CONTRADICTED.set(true);
         let unavailable = instances
             .iter()
             .chain(instances.first())
             .filter(|handle| matches!(outlines.outline(handle, 289), GlyphOutline::Unavailable))
             .count();
-        READ_BACK_SKEW.set(0.0);
+        FORCE_CONTRADICTED.set(false);
         assert_eq!(unavailable, instances.len() + 1);
         assert_eq!(
             outlines.variation_mismatches(),

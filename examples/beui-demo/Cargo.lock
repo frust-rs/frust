@@ -1107,10 +1107,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "frust-coretext"
+version = "0.6.10"
+dependencies = [
+ "kurbo",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "peniko",
+]
+
+[[package]]
 name = "frust-engine"
 version = "0.6.10"
 dependencies = [
  "bytemuck",
+ "frust-coretext",
  "frust-gpu",
  "frust-scene",
  "glifo",

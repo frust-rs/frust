@@ -12,6 +12,8 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
+# Outlines of `hvgl`-only faces; it refuses every face outside Apple targets.
+frust-coretext.workspace = true
 frust-scene.workspace = true
 frust-text.workspace = true
 kurbo.workspace = true

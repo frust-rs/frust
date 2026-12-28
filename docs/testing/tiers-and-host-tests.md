@@ -42,12 +42,20 @@ face is that subset by font-data identity. This differs from `#[ignore]`, which 
 tests that never run by default and are opted into with `--ignored`; a counted skip runs everywhere
 and reports what it did not cover.
 
+The system Han font cases on macOS print `skipped: <why>` and pass: those in `frust-coretext` and
+the engine's `hvgl` unit tests when the PingFang collection gives them no face, those in
+`frust-text-raster` when the face the system chooses is not `hvgl`-only. An `hvgl`-only choice that
+is not a PingFang fails the `frust-text-raster` cases. `FRUST_REQUIRE_SYSTEM_HAN=1` turns each of
+these skips into a failure; CI does not set it.
+
 The advisory `text-oracle-macos` and `text-oracle-windows` CI legs (`.github/workflows/ci.yml`; not
-in `ci-ok`) run `cargo test -p frust-text --locked` (macOS adds the engine `hvgl_provider` test)
-only when a change touches `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `frust-text`,
-`frust-engine`, `frust-scene`, `frust-paths`, `frust-gpu`, `testing/fonts`,
-`crates/frust-text/tests/fonts` or `ci.yml`. A leg that does not run writes `SKIPPED (scope:
-<reason>)` to the job summary.
+in `ci-ok`) run `cargo test -p frust-text --locked`. The macOS leg also runs the `frust-coretext`
+tests, the `frust-text-raster` `every_machine`, `apple_system_han` and `hvgl` unit tests, and the
+engine's `hvgl_provider` and `hvgl` unit tests. A leg runs only when a change touches `Cargo.lock`,
+`Cargo.toml`, `rust-toolchain.toml`, `frust-text`, `frust-engine`, `frust-coretext`, `frust-scene`,
+`frust-paths`, `frust-gpu`, `testing/fonts`, `crates/frust-text/tests/fonts` or `ci.yml` (the macOS
+leg also `frust-text-raster`). A leg that does not run writes `SKIPPED (scope: <reason>)` to the job
+summary.
 
 ### Windows x64 host
 

@@ -99,7 +99,7 @@ The zones inside the platform plugin crates under `plugins/` are in
     the split and the renderer-twin `NativeHandle::new`; Apple producers own a +1 reference released
     in a single-call callback. `frust-video-player`'s Android backend: its constructor, the
     `AHardwareBuffer_*` NDK calls and a direct-buffer plane read.
-  - `frust-engine`'s `text/hvgl/ffi.rs` (Apple-gated; uninhabited stub elsewhere) — the CoreText
+  - `frust-coretext`'s `src/ffi.rs` (Apple-gated; uninhabited stub elsewhere) — the CoreText
     calls (paths, bounds, variation copy and read-back, cmap lookup), CF casts each followed by a
     checked downcast, `CGPath::apply`'s `extern "C-unwind"` callback, and `unsafe impl Send + Sync
     for CtFace` (read-only; SAFETY names every call, cites Apple's Core Text thread-safety

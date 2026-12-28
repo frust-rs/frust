@@ -14,12 +14,13 @@ Read when: drawing text into an image, changing `frust-text-raster`, or bumping 
 thread:
 
 1. **Layout.** `TextContext::layout` matches fonts, shapes and wraps, as it does for a window.
-2. **Glyph runs.** `TextLayout::to_scene_runs` gives the same `GlyphRun`s a window's scene holds. A
-   face that cannot be drawn is found here, and its glyphs are counted instead of drawn.
+2. **Glyph runs.** `TextLayout::to_scene_runs` gives the same `GlyphRun`s a window's scene holds.
+   Glyphs of a face that cannot be drawn are counted instead.
 3. **Size.** `ink_bounds` computes a box around all the ink from the points of the outlines, and the
    image grows from the text's box to hold it (see Ink and padding).
 4. **CPU fill.** `vello_cpu` fills the outlines into the transparent image, once. A run's variation
-   coordinates, synthetic bold and synthetic slant are drawn; hinting is always off.
+   coordinates, synthetic bold and synthetic slant are drawn; hinting is always off. An `hvgl`
+   face's outlines come from CoreText, for step 3 too, opened per call and without bold or slant.
 5. **Un-premultiply.** `vello_cpu` writes premultiplied pixels; they become straight alpha in place.
 
 The layout is shared with the window, but the pixels are not promised to match on-screen text: see
@@ -31,7 +32,9 @@ The layout is shared with the window, but the pixels are not promised to match o
 caller can align by them. A colour channel may differ by one level, so compare the pixels of
 different machines with a tolerance. `vello_cpu` draws with the best SIMD level the CPU has, and
 those levels round differently. A fixed level is not an option: `fearless_simd` has no scalar level
-on arm64 unless a cargo feature of its own is on.
+on arm64 unless a cargo feature of its own is on. For an `hvgl` face, sizes and positions come from
+the system's outlines: the same on every CPU with one OS version, but an OS update that changes the
+font may change them.
 
 ## Key Types
 
@@ -78,7 +81,7 @@ a side, the room a variable font needs; a stand-in box can add up to one em:
 - `glyf`, `CFF ` and `CFF2` outlines are measured point by point, plus a margin of one font unit and
   1/32 px. In a variable `glyf` face a whole outline gets the largest movement of any of its points.
 - Synthetic bold adds the most a sharp corner can grow, four times the growth of a straight edge.
-- A `COLR` glyph uses its clip box or its layers' outlines.
+- A `COLR` glyph uses its clip box or its layers' outlines; an `hvgl` glyph, its path's box.
 - **Stand-in box.** The face's own box from `head` stands in for a glyph that is not measured: any
   glyph of a face with `VARC`, a composite placed by matching points, a version 1 `COLR` glyph
   without a clip box, one whose clip box varies (its default is held too), and an outline that does
@@ -96,14 +99,15 @@ The rule is per run, by the tables of the face the layout chose:
 | `COLR` | Drawn in colour |
 | `sbix` that does not ask for its outlines to be drawn (Apple Color Emoji), no `COLR` | Counted |
 | Only bitmaps (`CBDT`, `EBDT`) | Counted |
-| Outlines only in `hvgl` | Counted |
+| Outlines only in `hvgl` | Drawn on Apple platforms through CoreText when the system confirms the face, counted elsewhere |
 | Does not parse, or has no usable `head` | Counted |
 
-**Chinese and Japanese on Apple platforms.** Some Apple system fonts keep their outlines in
-`hvgl`, which the CPU renderer cannot read. Text that falls back to one is not drawn: its place
-stays empty and its glyphs are in `skipped_glyphs`. Which system font answers differs by platform
-and version (observed results: [gate-records.md](gate-records.md)). To be sure, register a font
-that covers the scripts (`TextContext::register_fonts`) and name its family in the style.
+**Chinese and Japanese on Apple platforms.** Some Apple system fonts keep their outlines only in
+`hvgl`. `frust-coretext` opens such a face by its PostScript name and checks it against the font's
+bytes; Chinese in the system font is drawn this way, as checked on macOS. A glyph with no outline, a
+face with no name or not confirmed, and every such face on other systems are counted in
+`skipped_glyphs`. To be sure, register a font that covers the scripts
+(`TextContext::register_fonts`) and name its family in the style.
 
 **Untrusted fonts.** The glyphs inside a face that parses are not checked. A corrupt outline or
 corrupt `COLR` data can panic, and a font built to be malicious can also make drawing hang or use a
@@ -132,6 +136,9 @@ with `TextContext::sync_app_fonts`.
   succeed and then end the app.
 - **Peak memory:** the image is held once, so 4 bytes for each of its pixels (4 x `max_pixels` at
   most), plus the renderer's working memory: 8 to 33 % more in the measured cases.
+- **`hvgl` outlines:** kept outside `max_pixels`, at most 1024 in one call, the engine's cap. A full
+  map is emptied, so a text with more distinct glyphs fetches some again in the draw pass, with the
+  same result.
 - **Sides:** `MAX_WIDTH` and `MAX_HEIGHT`, which no option raises. Both were measured for
   `vello_cpu` 0.2.0: one pixel wider and it paints wrong pixels, one pixel taller and it panics.
   Measure them again on every bump of that pin.

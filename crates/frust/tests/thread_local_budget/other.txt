@@ -1,6 +1,6 @@
 budget android 1
-crates/frust-engine/src/text/hvgl/outline.rs READ_BACK_DROPPED test
-crates/frust-engine/src/text/hvgl/outline.rs READ_BACK_SKEW test
+crates/frust-engine/src/text/hvgl/outline.rs FORCE_CONTRADICTED test
+crates/frust-engine/src/text/hvgl/outline.rs FORCE_UNVERIFIED test
 crates/frust-engine/src/text/hvgl/outline.rs REFUSAL_WARNINGS test
 crates/frust-engine/src/text/hvgl/outline.rs UNVERIFIED_WARNINGS test
 crates/frust-hotpatch/src/hot_fn.rs LAST_FELL_THROUGH feature:hotpatch
