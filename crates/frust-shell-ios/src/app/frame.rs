@@ -391,9 +391,10 @@ impl IosAppHandle {
 
         // Report this frame's time as the input clock before any input is
         // dispatched: resampled samples are delivered at this frame's boundary,
-        // so it is their event time. Direct deliveries (touch with the
-        // resampler off, hardware keys, IME, edit commands) have no frame-clock
-        // reading at receipt and read the last paint's clock.
+        // so it is their event time. A contact `dispatch_touch` sends at once
+        // reports the latest tick itself. The other direct deliveries (mouse,
+        // hosted touch, hardware keys, IME, edit commands) report nothing at
+        // receipt and read the clock as the last paint or contact left it.
         self.app
             .advance_input_time(FrameTime::from_nanos(timestamp_ns));
 

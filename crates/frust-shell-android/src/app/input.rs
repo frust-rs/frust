@@ -2,6 +2,7 @@
 //! and the reactive-owner wrap every event pass — from here or from the frame
 //! loop's resampled drain — runs under.
 
+use frust_core::FrameTime;
 use frust_core::event::{
     EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PenTilt, PointerButton,
     PointerDetails, PointerEvent, PointerId, PointerPhase, PointerTool,
@@ -189,6 +190,13 @@ impl AndroidAppHandle {
                 time_nanos,
             });
         } else {
+            // Nothing below waits for `frame()`, which skips while idle, so
+            // report the latest Choreographer tick as the event time. Ticks are
+            // recorded on skipped frames too, and none is later than the next
+            // paint's time.
+            if let Some(tick) = self.last_frame_time_nanos {
+                self.app.advance_input_time(FrameTime::from_nanos(tick));
+            }
             // Finger samples that arrived first go first.
             self.pointer_scratch.clear();
             self.resampler.flush(&mut self.pointer_scratch);

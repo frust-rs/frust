@@ -173,7 +173,7 @@ fn a_stylus_never_enters_the_resampler() {
     );
     assert_eq!(input.matches("self.resampler.push(").count(), 1);
     let push = at(dispatch, "self.resampler.push(");
-    let direct = push + at(&dispatch[push..], "} else { self.pointer_scratch.clear();");
+    let direct = push + at(&dispatch[push..], "} else { if let Some(tick)");
     assert!(direct < at(dispatch, "let event = PointerEvent {"));
     assert!(direct < at(dispatch, "InputEvent::PointerContactDetailed {"));
     assert_has(
@@ -212,6 +212,27 @@ fn buffered_finger_samples_go_ahead_of_a_stylus() {
         "self.resampler .resample(now_nanos, &mut self.pointer_scratch); \
          self.dispatch_pointer_scratch();",
     );
+}
+
+#[test]
+fn a_stylus_reads_the_latest_tick_as_its_event_time() {
+    let input = code(INPUT);
+    let dispatch = block(&input, "fn dispatch_touch(");
+    let stamp = at(
+        dispatch,
+        "} else { if let Some(tick) = self.last_frame_time_nanos { \
+         self.app.advance_input_time(FrameTime::from_nanos(tick)); }",
+    );
+    assert!(at(dispatch, "self.resampler.push(") < stamp);
+    assert!(stamp < at(dispatch, "self.dispatch_pointer_scratch();"));
+    assert!(stamp < at(dispatch, "app.event(&event)"));
+    // A skipped frame still records its tick, so an idle app's is current.
+    let frame = code(FRAME);
+    let tick = at(
+        &frame,
+        "self.last_frame_time_nanos.replace(frame_time_nanos)",
+    );
+    assert!(tick < at(&frame, "if decision.is_skip() {"));
 }
 
 #[test]

@@ -264,3 +264,26 @@ fn buffered_finger_samples_go_ahead_of_a_pen() {
         "the frame drain delivers through the same helper",
     );
 }
+
+#[test]
+fn a_pen_reads_the_latest_tick_as_its_event_time() {
+    let input = code(&read("src/app/input.rs"));
+    let dispatch = squash(body(&input, "fn dispatch_touch("));
+    let stamp = "} else { if let Some(tick) = self.last_frame_time_nanos { self.app.advance_input_time(FrameTime::from_nanos(tick)); }";
+    let (before, after) = dispatch
+        .split_once(stamp)
+        .expect("the direct branch opens with the clock");
+    assert_has(before, "self.resampler.push(", "after the buffered branch");
+    assert_has(after, "self.dispatch_pointer_scratch();", "flushed samples");
+    assert_has(after, "app.event(&event)", "the direct event");
+    // A skipped frame still records its tick, so an idle app's is current.
+    let frame = squash(&code(&read("src/app/frame.rs")));
+    let (until_skip, _) = frame
+        .split_once("self.frame_gate.decide_paced(inputs, pacing).is_skip()")
+        .expect("the skip");
+    assert_has(
+        until_skip,
+        "self.last_frame_time_nanos.replace(timestamp_ns)",
+        "recorded ahead of the skip",
+    );
+}
