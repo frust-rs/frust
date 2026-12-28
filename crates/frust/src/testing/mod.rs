@@ -14,6 +14,7 @@
 //! | `tap` / `press` / `longPress` | [`Tester::tap`] / [`Tester::press`] / [`Tester::long_press`] |
 //! | `drag` / `timedDrag` | [`Tester::drag`] / [`Tester::timed_drag`] |
 //! | `startGesture` / `createGesture` | [`Tester::start_gesture`] / [`Tester::start_touch`] |
+//! | `createGesture(kind: stylus)` | [`Tester::start_pen`] / [`Tester::start_contact`] |
 //! | `TestGesture.moveBy` / `moveTo` | [`Tester::move_by`] / [`Tester::move_to`] |
 //! | `TestGesture.up` / `cancel` | [`Tester::up`] / [`Tester::cancel`] |
 //! | `TestPointer.hover` | [`Tester::hover`] |
@@ -27,6 +28,42 @@
 //! Unlike Flutter's, [`Tester::tap`] does not pump: the change it makes shows from the next pump.
 //! A second touch contact reaches only a widget that opted into the gesture's other contacts;
 //! see [`gesture`].
+//!
+//! A pen needs no hardware: [`Tester::start_pen`] puts one down, and [`Gesture::set_pressure`]
+//! and [`Gesture::set_tilt`] change what its next event carries. It shares slot numbering with
+//! fingers and is routed like them, so here the pen lands first; a surface that must also take a
+//! pen landing after a finger needs a widget that captures the other contacts.
+//!
+//! ```
+//! use frust::authoring::{PaintCtx, PaintScene};
+//! use frust::testing::Tester;
+//! use frust::{CanvasContact, PointerTool, canvas};
+//! use kurbo::{Size, Vec2};
+//!
+//! type Stroke = Vec<(PointerTool, Option<f32>)>;
+//!
+//! let mut tester = Tester::new(
+//!     Stroke::new(),
+//!     |_: &mut Stroke| {
+//!         canvas(|_: &mut dyn PaintScene, _: Size, _: &PaintCtx| {}).on_contact(
+//!             |s: &mut Stroke, c: CanvasContact| s.push((c.details.tool, c.details.pressure)),
+//!         )
+//!     },
+//!     Size::new(200.0, 200.0),
+//! );
+//! let mut pen = tester.start_pen(0, (20.0, 20.0));
+//! let resting = tester.start_touch(1, (150.0, 150.0)); // the canvas never hears it
+//! for pressure in [0.6, 0.8] {
+//!     pen.set_pressure(pressure);
+//!     tester.move_by(&mut pen, Vec2::new(10.0, 0.0));
+//! }
+//! tester.up(pen);
+//! tester.up(resting);
+//!
+//! assert!(tester.state().iter().all(|s| s.0 == PointerTool::Pen));
+//! let pressures: Vec<_> = tester.state().iter().filter_map(|s| s.1).collect();
+//! assert_eq!(pressures, [0.5, 0.6, 0.8, 0.8]);
+//! ```
 //!
 //! Time is virtual. A widget reads the clock from `PaintCtx::frame_time`, and every
 //! [`frust::time`](crate::time) sleep and `Timer` runs against a virtual clock the Tester
