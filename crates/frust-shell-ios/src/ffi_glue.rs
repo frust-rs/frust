@@ -1636,7 +1636,36 @@ pub unsafe fn render_frame(handle: *mut c_void, timestamp_ns: u64) -> u8 {
     )
 }
 
-/// `frust_dispatch_touch`: deliver one touch contact to the tree.
+/// `frust_dispatch_touch`: deliver one touch contact to the tree, as a finger
+/// reporting no pressure and no tilt through [`dispatch_contact`].
+///
+/// **ABI note:** this helper, the `#[no_mangle] extern "C" fn frust_dispatch_touch`
+/// export stamped out by [`crate::ios_app!`] in `lib.rs`, and the C declaration in the
+/// generated app's hand-kept header (`platform/ios/FrustEmbedding/Sources/CFrustFFI/include/frust_ffi.h`)
+/// must have matching signatures and must change together.
+///
+/// # Safety
+///
+/// As [`dispatch_contact`].
+pub unsafe fn dispatch_touch(handle: *mut c_void, phase: u32, pointer_id: u32, x: f32, y: f32) {
+    let finger = IosAppHandle::TOOL_FINGER;
+    // SAFETY: forwarded unchanged under this fn's documented contract.
+    unsafe {
+        dispatch_contact(
+            handle,
+            phase,
+            pointer_id,
+            x,
+            y,
+            finger,
+            -1.0,
+            f32::NAN,
+            f32::NAN,
+        )
+    }
+}
+
+/// `frust_dispatch_contact`: deliver one contact and its tool to the tree.
 ///
 /// `phase` is the fixed code the Swift `FrustView` touch overrides send
 /// (`0`=began, `1`=moved, `2`=ended, `3`=cancelled — see
@@ -1646,12 +1675,11 @@ pub unsafe fn render_frame(handle: *mut c_void, timestamp_ns: u64) -> u8 {
 /// Android's slot-assignment rule) that [`IosAppHandle::dispatch_touch`] stamps onto a
 /// [`frust_core::event::PointerId::touch`]; `x`/`y` are logical points
 /// (`touch.location(in:)`), passed straight through (no scale division — see the
-/// asymmetry note on [`IosAppHandle::dispatch_touch`]).
+/// asymmetry note on [`IosAppHandle::dispatch_touch`]). `tool`, `pressure`,
+/// `tilt` and `orientation` are decoded by [`IosAppHandle::contact_details`].
 ///
-/// **ABI note:** this internal helper, the `#[no_mangle] extern "C" fn frust_dispatch_touch`
-/// export stamped out by [`crate::ios_app!`] in `lib.rs`, and the C declaration in the
-/// generated app's hand-kept header (`platform/ios/FrustEmbedding/Sources/CFrustFFI/include/frust_ffi.h`)
-/// must have matching signatures and must change together.
+/// **ABI note:** like [`dispatch_touch`], this helper, its `ios_app!` export and
+/// its `frust_ffi.h` declaration must change together.
 ///
 /// # Safety
 ///
@@ -1659,15 +1687,27 @@ pub unsafe fn render_frame(handle: *mut c_void, timestamp_ns: u64) -> u8 {
 /// returned by [`init`] that has not been passed to [`destroy`]. The call must be
 /// made on the main thread, with no other export active for the same `handle`,
 /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
-pub unsafe fn dispatch_touch(handle: *mut c_void, phase: u32, pointer_id: u32, x: f32, y: f32) {
-    guard("frust_dispatch_touch", (), || {
+#[allow(clippy::too_many_arguments)] // the C ABI's own parameter list
+pub unsafe fn dispatch_contact(
+    handle: *mut c_void,
+    phase: u32,
+    pointer_id: u32,
+    x: f32,
+    y: f32,
+    tool: u32,
+    pressure: f32,
+    tilt: f32,
+    orientation: f32,
+) {
+    guard("frust_dispatch_contact", (), || {
         // Cheap; keeps controller-driven updates fresh between CADisplayLink
         // frames rather than waiting for the next `frust_render_frame`.
         pump_reactive();
         // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
         if let Some(app) = unsafe { handle_mut(handle) } {
             let touch_phase = crate::ffi_support::touch_phase_from_code(phase);
-            app.dispatch_touch(touch_phase, pointer_id, x, y);
+            let details = IosAppHandle::contact_details(tool, pressure, tilt, orientation);
+            app.dispatch_touch(touch_phase, pointer_id, x, y, details);
         }
     });
 }

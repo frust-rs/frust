@@ -307,6 +307,42 @@ macro_rules! ios_app {
             }
         }
 
+        /// `frust_dispatch_contact`: deliver one contact with its tool.
+        ///
+        /// `phase`, `pointer_id`, `x` and `y` are `frust_dispatch_touch`'s.
+        /// `tool` is `0`=finger, `1`=pen (`2` is reserved for an eraser; DO NOT
+        /// renumber, the codes are shared with `FrustContactCode` in
+        /// FrustView.swift). `pressure` is `0..1`, negative for not reported;
+        /// `tilt` and `orientation` are radians as in `PenTilt`, NaN for not
+        /// reported.
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be null (treated as no live handle and ignored) or a pointer
+        /// returned by `frust_init` that has not been passed to `frust_destroy`. The call must be
+        /// made on the main thread, with no other export active for the same `handle`,
+        /// on the stack or concurrently (it is reborrowed as a `&mut IosAppHandle`).
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn frust_dispatch_contact(
+            handle: *mut ::core::ffi::c_void,
+            phase: u32,
+            pointer_id: u32,
+            x: f32,
+            y: f32,
+            tool: u32,
+            pressure: f32,
+            tilt: f32,
+            orientation: f32,
+        ) {
+            // SAFETY: forwarded unchanged under this fn's documented contract.
+            unsafe {
+                $crate::ffi_glue::dispatch_contact(
+                    handle, phase, pointer_id, x, y, tool, pressure, tilt, orientation,
+                )
+            }
+        }
+
         /// `frust_mouse_hover`: the mouse or trackpad pointer moved to logical
         /// `(x, y)`, with or without a button held; delivered as a mouse-identity
         /// pointer move, never a touch contact (see `ffi_glue::mouse_hover`).
