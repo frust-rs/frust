@@ -68,10 +68,10 @@ crate sits on.
   the device/surface foundation (adapter/device creation, surface lifecycle, pipeline-cache framing)
   that `frust-render` re-exports under its own names so no shell file has to know where any of it
   moved to; `frust-engine` depends on `frust-gpu`, `frust-scene` and `frust-coretext` for the
-  scene-to-strip compiler and GPU pipelines; nothing above RENDER depends on either. The one
-  sanctioned exception: the facade's non-default `gpu` feature adds an optional `frust-gpu` edge,
-  re-exported flat as `frust::gpu`, forwarded by the three shell crates so
-  `frust::gpu::with_context` can read back a shell-published device handle (plus
+  scene-to-strip compiler and GPU pipelines; nothing above RENDER depends on `frust-gpu` or
+  `frust-engine`. The one sanctioned exception: the facade's non-default `gpu` feature adds an
+  optional `frust-gpu` edge, re-exported flat as `frust::gpu`, forwarded by the three shell crates
+  so `frust::gpu::with_context` can read back a shell-published device handle (plus
   `frust::gpu::headless`, the offscreen renderer an app golden-tests its own pass with) — see
   [RENDER_ARCHITECTURE.md](../RENDER_ARCHITECTURE.md)'s GPU Seam.
 - **Hot-patch edges** — `frust-core → frust-hotpatch` and `frust-shell-common → frust-hotpatch`

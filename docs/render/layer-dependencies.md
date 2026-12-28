@@ -45,8 +45,8 @@ is a cross-unit rule; see [ARCHITECTURE.md](../ARCHITECTURE.md).
 `frust-scene`/`frust-render`/`frust-text`. `frust-engine` depends on `frust-gpu` + `frust-scene` +
 `frust-coretext`, plus `glifo` (exact-pinned) for glyph outline fetch/scale/cache —
 `frust-engine::text` is its sole adapter onto that dependency (see above); nothing above RENDER
-depends on any of the three — the same GPU-substrate layer boundary
-[ARCHITECTURE.md](../ARCHITECTURE.md) records at the cross-unit level.
+depends on `frust-gpu` (bar the facade's optional `gpu` seam) or `frust-engine` — the same
+GPU-substrate layer boundary [ARCHITECTURE.md](../ARCHITECTURE.md) records at the cross-unit level.
 
 `frust-coretext` is a leaf with no `frust-*` dependency: `kurbo`, `peniko` and, on Apple targets,
 `objc2-core-foundation`, `objc2-core-graphics` and `objc2-core-text`. `frust-engine` and

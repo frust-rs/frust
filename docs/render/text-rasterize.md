@@ -136,6 +136,9 @@ with `TextContext::sync_app_fonts`.
   succeed and then end the app.
 - **Peak memory:** the image is held once, so 4 bytes for each of its pixels (4 x `max_pixels` at
   most), plus the renderer's working memory: 8 to 33 % more in the measured cases.
+- **`hvgl` outlines:** kept outside `max_pixels`, at most 1024 in one call, the engine's cap. A full
+  map is emptied, so a text with more distinct glyphs fetches some again in the draw pass, with the
+  same result.
 - **Sides:** `MAX_WIDTH` and `MAX_HEIGHT`, which no option raises. Both were measured for
   `vello_cpu` 0.2.0: one pixel wider and it paints wrong pixels, one pixel taller and it panics.
   Measure them again on every bump of that pin.

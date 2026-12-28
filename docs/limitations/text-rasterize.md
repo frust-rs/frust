@@ -4,7 +4,7 @@ Text drawn into an image on the CPU: `frust::text_raster::rasterize`, the facade
 
 ### `text-rasterize-no-onscreen-parity` — a rasterised image is not pixel-identical to the same text on screen
 
-**Observed**: the layout is the one a window uses, but the glyphs are drawn by different code. The engine hints glyphs on desktop-class GPUs, may round a cached glyph's horizontal position to a quarter pixel, and draws a synthetic slant only when its switch for that is on (off by default); the rasteriser never hints, draws every glyph where it lies and always draws the slant. The blending and gamma of a window's surface are not reproduced either.
+**Observed**: the layout is the one a window uses, but the glyphs are drawn by different code. The engine hints glyphs on desktop-class GPUs, may round a cached glyph's horizontal position to a quarter pixel, and draws a synthetic slant only when its switch for that is on (off by default); the rasteriser never hints, draws every glyph where it lies and always draws the slant, except on an `hvgl`-only face (`text-rasterize-hvgl-apple-only`). The blending and gamma of a window's surface are not reproduced either.
 
 **Applies to**: every platform.
 
