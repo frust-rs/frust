@@ -32,8 +32,10 @@ mobile mouse and trackpad routing, wheel-to-scale mapping, `set_modifiers`, `Key
 - **Event time:** each shell reports its clock to the root with `AppTree::advance_input_time`, so
   `EventCtx::input_time` is current even when no paint ran since the last event. Desktop and web
   stamp at the top of dispatch (web also in deliver) from the shell epoch; Android and iOS advance
-  in `frame()` before the resampler drain. A mobile direct delivery (touch with the resampler off,
-  hardware keys, IME, edit commands) reads the last paint's clock.
+  in `frame()` before the resampler drain. A contact that mobile `dispatch_touch` sends at once
+  (pen, eraser, or a finger with the resampler off) first advances to the latest recorded frame
+  tick, which skipped frames record too. Mouse, hosted touch, hardware keys, IME and edit commands
+  do not stamp: they read the clock as the last paint, frame or direct contact left it.
 - **Touch contacts and resampling:** each mobile shell maps its platform's per-finger id onto a
   gesture-local `PointerId` slot (a gesture's first contact is always slot `0`) and delivers every
   contact as `InputEvent::PointerContact`, direct or `PointerResampler`-buffered (a
@@ -65,10 +67,9 @@ mobile mouse and trackpad routing, wheel-to-scale mapping, `set_modifiers`, `Key
   - A pen or eraser contact is not resampled: each phase is sent at once as
     `InputEvent::PointerContactDetailed`, at the platform's callback rate (no coalesced, predicted
     or historical samples are read).
-  - **Ordering:** finger samples wait for the frame drain, so a pen sample can reach the tree ahead
-    of buffered finger samples. A finger that lifts just before a pen lands frees its slot, so the
-    pen's `Down` can arrive before that finger's `Up` or `Cancel` under the same `PointerId` (from
-    reading the code, not reproduced).
+  - **Ordering:** before sending a pen or eraser contact, the shell delivers the finger samples
+    still buffered, unresampled (`PointerResampler::flush`; a run of `Move`s becomes at most one, at
+    its last raw position), so these contacts reach the tree in arrival order.
   - **Android cancelled lifts:** an `ACTION_UP` or `ACTION_POINTER_UP` carrying `FLAG_CANCELED`
     (set from API 33) is sent as a `Cancel` of that contact, and never counts as a tap.
   - Desktop and web report no pen details (`desktop-pen-has-no-tool-or-pressure` and

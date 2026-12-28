@@ -396,17 +396,17 @@ from the screen edge, or a second route to the same action, is the workaround.
 
 **Evidence**: `crates/frust-widgets/src/canvas.rs`; `the_canvas_does_not_receive_a_second_contact` in the playground.
 
-### `pen-sample-can-overtake-finger-samples` — a pen sample can reach the tree before earlier finger samples
+### `pen-contact-order-and-time-are-approximate` — some order, smoothing and time gaps remain beside a pen
 
-**Observed**: a pen is sent at once while finger samples wait for the frame drain. If a finger lifts and a pen lands within about a frame, the pen can reuse the slot and its `Down` can arrive before the finger's `Up` or `Cancel` under the same `PointerId`.
+**Observed**: each pen or eraser contact first delivers the buffered finger samples, unresampled. Order within one platform callback is the platform's. Mouse and hosted-surface touches do not flush that buffer, so they can arrive ahead of earlier finger samples. A contact sent at once after a pause or surface loss, before the next frame tick is recorded, reads an older event time.
 
-**Applies to**: Android and iOS with touch resampling on.
+**Applies to**: Android and iOS; the smoothing and flush gaps need touch resampling on.
 
 **Why accepted**: resampling a pen would delay its samples.
 
-**Trigger for removal**: a pen `Down` drains the buffered samples first, or slots are not reused until drained.
+**Trigger for removal**: every contact goes through one ordered, clocked queue.
 
-**Evidence**: each shell's `app/input.rs` (`dispatch_touch`). From reading the code, not reproduced.
+**Evidence**: each shell's `app/input.rs` (`dispatch_touch`) and `app/frame.rs`; `PointerResampler::flush`. From code reading and host tests only.
 
 ### `glyph-secondary-tap-reports-mouse` — Glyph list rows and tab chips report every secondary tap as the mouse's
 

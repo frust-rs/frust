@@ -287,8 +287,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   details and `CanvasView::on_contact` with `CanvasContact`. Shells send the new
   `InputEvent::PointerContactDetailed` (an exhaustive `match` on `InputEvent` outside the framework
   needs an arm for it), through `frust_dispatch_contact` and `nativeOnContact`; the old touch
-  entries remain and mean a finger. Desktop and web report no pen details. The playground's Pointer
-  page has a Pen area.
+  entries remain and mean a finger. A pen contact is sent at once, behind any finger samples still
+  buffered. Desktop and web report no pen details. The playground's Pointer page has a Pen area.
 - `frust::testing`: `Tester::start_pen` and `start_contact`, and `Gesture::details`, `set_details`,
   `set_pressure` and `set_tilt`.
 

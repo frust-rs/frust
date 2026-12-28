@@ -115,7 +115,8 @@ The recipe does not remove these limits:
 - A stock `GestureDetector` with nothing below it opting into other contacts drops a second contact
   whatever its tool. Over a captor such as `pan_zoom`, a second contact cancels its pending press.
 - A window has one capture, so a pen and fingers on two separate widgets at once are not supported.
-- On iOS and Android a pen sample can reach the tree ahead of earlier finger samples (see
+- On iOS and Android finger samples still buffered when a pen contact arrives go ahead of it
+  unresampled, and order within one platform callback is the platform's (see
   [input routing](../shells/input-and-pointer.md)).
 
 ## Key Types
