@@ -84,3 +84,24 @@ Run on 2026-12-25 and 26, on an arm64 Mac with macOS 27.2.1 and an iPhone 13 min
   draw proven to run while the app was in the background; an iOS 26.x device; which face drew the
   Han characters on the iPhone was not identified. The iPhone run used the commit before the last
   two changes, which left sizes and positions unchanged.
+
+## Chinese in the Apple system font
+
+Run on 2026-12-28, on an arm64 Mac with macOS 27.2.1 and an iPhone 13 mini with iOS 27.3. Each
+device drew `样片` and `陈雅` (zh-Hans) and `樣片` (zh-Hant) at weights 400 and 700 with a probe
+added to the playground for the run, not checked in.
+
+- **Faces:** the system chose `PingFangSC-Regular` and `PingFangSC-Semibold` for zh-Hans and
+  `PingFangTC-Regular` and `PingFangTC-Semibold` for zh-Hant on both devices. Each face had outlines
+  only in `hvgl`.
+- **Mac, release build:** images of 69 x 49 px at 32 px and 406 x 284 px at 200 px, 0 skipped
+  glyphs, not clipped, bounds exact. Weight 700 inked more pixels than 400. The glyphs were read by
+  eye and were the right characters, upright. The first call in the process took 7.2 ms and later
+  calls 0.15 to 0.4 ms.
+- **iPhone, debug build:** all six cases gave a 65 x 45 px image with 0 skipped glyphs, not clipped,
+  bounds exact, and ink (704 to 1311 pixels; more at 700 than at 400 in every pair). The first call
+  took 8.7 ms and later calls 0.7 to 2.8 ms. The playground's own demo still reported 0 skipped
+  glyphs at 48 and 160 px.
+- **Not run:** the probe's images were not looked at on the iPhone; no side-by-side with the same
+  text on screen on either device; Japanese kanji; an iOS 26.x device; a hosted macOS runner. Both
+  runs used the commit before the 1024-outline limit, which these two-glyph strings do not reach.
