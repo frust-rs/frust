@@ -157,11 +157,12 @@ impl IosAppHandle {
     ///
     /// A pen (`details.tool`) takes the same slot but is never resampled: each
     /// of its phases is sent at once as
-    /// [`InputEvent::PointerContactDetailed`], so it can reach the tree ahead
-    /// of finger samples still buffered for the next frame. The redraw is implicit — the `CADisplayLink`
-    /// loop posts a frame every vsync, so the mutated state is picked up on the
-    /// next `frame()` without an explicit schedule (contrast the desktop shell's
-    /// `request_redraw`).
+    /// [`InputEvent::PointerContactDetailed`]. Finger samples still buffered for
+    /// the next frame are delivered first, unresampled, so contacts reach the
+    /// tree in the order they arrived. The redraw is implicit — the
+    /// `CADisplayLink` loop posts a frame every vsync, so the mutated state is
+    /// picked up on the next `frame()` without an explicit schedule (contrast
+    /// the desktop shell's `request_redraw`).
     pub(crate) fn dispatch_touch(
         &mut self,
         phase: TouchPhase,
@@ -181,7 +182,8 @@ impl IosAppHandle {
         // frame-boundary-interpolated position; Down/Up/Cancel still pass
         // through losslessly. When the kill switch disabled the resampler,
         // deliver directly instead — pre-resampling behavior verbatim. A pen
-        // always takes the direct branch.
+        // always takes the direct branch, behind the finger samples already
+        // buffered.
         let pointer_id = pointer_id_for_slot(slot);
         if is_resampled(details.tool, self.resampler.is_enabled()) {
             let time_nanos = self.resample_clock.elapsed().as_nanos() as u64;
@@ -193,6 +195,10 @@ impl IosAppHandle {
                 time_nanos,
             });
         } else {
+            // Finger samples that arrived first go first.
+            self.pointer_scratch.clear();
+            self.resampler.flush(&mut self.pointer_scratch);
+            self.dispatch_pointer_scratch();
             let contact = PointerEvent {
                 phase: core_phase,
                 position,
@@ -202,6 +208,23 @@ impl IosAppHandle {
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Deliver the finger samples drained into `pointer_scratch`, in order, as
+    /// identified contacts. One owner install for the whole batch (see
+    /// [`under_root_owner`]), so the cost stays flat however many samples landed.
+    pub(super) fn dispatch_pointer_scratch(&mut self) {
+        // Disjoint field borrows: the batch is iterated in place.
+        let app = &mut self.app;
+        let scratch = &self.pointer_scratch;
+        under_root_owner(|| {
+            for sample in scratch {
+                let _ = app.event(&InputEvent::PointerContact {
+                    pointer_id: sample.pointer_id,
+                    event: sample.event,
+                });
+            }
+        });
     }
 
     /// Deliver one touch on hosted surface `surface_id`'s view

@@ -11,6 +11,7 @@
 const LIB: &str = include_str!("../src/lib.rs");
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const INPUT: &str = include_str!("../src/app/input.rs");
+const FRAME: &str = include_str!("../src/app/frame.rs");
 const KOTLIN: &str = include_str!(
     "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
 );
@@ -172,8 +173,8 @@ fn a_stylus_never_enters_the_resampler() {
     );
     assert_eq!(input.matches("self.resampler.push(").count(), 1);
     let push = at(dispatch, "self.resampler.push(");
-    let direct = at(dispatch, "} else { let event = PointerEvent {");
-    assert!(push < direct);
+    let direct = push + at(&dispatch[push..], "} else { self.pointer_scratch.clear();");
+    assert!(direct < at(dispatch, "let event = PointerEvent {"));
     assert!(direct < at(dispatch, "InputEvent::PointerContactDetailed {"));
     assert_has(
         dispatch,
@@ -181,6 +182,36 @@ fn a_stylus_never_enters_the_resampler() {
     );
     // A stylus takes a touch slot as a finger does.
     assert_has(dispatch, "let pointer_id = PointerId::touch(slot);");
+}
+
+#[test]
+fn buffered_finger_samples_go_ahead_of_a_stylus() {
+    let input = code(INPUT);
+    let dispatch = block(&input, "fn dispatch_touch(");
+    let direct = &dispatch[at(dispatch, "self.resampler.push(")..];
+    let flush = at(
+        direct,
+        "self.pointer_scratch.clear(); \
+         self.resampler.flush(&mut self.pointer_scratch); \
+         self.dispatch_pointer_scratch();",
+    );
+    assert!(at(direct, "} else {") < flush);
+    assert!(flush < at(direct, "app.event(&event)"));
+    assert_eq!(input.matches("self.resampler.flush(").count(), 1);
+
+    let helper = block(&input, "fn dispatch_pointer_scratch(");
+    assert_eq!(helper.matches("under_root_owner(").count(), 1);
+    assert_has(
+        helper,
+        "for sample in scratch { let _ = app.event(&InputEvent::PointerContact { \
+         pointer_id: sample.pointer_id, event: sample.event, }); }",
+    );
+    // The frame drain delivers through the same helper.
+    assert_has(
+        &code(FRAME),
+        "self.resampler .resample(now_nanos, &mut self.pointer_scratch); \
+         self.dispatch_pointer_scratch();",
+    );
 }
 
 #[test]

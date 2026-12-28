@@ -234,3 +234,33 @@ fn a_pen_is_sent_past_the_resampler() {
         "a finger is unchanged",
     );
 }
+
+#[test]
+fn buffered_finger_samples_go_ahead_of_a_pen() {
+    let input = code(&read("src/app/input.rs"));
+    let dispatch = squash(body(&input, "fn dispatch_touch("));
+    let (buffered, direct) = dispatch.split_once("} else {").expect("two branches");
+    assert_has(buffered, "self.resampler.push(", "a finger is buffered");
+    let (before, _) = direct
+        .split_once("app.event(&event)")
+        .expect("the direct event");
+    assert_has(
+        before,
+        "self.pointer_scratch.clear(); self.resampler.flush(&mut self.pointer_scratch); self.dispatch_pointer_scratch();",
+        "the pending samples go first",
+    );
+    assert_eq!(input.matches("self.resampler.flush(").count(), 1);
+
+    let helper = squash(body(&input, "fn dispatch_pointer_scratch("));
+    assert_eq!(helper.matches("under_root_owner(").count(), 1);
+    assert_has(
+        &helper,
+        "for sample in scratch { let _ = app.event(&InputEvent::PointerContact { pointer_id: sample.pointer_id, event: sample.event, }); }",
+        "one plain contact per sample",
+    );
+    assert_has(
+        &squash(&code(&read("src/app/frame.rs"))),
+        "self.resampler .resample(now_nanos, &mut self.pointer_scratch); self.dispatch_pointer_scratch();",
+        "the frame drain delivers through the same helper",
+    );
+}

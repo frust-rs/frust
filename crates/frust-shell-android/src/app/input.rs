@@ -100,10 +100,12 @@ impl AndroidAppHandle {
     /// contract keys capture off). Every contact is a
     /// [`PointerButton::Primary`] event. A finger is delivered as an
     /// [`InputEvent::PointerContact`], resampled; a pen or eraser (`details`) at
-    /// once as an [`InputEvent::PointerContactDetailed`]. The redraw the
-    /// tree requests is implicit here — the Choreographer loop already posts a
-    /// frame every vsync, so the mutated state is picked up on the next
-    /// `frame()` without an explicit schedule (contrast the desktop shell's
+    /// once as an [`InputEvent::PointerContactDetailed`]. Each time one is sent,
+    /// the finger samples still buffered are delivered first, unresampled, so
+    /// contacts reach the tree in the order they arrived. The redraw the tree
+    /// requests is implicit here — the Choreographer loop already posts a frame
+    /// every vsync, so the mutated state is picked up on the next `frame()`
+    /// without an explicit schedule (contrast the desktop shell's
     /// `request_redraw`).
     fn dispatch_touch(
         &mut self,
@@ -173,7 +175,8 @@ impl AndroidAppHandle {
         //
         // Travels as an identified contact so the root's multi-contact contract
         // (and, for a finger, the resampler's per-contact lane) apply to it. A
-        // stylus never enters a lane: every phase is sent at once.
+        // stylus never enters a lane: every phase is sent at once, behind the
+        // finger samples already buffered.
         let pointer_id = PointerId::touch(slot);
         let stylus = details.tool != PointerTool::Finger;
         if self.resampler.is_enabled() && !stylus {
@@ -186,6 +189,10 @@ impl AndroidAppHandle {
                 time_nanos,
             });
         } else {
+            // Finger samples that arrived first go first.
+            self.pointer_scratch.clear();
+            self.resampler.flush(&mut self.pointer_scratch);
+            self.dispatch_pointer_scratch();
             let event = PointerEvent {
                 phase: core_phase,
                 position,
@@ -203,6 +210,23 @@ impl AndroidAppHandle {
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Deliver the finger samples drained into `pointer_scratch`, in order, as
+    /// identified contacts. One owner install for the whole batch (see
+    /// [`under_root_owner`]), so the cost stays flat however many samples landed.
+    pub(super) fn dispatch_pointer_scratch(&mut self) {
+        // Disjoint field borrows: the batch is iterated in place.
+        let app = &mut self.app;
+        let scratch = &self.pointer_scratch;
+        under_root_owner(|| {
+            for sample in scratch {
+                let _ = app.event(&InputEvent::PointerContact {
+                    pointer_id: sample.pointer_id,
+                    event: sample.event,
+                });
+            }
+        });
     }
 
     /// [`Self::dispatch_touch`] for `nativeOnContact`'s arguments: `tool` is
