@@ -553,8 +553,8 @@ mod tests {
             .with_identity(Some(Arc::from("PingFangSC-Medium")), false)
     }
 
-    /// A contradicted instance is refused: counted once, warned once, its glyphs unavailable, nothing
-    /// cached under its key, and the default instance still drawn.
+    /// A contradicted instance is refused: counted once, warned once, its glyphs
+    /// unavailable, nothing cached under its key, and the default instance still drawn.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_contradicted_instance_is_refused_without_caching() {

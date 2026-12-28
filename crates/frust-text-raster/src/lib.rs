@@ -100,8 +100,8 @@ pub struct RasterizedText {
     /// CoreText, without synthetic bold or slant, when the system confirms the
     /// face (same name, glyph count, units, axes and a sample of its character
     /// map); a glyph it has no outline for is counted. The face is counted on
-    /// other systems and when the system cannot confirm it, and a run is when
-    /// the system reports another variation than the one asked for.
+    /// other systems and when the system cannot confirm it, and so is a run
+    /// when the system reports another variation than the one asked for.
     ///
     /// The rule is per run, so two kinds of glyph **draw nothing** and are not
     /// counted: one that is only a bitmap in a face that has outlines, and one
@@ -2043,7 +2043,7 @@ mod tests {
     }
 
     /// A named `hvgl` face the system does not confirm (none has this name, and
-    /// off Apple none is asked): skipped whole, and refused once for both runs.
+    /// off Apple every face is refused): skipped whole, refused once for both runs.
     #[test]
     fn a_refused_hvgl_face_is_skipped_and_asked_for_once() {
         let mut run = run_of(sfnt(LATIN, &[b"glyf", b"loca"], &[(*b"hvgl", vec![0; 8])]));
