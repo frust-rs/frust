@@ -13,7 +13,7 @@ use frust::authoring::{
 use frust::kurbo::{Size, Vec2};
 use frust::peniko::Brush;
 use frust::testing::{Finder, Tester, TesterOptions, find};
-use frust::{GetUntracked, navigator, push_back_press};
+use frust::{GetUntracked, WindowEdgeInsets, WindowInsets, navigator, push_back_press};
 
 use super::*;
 use crate::AppState;
@@ -25,14 +25,6 @@ thread_local! {
     /// The control the page takes for this OS's.
     pub(super) static DATE_CONTROL: Cell<DateControl> = const { Cell::new(DateControl::HERE) };
 }
-
-/// Android's, whatever the OS under test.
-const WHEELS: DateControl = DateControl::InPlace((240.0, 212.0));
-/// iOS's.
-const COMPACT: DateControl = DateControl::InRow {
-    size: (140.0, 36.0),
-    under: 0.0,
-};
 
 fn page(size: Size, control: DateControl) -> (Tester<AppState, impl View<AppState>>, Draft) {
     let (tester, draft, _) = overheard_page(size, control);
@@ -85,60 +77,108 @@ fn type_amount(draft: Draft, keys: &str) {
         }));
 }
 
-/// Where the keypad ends, and where the form's part of the screen does.
-fn keypad_and_viewport(size: Size, control: DateControl) -> (f64, f64) {
-    let (tester, _) = page(size, control);
-    let last = ["Point", "0", "Delete"].map(|key| tester.bounds(&button(key)));
-    assert!(last.iter().all(|key| key.y1 == last[0].y1));
-    let viewport = tester.bounds(&button("Add transaction")).y0;
-    (last[0].y1, viewport)
+/// The top of each row of keys and the end of the last, with the end of the form's
+/// part of the screen.
+fn keys_and_viewport<V: View<AppState>>(tester: &Tester<AppState, V>) -> ([f64; 5], f64) {
+    let rows = [
+        ["1", "2", "3"],
+        ["4", "5", "6"],
+        ["7", "8", "9"],
+        ["Point", "0", "Delete"],
+    ]
+    .map(|keys| {
+        let keys = keys.map(|key| tester.bounds(&button(key)));
+        assert!(
+            keys.iter()
+                .all(|key| (key.y0, key.y1) == (keys[0].y0, keys[0].y1))
+        );
+        keys[0]
+    });
+    let ys = [rows[0].y0, rows[1].y0, rows[2].y0, rows[3].y0, rows[3].y1];
+    (ys, tester.bounds(&button("Add transaction")).y0)
+}
+
+const DESIGN_KEYS: [f64; 5] = [364.0, 430.0, 496.0, 562.0, 628.0];
+const SHORT_KEYS: [f64; 5] = [364.0, 414.0, 464.0, 514.0, 564.0];
+
+/// Whether the form fades out over the button.
+fn fades<V: View<AppState>>(tester: &mut Tester<AppState, V>, viewport: f64) -> bool {
+    let scene = tester.scene();
+    scene.commands().iter().any(|command| match command {
+        Command::FillRect {
+            rect,
+            brush: Brush::Gradient(_),
+            transform,
+        }
+        | Command::RoundedRect {
+            rect,
+            brush: Brush::Gradient(_),
+            transform,
+            ..
+        } => transform.transform_rect_bbox(*rect).y1 == viewport,
+        _ => false,
+    })
 }
 
 #[test]
-fn the_whole_keypad_shows_on_androids_screens() {
-    for (width, height) in [(390.0, 751.0), (360.0, 740.0)] {
-        let (keypad, viewport) = keypad_and_viewport(Size::new(width, height), WHEELS);
-        assert!(keypad <= viewport, "{height}: {keypad} in {viewport}");
+fn every_key_shows_when_the_page_opens_and_none_is_dimmed() {
+    for (width, height, keys) in [
+        (390.0, 844.0, DESIGN_KEYS),
+        (390.0, 751.0, DESIGN_KEYS),
+        (360.0, 740.0, DESIGN_KEYS),
+        (390.0, 710.0, DESIGN_KEYS),
+        (390.0, 709.0, SHORT_KEYS),
+        (360.0, 700.0, SHORT_KEYS),
+        (375.0, 647.0, SHORT_KEYS),
+        (375.0, 646.0, SHORT_KEYS),
+    ] {
+        for control in [DateControl::ANDROID, DateControl::IOS] {
+            let (mut tester, _) = page(Size::new(width, height), control);
+            let (shown, viewport) = keys_and_viewport(&tester);
+            assert_eq!(shown, keys, "{height}");
+            assert_eq!(viewport, height - 82.0);
+            assert!(shown[4] <= viewport, "{height}: {shown:?} in {viewport}");
+            assert!(!fades(&mut tester, viewport), "{height}");
+            let amount = tester.bounds(&find::text("$0")).y0;
+            assert_eq!((amount, tester.bounds(&button("Asset")).y0), (92.0, 224.0));
+            tester.assert_no_text_overflow();
+        }
     }
 }
 
-/// The keys of the last row that a short screen cuts come up with a drag, and the
-/// form fades out over the button to say so.
 #[test]
-fn a_screen_too_short_for_the_form_scrolls_it() {
-    for (width, height, control) in [(360.0, 700.0, WHEELS), (375.0, 647.0, COMPACT)] {
-        let size = Size::new(width, height);
-        let (keypad, viewport) = keypad_and_viewport(size, control);
-        assert!(keypad > viewport, "{height}: {keypad} in {viewport}");
-        let (mut tester, _) = page(size, control);
-        let fades = tester
-            .scene()
-            .commands()
-            .iter()
-            .any(|command| match command {
-                Command::FillRect {
-                    rect,
-                    brush: Brush::Gradient(_),
-                    transform,
-                }
-                | Command::RoundedRect {
-                    rect,
-                    brush: Brush::Gradient(_),
-                    transform,
-                    ..
-                } => transform.transform_rect_bbox(*rect).y1 == viewport,
-                _ => false,
-            });
-        assert!(fades, "{height}");
-        tester.drag((width / 2.0, 400.0), Vec2::new(0.0, -200.0));
-        tester.pump_and_settle();
-        assert!(tester.bounds(&button("Delete")).y1 <= viewport);
-    }
+fn a_screen_too_short_for_the_short_keys_scrolls_and_fades() {
+    let (mut tester, _) = page(Size::new(375.0, 600.0), DateControl::IOS);
+    let (keys, viewport) = keys_and_viewport(&tester);
+    assert_eq!(keys, SHORT_KEYS);
+    assert!(keys[4] > viewport && fades(&mut tester, viewport));
+    tester.drag((187.0, 400.0), Vec2::new(0.0, -200.0));
+    tester.pump_and_settle();
+    assert!(keys_and_viewport(&tester).0[4] <= viewport);
+}
+
+/// The page keeps clear of the bars, so they count, and so does a new size.
+#[test]
+fn the_keys_follow_the_window_less_its_insets() {
+    let (mut tester, _) = page(Size::new(390.0, 760.0), DateControl::IOS);
+    assert_eq!(keys_and_viewport(&tester).0, DESIGN_KEYS);
+    let insets = WindowInsets {
+        view_padding: WindowEdgeInsets::new(0.0, 47.0, 0.0, 34.0),
+        ..WindowInsets::default()
+    };
+    tester.set_metrics(WindowMetrics::new(Size::new(390.0, 760.0), 1.0, insets));
+    tester.pump_and_settle();
+    let (keys, viewport) = keys_and_viewport(&tester);
+    assert_eq!(keys, SHORT_KEYS.map(|y| y + 47.0));
+    assert!(keys[4] <= viewport);
+    tester.resize(Size::new(390.0, 844.0));
+    tester.pump_and_settle();
+    assert_eq!(keys_and_viewport(&tester).0, DESIGN_KEYS.map(|y| y + 47.0));
 }
 
 #[test]
 fn the_wheels_open_in_the_forms_place_and_keep_the_date() {
-    let (mut tester, draft) = page(Size::new(390.0, 751.0), WHEELS);
+    let (mut tester, draft) = page(Size::new(390.0, 751.0), DateControl::ANDROID);
     type_amount(draft, "24");
     tester.pump_and_settle();
     let day = |day| CivilDate::new(2026, 11, day).unwrap();
@@ -148,7 +188,8 @@ fn the_wheels_open_in_the_forms_place_and_keep_the_date() {
         #[cfg(target_os = "macos")]
         {
             let wheels = tester.bounds(&find::text(DATE_NAME));
-            assert_eq!((wheels.width(), wheels.height()), (240.0, 212.0));
+            let size = (wheels.width(), wheels.height());
+            assert_eq!(DateControl::InPlace(size), DateControl::ANDROID);
         }
         // As the OS control does when it is turned.
         draft.date.set(day(picked));
@@ -164,7 +205,7 @@ fn the_wheels_open_in_the_forms_place_and_keep_the_date() {
 
 #[test]
 fn back_leaves_a_screen_in_the_forms_place_and_then_the_page() {
-    let (mut tester, draft) = page(Size::new(390.0, 844.0), WHEELS);
+    let (mut tester, draft) = page(Size::new(390.0, 844.0), DateControl::ANDROID);
     let nav = tester.state().nav.clone();
     type_amount(draft, "2400");
     tester.pump_and_settle();
@@ -320,7 +361,7 @@ fn asked_with(asked: &Asked, key: &str) -> String {
 #[test]
 fn the_os_controls_show_the_draft() {
     let size = Size::new(390.0, 844.0);
-    let (mut tester, draft, asked) = overheard_page(size, COMPACT);
+    let (mut tester, draft, asked) = overheard_page(size, DateControl::IOS);
     let assert_shown = |segment: u32, year: u32, month: u32, day: u32| {
         let sides = asked_with(&asked, "Bought or sold");
         assert!(
@@ -337,7 +378,7 @@ fn the_os_controls_show_the_draft() {
     tester.pump_and_settle();
     assert_shown(1, 2026, 11, 5);
 
-    let (mut tester, draft, asked) = overheard_page(size, WHEELS);
+    let (mut tester, draft, asked) = overheard_page(size, DateControl::ANDROID);
     press(&mut tester, "Date");
     draft.date.set(CivilDate::new(2027, 1, 2).unwrap());
     tester.pump_and_settle();

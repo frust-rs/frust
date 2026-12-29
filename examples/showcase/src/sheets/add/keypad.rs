@@ -9,6 +9,8 @@ use crate::data::thousands;
 use crate::theme;
 
 const KEY_HEIGHT: f64 = 66.0;
+/// A key on a screen that has no room for the design's.
+const SHORT_KEY_HEIGHT: f64 = 50.0;
 /// The most digits before the point: a longer amount does not fit the screen in
 /// [`theme::AMOUNT`].
 const WHOLE_DIGITS: usize = 6;
@@ -120,6 +122,25 @@ impl Key {
 pub struct Keypad {
     /// The amount the keys edit.
     pub amount: RwSignal<Amount>,
+    /// The height the screen has for the keypad.
+    pub room: f64,
+}
+
+impl Keypad {
+    fn key_height(room: f64) -> f64 {
+        if room < Self::ROWS * KEY_HEIGHT {
+            SHORT_KEY_HEIGHT
+        } else {
+            KEY_HEIGHT
+        }
+    }
+
+    /// Whether the keypad is higher than `room` even with its short keys.
+    pub fn outgrows(room: f64) -> bool {
+        Self::ROWS * Self::key_height(room) > room
+    }
+
+    const ROWS: f64 = Key::ROWS.len() as f64;
 }
 
 impl Component for Keypad {
@@ -129,11 +150,19 @@ impl Component for Keypad {
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
         let amount = self.amount;
+        let height = Self::key_height(self.room);
         Key::ROWS.into_iter().fold(
             column().cross_axis(CrossAxisAlignment::Stretch),
             |rows, keys| {
                 rows.child(keys.into_iter().fold(row(), |row, key| {
-                    row.flex(1, component(KeyButton { key, amount }))
+                    row.flex(
+                        1,
+                        component(KeyButton {
+                            key,
+                            height,
+                            amount,
+                        }),
+                    )
                 }))
             },
         )
@@ -142,6 +171,7 @@ impl Component for Keypad {
 
 struct KeyButton {
     key: Key,
+    height: f64,
     amount: RwSignal<Amount>,
 }
 
@@ -154,7 +184,7 @@ impl Component for KeyButton {
         let (key, amount) = (self.key, self.amount);
         semantics(
             GestureDetector(
-                SizedBox(None, Some(KEY_HEIGHT)).child(
+                SizedBox(None, Some(self.height)).child(
                     container(Align(
                         Alignment::CENTER,
                         text(key.face()).style(theme::KEY.style(theme::TEXT)),

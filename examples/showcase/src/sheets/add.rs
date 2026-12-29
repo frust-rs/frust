@@ -12,8 +12,9 @@ use frust::kurbo::Point;
 use frust::peniko::Gradient;
 use frust::{
     Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3,
-    GestureDetector, Get, MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, colored_box,
-    column, component, container, icon, ignore_pointer, row, scroll_view, semantics, stack, text,
+    GestureDetector, Get, MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, WindowMetrics,
+    colored_box, column, component, container, icon, ignore_pointer, row, scroll_view, semantics,
+    stack, text, use_context,
 };
 use frust_native_widgets::{CivilDate, native_date_picker, native_segmented};
 
@@ -50,19 +51,23 @@ enum DateControl {
 }
 
 impl DateControl {
+    const ANDROID: Self = Self::InPlace((240.0, 212.0));
+    const IOS: Self = Self::InRow {
+        size: (140.0, 36.0),
+        under: 0.0,
+    };
+    /// AppKit's own height for the field; its text stands 2.5 px too low there.
+    const MACOS: Self = Self::InRow {
+        size: (120.0, 24.0),
+        under: 5.0,
+    };
+    /// This OS's.
     const HERE: Self = if cfg!(target_os = "android") {
-        Self::InPlace((240.0, 212.0))
+        Self::ANDROID
     } else if cfg!(target_os = "ios") {
-        Self::InRow {
-            size: (140.0, 36.0),
-            under: 0.0,
-        }
+        Self::IOS
     } else if cfg!(target_os = "macos") {
-        // AppKit's own height for the field; its text stands 2.5 px too low there.
-        Self::InRow {
-            size: (120.0, 24.0),
-            under: 5.0,
-        }
+        Self::MACOS
     } else {
         Self::Missing
     };
@@ -79,7 +84,9 @@ const ROW_SIDE: f64 = 18.0;
 const CHEVRON: f64 = 18.0;
 /// The space under the button.
 const FOOT_BOTTOM: f64 = 28.0;
-/// Over the button the form fades out: on a screen too short for it, that says
+/// Where the keypad starts, down from the top of the page's body.
+const KEYPAD_TOP: f64 = 364.0;
+/// Over the button the form fades out on a screen too short for it: that says
 /// there is more.
 const FOOT_FADE: f64 = 34.0;
 
@@ -213,6 +220,12 @@ impl Component for Form {
         let draft = self.draft;
         let (width, height) = SIDE_CONTROL;
         let sides = Side::ALL.map(|side| side.label().to_string()).to_vec();
+        // The page keeps to the safe area. A new size builds the page again.
+        let room = use_context::<WindowMetrics>().map_or(f64::INFINITY, |window| {
+            let insets = window.insets.padding();
+            let body = window.size.height - insets.top - insets.bottom;
+            body - KEYPAD_TOP - theme::SHEET_BUTTON - FOOT_BOTTOM
+        });
 
         column()
             .cross_axis(CrossAxisAlignment::Stretch)
@@ -271,23 +284,29 @@ impl Component for Form {
                                     .child(SizedBox(None, Some(26.0)))
                                     .child(component(Keypad {
                                         amount: draft.amount,
+                                        room,
                                     })),
                             )),
                     ))
-                    .child(ignore_pointer(Align(
-                        Alignment::new(0.0, 1.0),
-                        SizedBox(None, Some(FOOT_FADE)).child(
-                            colored_box()
-                                .fill_brush(
-                                    Gradient::new_linear(Point::ZERO, Point::new(0.0, FOOT_FADE))
+                    .when(Keypad::outgrows(room), |form| {
+                        form.child(ignore_pointer(Align(
+                            Alignment::new(0.0, 1.0),
+                            SizedBox(None, Some(FOOT_FADE)).child(
+                                colored_box()
+                                    .fill_brush(
+                                        Gradient::new_linear(
+                                            Point::ZERO,
+                                            Point::new(0.0, FOOT_FADE),
+                                        )
                                         .with_stops([
                                             (0.0, theme::GROUND.with_alpha(0.0)),
                                             (1.0, theme::GROUND),
                                         ]),
-                                )
-                                .expand(),
-                        ),
-                    ))),
+                                    )
+                                    .expand(),
+                            ),
+                        )))
+                    }),
             )
             .child(component(Confirm {
                 draft,

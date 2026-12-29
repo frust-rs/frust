@@ -23,7 +23,13 @@ are being filled in.
 | `src/charts/donut.rs` | `Donut`: the allocation ring | done, card c |
 | `src/charts/small_line.rs` | `SmallLine`: a row's or an index card's line; it keeps the capacity it was mounted with | done, card c |
 | `src/charts/dividends.rs` | `DividendBars`: a bar for each month | done, card c |
-| `src/sheets/{asset,earnings,add}.rs` | The sheet bodies, and the earnings columns | placeholder, card d |
+| `src/sheets/asset.rs` | `AssetSheet`: one asset, or its earnings in the same place | done, card d |
+| `src/sheets/earnings.rs` | `Earnings`: the quarters' columns and figures | done, card d |
+| `src/sheets/add.rs` | `AddSheet`: the form, its draft, and `DateControl`, which says where the date is chosen | done, card d |
+| `src/sheets/add/chooser.rs` | `Chooser`: the list of assets, in the form's place | done, card d |
+| `src/sheets/add/wheels.rs` | `Wheels`: the date picker, in the form's place on Android | done, card d |
+| `src/sheets/add/keypad.rs` | `Keypad`, and the rules it edits an `Amount` by | done, card d |
+| `src/sheets/add/tests.rs` | The Add page's tests, with each OS's way to choose the date | done, card d |
 | `tests/common/`, `tests/shell.rs` | The test helpers and the shell's tests | done, shared |
 
 Every screen is one `Component` with its UI inside `Component::build`; a piece
@@ -36,7 +42,7 @@ lives in signals.
 |---|---|
 | b8-02b | `src/launch.rs`, `src/launch_shader.wgsl`, `tests/launch.rs` |
 | b8-02c | `src/tabs/{portfolio,insights,markets}.rs`, `src/charts/`, `tests/tabs.rs` |
-| b8-02d | `src/sheets/{asset,earnings,add}.rs`, `tests/sheets.rs` |
+| b8-02d | `src/sheets/{asset,earnings,add}.rs`, `src/sheets/add/`, `tests/sheets.rs` |
 
 No card touches `lib.rs`, `nav.rs`, `shell.rs`, `theme.rs`, `data.rs`, `icons.rs`,
 `src/widgets/`, `src/tabs/mod.rs`, `src/sheets/mod.rs`, `tests/common/`,
@@ -97,6 +103,13 @@ A sheet's body is a component with a `scope: SheetScope`.
 - `scope.close()` closes the sheet.
 - `scope.replace(sheet)` closes it and then opens another: the asset sheet's "Add
   transaction" button is `scope.replace(Sheet::Add(Some(id)))`.
+- `scope.hold_back(action)` is for a body that shows a screen in its own place.
+  While it holds, Back on a page runs `action` and the page stays, and the page
+  refuses the edge swipe. `scope.release_back()` gives Back to the page again.
+  `AssetSheet` holds it while the earnings show, `AddSheet` while the assets or the
+  date's wheels show; the action returns to what was there before.
+- In an OS sheet both calls do nothing. On Android the OS sheet's own Back closes
+  the sheet, from the earnings too, and the app cannot change that.
 - The body sits on the black ground that `SheetBody` paints, with cards in
   `theme::SHEET`. The earnings panel is the exception: `Earnings` paints
   `theme::SHEET` as its own ground.
@@ -107,14 +120,14 @@ A sheet's body is a component with a `scope: SheetScope`.
   change the Watchlist on the Markets tab, and it is forgotten with the sheet.
 - An OS sheet's body reaches the app through signals and `scope`, not through a
   parent's state.
-- **The asset chooser of the Add screen is a list in the sheet's own place**, as
+- **The asset chooser of the Add screen is a list in the form's own place**, as
   `Earnings` takes the place of the asset sheet's body. It is not a system select
-  and not a menu: an OS sheet's body drops both. `AddSheet` keeps a signal that
-  says whether the list shows, and builds either the form or the list. A tap on
-  the Asset row sets it. A tap on an asset of the list (`AssetId::ALL`) writes the
-  chosen asset and clears it; the list's back button clears it and changes nothing
-  else. The form is torn down while the list shows, so the amount, Bought or Sold,
-  the date and the asset are signals of `AddSheet`, not of the form.
+  and not a menu: an OS sheet's body drops both. `AddSheet` keeps a signal of which
+  `Screen` shows: the form, the assets or the date. A tap on the Asset row shows
+  the list. A tap on an asset of it (`AssetId::ALL`) writes the chosen asset and
+  returns to the form; the list's back button only returns. The form is torn down
+  while another screen shows, so the amount, Bought or Sold, the date and the asset
+  are signals of `AddSheet` (its `Draft`), not of the form.
 - One finger reaches an OS sheet's body, and the sheet takes a vertical drag that
   no scroll view uses.
 
@@ -142,9 +155,23 @@ list hides the bar on iOS, makes the Android view `GONE`, and removes the drawn
 row; only the drawn one is tested. **How it looks on a phone is unverified**: check
 that the bar goes and comes back without a jump of the page under it.
 
-`sheets/add.rs` is the body either way, with the same `asset` and `scope` props.
-The conductor sets the constant before card d starts; card d builds the matching
-controls and touches nothing else.
+`sheets/add.rs` is the body either way, with the same `asset` and `scope` props. It
+has only the controls of `OpensAs::Page`: with the other value they would not show.
+
+**The date.** `DateControl::HERE` is the one place that says where it is chosen:
+
+| OS | Date |
+|---|---|
+| iOS, macOS | `native_date_picker` in its row of the form |
+| Android | the row says the date and opens `Wheels`, with `native_date_picker`, in the form's place: in the row it would push the keypad off the screen |
+| others | the row says the date; there is no OS picker |
+
+**Short screens.** A key is 66 px high, as in the design, where the window less its
+insets is at least 710 px high: the keypad starts 364 px down, and the button takes
+82 px at the foot. On anything shorter a key is 50 px, and the form fits from 646 px
+up. Under that it scrolls, and only there it fades out over the button. `Form` reads
+the height from the `WindowMetrics` context; `Keypad` picks its keys by the room it
+is given.
 
 ## A tab's body
 
