@@ -48,6 +48,8 @@ pub struct ShellState {
     to_top: RwSignal<u32>,
     /// How many of them a build has answered.
     answered: u32,
+    /// The tab the last build showed.
+    shown: Tab,
     scrolls: [ScrollController; 3],
     portfolio: PortfolioState,
     insights: InsightsState,
@@ -62,6 +64,7 @@ impl Component for Shell {
             selection: RwSignal::new(Selection::default()),
             to_top: RwSignal::new(0),
             answered: 0,
+            shown: Tab::default(),
             scrolls: std::array::from_fn(|_| ScrollController::new()),
             portfolio: PortfolioState::default(),
             insights: InsightsState::default(),
@@ -72,6 +75,12 @@ impl Component for Shell {
     fn build(&self, state: &mut ShellState) -> impl View<ShellState> {
         let Selection { current, previous } = state.selection.get();
         let scroll = state.scrolls[current as usize].clone();
+        if state.shown != current {
+            state.shown = current;
+            // The tab's body is built anew and would start at its top. The
+            // jump waits for its scroller and puts it back where it was.
+            scroll.jump_to(scroll.offset());
+        }
         let taps = state.to_top.get();
         if taps != state.answered {
             state.answered = taps;
@@ -192,7 +201,9 @@ impl Component for Header {
             Tab::Portfolio => EitherOf3::A(SizedBox(None, Some(theme::CONTROL_SIZE))),
             Tab::Insights => EitherOf3::B(Align(
                 Alignment::CENTER,
-                semantics(text(self.tab.title()).style(theme::TITLE.style(theme::TEXT))).heading(1),
+                semantics(text(self.tab.title()).style(theme::TITLE.style(theme::TEXT)))
+                    .heading(1)
+                    .label(self.tab.title()),
             )),
             Tab::Markets => EitherOf3::C(component(MarketsHeader {
                 state: self.markets,

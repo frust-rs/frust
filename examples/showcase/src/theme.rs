@@ -45,7 +45,7 @@ pub const PANEL: Color = Color::from_rgba8(0xFF, 0xFF, 0xFF, 22);
 pub const CONTROL: Color = Color::from_rgba8(0xFF, 0xFF, 0xFF, 23);
 /// The hairline around a [`CONTROL`]: white at 10 %.
 pub const CONTROL_BORDER: Color = Color::from_rgba8(0xFF, 0xFF, 0xFF, 26);
-/// A sheet's ground, and a card on a black page.
+/// A card on a black page, and the ground of the earnings panel.
 pub const SHEET: Color = Color::from_rgb8(0x16, 0x16, 0x17);
 /// A selected segment or column that is not white.
 pub const SELECTED: Color = Color::from_rgb8(0x2A, 0x2A, 0x2D);
@@ -206,6 +206,8 @@ pub const SUMMARY: TypeToken = TypeToken::new(22.0, 28.0, SEMIBOLD, -0.015);
 pub const SECTION: TypeToken = TypeToken::new(20.0, 26.0, SEMIBOLD, 0.0);
 /// The letter on a holding's disc, and the wordmark at [`SEMIBOLD`].
 pub const DISC: TypeToken = TypeToken::new(18.0, 22.0, BOLD, 0.0);
+/// The letter on the disc in the asset sheet's header.
+pub const HEADER_DISC: TypeToken = TypeToken::new(13.0, 16.0, BOLD, 0.0);
 /// A row's name, a title in the header and a button's label.
 pub const TITLE: TypeToken = TypeToken::new(17.0, 22.0, SEMIBOLD, 0.0);
 /// A row's figure, a disclosure row's label and text in a field.
@@ -259,9 +261,11 @@ pub const HEADER_BOTTOM: f64 = 8.0;
 pub const HOLDING_ROW: f64 = 62.0;
 /// The letter disc of a [`HOLDING_ROW`].
 pub const DISC_SIZE: f64 = 40.0;
+/// The letter disc in the asset sheet's header.
+pub const HEADER_DISC_SIZE: f64 = 30.0;
 /// A disclosure row on the Insights tab.
 pub const DISCLOSURE_ROW: f64 = 60.0;
-/// A row in the holding's sheet.
+/// A row in the asset sheet.
 pub const DETAIL_ROW: f64 = 58.0;
 /// The button at the foot of a sheet.
 pub const SHEET_BUTTON: f64 = 54.0;

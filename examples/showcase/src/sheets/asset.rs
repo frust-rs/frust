@@ -1,4 +1,5 @@
-//! One asset: its price, its figures and, for a stock, its earnings. A placeholder: card b8-02d fills this file.
+//! One asset: its price, its figures and, for a stock, its earnings. A
+//! placeholder: card b8-02d fills this file.
 
 use frust::{
     Align, Alignment, ButtonStyle, Component, CrossAxisAlignment, MainAxisAlignment, View, button,

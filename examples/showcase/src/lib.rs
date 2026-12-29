@@ -11,6 +11,7 @@ pub mod sheets;
 pub mod shell;
 pub mod tabs;
 pub mod theme;
+pub mod widgets;
 
 use frust::{Component, View, component, navigator};
 use frust_native_widgets::native_sheet_host;

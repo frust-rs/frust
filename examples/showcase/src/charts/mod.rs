@@ -1,5 +1,6 @@
-//! The drawn charts: the value chart, the allocation donut, the small lines
-//! and the bars. Empty: card b8-02c fills this module.
+//! The drawn charts. [`value`] is the one two screens share, so its props are
+//! fixed; the donut, the small lines and the dividend bars belong to the tabs
+//! alone, and card b8-02c adds them here. The earnings columns belong to the
+//! asset sheet alone and stay in `sheets/earnings.rs`.
 
-// Links the crate until the first chart uses it; delete with that change.
-use frust_charts as _;
+pub mod value;

@@ -89,7 +89,8 @@ impl Tab {
 pub struct TabProps {
     /// Opens a sheet.
     pub nav: AppNav,
-    /// Attach it to the body's vertical scroller: a second tap on the tab
-    /// scrolls it to the top.
+    /// Attach it to the body's vertical scroller: the shell puts the body back
+    /// where it was when its tab is chosen again, and scrolls it to the top on a
+    /// second tap.
     pub scroll: ScrollController,
 }

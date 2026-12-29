@@ -20,8 +20,7 @@ the app uses no network.
 |---|---|---|
 | Bottom navigation (three tabs) | OS | `native_scaffold(..).tabs(..)` from `frust-native-widgets` |
 | Holding and Add transaction containers | OS | `show_native_sheet_view` with a Frust body |
-| Bought / Sold | OS, blocked (below) | `native_segmented` inside the Add sheet |
-| Date | OS, blocked (below) | `native_date_picker` inside the Add sheet |
+| Bought / Sold, date | see below | |
 | Launch background | drawn | a shader |
 | Tab content change | drawn | `pattern_switcher`, shared axis X, keyed on the selected tab |
 | Charts (value line with scrub, small lines, donut, bars, earnings columns) | drawn | `frust-charts` where it fits, `frust::canvas` otherwise |
@@ -31,9 +30,8 @@ The app installs no design system: `src/theme.rs` is its whole look, on the base
 widgets. The type is Inter, bundled in `assets/fonts` with its licence
 (`OFL.txt`), with tabular figures everywhere.
 
-**Blocked:** a Frust body inside an OS sheet does not show platform views yet, so
-the two OS controls planned for the Add sheet cannot appear there. See "Inside a
-sheet" in `ARCHITECTURE.md`.
+**A limit:** an OS control placed in an OS sheet's Frust body is not shown. The app
+therefore draws those controls, or shows that screen as a page.
 
 **Desktop preview:** the desktop has no OS bottom navigation and no OS sheet with
 a Frust body. `frust-native-widgets` draws the tab bar there, and a sheet opens
@@ -62,5 +60,6 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-`tests/smoke.rs` runs the whole app without a window at 390x844; the data has its
-own tests in `src/data.rs`. `scripts/gen_tab_icons.py` redraws the tab icons.
+The files in `tests/` run the whole app without a window at 390x844, one file per
+part; the data, the navigation and the shared widgets have their own tests beside
+them. `scripts/gen_tab_icons.py` redraws the tab icons.

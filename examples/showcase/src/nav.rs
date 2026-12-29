@@ -4,13 +4,14 @@
 //!
 //! A sheet is an OS sheet whose body is a Frust component. Where the OS has no
 //! such sheet (the desktop preview), the same body opens as a page that slides
-//! up, so every flow works on every target.
+//! up, so every flow works on every target. One sheet is up at a time, and
+//! `Up` is the one record of it, whichever way it opened.
 
 use std::time::Duration;
 
 use frust::{
-    Curve, GetUntracked, NavigatorController, PageTransition, RwSignal, Set, Timing,
-    TransitionSpec, component, spawn_local,
+    Curve, GetUntracked, NavigatorController, PageTransition, PushOptions, RwSignal, Set, Timing,
+    TransitionSpec, Update, component, spawn_local,
 };
 use frust_native_widgets::{
     Detent, PresentError, SheetContent, SheetHandle, SheetSpec, show_native_sheet_view,
@@ -43,6 +44,34 @@ pub enum Sheet {
     Add(Option<AssetId>),
 }
 
+/// How a [`Sheet`] opens on a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpensAs {
+    /// An OS sheet with a Frust body. An OS control inside that body is not
+    /// shown, so the body draws every control itself.
+    OsSheet,
+    /// A page that slides up over the tabs. OS controls work in it, but the OS
+    /// grabber, corners and drag to dismiss are missing.
+    Page,
+}
+
+/// How the Add screen opens, and the only place that decides it.
+///
+/// **The owner's ruling is pending.** [`OpensAs::OsSheet`]: Add stays an OS
+/// sheet, and Bought/Sold and the date are drawn. [`OpensAs::Page`]: Add is a
+/// page with the OS segmented control and date picker. `sheets/add.rs` is the
+/// body either way, and nothing else changes with this value.
+pub const ADD_OPENS_AS: OpensAs = OpensAs::OsSheet;
+
+impl Sheet {
+    const fn opens_as(self) -> OpensAs {
+        match self {
+            Sheet::Asset(_) => OpensAs::OsSheet,
+            Sheet::Add(_) => ADD_OPENS_AS,
+        }
+    }
+}
+
 /// The app's one way to move; clone it into any screen.
 #[derive(Clone)]
 pub struct AppNav {
@@ -50,14 +79,25 @@ pub struct AppNav {
     slot: SheetSlot,
 }
 
-/// The one OS sheet that can be up. Signals, so a sheet body, which the OS
-/// sheet holds process-wide, can carry them.
+/// The one sheet that can be up. Signals, so a sheet body, which the OS sheet
+/// holds process-wide, can carry them.
 #[derive(Clone, Copy)]
 struct SheetSlot {
-    /// The sheet that is up.
-    live: RwSignal<Option<SheetHandle>>,
-    /// The sheet to open once the live one has gone.
+    up: RwSignal<Option<Up>>,
+    /// The sheet to open once the one that is up has gone.
     next: RwSignal<Option<Sheet>>,
+    /// The last id given to an [`Up`].
+    last_id: RwSignal<u64>,
+}
+
+/// The sheet that is up, from the call that opens it until it has gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Up {
+    /// Tells this opening from an earlier one of the same sheet.
+    id: u64,
+    sheet: Sheet,
+    /// The OS sheet's handle; `None` for a page.
+    handle: Option<SheetHandle>,
 }
 
 impl AppNav {
@@ -65,8 +105,9 @@ impl AppNav {
         Self {
             pages: NavigatorController::new(),
             slot: SheetSlot {
-                live: RwSignal::new(None),
+                up: RwSignal::new(None),
                 next: RwSignal::new(None),
+                last_id: RwSignal::new(0),
             },
         }
     }
@@ -78,107 +119,221 @@ impl AppNav {
             .replace_with(move || component(Shell { nav: nav.clone() }), ENTER);
     }
 
-    /// Opens `sheet`. Ignored while another sheet is up: inside a sheet use
-    /// [`SheetScope::replace`].
+    /// Opens `sheet`. Ignored while another sheet is up, whether an OS sheet or
+    /// a page: inside a sheet use [`SheetScope::replace`].
     pub fn open(&self, sheet: Sheet) {
+        self.open_as(sheet, sheet.opens_as());
+    }
+
+    fn open_as(&self, sheet: Sheet, how: OpensAs) {
+        let slot = self.slot;
+        if slot.up.get_untracked().is_some() {
+            return;
+        }
+        slot.last_id.update(|id| *id += 1);
+        let up = Up {
+            id: slot.last_id.get_untracked(),
+            sheet,
+            handle: None,
+        };
+        slot.up.set(Some(up));
+        match how {
+            OpensAs::OsSheet => self.present(up),
+            OpensAs::Page => self.push(up),
+        }
+    }
+
+    /// Shows the OS sheet, or the page when the OS refuses.
+    fn present(&self, up: Up) {
         let slot = self.slot;
         let spec = SheetSpec::new(SheetContent::new())
             .with_theme(&theme::theme())
             .with_detents([Detent::Large]);
         let presentation = show_native_sheet_view(spec, move || {
             component(SheetBody {
-                sheet,
-                scope: SheetScope(Host::Os(slot)),
+                sheet: up.sheet,
+                scope: SheetScope {
+                    slot,
+                    id: up.id,
+                    page: None,
+                },
             })
         });
-        // A refused request has no handle, and the live sheet keeps its own.
-        let accepted = presentation.sheet_handle();
-        if accepted.is_some() {
-            slot.live.set(accepted);
-        }
+        slot.up.set(Some(Up {
+            handle: presentation.sheet_handle(),
+            ..up
+        }));
         let nav = self.clone();
         spawn_local(async move {
-            let outcome = presentation.await;
-            if accepted.is_some() {
-                slot.live.set(None);
-            }
-            match outcome {
-                Ok(_) => {
-                    if let Some(next) = slot.next.get_untracked() {
-                        slot.next.set(None);
-                        nav.open(next);
-                    }
-                }
-                Err(PresentError::Busy) => {}
+            match presentation.await {
+                Ok(_) => nav.gone(up.id),
+                Err(PresentError::Busy) => nav.gone(up.id),
                 Err(error) => {
                     if !matches!(error, PresentError::Unsupported) {
                         log::warn!("showcase: no OS sheet, opening a page: {error}");
                     }
-                    slot.next.set(None);
-                    nav.open_page(sheet);
+                    slot.up.set(Some(up));
+                    nav.push(up);
                 }
             }
         });
     }
 
-    fn open_page(&self, sheet: Sheet) {
-        let scope = SheetScope(Host::Page(self.pages.clone()));
-        self.pages.push_with(
+    fn push(&self, up: Up) {
+        let scope = SheetScope {
+            slot: self.slot,
+            id: up.id,
+            page: Some(self.pages.clone()),
+        };
+        // Runs for every way the page can go: a button, Back or an edge swipe.
+        let options = PushOptions::opaque()
+            .transition(SHEET_PAGE)
+            .on_result(move |state: &mut AppState, _| state.nav.gone(up.id));
+        self.pages.push_with_options(
             move || {
                 component(SheetPage {
-                    sheet,
+                    sheet: up.sheet,
                     scope: scope.clone(),
                 })
             },
-            SHEET_PAGE,
+            options,
         );
+    }
+
+    /// The sheet opened as `id` has gone: opens the one waiting for it, if any.
+    fn gone(&self, id: u64) {
+        let slot = self.slot;
+        if slot.up.get_untracked().is_none_or(|up| up.id != id) {
+            return;
+        }
+        slot.up.set(None);
+        if let Some(next) = slot.next.get_untracked() {
+            slot.next.set(None);
+            self.open(next);
+        }
     }
 }
 
-/// What a sheet's body holds to close or replace the sheet it is in.
+/// What a sheet's body holds to close or replace the sheet it is in. Once that
+/// sheet has gone, both calls do nothing.
 #[derive(Clone)]
-pub struct SheetScope(Host);
-
-#[derive(Clone)]
-enum Host {
-    Os(SheetSlot),
-    Page(NavigatorController<AppState>),
+pub struct SheetScope {
+    slot: SheetSlot,
+    /// The opening this scope belongs to.
+    id: u64,
+    /// The navigator, when the sheet is a page.
+    page: Option<NavigatorController<AppState>>,
 }
 
 impl SheetScope {
     /// Closes the sheet.
     pub fn close(&self) {
-        match &self.0 {
-            Host::Os(slot) => {
-                if let Some(live) = slot.live.get_untracked() {
-                    live.dismiss();
-                }
-            }
-            Host::Page(pages) => pages.pop(),
+        let Some(up) = self.slot.up.get_untracked().filter(|up| up.id == self.id) else {
+            return;
+        };
+        match (&self.page, up.handle) {
+            (Some(pages), _) => pages.pop(),
+            (None, Some(handle)) => handle.dismiss(),
+            (None, None) => {}
         }
     }
 
-    /// Closes the sheet and opens `sheet` in its place.
+    /// Closes the sheet, then opens `sheet`.
     pub fn replace(&self, sheet: Sheet) {
-        match &self.0 {
-            Host::Os(slot) => {
-                if let Some(live) = slot.live.get_untracked() {
-                    slot.next.set(Some(sheet));
-                    live.dismiss();
-                }
-            }
-            Host::Page(pages) => {
-                let scope = self.clone();
-                pages.replace_with(
-                    move || {
-                        component(SheetPage {
-                            sheet,
-                            scope: scope.clone(),
-                        })
-                    },
-                    SHEET_PAGE,
-                );
-            }
+        if self
+            .slot
+            .up
+            .get_untracked()
+            .is_some_and(|up| up.id == self.id)
+        {
+            self.slot.next.set(Some(sheet));
+            self.close();
         }
+    }
+}
+
+/// The page path; the OS path needs a phone.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    use frust::kurbo::Size;
+    use frust::testing::{Tester, TesterOptions};
+    use frust::{View, navigator, text};
+    use frust_native_widgets::native_sheet_host;
+
+    use super::*;
+
+    const LARKWYN: Sheet = Sheet::Asset(AssetId::Larkwyn);
+    const ADD: Sheet = Sheet::Add(Some(AssetId::Larkwyn));
+
+    fn app() -> Tester<AppState, impl View<AppState>> {
+        let options = TesterOptions::default().theme(theme::theme());
+        Tester::new_with(Size::new(390.0, 844.0), &options, || {
+            let state = AppState { nav: AppNav::new() };
+            (state, |state: &mut AppState| {
+                native_sheet_host(navigator(&state.nav.pages, || text("Tabs")))
+            })
+        })
+    }
+
+    /// The scope the body of the page that is up holds.
+    fn scope(nav: &AppNav) -> SheetScope {
+        SheetScope {
+            slot: nav.slot,
+            id: nav.slot.up.get_untracked().expect("a sheet is up").id,
+            page: Some(nav.pages.clone()),
+        }
+    }
+
+    fn up(nav: &AppNav) -> Option<Sheet> {
+        nav.slot.up.get_untracked().map(|up| up.sheet)
+    }
+
+    /// One test, because the OS sheets' host is one process-wide slot.
+    #[test]
+    fn one_sheet_is_up_at_a_time_and_can_give_way_to_another() {
+        let mut app = app();
+        let nav = app.state().nav.clone();
+        app.pump_and_settle();
+
+        // Neither a second call at once nor one while the page is up counts.
+        nav.open(LARKWYN);
+        nav.open(ADD);
+        app.pump_and_settle();
+        nav.open(ADD);
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (2, Some(LARKWYN)));
+
+        // Back, which the scope does not see, frees the place too.
+        nav.pages.pop();
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (1, None));
+
+        nav.open(LARKWYN);
+        app.pump_and_settle();
+        let first = scope(&nav);
+        first.replace(ADD);
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (2, Some(ADD)));
+
+        // The scope of a sheet that has gone cannot close its successor.
+        first.close();
+        first.replace(LARKWYN);
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (2, Some(ADD)));
+
+        let second = scope(&nav);
+        second.close();
+        second.close();
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (1, None));
+
+        // A sheet that is a page by choice follows the same rules.
+        nav.open_as(ADD, OpensAs::Page);
+        nav.open(LARKWYN);
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (2, Some(ADD)));
+        scope(&nav).close();
+        app.pump_and_settle();
+        assert_eq!((nav.pages.depth(), up(&nav)), (1, None));
     }
 }
