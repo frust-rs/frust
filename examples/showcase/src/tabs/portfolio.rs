@@ -1,38 +1,23 @@
-//! The Portfolio tab: the value, its chart and the holdings. The holdings' row
-//! and the switch over its figures are the Markets tab's too.
+//! The Portfolio tab: the value, its chart and the holdings.
 
 use std::rc::Rc;
 
 use frust::{
-    Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, GestureDetector, Get,
-    MainAxisAlignment, Padding, RwSignal, SizedBox, Update, View, column, component, container,
-    icon, row, safe_area, scroll_view, semantics, text,
+    Component, CrossAxisAlignment, EdgeInsets, Get, MainAxisAlignment, Padding, RwSignal, SizedBox,
+    Update, View, column, component, container, row, safe_area, scroll_view, semantics, text,
 };
 
 use super::TabProps;
-use crate::charts::small_line::SmallLine;
 use crate::charts::value::{PORTFOLIO_HEIGHT, ValueChart};
 use crate::data::{
-    AssetId, HoldingFigure, PricePath, Range, SMALLER_HOLDINGS, Tone, portfolio_path, split_usd,
-    usd,
+    AssetId, HoldingFigure, PricePath, Range, SMALLER_HOLDINGS, portfolio_path, split_usd, usd,
 };
 use crate::nav::Sheet;
-use crate::widgets::{LetterDisc, RangeControl};
-use crate::{icons, theme};
+use crate::theme;
+use crate::widgets::{AssetRow, FigureSwitch, LetterDisc, RangeControl};
 
 /// The space between the change and when it was.
 const WORD_GAP: f64 = 4.0;
-/// The space between a row's parts.
-const ROW_GAP: f64 = 14.0;
-/// A small line in a row.
-const ROW_LINE: (f64, f64) = (60.0, 26.0);
-const ROW_LINE_STROKE: f32 = 1.6;
-/// The figure's column in a row with a small line, so the lines stand in one
-/// column too.
-const FIGURE_WIDTH: f64 = 92.0;
-/// The figure switch's icon, and the space before it.
-const SWITCH_ICON: f64 = 18.0;
-const SWITCH_GAP: f64 = 4.0;
 
 /// What the tab keeps while another one shows: signals, so a clone is the same
 /// state. The scroll position needs no place here: the shell restores it.
@@ -195,106 +180,5 @@ impl Component for Hero {
                     .child(text(reading.change).style(change))
                     .child(text(reading.when).style(theme::CHANGE.style(theme::TEXT_ON_TINT))),
             )
-    }
-}
-
-/// The button over a list's figure column: it names what the column shows, and
-/// a tap moves to the next.
-pub(super) struct FigureSwitch {
-    pub(super) shown: &'static str,
-    pub(super) on_press: Rc<dyn Fn()>,
-}
-
-impl Component for FigureSwitch {
-    type State = ();
-
-    fn init(&self) {}
-
-    fn build(&self, _state: &mut ()) -> impl View<()> {
-        let press = Rc::clone(&self.on_press);
-        semantics(
-            GestureDetector(
-                SizedBox(None, Some(theme::CONTROL_SIZE)).child(
-                    row()
-                        .cross_axis(CrossAxisAlignment::Center)
-                        .gap(SWITCH_GAP)
-                        .child(text(self.shown).style(theme::CHANGE.style(theme::TEXT_MUTED)))
-                        .child(
-                            icon(icons::CHEVRON_UP_DOWN)
-                                .size(SWITCH_ICON)
-                                .color(theme::TEXT_MUTED),
-                        ),
-                ),
-            )
-            .on_tap(move |_: &mut ()| press()),
-        )
-        .button()
-        .label("Change what the numbers show")
-        .value(self.shown)
-    }
-}
-
-/// A row of [`theme::HOLDING_ROW`]: a disc, a name, a small line if there is
-/// one, and a figure.
-pub(super) struct AssetRow {
-    pub(super) disc: LetterDisc,
-    pub(super) name: &'static str,
-    /// The line's values, first to last, and which way they went.
-    pub(super) line: Option<(Vec<f64>, Tone)>,
-    pub(super) figure: String,
-    pub(super) tone: Tone,
-    /// What a tap does; `None` for a row that is not a button.
-    pub(super) on_press: Option<Rc<dyn Fn()>>,
-}
-
-impl Component for AssetRow {
-    type State = ();
-
-    fn init(&self) {}
-
-    fn build(&self, _state: &mut ()) -> impl View<()> {
-        let figure =
-            text(self.figure.clone()).style(theme::ROW.style(theme::tone_color(self.tone)));
-        let parts = row()
-            .cross_axis(CrossAxisAlignment::Center)
-            .gap(ROW_GAP)
-            .child(component(self.disc.clone()))
-            .flex(1, text(self.name).style(theme::TITLE.style(theme::TEXT)));
-        let parts = match &self.line {
-            Some((values, tone)) => parts
-                .child(
-                    SizedBox(Some(ROW_LINE.0), Some(ROW_LINE.1)).child(component(SmallLine {
-                        values: values.clone(),
-                        tone: *tone,
-                        stroke: ROW_LINE_STROKE,
-                    })),
-                )
-                .child(
-                    SizedBox(Some(FIGURE_WIDTH), Some(f64::from(theme::ROW.line)))
-                        .child(Align(Alignment::new(1.0, 0.0), figure)),
-                ),
-            None => parts.child(figure),
-        };
-        let parts = SizedBox(None, Some(theme::HOLDING_ROW)).child(Padding(
-            EdgeInsets {
-                left: 14.0,
-                right: 18.0,
-                top: 0.0,
-                bottom: 0.0,
-            },
-            parts,
-        ));
-        match &self.on_press {
-            Some(press) => {
-                let press = Rc::clone(press);
-                Either::Left(
-                    semantics(GestureDetector(parts).on_tap(move |_: &mut ()| press()))
-                        .button()
-                        .label(self.name)
-                        .value(self.figure.clone()),
-                )
-            }
-            None => Either::Right(parts),
-        }
     }
 }

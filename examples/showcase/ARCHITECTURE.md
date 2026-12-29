@@ -9,17 +9,20 @@ are being filled in.
 |---|---|---|
 | `src/lib.rs` | `ShowcaseApp`: the OS sheets' host around the navigator; the app entry | done, shared |
 | `src/nav.rs` | `AppNav`, `Sheet`, `SheetScope`, `ADD_OPENS_AS`: every way to move | done, shared |
-| `src/shell.rs` | The OS tab bar, the fade behind it, the washes, the header, the tab change | done, shared |
+| `src/shell.rs` | The OS tab bar, the fades under the header and behind the bar, the washes, the header, the tab change | done, shared |
 | `src/theme.rs` | Palette, type tokens, radii, metrics, the theme | done, shared |
 | `src/data.rs` | Sample data, price paths, figures in words | done, shared |
 | `src/icons.rs` | Line icons and the tab icons' bytes | done, shared |
-| `src/widgets/` | `RoundButton`, `PillButton`, `RangeControl`, `LetterDisc`, `DisclosureRow`, `ValueRow`, `DetailText` | done, shared |
+| `src/widgets/` | `RoundButton`, `PillButton`, `RangeControl`, `LetterDisc`, `DisclosureRow`, `ValueRow`, `DetailText`, `AssetRow`, `FigureSwitch` | done, shared |
 | `src/tabs/mod.rs` | `Tab`, `TabProps` | done, shared |
 | `src/sheets/mod.rs` | Which body a sheet has, and its ground | done, shared |
-| `src/launch.rs` | `LaunchScreen`, `ENTER_LABEL` | placeholder, card b |
-| `src/tabs/{portfolio,insights,markets}.rs` | The tab bodies | placeholder, card c |
-| `src/charts/value.rs` | `ValueChart`: props fixed, drawing a placeholder | placeholder, card c |
-| `src/charts/` (new files) | The donut, the small lines, the dividend bars | missing, card c |
+| `src/launch.rs` | `LaunchScreen`, `ENTER_LABEL` | in progress, card b |
+| `src/launch_shader.wgsl` | The launch background's shader | in progress, card b |
+| `src/tabs/{portfolio,insights,markets}.rs` | The tab bodies | done, card c |
+| `src/charts/value.rs` | `ValueChart`: the value line and its scrub | done, card c |
+| `src/charts/donut.rs` | `Donut`: the allocation ring | done, card c |
+| `src/charts/small_line.rs` | `SmallLine`: a row's or an index card's line; it keeps the capacity it was mounted with | done, card c |
+| `src/charts/dividends.rs` | `DividendBars`: a bar for each month | done, card c |
 | `src/sheets/{asset,earnings,add}.rs` | The sheet bodies, and the earnings columns | placeholder, card d |
 | `tests/common/`, `tests/shell.rs` | The test helpers and the shell's tests | done, shared |
 
@@ -31,7 +34,7 @@ lives in signals.
 
 | Card | Changes only |
 |---|---|
-| b8-02b | `src/launch.rs`, `tests/launch.rs` |
+| b8-02b | `src/launch.rs`, `src/launch_shader.wgsl`, `tests/launch.rs` |
 | b8-02c | `src/tabs/{portfolio,insights,markets}.rs`, `src/charts/`, `tests/tabs.rs` |
 | b8-02d | `src/sheets/{asset,earnings,add}.rs`, `tests/sheets.rs` |
 
@@ -41,18 +44,23 @@ No card touches `lib.rs`, `nav.rs`, `shell.rs`, `theme.rs`, `data.rs`, `icons.rs
 and reports it. The conductor updates `README.md` and the State column after each
 merge.
 
+Card b8-02e, the conductor's pass over the shared files after the tab bodies:
+`AssetRow` and `FigureSwitch` moved to `src/widgets/`, the shell fades the body
+in under the header, and `README.md` and this file were brought up to date.
+
 Order:
 
-- **b** waits for the `shader_view` widget, which does not exist yet.
+- **b** is built on a base that includes the `shader_view` widget. Its files are
+  `src/launch.rs`, `src/launch_shader.wgsl` and `tests/launch.rs`.
 - **c and d can run at the same time**, because what both use is already here:
   `src/widgets/`, the tokens, the data, and the props of `ValueChart`. Card d calls
-  `ValueChart` and never edits `src/charts/`; card c replaces its drawing and never
+  `ValueChart` and never edits `src/charts/`; card c replaced its drawing and kept
   its props.
 - `ValueChart` is the only shared chart. The small lines are on the Markets tab
   only, the donut and the dividend bars on Insights only, and the earnings columns
   in the asset sheet only, so card d draws those in `sheets/earnings.rs`.
 
-Three names in the placeholders must stay:
+Three names the tests rely on must stay:
 
 - `ENTER_LABEL` in `launch.rs` is the label of the one control on the launch
   screen's first view that enters the app, "Continue with phone". Every app test
@@ -142,9 +150,13 @@ controls and touches nothing else.
 
 - It starts under the header, 104 px down on the design's screen, and runs to the
   bottom edge. On iOS the tab bar floats over it: keep `safe_area(..).top(false)`
-  inside the scroller, as the placeholders do. The shell fades the rows out behind
+  inside the scroller, as the three bodies do. The shell fades the rows out behind
   the bar; a body draws no fade. On Android the bar stands under the body and the
-  bottom inset is 0, so there is none.
+  bottom inset is 0, so there is none there.
+- The shell also fades the first 12 px of the body in under the header, on every
+  platform: it draws the wash's own colour there again, solid to clear, over the
+  rows and under no finger. The height is `TOP_FADE` in `shell.rs`; the theme has
+  no token for it.
 - Keep `props.scroll` on its vertical scroller. The shell uses it to put the body
   back where it was when its tab is chosen again, and to scroll to the top on a
   second tap.
@@ -168,6 +180,11 @@ controls and touches nothing else.
 - `DisclosureRow { title, figure, tone, height, open, body }`: `body` is a
   component. `ValueRow` is the same row without a body, for the asset sheet's
   Earnings row; `DetailText` is the sentence under an Insights row.
+- `AssetRow { disc, name, line, figure, tone, on_press }`: a row of
+  `theme::HOLDING_ROW` for one asset, on the Portfolio and Markets tabs. `line` is
+  `None` without a small line, `on_press` is `None` for a row that is no button.
+- `FigureSwitch { shown, on_press }`: names the figure column of a list, and a tap
+  asks for the next.
 - `ValueChart { path, height, scrub }`: `scrub` is `None` unless a finger is on the
   chart. Only the chart writes it.
 - `PricePath::reading(scrubbed)` gives a chart page all its words, for the whole

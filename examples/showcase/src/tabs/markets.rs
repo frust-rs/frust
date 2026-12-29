@@ -10,13 +10,12 @@ use frust::{
 };
 
 use super::TabProps;
-use super::portfolio::{AssetRow, FigureSwitch};
 use crate::charts::small_line::SmallLine;
 use crate::data::{
     AssetId, INDICES, Index, MARKET_STATUS, MarketList, NO_MATCH, Tone, search, signed_percent, usd,
 };
 use crate::nav::{AppNav, Sheet};
-use crate::widgets::LetterDisc;
+use crate::widgets::{AssetRow, FigureSwitch, LetterDisc};
 use crate::{icons, theme};
 
 const STATUS_DOT: f64 = 8.0;

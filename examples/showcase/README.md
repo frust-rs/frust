@@ -5,10 +5,19 @@ navigation and the sheets, and Frust draws everything between them, in the same
 screens. The app has a launch screen, three tabs (Portfolio, Insights, Markets)
 and two sheets (a holding, and Add transaction).
 
-This is the app's skeleton. The shell, the theme, the sample data, the icons and
-the sheet contract are in place; the launch screen, the tab bodies, the charts
-and the sheet bodies are placeholders. `ARCHITECTURE.md` says which file each of
-them goes in.
+The shell, the three tabs and their charts are in place. The launch screen is in
+progress and the sheet bodies are placeholders. `ARCHITECTURE.md` says which file
+each of them goes in.
+
+- **Portfolio:** the value and its change, a chart that reads any point under a
+  finger, a choice of range, and the holdings, whose figure column switches
+  between today's change, the value and the total gain.
+- **Insights:** a ring of the allocation whose parts can be chosen, and four rows
+  that unfold: dividends by month, total profit, the comparison with the index and
+  the biggest drop.
+- **Markets:** a search field in the header, the market's status, three index
+  cards, and the Watchlist, Stocks and Crypto lists, whose figure column shows
+  today's change or the price.
 
 The design is this project's own. Every company, coin and ticker is invented,
 the index names are generic, and all figures are sample data in `src/data.rs`:

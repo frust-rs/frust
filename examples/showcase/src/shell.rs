@@ -1,6 +1,7 @@
 //! The main screen: the OS tab bar, the wash behind the tabs, the header and
 //! the body of the chosen tab.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use frust::kurbo::{Point, Size};
@@ -9,9 +10,10 @@ use frust::motion::patterns::{FadeThrough, SharedAxis};
 use frust::motion::switcher::pattern_switcher;
 use frust::peniko::{Brush, Gradient};
 use frust::{
-    Align, Alignment, AnimateTo, Component, CrossAxisAlignment, Curve, EdgeInsets, EitherOf3, Get,
-    Padding, RwSignal, ScrollController, SizedBox, Update, View, canvas, clip, colored_box, column,
-    component, container, icon, ignore_pointer, row, safe_area, semantics, stack, text,
+    Align, Alignment, AnimateTo, Color, Component, CrossAxisAlignment, Curve, EdgeInsets,
+    EitherOf3, FrameTime, Get, MotionExtras, Padding, RwSignal, ScrollController, SizedBox, Theme,
+    Timing, TransitionDriver, Update, View, canvas, clip, colored_box, column, component,
+    container, icon, ignore_pointer, make_driver, row, safe_area, semantics, stack, text,
 };
 use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
@@ -20,6 +22,7 @@ use crate::tabs::insights::{InsightsState, InsightsTab};
 use crate::tabs::markets::{MarketsHeader, MarketsState, MarketsTab};
 use crate::tabs::portfolio::{PortfolioState, PortfolioTab};
 use crate::tabs::{Tab, TabProps};
+use crate::theme::Tint;
 use crate::widgets::RoundButton;
 use crate::{icons, theme};
 
@@ -31,6 +34,8 @@ const HEADER_GAP: f64 = 12.0;
 const FADE_ABOVE_BAR: f64 = 24.0;
 /// How far down the fade the ground is solid, as a part of its height.
 const FADE_SOLID_FROM: f32 = 0.8;
+/// How much of the body's top the wash is drawn over again, fading out.
+const TOP_FADE: f64 = 12.0;
 /// How long a second tap on a tab takes to reach the top.
 const TO_TOP: AnimateTo = AnimateTo {
     duration_ms: 350.0,
@@ -153,24 +158,29 @@ impl Component for Shell {
             })
             .collect();
         stack().child(component(Wash { tab: current })).child(
-            native_scaffold(stack().child(page).child(component(BottomFade)))
-                // Its fade has a band at the top too, which would lay the ground
-                // over the wash. `BottomFade` is the bottom one.
-                .no_edge_fade()
-                .tabs(tabs, current.id())
-                .on_tab_select(move |id| {
-                    if let Some(tab) = Tab::from_id(id.as_str()) {
-                        selection.update(|selection| {
-                            if selection.current != tab {
-                                *selection = Selection {
-                                    current: tab,
-                                    previous: selection.current,
-                                };
-                            }
-                        });
-                    }
-                })
-                .on_tab_reselect(move |_| to_top.update(|taps| *taps += 1)),
+            native_scaffold(
+                stack()
+                    .child(page)
+                    .child(component(TopFade { tab: current }))
+                    .child(component(BottomFade)),
+            )
+            // Its fade has a band at the top too, which would lay the ground
+            // over the wash. `BottomFade` is the bottom one.
+            .no_edge_fade()
+            .tabs(tabs, current.id())
+            .on_tab_select(move |id| {
+                if let Some(tab) = Tab::from_id(id.as_str()) {
+                    selection.update(|selection| {
+                        if selection.current != tab {
+                            *selection = Selection {
+                                current: tab,
+                                previous: selection.current,
+                            };
+                        }
+                    });
+                }
+            })
+            .on_tab_reselect(move |_| to_top.update(|taps| *taps += 1)),
         )
     }
 }
@@ -199,6 +209,121 @@ impl Component for Wash {
                 )
             },
         )
+    }
+}
+
+/// One wash layer's opacity on its way to a new value, on the clock
+/// [`Wash`]'s `animated_opacity` runs.
+#[derive(Default)]
+struct Mix {
+    from: f64,
+    to: f64,
+    driver: Option<TransitionDriver>,
+}
+
+impl Mix {
+    fn value(&self) -> f64 {
+        self.driver.as_ref().map_or(self.to, |driver| {
+            self.from + (self.to - self.from) * driver.value()
+        })
+    }
+
+    fn advance(&mut self, to: f64, now: FrameTime, timing: Timing) -> f64 {
+        if to != self.to {
+            self.from = self.value();
+            self.to = to;
+            self.driver = Some(make_driver(timing).0);
+        }
+        if let Some(driver) = &mut self.driver {
+            driver.advance(now);
+        }
+        self.value()
+    }
+}
+
+/// The wash's colour `y` below the screen's top while its layers stand at
+/// `opacities`, in [`Tab::ALL`]'s order: the same stops and the same layering as
+/// [`Wash`] draws.
+fn wash_at(opacities: [f64; 3], y: f64) -> Color {
+    let mix = |from: Color, to: Color, part: f64| {
+        Color::new(std::array::from_fn(|i| {
+            from.components[i] + (to.components[i] - from.components[i]) * part as f32
+        }))
+    };
+    Tab::ALL
+        .into_iter()
+        .zip(opacities)
+        .fold(theme::GROUND, |under, (tab, opacity)| {
+            let Tint { top, middle } = tab.tint();
+            let tint = if y < Tint::MIDDLE_Y {
+                mix(top, middle, y / Tint::MIDDLE_Y)
+            } else {
+                let part = (y - Tint::MIDDLE_Y) / (Tint::END_Y - Tint::MIDDLE_Y);
+                mix(middle, theme::GROUND, part.min(1.0))
+            };
+            mix(under, tint, opacity)
+        })
+}
+
+/// The body's top edge: rows fade out as they reach the header. The wash is
+/// drawn once more over the first [`TOP_FADE`] of the body, from solid to
+/// clear.
+///
+/// A layer per tab, faded as [`Wash`] fades its own, would not add up to the
+/// wash's colour half way through a tab change, so the strip is one gradient in
+/// the colour the three layers make together.
+struct TopFade {
+    tab: Tab,
+}
+
+impl Component for TopFade {
+    type State = Rc<RefCell<[Mix; 3]>>;
+
+    fn init(&self) -> Self::State {
+        let shown = self.tab;
+        Rc::new(RefCell::new(Tab::ALL.map(|tab| {
+            let opacity = if tab == shown { 1.0 } else { 0.0 };
+            Mix {
+                from: opacity,
+                to: opacity,
+                driver: None,
+            }
+        })))
+    }
+
+    fn build(&self, mixes: &mut Self::State) -> impl View<Self::State> {
+        let mixes = Rc::clone(mixes);
+        let chosen = self.tab;
+        // The wash's layers ask for the frames of a tab change; a canvas
+        // cannot, and needs none of its own.
+        ignore_pointer(canvas(move |scene, size: Size, ctx| {
+            let theme = Theme::from_paint_ctx(ctx);
+            let timing = if theme.is_some_and(|theme| theme.motion.reduce_motion) {
+                let fade = MotionExtras::of(theme).reduced_fade_duration();
+                Timing::Duration(fade, Curve::Linear)
+            } else {
+                theme::TAB_CHANGE
+            };
+            let mut mixes = mixes.borrow_mut();
+            let opacities = std::array::from_fn(|i| {
+                let to = if Tab::ALL[i] == chosen { 1.0 } else { 0.0 };
+                mixes[i].advance(to, ctx.frame_time(), timing)
+            });
+            // Where the header ends, under the status bar. Read as it paints:
+            // the inset changes without a build.
+            let body = ctx.window_insets().padding().top
+                + theme::HEADER_TOP
+                + theme::CONTROL_SIZE
+                + theme::HEADER_BOTTOM;
+            let top = Point::new(0.0, body);
+            let stops = [0.0, 0.5, 1.0].map(|part: f32| {
+                let colour = wash_at(opacities, body + TOP_FADE * f64::from(part));
+                (part, colour.with_alpha(1.0 - part))
+            });
+            let fade =
+                Gradient::new_linear(top, Point::new(0.0, body + TOP_FADE)).with_stops(stops);
+            scene.fill_rect_brush(top, Size::new(size.width, TOP_FADE), &Brush::Gradient(fade));
+        }))
     }
 }
 
