@@ -1608,7 +1608,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "custom-titlebar"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-ui",
 ]
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "frust-assets"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-paths",
  "js-sys",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "frust-auth-session"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2183,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "frust-background-task"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "frust-beui"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-ui",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "frust-camera"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "frust-charts"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-reactive",
@@ -2242,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "frust-cli"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "frust-clipboard"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "arboard",
  "frust-plugin",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "frust-connectivity"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2280,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "frust-core"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "accesskit",
  "frust-hotpatch",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "frust-coretext"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "kurbo",
  "objc2-core-foundation",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "frust-cupertino"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-ui",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "frust-dap"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-drive",
  "frust-mcp",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "frust-database"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-paths",
  "log",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "frust-device-info"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-plugin",
  "jni 0.22.4",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "frust-devtools"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-devtools-protocol",
  "log",
@@ -2362,7 +2362,7 @@ dependencies = [
 
 [[package]]
 name = "frust-devtools-protocol"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "frust-drive"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "anyhow",
  "ar",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "frust-engine"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "frust-file-dialogs"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -2439,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "frust-gallery"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-beui",
  "frust-core",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "frust-glyph"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-reactive",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "frust-gpu"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "frust-haptics"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "frust-hotpatch"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "frust-i18n"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "fluent-bundle",
  "fluent-langneg",
@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "frust-i18n-macros"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "fluent-syntax",
  "proc-macro2",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "frust-iap"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "frust-plugin",
@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "frust-material"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-ui",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "frust-material-i18n"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-i18n",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "frust-mcp"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "anyhow",
  "axum",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "frust-models"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "frust-native-widgets"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "frust-network-image"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-paths",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "frust-notifications"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "frust-oauth-native"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -2718,7 +2718,7 @@ dependencies = [
 
 [[package]]
 name = "frust-onnx"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-models",
  "frust-paths",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "frust-paths"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "libc",
  "log",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "frust-permissions"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "frust-photo-library"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "frust-plugin"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "jni 0.22.4",
  "ndk-context",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "frust-qr"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-reactive",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "frust-reactive"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "any_spawner",
  "futures",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "frust-render"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "android_system_properties",
  "anyhow",
@@ -2832,7 +2832,7 @@ dependencies = [
 
 [[package]]
 name = "frust-scene"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "kurbo",
  "peniko",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "frust-secure-storage"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shadcn"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-ui",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "frust-share"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shared-preferences"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-paths",
  "frust-plugin",
@@ -2903,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-android"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "accesskit_android",
  "android_logger",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-common"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "base64 0.22.1",
  "frust-core",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-desktop"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "accesskit_winit",
  "anyhow",
@@ -2976,7 +2976,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-ios"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "accesskit",
  "accesskit_ios",
@@ -3000,7 +3000,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-linux"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-shell-desktop",
  "log",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-macos"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3028,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-web"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "console_error_panic_hook",
  "console_log",
@@ -3052,7 +3052,7 @@ dependencies = [
 
 [[package]]
 name = "frust-shell-windows"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-shell-desktop",
  "frust-theme",
@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "frust-testing"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -3102,7 +3102,7 @@ dependencies = [
 
 [[package]]
 name = "frust-text"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "fontique",
  "frust-paths",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "frust-text-raster"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-coretext",
  "frust-scene",
@@ -3143,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "frust-theme"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-text",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "frust-tui"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "frust-ui"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "any_spawner",
  "anyhow",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "frust-url-launcher"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "dispatch2",
  "frust-plugin",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "frust-video-player"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "frust-widgets"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-core",
  "frust-scene",
@@ -7871,7 +7871,7 @@ dependencies = [
 
 [[package]]
 name = "shadcn-demo"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "frust-shadcn",
  "frust-ui",
