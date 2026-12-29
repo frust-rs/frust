@@ -78,7 +78,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `core` | 18 | `shells` | 25 |
 | `development` | 10 | `standards` | 14 |
 | `devtools` | 4 | `testing` | 11 |
-| `limitations` | 32 | `tui` | 7 |
+| `limitations` | 33 | `tui` | 7 |
 | `native-widgets` | 6 | `widgets` | 20 |
 | `performance` | 6 | | |
 

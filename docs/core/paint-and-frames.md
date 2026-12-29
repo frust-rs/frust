@@ -13,8 +13,8 @@ pacing.
 | Module | Responsibility |
 |--------|-----------------|
 | `frust-core::retained` | `RetainedLedger`/`RetainedEntry` (`from_entries`, keyed by `RetainedKey`) — the renderer's resident-key ledger (each retained page's key, extent and scale as rasterized), published by the shell after submit and threaded into every paint through `PaintCtx::with_retained_ledger`; empty until a shell publishes |
-| `frust-scene::scene` / `builder` | `Scene`/`SceneBuilder`/`Command` — the renderer-agnostic vector display list consumed by `frust-render`. `Command::SceneTexture { id, dest, transform }` draws a caller-owned GPU texture scaled to fill `dest`; `id` is opaque scene-layer data (the same precedent `ShaderProgram`'s own id sets) only the render backend resolves — an unregistered id draws nothing. `Command::ShaderQuad`'s fragment-shader output is treated as premultiplied alpha and rendered by the engine into such a texture ahead of the scene pass |
-| `frust-scene::glyph` / `shader` | Carries shaped text and opaque WGSL shader handles from `frust-text` through the `Scene` |
+| `frust-scene::scene` / `builder` | `Scene`/`SceneBuilder`/`Command` — the renderer-agnostic vector display list consumed by `frust-render`. `Command::SceneTexture { id, dest, transform }` draws a caller-owned GPU texture scaled to fill `dest`; `id` is opaque scene-layer data (the same precedent `ShaderProgram`'s own id sets) only the render backend resolves — an unregistered id draws nothing. `Command::ShaderQuad`'s fragment-shader output is treated as premultiplied alpha and rendered by the engine into such a texture ahead of the scene pass; the command carries the draw's `time` and its `ShaderParams` |
+| `frust-scene::glyph` / `shader` | Carries shaped text from `frust-text`, opaque WGSL shader handles (`ShaderProgram`) and the values of one shader draw (`ShaderParams`) through the `Scene` |
 | `frust-core::repaint` | The process-wide repaint request: `request_repaint()` (any thread) advances a monotonic `repaint_generation()`, and `request_semantics_refresh()` a separate `semantics_refresh_generation()`; either runs the shell's `set_repaint_hook` wake once per owed edge, and the shell's `take_repaint_owed()` drain re-arms it |
 
 ## Data Flow
@@ -81,6 +81,20 @@ pacing.
   `RenderRoot` reads it before and after paint and bumps just the semantics generation, so the
   accessibility tree republishes with no retained boundary re-recorded.
 
+- A shader draw is `PaintScene::draw_shader_with(&program, dest, time, params)` (the same method is
+  on `SceneBuilder`), recorded as one `Command::ShaderQuad`. `ShaderParams` holds eight `f32` values
+  whose meaning is between the app and its shader (`ShaderParams::new([..])`, or `.with(index,
+  value)` on another set); `draw_shader(&program, dest, time)` passes zeros. Both methods default to
+  a no-op, so a sink that records shaders implements both. Call `ShaderProgram::new` once, in
+  retained state such as `Component::init`, and clone the handle: the compiled pipeline is cached by
+  the program's id and every `new` mints one, so a program made in `paint` or in a `Component`'s
+  `build` compiles again each time. What the fragment source reads is in
+  [gpu-pipelines-and-pools.md](../render/gpu-pipelines-and-pools.md)'s Shader Source Contract, one
+  program drawn twice in a frame in
+  [engine-pipelines-and-schedule.md](../render/engine-pipelines-and-schedule.md)'s Data Flow, and
+  the ready-made widget, `shader_view`, in
+  [canvas-and-surfaces.md](../widgets/canvas-and-surfaces.md).
+
 - A compile-time `Send` assertion on `Scene` guards a future render-thread split.
 
 ## Key Types
@@ -92,5 +106,5 @@ pacing.
 | `CornerRadii` / `DashPattern` / `TextAlign` / `TextOverflow` | Re-exported through `frust-core` and `frust::authoring`; the per-corner-rounding, dashed-stroke, and text-overflow vocabulary `PaintScene`/`frust-text` consume (see RENDER_ARCHITECTURE.md) |
 | `Scene` / `SceneBuilder` / `Command` | The renderer-agnostic vector display list |
 | `HostedSurface` / `HostedSurfaceFrame` / `HostedSurfaceId` | A subtree painted into a scene of its own for a shell-placed surface, its per-paint record and its identity (see [overlay-portal.md](overlay-portal.md)) |
-| `GlyphRun` / `ShaderProgram` | Shaped-text carrier and opaque shader handle riding through `Scene` |
+| `GlyphRun` / `ShaderProgram` / `ShaderParams` | Shaped-text carrier, opaque shader handle and the eight values of one shader draw, riding through `Scene` |
 | `request_repaint` / `request_semantics_refresh` / `repaint_on` / `RepaintBinding` | Paint-only repaint request and its semantics-only sibling (flat and under `frust::authoring`), and the rebuild-free signal bridge |

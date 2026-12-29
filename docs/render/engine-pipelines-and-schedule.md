@@ -37,4 +37,11 @@ refused, so put a blur or shadow outside the fading group.
   pre-pass into a pooled `frust_gpu::effects::ShaderEffects` target and the compiler lowers the quad
   through the same external-texture path `Command::SceneTexture` takes (see GPU Seam above). The
   remaining gap is the golden-oracle suite, which still cannot compare a shader-quad case;
-  `FRUST_ENGINE_NO_SHADER_EFFECTS` is the kill switch for the whole path.
+  `FRUST_ENGINE_NO_SHADER_EFFECTS` is the kill switch for the whole path. `HeadlessRenderer` does
+  not run the pre-pass, so it draws no shader (`shader-quads-not-drawn-headless`).
+- One program renders once per frame, into one target sized to the largest extent its quads ask for.
+  When a `ShaderProgram` is drawn more than once in a frame, every draw shows the `time` and
+  `params` of its first rendered quad in painter order. A zero-size or clipped quad counts as
+  rendered, and so does an off-screen one unless `ShaderQuadPass::set_frame_target_extent` was
+  called, which `frust-render` does not do. Views that need their own values each need their own
+  `ShaderProgram` (`shader-program-shared-values`).

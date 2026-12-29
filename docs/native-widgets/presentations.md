@@ -100,6 +100,8 @@ a frust view is a second form (Android and iOS):
   and unmounts the body, so a sheet never stays up empty.
 - **What stays native.** The title, the grabber, the detents and every way to close the sheet
   (Back, a drag down, `dismiss`) belong to the Material sheet; the body draws only below the title.
+  An OS control or an overlay inside the body is not shown
+  ([`native-sheet-view-nested-views-not-shown`](../limitations/native-widgets-chrome-presentation.md)).
   A close ends the sheet as `Dismissed(User)` or, through the handle, `Dismissed(Programmatic)`.
   On iOS the arm asks the shell for the body's view about every 16 ms after presenting, keeps it
   hidden until its container has a size, and hands it back before the outcome on every ending.

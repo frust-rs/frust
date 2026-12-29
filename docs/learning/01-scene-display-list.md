@@ -49,8 +49,8 @@ composited at `alpha` until the matching `PopLayer` ·
 beneath it in the scene (the platform-view hole-punch's sole v1 producer) ·
 `Path{path, style, brush, transform}` — fill or stroke an arbitrary vector
 path (e.g. an arc), under a transform ·
-`ShaderQuad{program, dest, transform, time}` — a fragment-shader-filled rect
-(the shader-showcase pre-pass). It lowers through
+`ShaderQuad{program, dest, transform, time, params}` — a fragment-shader-filled rect
+(the shader-showcase pre-pass); `params` is a `ShaderParams`, eight `f32` values the app chooses. It lowers through
 `crates/frust-engine/src/compile/mod.rs` — see `note_shader_quad_culled`
 for debug-level logging when the pre-pass deliberately culled it (the quad does
 not intersect the frame's target), and `note_shader_quad_unrendered` for a

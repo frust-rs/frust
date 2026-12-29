@@ -53,4 +53,7 @@ Read when: adding an animation, reading a frame time, requesting frames, or hono
   still `reduce_motion`-honoring, just at an explicit interval rather than the theme's default rate.
   `TextInput`'s caret is the shipped example, with one deliberate exception to the freeze-in-place
   rule above: it freezes **visible** rather than hidden (a position cue must stay legible) while
-  still dropping all frame requests when frozen.
+  still dropping all frame requests when frozen. `shader_view` is paced the same way, with two
+  opt-outs the app must choose: `.unpaced(true)` requests bare frames, for a picture that fills the
+  screen or must stay in step with app-driven motion, at a higher power cost, and an explicit
+  `.animating(true)` keeps it running under `reduce_motion`.
