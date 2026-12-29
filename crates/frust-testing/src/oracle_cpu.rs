@@ -973,6 +973,7 @@ fn encode_commands(commands: &[Command], root: Affine, painter: &mut Painter<'_>
                 dest,
                 transform,
                 time: _,
+                params: _,
             } => {
                 // No shader pre-pass exists without a GPU, and the engine
                 // compiler does not lower this command yet either
