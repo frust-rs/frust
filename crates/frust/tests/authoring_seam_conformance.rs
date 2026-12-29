@@ -147,7 +147,7 @@ fn workspace_root() -> PathBuf {
 /// The six migrated production consumers this scan locks the authoring seam
 /// against, each a `src/` directory relative to the workspace root.
 /// `benchmarks/frust_bench` sits inside the root workspace graph;
-/// the five `examples/*` entries are standalone workspaces (their own
+/// the six `examples/*` entries are standalone workspaces (their own
 /// `[workspace]`, own `Cargo.lock` — root `Cargo.toml`'s `exclude` list)
 /// reached here purely by relative path from `CARGO_MANIFEST_DIR`, the same
 /// way any other source-scan conformance test in this repo reaches outside
@@ -159,6 +159,7 @@ const CONSUMER_SRC_DIRS: &[&str] = &[
     "examples/glyph-catalog/src",
     "examples/playground/src",
     "examples/native-widgets-demo/src",
+    "examples/showcase/src",
 ];
 
 /// True if `name` (a single path component) is a directory this scan must
