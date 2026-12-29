@@ -126,13 +126,13 @@ and it fails without a message. Overlays registered in the body are dropped too.
 OS controls work only on a page.
 
 So Bought/Sold and the date can be drawn in an OS sheet, or be OS controls on a
-page. The owner's ruling is pending, and `nav::ADD_OPENS_AS` is the one place that
-holds it:
+page. The app shows Add as a page; `nav::ADD_OPENS_AS` is the one place that
+holds the choice:
 
 | Value | Add opens as | Bought/Sold and date |
 |---|---|---|
-| `OpensAs::OsSheet` (now) | an OS sheet | drawn |
-| `OpensAs::Page` | a page that slides up over the tabs | `native_segmented`, `native_date_picker` |
+| `OpensAs::OsSheet` | an OS sheet | drawn |
+| `OpensAs::Page` (now) | a page that slides up over the tabs | `native_segmented`, `native_date_picker` |
 
 **The tab bar and a page.** The navigator keeps the shell mounted under a page, and
 the OS bar is not part of what the page covers. So the shell gives the bar no tabs

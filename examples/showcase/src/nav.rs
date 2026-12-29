@@ -58,11 +58,11 @@ pub enum OpensAs {
 
 /// How the Add screen opens, and the only place that decides it.
 ///
-/// **The owner's ruling is pending.** [`OpensAs::OsSheet`]: Add stays an OS
-/// sheet, and Bought/Sold and the date are drawn. [`OpensAs::Page`]: Add is a
-/// page with the OS segmented control and date picker. `sheets/add.rs` is the
+/// [`OpensAs::Page`]: Add is a page with the OS segmented control and date
+/// picker, which an OS sheet's body cannot show. [`OpensAs::OsSheet`] would keep
+/// Add an OS sheet with Bought/Sold and the date drawn. `sheets/add.rs` is the
 /// body either way, and nothing else changes with this value.
-pub const ADD_OPENS_AS: OpensAs = OpensAs::OsSheet;
+pub const ADD_OPENS_AS: OpensAs = OpensAs::Page;
 
 impl Sheet {
     const fn opens_as(self) -> OpensAs {
