@@ -9,11 +9,11 @@ are being filled in.
 |---|---|---|
 | `src/lib.rs` | `ShowcaseApp`: the OS sheets' host around the navigator; the app entry | done, shared |
 | `src/nav.rs` | `AppNav`, `Sheet`, `SheetScope`, `ADD_OPENS_AS`: every way to move | done, shared |
-| `src/shell.rs` | The OS tab bar, the washes, the header, the tab change | done, shared |
+| `src/shell.rs` | The OS tab bar, the fade behind it, the washes, the header, the tab change | done, shared |
 | `src/theme.rs` | Palette, type tokens, radii, metrics, the theme | done, shared |
 | `src/data.rs` | Sample data, price paths, figures in words | done, shared |
 | `src/icons.rs` | Line icons and the tab icons' bytes | done, shared |
-| `src/widgets/` | `RangeControl`, `LetterDisc`, `DisclosureRow`, `ValueRow`, `DetailText` | done, shared |
+| `src/widgets/` | `RoundButton`, `PillButton`, `RangeControl`, `LetterDisc`, `DisclosureRow`, `ValueRow`, `DetailText` | done, shared |
 | `src/tabs/mod.rs` | `Tab`, `TabProps` | done, shared |
 | `src/sheets/mod.rs` | Which body a sheet has, and its ground | done, shared |
 | `src/launch.rs` | `LaunchScreen`, `ENTER_LABEL` | placeholder, card b |
@@ -45,19 +45,27 @@ Order:
 
 - **b** waits for the `shader_view` widget, which does not exist yet.
 - **c and d can run at the same time**, because what both use is already here:
-  `src/widgets/`, and the props of `ValueChart`. Card d calls `ValueChart` and
-  never edits `src/charts/`; card c replaces its drawing and never its props.
+  `src/widgets/`, the tokens, the data, and the props of `ValueChart`. Card d calls
+  `ValueChart` and never edits `src/charts/`; card c replaces its drawing and never
+  its props.
 - `ValueChart` is the only shared chart. The small lines are on the Markets tab
   only, the donut and the dividend bars on Insights only, and the earnings columns
   in the asset sheet only, so card d draws those in `sheets/earnings.rs`.
 
-Two names in the placeholders must stay:
+Three names in the placeholders must stay:
 
-- `ENTER_LABEL` in `launch.rs` is the accessibility label of the one control that
-  enters the app. Card b may change its text, not its meaning: every app test goes
-  in through it.
+- `ENTER_LABEL` in `launch.rs` is the label of the one control on the launch
+  screen's first view that enters the app, "Continue with phone". Every app test
+  goes in through it. The email form's "Continue" calls `enter_app` too, under its
+  own label.
 - The header's add button is "Add transaction"; `tests/common/` knows the tabs by
   it.
+- The Add sheet has a button "Close"; `tests/shell.rs` leaves the sheet by it.
+
+The launch background animates for ever, so `launch()` in `tests/common/` runs a
+fixed 200 frames, past the entrance, and a test on that screen pumps frames too:
+`pump_and_settle` panics there. After `enter()` it works, because entering tears
+the launch screen down.
 
 ## Moving around
 
@@ -91,6 +99,14 @@ A sheet's body is a component with a `scope: SheetScope`.
   change the Watchlist on the Markets tab, and it is forgotten with the sheet.
 - An OS sheet's body reaches the app through signals and `scope`, not through a
   parent's state.
+- **The asset chooser of the Add screen is a list in the sheet's own place**, as
+  `Earnings` takes the place of the asset sheet's body. It is not a system select
+  and not a menu: an OS sheet's body drops both. `AddSheet` keeps a signal that
+  says whether the list shows, and builds either the form or the list. A tap on
+  the Asset row sets it. A tap on an asset of the list (`AssetId::ALL`) writes the
+  chosen asset and clears it; the list's back button clears it and changes nothing
+  else. The form is torn down while the list shows, so the amount, Bought or Sold,
+  the date and the asset are signals of `AddSheet`, not of the form.
 - One finger reaches an OS sheet's body, and the sheet takes a vertical drag that
   no scroll view uses.
 
@@ -110,6 +126,14 @@ holds it:
 | `OpensAs::OsSheet` (now) | an OS sheet | drawn |
 | `OpensAs::Page` | a page that slides up over the tabs | `native_segmented`, `native_date_picker` |
 
+**The tab bar and a page.** The navigator keeps the shell mounted under a page, and
+the OS bar is not part of what the page covers. So the shell gives the bar no tabs
+while a page is up (`AppNav::page_is_up`), and all tabs again when the page starts
+to close. This also covers a sheet the OS refused. Reading the plugin, an empty
+list hides the bar on iOS, makes the Android view `GONE`, and removes the drawn
+row; only the drawn one is tested. **How it looks on a phone is unverified**: check
+that the bar goes and comes back without a jump of the page under it.
+
 `sheets/add.rs` is the body either way, with the same `asset` and `scope` props.
 The conductor sets the constant before card d starts; card d builds the matching
 controls and touches nothing else.
@@ -118,7 +142,9 @@ controls and touches nothing else.
 
 - It starts under the header, 104 px down on the design's screen, and runs to the
   bottom edge. On iOS the tab bar floats over it: keep `safe_area(..).top(false)`
-  inside the scroller, as the placeholders do.
+  inside the scroller, as the placeholders do. The shell fades the rows out behind
+  the bar; a body draws no fade. On Android the bar stands under the body and the
+  bottom inset is 0, so there is none.
 - Keep `props.scroll` on its vertical scroller. The shell uses it to put the body
   back where it was when its tab is chosen again, and to scroll to the top on a
   second tap.
@@ -131,6 +157,11 @@ controls and touches nothing else.
 
 ## Shared pieces
 
+- `RoundButton { icon, label, ink, icon_size, on_press }`: 44 px. The header's add
+  button, back and the star in the asset sheet, close in Add and Earnings.
+- `PillButton { label, height, fill, ink, on_press }`: as wide as its place. White
+  or black at `theme::LAUNCH_BUTTON` on the launch screen, white at
+  `theme::SHEET_BUTTON` at the foot of a sheet.
 - `RangeControl { selected, ground }`: `theme::PANEL` over a tab's wash,
   `theme::SHEET` on a black page.
 - `LetterDisc::row(asset)`, `::header(asset)`, `::count(n)`.
@@ -138,7 +169,12 @@ controls and touches nothing else.
   component. `ValueRow` is the same row without a body, for the asset sheet's
   Earnings row; `DetailText` is the sentence under an Insights row.
 - `ValueChart { path, height, scrub }`: `scrub` is `None` unless a finger is on the
-  chart. Clear it when the range changes.
+  chart. Only the chart writes it.
 - `PricePath::reading(scrubbed)` gives a chart page all its words, for the whole
   range or for one sample. A `Tone` says whether a figure is a gain or a loss;
   `theme::tone_color` gives its colour.
+- `data::TODAY`, `days_before_today(days)` and `date_label(year, month, day)`, which
+  gives "Dec 29, 2026". Months count from 1, as in the plugin's `CivilDate`.
+- Tokens one screen each asks for: `LAUNCH_GROUND` and `PLACEHOLDER_ON_LIGHT` (b);
+  `EMPTY` for the search with no match (c); `LONG_NOTE`, `EARNINGS_RADIUS` and
+  `QUARTER_RADIUS` for the earnings (d). `CAPTION` is for c and d.

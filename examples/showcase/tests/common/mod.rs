@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use frust::accesskit::Role;
 use frust::kurbo::Size;
@@ -24,17 +25,21 @@ pub fn one_app() -> MutexGuard<'static, ()> {
     APP.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The app on its launch screen.
+/// The app on its launch screen, past its 1.95 s entrance. It does not settle:
+/// the launch background animates for ever.
 pub fn launch() -> Tester<(), impl View<()>> {
     let options = TesterOptions::default().theme(theme::theme());
     let mut tester = Tester::new_with(PHONE, &options, || {
         ((), |_: &mut ()| component(ShowcaseApp))
     });
-    tester.pump_and_settle();
+    for _ in 0..200 {
+        tester.pump(Duration::from_millis(16));
+    }
     tester
 }
 
-/// The app on its first tab.
+/// The app on its first tab. Settling works again here: the launch screen has
+/// been torn down.
 pub fn enter() -> Tester<(), impl View<()>> {
     let mut tester = launch();
     tester.tap(find::label(Role::Button, ENTER_LABEL));

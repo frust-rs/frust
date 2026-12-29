@@ -8,13 +8,13 @@ use frust::{
 use crate::nav::AppNav;
 use crate::theme;
 
-/// What a screen reader calls the action that enters the app. The one stable
-/// name on this screen: however the screen looks, exactly one control carries
-/// it, and a tap on that control alone calls [`AppNav::enter_app`]. The tests
-/// enter the app through it.
-pub const ENTER_LABEL: &str = "Continue";
+/// The label of the control on this screen's first view that enters the app.
+/// However the screen looks, exactly one control carries it and a tap on it
+/// calls [`AppNav::enter_app`]: the tests enter the app through it. The email
+/// form's "Continue" enters the app too, under its own label.
+pub const ENTER_LABEL: &str = "Continue with phone";
 
-/// The first screen, on black. Every way on ends in [`AppNav::enter_app`].
+/// The first screen, on [`theme::LAUNCH_GROUND`]. Every way on ends in [`AppNav::enter_app`].
 pub struct LaunchScreen {
     /// Enters the app.
     pub nav: AppNav,
@@ -40,7 +40,7 @@ impl Component for LaunchScreen {
                         .label_style(theme::TITLE.style(theme::ON_LIGHT)),
                 ),
         ))
-        .fill(theme::GROUND)
+        .fill(theme::LAUNCH_GROUND)
         .expand()
     }
 }

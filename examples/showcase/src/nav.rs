@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use frust::{
-    Curve, GetUntracked, NavigatorController, PageTransition, PushOptions, RwSignal, Set, Timing,
-    TransitionSpec, Update, component, spawn_local,
+    Curve, Get, GetUntracked, NavigatorController, PageTransition, PushOptions, RwSignal, Set,
+    Timing, TransitionSpec, Update, component, spawn_local,
 };
 use frust_native_widgets::{
     Detent, PresentError, SheetContent, SheetHandle, SheetSpec, show_native_sheet_view,
@@ -51,7 +51,8 @@ pub enum OpensAs {
     /// shown, so the body draws every control itself.
     OsSheet,
     /// A page that slides up over the tabs. OS controls work in it, but the OS
-    /// grabber, corners and drag to dismiss are missing.
+    /// grabber, corners and drag to dismiss are missing. The OS tab bar goes
+    /// away while it is up (`AppNav::page_is_up`).
     Page,
 }
 
@@ -96,6 +97,9 @@ struct Up {
     /// Tells this opening from an earlier one of the same sheet.
     id: u64,
     sheet: Sheet,
+    /// Whether it is a page of the navigator, by choice or because the OS
+    /// refused the sheet.
+    page: bool,
     /// The OS sheet's handle; `None` for a page.
     handle: Option<SheetHandle>,
 }
@@ -125,6 +129,13 @@ impl AppNav {
         self.open_as(sheet, sheet.opens_as());
     }
 
+    /// Whether a sheet is up as a page. The shell reads it while it builds, to
+    /// take the OS tab bar away: the shell stays mounted under the page, and the
+    /// bar is not part of what the page covers.
+    pub(crate) fn page_is_up(&self) -> bool {
+        self.slot.up.get().is_some_and(|up| up.page)
+    }
+
     fn open_as(&self, sheet: Sheet, how: OpensAs) {
         let slot = self.slot;
         if slot.up.get_untracked().is_some() {
@@ -134,6 +145,7 @@ impl AppNav {
         let up = Up {
             id: slot.last_id.get_untracked(),
             sheet,
+            page: false,
             handle: None,
         };
         slot.up.set(Some(up));
@@ -172,14 +184,15 @@ impl AppNav {
                     if !matches!(error, PresentError::Unsupported) {
                         log::warn!("showcase: no OS sheet, opening a page: {error}");
                     }
-                    slot.up.set(Some(up));
                     nav.push(up);
                 }
             }
         });
     }
 
+    /// Opens `up` as a page, and records that it is one.
     fn push(&self, up: Up) {
+        self.slot.up.set(Some(Up { page: true, ..up }));
         let scope = SheetScope {
             slot: self.slot,
             id: up.id,
@@ -256,8 +269,8 @@ impl SheetScope {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use frust::kurbo::Size;
-    use frust::testing::{Tester, TesterOptions};
-    use frust::{View, navigator, text};
+    use frust::testing::{Tester, TesterOptions, find};
+    use frust::{View, button, navigator, text};
     use frust_native_widgets::native_sheet_host;
 
     use super::*;
@@ -302,6 +315,8 @@ mod tests {
         nav.open(ADD);
         app.pump_and_settle();
         assert_eq!((nav.pages.depth(), up(&nav)), (2, Some(LARKWYN)));
+        // The OS refused the sheet here, so it is a page.
+        assert!(nav.page_is_up());
 
         // Back, which the scope does not see, frees the place too.
         nav.pages.pop();
@@ -335,5 +350,31 @@ mod tests {
         scope(&nav).close();
         app.pump_and_settle();
         assert_eq!((nav.pages.depth(), up(&nav)), (1, None));
+        assert!(!nav.page_is_up());
+    }
+
+    /// The launch screen animates for ever, so a test that settles after
+    /// [`AppNav::enter_app`] works only because that screen is torn down.
+    #[test]
+    fn entering_the_app_tears_the_launch_screen_down() {
+        let options = TesterOptions::default().theme(theme::theme());
+        let mut app = Tester::new_with(Size::new(390.0, 844.0), &options, || {
+            let state = AppState { nav: AppNav::new() };
+            (state, |state: &mut AppState| {
+                navigator(&state.nav.pages, || {
+                    button("Endless", |_: &mut AppState| {}).loading(true)
+                })
+            })
+        });
+        let nav = app.state().nav.clone();
+        for _ in 0..200 {
+            app.pump(Duration::from_millis(16));
+        }
+        assert!(app.pump(Duration::from_millis(16)).needs_frame);
+
+        nav.enter_app();
+        app.pump_and_settle();
+        assert_eq!(nav.pages.depth(), 1);
+        assert!(app.find(&find::label_text("Endless")).is_empty());
     }
 }

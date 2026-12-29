@@ -16,8 +16,10 @@ use crate::data::Tone;
 
 // --- Palette ------------------------------------------------------------------
 
-/// The ground every screen sits on.
+/// The ground every screen but the launch screen sits on.
 pub const GROUND: Color = Color::from_rgb8(0x00, 0x00, 0x00);
+/// The launch screen's ground, under its shader.
+pub const LAUNCH_GROUND: Color = Color::from_rgb8(0x0B, 0x08, 0x20);
 /// Primary text and icons.
 pub const TEXT: Color = Color::from_rgb8(0xFF, 0xFF, 0xFF);
 /// Unselected labels in a segmented control, and long notes.
@@ -30,6 +32,8 @@ pub const TEXT_BODY: Color = Color::from_rgb8(0xB4, 0xB4, 0xBB);
 pub const TEXT_ON_TINT: Color = Color::from_rgb8(0xA9, 0xAE, 0xC9);
 /// Secondary text, placeholders and chevrons.
 pub const TEXT_MUTED: Color = Color::from_rgb8(0x9C, 0x9C, 0xA4);
+/// The placeholder in the launch screen's white email field.
+pub const PLACEHOLDER_ON_LIGHT: Color = Color::from_rgb8(0x6A, 0x6A, 0x72);
 /// Text and icons on a white fill.
 pub const ON_LIGHT: Color = Color::from_rgb8(0x00, 0x00, 0x00);
 /// A gain.
@@ -216,14 +220,20 @@ pub const ROW: TypeToken = TypeToken::new(17.0, 22.0, MEDIUM, 0.0);
 pub const CHANGE: TypeToken = TypeToken::new(16.0, 22.0, MEDIUM, 0.0);
 /// A segment of a wide segmented control.
 pub const SEGMENT: TypeToken = TypeToken::new(16.0, 20.0, SEMIBOLD, 0.0);
+/// The line that says a search found nothing.
+pub const EMPTY: TypeToken = TypeToken::new(17.0, 25.0, REGULAR, 0.0);
+/// The note at the foot of the earnings panel.
+pub const LONG_NOTE: TypeToken = TypeToken::new(16.0, 24.0, REGULAR, 0.0);
 /// A plain line under a large figure.
 pub const NOTE: TypeToken = TypeToken::new(16.0, 22.0, REGULAR, 0.0);
 /// A range button.
 pub const RANGE: TypeToken = TypeToken::new(15.0, 20.0, SEMIBOLD, 0.0);
 /// A card's small title.
 pub const CARD_TITLE: TypeToken = TypeToken::new(15.0, 20.0, MEDIUM, 0.0);
-/// Explanations and captions.
+/// Explanations of more than one line.
 pub const BODY: TypeToken = TypeToken::new(15.0, 22.0, REGULAR, 0.0);
+/// A one-line caption: a card's small labels and a rating bar's name and figure.
+pub const CAPTION: TypeToken = TypeToken::new(15.0, 20.0, REGULAR, 0.0);
 /// An allocation pill.
 pub const PILL: TypeToken = TypeToken::new(13.0, 18.0, MEDIUM, 0.0);
 /// A month under its bar.
@@ -246,7 +256,11 @@ pub const INDEX_RADIUS: f64 = 20.0;
 pub const CONTROL_RADIUS: f64 = 22.0;
 /// The thumb inside a segmented control.
 pub const THUMB_RADIUS: f64 = 18.0;
-/// A key and an earnings column.
+/// The earnings panel's two top corners.
+pub const EARNINGS_RADIUS: f64 = 34.0;
+/// The column of the chosen quarter.
+pub const QUARTER_RADIUS: f64 = 18.0;
+/// A key of the keypad.
 pub const KEY_RADIUS: f64 = 20.0;
 
 /// The space at both sides of a screen.
@@ -373,7 +387,12 @@ fn type_scale() -> TypeScale {
 mod tests {
     use frust::authoring::text::TextContext;
 
+    use frust::kurbo::Size;
+    use frust::testing::{Tester, find};
+    use frust::text;
+
     use super::*;
+    use crate::data::INDICES;
 
     #[test]
     fn the_bundled_file_registers_under_the_family_the_scale_names() {
@@ -381,6 +400,22 @@ mod tests {
             .register_fonts(INTER.to_vec())
             .expect("the bundled font registers");
         assert!(families.iter().any(|family| family.name == FONT_FAMILY));
+    }
+
+    /// A card of the Markets tab has 82 px for the name of its index.
+    #[test]
+    fn an_index_name_fits_one_line_of_its_card() {
+        install();
+        for index in INDICES {
+            let mut tester = Tester::new(
+                (),
+                move |_| text(index.name).style(CARD_TITLE.style(TEXT)),
+                Size::new(390.0, 40.0),
+            );
+            tester.pump_and_settle();
+            let width = tester.bounds(&find::text(index.name)).width();
+            assert!(width > 20.0 && width <= 82.0, "{}: {width}", index.name);
+        }
     }
 
     #[test]

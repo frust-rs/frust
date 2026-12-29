@@ -1,13 +1,17 @@
 //! The main screen: the OS tab bar, the wash behind the tabs, the header and
 //! the body of the chosen tab.
 
+use std::rc::Rc;
+
+use frust::kurbo::{Point, Size};
 use frust::motion::animated_opacity;
 use frust::motion::patterns::{FadeThrough, SharedAxis};
 use frust::motion::switcher::pattern_switcher;
+use frust::peniko::{Brush, Gradient};
 use frust::{
     Align, Alignment, AnimateTo, Component, CrossAxisAlignment, Curve, EdgeInsets, EitherOf3, Get,
-    Padding, RwSignal, ScrollController, SizedBox, Update, View, clip, colored_box, column,
-    component, container, icon, icon_button, row, safe_area, semantics, stack, text,
+    Padding, RwSignal, ScrollController, SizedBox, Update, View, canvas, clip, colored_box, column,
+    component, container, icon, ignore_pointer, row, safe_area, semantics, stack, text,
 };
 use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
@@ -16,12 +20,17 @@ use crate::tabs::insights::{InsightsState, InsightsTab};
 use crate::tabs::markets::{MarketsHeader, MarketsState, MarketsTab};
 use crate::tabs::portfolio::{PortfolioState, PortfolioTab};
 use crate::tabs::{Tab, TabProps};
+use crate::widgets::RoundButton;
 use crate::{icons, theme};
 
 /// The avatar's figure, larger than its slot so its shoulders are cut.
 const AVATAR_FIGURE_SIZE: f64 = 36.0;
 /// The space between the header's three parts.
 const HEADER_GAP: f64 = 12.0;
+/// How far above the OS bar the page begins to fade.
+const FADE_ABOVE_BAR: f64 = 24.0;
+/// How far down the fade the ground is solid, as a part of its height.
+const FADE_SOLID_FROM: f32 = 0.8;
 /// How long a second tap on a tab takes to reach the top.
 const TO_TOP: AnimateTo = AnimateTo {
     duration_ms: 350.0,
@@ -126,8 +135,15 @@ impl Component for Shell {
 
         let selection = state.selection;
         let to_top = state.to_top;
-        let tabs = Tab::ALL
-            .into_iter()
+        // The bar is the OS's own, over everything Frust draws: a page that
+        // covers this screen does not cover the bar. No tabs, no bar.
+        let shown: &[Tab] = if self.nav.page_is_up() {
+            &[]
+        } else {
+            &Tab::ALL
+        };
+        let tabs = shown
+            .iter()
             .map(|tab| {
                 TabItem::new(
                     tab.id(),
@@ -137,7 +153,10 @@ impl Component for Shell {
             })
             .collect();
         stack().child(component(Wash { tab: current })).child(
-            native_scaffold(page)
+            native_scaffold(stack().child(page).child(component(BottomFade)))
+                // Its fade has a band at the top too, which would lay the ground
+                // over the wash. `BottomFade` is the bottom one.
+                .no_edge_fade()
                 .tabs(tabs, current.id())
                 .on_tab_select(move |id| {
                     if let Some(tab) = Tab::from_id(id.as_str()) {
@@ -209,6 +228,7 @@ impl Component for Header {
                 state: self.markets,
             })),
         };
+        let nav = self.nav.clone();
         Padding(
             EdgeInsets::symmetric(theme::GUTTER, 0.0),
             SizedBox(None, Some(theme::CONTROL_SIZE)).child(
@@ -221,8 +241,12 @@ impl Component for Header {
                         pattern_switcher(self.tab.id(), FadeThrough, middle)
                             .timing(theme::TAB_CHANGE),
                     )
-                    .child(component(AddButton {
-                        nav: self.nav.clone(),
+                    .child(component(RoundButton {
+                        icon: icons::PLUS,
+                        label: "Add transaction".to_string(),
+                        ink: theme::TEXT,
+                        icon_size: 24.0,
+                        on_press: Rc::new(move || nav.open(Sheet::Add(None))),
                     })),
             ),
         )
@@ -255,28 +279,83 @@ impl Component for Avatar {
     }
 }
 
-/// The round button that opens the Add sheet.
-struct AddButton {
-    nav: AppNav,
-}
+/// The page's end at the bottom of the screen: rows fade out where the OS bar
+/// floats over them. Only iOS floats it, and the bottom inset the page is given
+/// says so. The Android bar and the drawn one stand under the page and take
+/// that inset, so nothing is drawn there.
+struct BottomFade;
 
-impl Component for AddButton {
+impl Component for BottomFade {
     type State = ();
 
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let nav = self.nav.clone();
-        container(
-            icon_button(icons::PLUS, "Add transaction", move |_: &mut ()| {
-                nav.open(Sheet::Add(None));
+        // Read as it paints: the inset changes without a build.
+        ignore_pointer(canvas(|scene, size: Size, ctx| {
+            let inset = ctx.window_insets().padding().bottom;
+            if inset <= 0.0 {
+                return;
+            }
+            let height = inset + FADE_ABOVE_BAR;
+            let top = Point::new(0.0, size.height - height);
+            let fade = Gradient::new_linear(top, Point::new(0.0, size.height)).with_stops([
+                (0.0, theme::GROUND.with_alpha(0.0)),
+                (FADE_SOLID_FROM, theme::GROUND),
+                (1.0, theme::GROUND),
+            ]);
+            scene.fill_rect_brush(top, Size::new(size.width, height), &Brush::Gradient(fade));
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use frust::kurbo::Rect;
+    use frust::testing::{Tester, TesterOptions};
+    use frust::{WindowEdgeInsets, WindowInsets, WindowMetrics};
+    use frust_scene::Command;
+
+    use super::*;
+
+    /// The gradient boxes a [`BottomFade`] alone on the screen paints.
+    fn fades<V: View<()>>(tester: &mut Tester<(), V>) -> Vec<Rect> {
+        tester
+            .scene()
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::FillRect {
+                    rect,
+                    brush: Brush::Gradient(_),
+                    transform,
+                } => Some(transform.transform_rect_bbox(*rect)),
+                _ => None,
             })
-            .ink(theme::TEXT)
-            .icon_size(24.0)
-            .slot_size(theme::CONTROL_SIZE),
-        )
-        .fill(theme::CONTROL)
-        .border(theme::CONTROL_BORDER, 1.0)
-        .radius(theme::CONTROL_RADIUS)
+            .collect()
+    }
+
+    #[test]
+    fn the_page_fades_out_under_a_floating_bar_only() {
+        let size = Size::new(390.0, 844.0);
+        let mut tester = Tester::new_with(size, &TesterOptions::default(), || {
+            ((), |_: &mut ()| component(BottomFade))
+        });
+        tester.pump_and_settle();
+        assert_eq!(fades(&mut tester), []);
+
+        // The bar comes, and goes again.
+        for (bottom, expected) in [
+            (83.0, vec![Rect::new(0.0, 737.0, 390.0, 844.0)]),
+            (0.0, vec![]),
+        ] {
+            let insets = WindowInsets {
+                view_padding: WindowEdgeInsets::new(0.0, 47.0, 0.0, bottom),
+                ..WindowInsets::default()
+            };
+            tester.set_metrics(WindowMetrics::new(size, 1.0, insets));
+            tester.pump_and_settle();
+            assert_eq!(fades(&mut tester), expected, "{bottom}");
+        }
     }
 }

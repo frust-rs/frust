@@ -20,8 +20,7 @@ pub const ASSET_HEIGHT: f64 = 200.0;
 ///   [`theme::CHART_BASE`]; a caller passes no colours.
 /// * While a finger is on the chart, `scrub` holds the index of the nearest
 ///   sample, `0..=PricePath::STEPS`; otherwise `None`. The chart only writes it.
-///   The caller hands it to [`PricePath::reading`] for its words, and clears it
-///   when it changes `path`.
+///   The caller hands it to [`PricePath::reading`] for its words.
 ///
 /// The drawing is a placeholder: one line in the colour of the whole change,
 /// without the base line, the area or the end dot. Card b8-02c replaces it.

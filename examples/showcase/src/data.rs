@@ -451,7 +451,7 @@ impl Range {
             }
             _ => {
                 let (year, month, day) = days_before_today((left * self.days()).round() as u32);
-                let name = MONTH_NAMES[month];
+                let name = month_name(month);
                 if self == Range::All {
                     format!("by {name} {year}")
                 } else {
@@ -466,34 +466,50 @@ impl Range {
 const CLOSE_MINUTE: u32 = 16 * 60;
 const TRADING_MINUTES: f64 = 390.0;
 
-/// The sample's "today", as year, zero-based month and day.
-const TODAY: (i32, usize, u32) = (2026, 11, 29);
+/// The sample's "today", as year, month and day. The month is 1 for January, as
+/// `frust_native_widgets::CivilDate::new` takes it.
+pub const TODAY: (i32, u8, u8) = (2026, 12, 29);
 
 const MONTH_NAMES: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// The date `days` before [`TODAY`], as year, zero-based month and day.
-fn days_before_today(mut days: u32) -> (i32, usize, u32) {
+/// The date `days` before [`TODAY`], in the same form.
+pub fn days_before_today(mut days: u32) -> (i32, u8, u8) {
     let (mut year, mut month, mut day) = TODAY;
-    while days >= day {
-        days -= day;
-        if month == 0 {
-            month = 11;
+    while days >= u32::from(day) {
+        days -= u32::from(day);
+        if month == 1 {
+            month = 12;
             year -= 1;
         } else {
             month -= 1;
         }
         day = days_in_month(year, month);
     }
-    (year, month, day - days)
+    // Less than `day`, so it fits.
+    (year, month, day - days as u8)
 }
 
-fn days_in_month(year: i32, month: usize) -> u32 {
+/// A date as the Add sheet writes it: `Dec 29, 2026`. The month is 1 for
+/// January.
+///
+/// # Panics
+///
+/// When `month` is not `1..=12`.
+pub fn date_label(year: i32, month: u8, day: u8) -> String {
+    format!("{} {day}, {year}", month_name(month))
+}
+
+fn month_name(month: u8) -> &'static str {
+    MONTH_NAMES[usize::from(month) - 1]
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
     match month {
-        1 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        1 => 28,
-        3 | 5 | 8 | 10 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
 }
@@ -787,7 +803,7 @@ pub const NO_MATCH: &str = "Nothing matches. Try a company, a coin or a ticker l
 /// One of the three index cards.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Index {
-    /// A generic name.
+    /// A generic name, short enough for one line of a card.
     pub name: &'static str,
     /// Today's change in percent.
     pub day: f64,
@@ -805,17 +821,17 @@ impl Index {
 /// The index cards, left to right.
 pub const INDICES: [Index; 3] = [
     Index {
-        name: "Large-cap index",
+        name: "Large cap",
         day: 0.82,
         seed: 3,
     },
     Index {
-        name: "Tech index",
+        name: "Tech",
         day: 1.22,
         seed: 8,
     },
     Index {
-        name: "Industrials index",
+        name: "Industrials",
         day: 0.65,
         seed: 14,
     },
@@ -928,6 +944,10 @@ impl Quarter {
     }
 }
 
+/// What was expected of the first quarter: a price in dollars, not pi.
+#[allow(clippy::approx_constant)]
+const FIRST_QUARTER_EXPECTED: f64 = 3.14;
+
 /// The five quarters of the earnings chart; every stock shares them. The last
 /// reported one is [`LATEST_QUARTER`].
 pub const EARNINGS: [Quarter; 5] = [
@@ -935,7 +955,7 @@ pub const EARNINGS: [Quarter; 5] = [
         label: "Q1",
         name: "Q1 2026",
         reported: Some("Jan 29"),
-        expected: 3.13,
+        expected: FIRST_QUARTER_EXPECTED,
         actual: Some(3.17),
     },
     Quarter {
@@ -1157,6 +1177,31 @@ mod tests {
     }
 
     #[test]
+    fn a_date_is_written_in_full_and_counts_back_over_months_and_years() {
+        let label = |days| {
+            let (year, month, day) = days_before_today(days);
+            date_label(year, month, day)
+        };
+        assert_eq!(label(0), "Dec 29, 2026");
+        assert_eq!(label(28), "Dec 1, 2026");
+        assert_eq!(label(29), "Nov 30, 2026");
+        assert_eq!(label(363), "Dec 31, 2025");
+        // Over the leap day of 2024.
+        assert_eq!(label(1_033), "Mar 1, 2024");
+        assert_eq!(label(1_034), "Feb 29, 2024");
+        for month in 1..=12 {
+            assert_eq!(date_label(2026, month, 1).len(), "Jan 1, 2026".len());
+        }
+    }
+
+    #[test]
+    fn today_is_a_date_the_os_date_picker_takes() {
+        let (year, month, day) = TODAY;
+        let date = frust_native_widgets::CivilDate::new(year, month, day).expect("a real date");
+        assert_eq!((date.year(), date.month(), date.day()), (2026, 12, 29));
+    }
+
+    #[test]
     fn money_and_percent_are_written_as_the_design_writes_them() {
         assert_eq!(usd(218_294.80), "$218,294.80");
         assert_eq!(usd(0.0), "$0.00");
@@ -1208,10 +1253,20 @@ mod tests {
             AssetId::Ferncoin.asset().units_line(2_400.0),
             "0.0487 FRNC at $49,247.83"
         );
+        let beats = EARNINGS.map(|quarter| quarter.headline());
+        assert_eq!(
+            beats,
+            [
+                "Beat by $0.03",
+                "Beat by $0.21",
+                "Beat by $0.09",
+                "Beat by $0.05",
+                "Not out yet"
+            ]
+        );
+        assert_eq!(usd(EARNINGS[0].expected), "$3.14");
         let latest = EARNINGS[LATEST_QUARTER];
-        assert_eq!(latest.headline(), "Beat by $0.05");
         assert_eq!(latest.caption(), "Q4 2026, reported Oct 27");
-        assert_eq!(EARNINGS[4].headline(), "Not out yet");
         assert_eq!(EARNINGS[4].caption(), "Q1 2027, next report");
     }
 }

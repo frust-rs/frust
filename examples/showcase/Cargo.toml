@@ -25,9 +25,11 @@ frust-charts = { path = "../../plugins/charts" }
 # the cap unconditional: `profile` builds must keep `frust-perf` output.
 log = "0.4"
 
-# Test builds only: the facade's headless `frust::testing` driver.
+# Test builds only: the facade's headless `frust::testing` driver, and the commands of the scene
+# it paints.
 [dev-dependencies]
 frust = { package = "frust-ui", path = "../../crates/frust", features = ["test-support"] }
+frust-scene = { path = "../../crates/frust-scene" }
 
 [features]
 # Release-only log cap; the CLI passes `--features lean` for `--release`.

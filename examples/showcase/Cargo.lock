@@ -3557,6 +3557,7 @@ version = "0.1.0"
 dependencies = [
  "frust-charts",
  "frust-native-widgets",
+ "frust-scene",
  "frust-ui",
  "log",
 ]
