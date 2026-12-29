@@ -361,8 +361,9 @@ Each of these is something that was not checked for this release, not something 
 - Android stylus handwriting was run with a simulated pen only
   (`stylus-handwriting-android-scope` in
   [docs/limitations/text-input.md](docs/limitations/text-input.md)).
-- `frust-notifications`: the iOS forwarding, delivery through APNs and through FCM, and action
-  buttons with the headless handler were not run on a device
+- `frust-notifications`: the iOS forwarding and delivery through APNs and through FCM were not run
+  on a device. Action buttons and the headless handler ran on one iPhone and one Pixel 5 in debug
+  builds; some of their paths, an action that requires unlocking among them, did not
   (`notifications-ios-forwarding-not-device-run`, `notifications-apns-not-run`,
   `notifications-fcm-not-run` and `notifications-actions-headless-not-device-run` in
   [docs/limitations/notifications.md](docs/limitations/notifications.md)).
