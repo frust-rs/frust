@@ -78,8 +78,12 @@ Conventions for `Widget::event` implementations in every interactive `frust-widg
   are only ever differenced, and `input_time` is differenced against another `input_time`.
 
 - **Events are logical-coordinate by the time they cross `AppTree`.** Every platform boundary
-  (winit, JNI `nativeOnTouch`, the C `frust_dispatch_touch`) converts to logical pixels before
-  building an `InputEvent` — widget/container code never divides by scale factor.
+  (winit, JNI `nativeOnContact` / `nativeOnTouch`, the C `frust_dispatch_contact` /
+  `frust_dispatch_touch`) hands the tree logical pixels — widget/container code never divides by
+  scale factor. The contact entries' tool numbers are defined twice per platform and change
+  together: `CONTACT_TOOL_*` in `FrustSurfaceView.kt` and in `frust-shell-android`'s
+  `app/input.rs`; `FrustContactCode` in `FrustView.swift` and `IosAppHandle::TOOL_FINGER` /
+  `TOOL_PEN` in `frust-shell-ios`'s `app/input.rs`.
 
 - **Insets follow the same physical-at-FFI, logical-inside rule as coordinates.** Android's physical
   `Insets` and iOS's logical `safeAreaInsets` meet in the FFI-boundary `logical_insets` helper, so

@@ -29,6 +29,10 @@
 //! for a caller that wants the full gesture (drag included) rather than just
 //! the tap summary.
 //!
+//! [`CanvasView::on_contact`] is `on_pointer` plus the contact's identity and
+//! its tool, pressure and tilt, as a [`CanvasContact`]; it fires on the same
+//! phases under the same gating. With both set, both run, `on_pointer` first.
+//!
 //! # Repaint-on-rebuild only, by default
 //!
 //! `CanvasWidget` requests no frame and no redraw of its own; it repaints
@@ -93,6 +97,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use frust_core::accesskit::{Node, Rect as AccessRect, Role};
+use frust_core::event::{PointerDetails, PointerId};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
     PaintScene, PointerEvent, PointerPhase, SemanticsAction, SemanticsCtx, View, Widget,
@@ -129,6 +134,25 @@ type TapCallback<State> = Rc<dyn Fn(&mut State)>;
 /// A view-held pointer callback carrying the raw [`PointerEvent`] (erased on
 /// build) — see [`CanvasView::on_pointer`].
 type PointerCallback<State> = Rc<dyn Fn(&mut State, PointerEvent)>;
+
+/// What a [`CanvasView::on_contact`] callback receives for one pointer event.
+///
+/// `#[non_exhaustive]` so fields can be added later; read the public fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CanvasContact {
+    /// The event [`CanvasView::on_pointer`] receives, in canvas-local space.
+    pub event: PointerEvent,
+    /// Which contact it is ([`EventCtx::pointer_id`]).
+    pub pointer_id: PointerId,
+    /// The contact's tool, pressure and tilt at this event
+    /// ([`EventCtx::pointer_details`]).
+    pub details: PointerDetails,
+}
+
+/// A view-held contact callback (erased on build) — see
+/// [`CanvasView::on_contact`].
+type ContactCallback<State> = Rc<dyn Fn(&mut State, CanvasContact)>;
 
 /// The accessibility-node builder — see [`CanvasView::semantics`].
 type SemanticsBuilder = Rc<dyn Fn(&mut CanvasSemantics<'_>, Size)>;
@@ -205,6 +229,7 @@ pub struct CanvasView<State: 'static> {
     hit: Option<HitTest>,
     on_tap: Option<TapCallback<State>>,
     on_pointer: Option<PointerCallback<State>>,
+    on_contact: Option<ContactCallback<State>>,
     semantics: Option<SemanticsBuilder>,
     on_semantics_action: Option<SemanticsActionCallback<State>>,
     size: CanvasSize,
@@ -226,6 +251,7 @@ where
         hit: None,
         on_tap: None,
         on_pointer: None,
+        on_contact: None,
         semantics: None,
         on_semantics_action: None,
         size: CanvasSize::Expand,
@@ -274,6 +300,15 @@ impl<State: 'static> CanvasView<State> {
     /// full gesture (drag included) rather than just the tap summary.
     pub fn on_pointer<F: Fn(&mut State, PointerEvent) + 'static>(mut self, on_pointer: F) -> Self {
         self.on_pointer = Some(Rc::new(on_pointer));
+        self
+    }
+
+    /// Fire `on_contact(state, contact)` wherever and whenever
+    /// [`CanvasView::on_pointer`] would fire, with the same event plus the
+    /// contact's id, tool, pressure and tilt. With both set, both run,
+    /// `on_pointer` first.
+    pub fn on_contact<F: Fn(&mut State, CanvasContact) + 'static>(mut self, f: F) -> Self {
+        self.on_contact = Some(Rc::new(f));
         self
     }
 
@@ -333,6 +368,7 @@ pub struct CanvasWidget {
     hit: Option<HitTest>,
     on_tap: Option<crate::authoring::ErasedCallback>,
     on_pointer: Option<crate::authoring::ErasedArgCallback<PointerEvent>>,
+    on_contact: Option<crate::authoring::ErasedArgCallback<CanvasContact>>,
     semantics: Option<SemanticsBuilder>,
     on_semantics_action: Option<ErasedSemanticsAction>,
     /// The declaration index of each node the last semantics pass published, by slot; a
@@ -353,6 +389,23 @@ impl CanvasWidget {
             Some(hit) => hit(point, size),
             None => inside(point, size),
         }
+    }
+
+    /// Run `on_pointer`, then `on_contact`, for `event`; `false` with neither
+    /// set.
+    fn report(&mut self, ctx: &mut EventCtx, event: PointerEvent) -> bool {
+        if let Some(cb) = self.on_pointer.as_mut() {
+            cb(ctx, event);
+        }
+        if let Some(cb) = self.on_contact.as_mut() {
+            let contact = CanvasContact {
+                event,
+                pointer_id: ctx.pointer_id(),
+                details: ctx.pointer_details(),
+            };
+            cb(ctx, contact);
+        }
+        self.on_pointer.is_some() || self.on_contact.is_some()
     }
 
     /// Hand a routed action on one of this canvas's own nodes to the
@@ -387,6 +440,10 @@ impl<State: 'static> View<State> for CanvasView<State> {
                 .on_pointer
                 .as_ref()
                 .map(crate::authoring::erase_callback_arg),
+            on_contact: self
+                .on_contact
+                .as_ref()
+                .map(crate::authoring::erase_callback_arg),
             semantics: self.semantics.clone(),
             on_semantics_action: self
                 .on_semantics_action
@@ -416,6 +473,10 @@ impl<State: 'static> View<State> for CanvasView<State> {
         element.on_tap = self.on_tap.as_ref().map(crate::authoring::erase_callback);
         element.on_pointer = self
             .on_pointer
+            .as_ref()
+            .map(crate::authoring::erase_callback_arg);
+        element.on_contact = self
+            .on_contact
             .as_ref()
             .map(crate::authoring::erase_callback_arg);
         element.semantics = self.semantics.clone();
@@ -502,9 +563,7 @@ impl Widget for CanvasWidget {
                 }
                 self.captured = true;
                 ctx.capture_pointer();
-                if let Some(cb) = self.on_pointer.as_mut() {
-                    cb(ctx, *p);
-                }
+                self.report(ctx, *p);
                 ctx.request_redraw();
                 EventResult::Handled
             }
@@ -512,8 +571,7 @@ impl Widget for CanvasWidget {
                 if !self.captured {
                     return EventResult::Ignored;
                 }
-                if let Some(cb) = self.on_pointer.as_mut() {
-                    cb(ctx, *p);
+                if self.report(ctx, *p) {
                     ctx.request_redraw();
                 }
                 EventResult::Handled
@@ -527,9 +585,7 @@ impl Widget for CanvasWidget {
                 // `crate::Button` uses), "inside" being whatever hit-test is
                 // active.
                 if self.hit_test(p.position, ctx.size()) {
-                    if let Some(cb) = self.on_pointer.as_mut() {
-                        cb(ctx, *p);
-                    }
+                    self.report(ctx, *p);
                     if let Some(cb) = self.on_tap.as_mut() {
                         cb(ctx);
                     }
@@ -886,6 +942,110 @@ mod tests {
             state.taps, 0,
             "an Up after Cancel is a no-op (not captured)"
         );
+    }
+
+    // -- on_contact ------------------------------------------------------------
+
+    #[derive(Default)]
+    struct ContactState {
+        log: Vec<(&'static str, PointerEvent)>,
+        contacts: Vec<CanvasContact>,
+    }
+
+    /// Drive a pen `Down`, `Move`, `Up` through a root over a canvas with the
+    /// chosen callbacks.
+    fn pen_stroke(pointer: bool, contact: bool) -> ContactState {
+        let mut logic = move |_: &mut ContactState| {
+            let mut view = canvas::<ContactState, _>(|_scene, _size, _ctx| {});
+            if pointer {
+                view = view.on_pointer(|s: &mut ContactState, e| s.log.push(("pointer", e)));
+            }
+            if contact {
+                view = view.on_contact(|s: &mut ContactState, c| {
+                    s.log.push(("contact", c.event));
+                    s.contacts.push(c);
+                });
+            }
+            view
+        };
+        let mut root = frust_core::RenderRoot::new();
+        let mut state = ContactState::default();
+        root.rebuild(&mut logic, &mut state);
+        root.layout(Size::new(100.0, 100.0));
+        for (phase, pressure) in STROKE {
+            root.event(
+                &mut state,
+                &InputEvent::PointerContactDetailed {
+                    pointer_id: PointerId::touch(0),
+                    event: stroke_event(phase),
+                    details: pen(pressure),
+                },
+            );
+        }
+        state
+    }
+
+    const STROKE: [(PointerPhase, f32); 3] = [
+        (PointerPhase::Down, 0.3),
+        (PointerPhase::Move, 0.7),
+        (PointerPhase::Up, 0.1),
+    ];
+
+    fn stroke_event(phase: PointerPhase) -> PointerEvent {
+        PointerEvent {
+            phase,
+            position: Point::new(10.0, 10.0),
+            button: PointerButton::Primary,
+        }
+    }
+
+    fn pen(pressure: f32) -> PointerDetails {
+        PointerDetails::new(frust_core::event::PointerTool::Pen)
+            .with_pressure(pressure)
+            .with_tilt(frust_core::event::PenTilt {
+                tilt: 0.5,
+                orientation: 1.0,
+            })
+    }
+
+    #[test]
+    fn on_contact_receives_each_phase_with_the_contacts_id_and_details() {
+        let state = pen_stroke(false, true);
+        let expected: Vec<CanvasContact> = STROKE
+            .into_iter()
+            .map(|(phase, pressure)| CanvasContact {
+                event: stroke_event(phase),
+                pointer_id: PointerId::touch(0),
+                details: pen(pressure),
+            })
+            .collect();
+        assert_eq!(state.contacts, expected);
+    }
+
+    #[test]
+    fn with_both_callbacks_on_pointer_runs_first() {
+        let state = pen_stroke(true, true);
+        let expected: Vec<_> = STROKE
+            .into_iter()
+            .flat_map(|(phase, _)| {
+                [
+                    ("pointer", stroke_event(phase)),
+                    ("contact", stroke_event(phase)),
+                ]
+            })
+            .collect();
+        assert_eq!(state.log, expected);
+    }
+
+    #[test]
+    fn on_pointer_alone_receives_the_events() {
+        let state = pen_stroke(true, false);
+        let expected: Vec<_> = STROKE
+            .into_iter()
+            .map(|(phase, _)| ("pointer", stroke_event(phase)))
+            .collect();
+        assert_eq!(state.log, expected);
+        assert!(state.contacts.is_empty());
     }
 
     // -- semantics -------------------------------------------------------------

@@ -445,6 +445,35 @@ macro_rules! android_app {
             $crate::jni_glue::native_on_touch(handle, action, pointer_id, x, y)
         }
 
+        /// JNI `nativeOnContact`: `nativeOnTouch` plus the contact's tool,
+        /// pressure, tilt and orientation; `(JIIFFIFFF)V`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnContact<'local>(
+            _env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+            action: $crate::__jni::jint,
+            pointer_id: $crate::__jni::jint,
+            x: $crate::__jni::jfloat,
+            y: $crate::__jni::jfloat,
+            tool: $crate::__jni::jint,
+            pressure: $crate::__jni::jfloat,
+            tilt: $crate::__jni::jfloat,
+            orientation: $crate::__jni::jfloat,
+        ) {
+            $crate::jni_glue::native_on_contact(
+                handle,
+                action,
+                pointer_id,
+                x,
+                y,
+                tool,
+                pressure,
+                tilt,
+                orientation,
+            )
+        }
+
         /// JNI `nativeOnStart`: activity started; pushes the derived lifecycle state.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeOnStart<'local>(

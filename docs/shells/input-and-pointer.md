@@ -6,8 +6,9 @@ plus desktop file drop and the cursor.
 Owning crates: `frust-shell-common`, `frust-shell-desktop`, `frust-shell-android`,
 `frust-shell-ios`, `frust-shell-web`
 
-Read when: changing the reactive-owner event wrap, touch slot numbering, mobile mouse and trackpad
-routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or `sync_cursor`.
+Read when: changing the reactive-owner event wrap, touch slot numbering, the pen contact entries,
+mobile mouse and trackpad routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing,
+`FileDrop` or `sync_cursor`.
 
 ## Module Structure
 
@@ -31,8 +32,10 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
 - **Event time:** each shell reports its clock to the root with `AppTree::advance_input_time`, so
   `EventCtx::input_time` is current even when no paint ran since the last event. Desktop and web
   stamp at the top of dispatch (web also in deliver) from the shell epoch; Android and iOS advance
-  in `frame()` before the resampler drain. A mobile direct delivery (touch with the resampler off,
-  hardware keys, IME, edit commands) reads the last paint's clock.
+  in `frame()` before the resampler drain. A contact that mobile `dispatch_touch` sends at once
+  (pen, eraser, or a finger with the resampler off) first advances to the latest recorded frame
+  tick, which skipped frames record too. Mouse, hosted touch, hardware keys, IME and edit commands
+  do not stamp: they read the clock as the last paint, frame or direct contact left it.
 - **Touch contacts and resampling:** each mobile shell maps its platform's per-finger id onto a
   gesture-local `PointerId` slot (a gesture's first contact is always slot `0`) and delivers every
   contact as `InputEvent::PointerContact`, direct or `PointerResampler`-buffered (a
@@ -40,11 +43,38 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
   uses the same **lowest-currently-free-slot** rule — taken on `Down`, freed on `Up`/`Cancel`, never
   renumbering a live slot — implemented independently by Android's `TouchSlotMap`
   (`frust-shell-android::ffi_support`), iOS `FrustView`'s `freeSlots` and the web `TouchTracker`'s
-  `free_slots`. Entries: `nativeOnTouch`, `nativeOnMouseHover` / `nativeOnMouseButton` /
-  `nativeOnMouseScroll` / `nativeOnMouseZoom` / `nativeOnMouseLeft` (Android);
-  `frust_dispatch_touch`, `frust_mouse_hover` / `frust_mouse_button` / `frust_mouse_scroll` /
-  `frust_mouse_left` (iOS); web has no resampler. A mouse is not a touch contact: see Mouse and
-  trackpad on mobile.
+  `free_slots`. Entries: `nativeOnContact`, `nativeOnTouch`, `nativeOnMouseHover` /
+  `nativeOnMouseButton` / `nativeOnMouseScroll` / `nativeOnMouseZoom` / `nativeOnMouseLeft`
+  (Android); `frust_dispatch_contact`, `frust_dispatch_touch`, `frust_mouse_hover` /
+  `frust_mouse_button` / `frust_mouse_scroll` / `frust_mouse_left` (iOS); web has no resampler. A
+  mouse is not a touch contact: see Mouse and trackpad on mobile.
+- **Pen contacts (Android, iOS):** never run against a pen; this follows the platform documentation
+  and Flutter's embeddings. Each embedding sends every finger and pen contact on the main surface
+  (not on a hosted platform view) through one entry:
+  - iOS: `frust_dispatch_contact(handle, phase, pointer_id, x, y, tool, pressure, tilt,
+    orientation)`. `tool` is `0` finger or `1` pen (`2` is reserved for an eraser, which iOS never
+    sends; any code but `1` is a finger).
+  - Android: `nativeOnContact(handle, action, pointerId, x, y, tool, pressure, tilt, orientation)`.
+    `tool` is `0` finger, `1` pen or `2` eraser; an unknown code is a finger.
+  - `phase` / `action`, the id and the position are the touch entry's. A negative `pressure` and a
+    NaN `tilt` or `orientation` mean "not reported"; a finger reports none of the three.
+    `frust_dispatch_touch` and `nativeOnTouch` remain and mean a finger reporting nothing.
+  - iOS angles are radians from a Pencil: `tilt = PI/2 - altitudeAngle`,
+    `orientation = azimuthAngle(in: nil) - PI/2`, wrapped into `(-PI, PI]`; pressure is
+    `force / maximumPossibleForce`, not reported when the maximum is `0`.
+  - Android sends `AXIS_TILT` and `AXIS_ORIENTATION` as they are, and `getPressure` clamped to
+    `0..1`, for a stylus and for its eraser.
+  - A pen or eraser contact is not resampled: each phase is sent at once as
+    `InputEvent::PointerContactDetailed`, at the platform's callback rate (no coalesced, predicted
+    or historical samples are read).
+  - **Ordering:** before sending a pen or eraser contact, the shell delivers the finger samples
+    still buffered, unresampled (`PointerResampler::flush`; a run of `Move`s becomes at most one, at
+    its last raw position), so these contacts reach the tree in arrival order.
+  - **Android cancelled lifts:** an `ACTION_UP` or `ACTION_POINTER_UP` carrying `FLAG_CANCELED`
+    (set from API 33) is sent as a `Cancel` of that contact, and never counts as a tap.
+  - Desktop and web report no pen details (`desktop-pen-has-no-tool-or-pressure` and
+    `web-pen-is-the-mouse` in [LIMITATIONS.md](../LIMITATIONS.md)).
+
 - **Mouse and trackpad on mobile (Android, iOS):** every event is a bare `InputEvent::Pointer` with
   the mouse identity (never a `PointerContact`), delivered directly, never resampled, through
   `mouse_pointer::MousePointer`; finger touches are unchanged. Coordinates are logical px.
@@ -82,15 +112,17 @@ routing, wheel-to-scale mapping, `set_modifiers`, `KeyUp` pairing, `FileDrop` or
     buttons. A Pencil hover is not the mouse and is skipped.
   - The statement that mobile never reads the cursor (see Cursor) still holds.
 
-- **Stylus on Android:** a stylus is delivered as touch, except for a stroke that becomes
-  handwriting (Android 14+). `FrustSurfaceView` arms a stroke that goes down in the focused editor's
-  rectangle, grown by 10 dp sideways and 40 dp up and down as `EditText` does; the same down may be
-  what focused the field. Its first move past the touch slop, before the long-press timeout, starts
-  the session: the frust tree gets one `Cancel` and none of the rest of the gesture, so writing
-  never scrolls, selects or drags a sheet. A second pointer disarms it, a stylus that lands after
-  another pointer is plain touch, and a double tap that selected text keeps its drag. The platform's
-  automatic handwriting is off on both frust views, since it would start anywhere on the surface.
-  Hosted surface views follow the same path. Keyboard rule and the rectangle query:
+- **Stylus on Android:** a stylus is delivered as a touch contact that names its tool (see Pen
+  contacts), except for a stroke that becomes handwriting (Android 14+). `FrustSurfaceView` arms a
+  stroke that goes down in the focused editor's rectangle, grown by 10 dp sideways and 40 dp up and
+  down as `EditText` does; the same down may be what focused the field. Its first move past the
+  touch slop, before the long-press timeout, starts the session: the frust tree gets one `Cancel`
+  and none of the rest of the gesture, so writing never scrolls, selects or drags a sheet. A second
+  pointer disarms it, and a double tap that selected text keeps its drag. A stylus that lands after
+  another pointer does not arm handwriting; it still reaches the tree as a touch-source contact with
+  tool `Pen` and its pressure and tilt. The platform's automatic handwriting is off on both frust
+  views, since it would start anywhere on the surface. Hosted surface views follow the same path.
+  Keyboard rule and the rectangle query:
   [appearance-and-text-input.md](appearance-and-text-input.md).
 
 - **Desktop scale gestures:** ctrl+wheel (Linux/Windows) or ⌘+wheel (macOS) maps to

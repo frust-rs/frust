@@ -282,10 +282,15 @@ pub use frust_core::event::{FileDropEvent, FileDropPhase};
 /// [`PointerId`] names the contact a multi-contact gesture's
 /// [`InputEvent::PointerContact`](authoring::InputEvent::PointerContact) rides
 /// beside a pointer event; its [`PointerSource`] half says whether the contact
-/// is the mouse or a touch. Lifted flat for the same reason [`EditCommand`] is:
-/// an app's scale handler names these types in its public API without being a
-/// widget author.
-pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
+/// is the mouse or a touch. [`PointerDetails`] is what a contact reports beside
+/// that: its [`PointerTool`] (finger, pen, eraser or mouse), an optional
+/// pressure and an optional [`PenTilt`], read from
+/// [`EventCtx::pointer_details`](authoring::EventCtx::pointer_details). Lifted
+/// flat for the same reason [`EditCommand`] is: an app's scale handler names
+/// these types in its public API without being a widget author.
+pub use frust_core::event::{
+    PenTilt, PointerDetails, PointerId, PointerSource, PointerTool, ScaleEvent, ScalePhase,
+};
 
 /// The soft-keyboard layout a text field asks for.
 pub use frust_core::KeyboardType;
@@ -540,7 +545,7 @@ pub use frust_widgets::{PlatformViewView, ShieldView, platform_view, shield};
 /// frust::app!(Clock);
 /// # fn main() {}
 /// ```
-pub use frust_widgets::{CanvasSemantics, CanvasView, CanvasWidget, canvas};
+pub use frust_widgets::{CanvasContact, CanvasSemantics, CanvasView, CanvasWidget, canvas};
 
 /// A leaf drawing an externally rendered scene texture — a video frame, a
 /// camera preview, a 3D view — by the id its producer registered it under
@@ -992,7 +997,9 @@ pub mod authoring {
     /// The scale-gesture and contact types: a widget author matches
     /// `InputEvent::Scale(ScaleEvent)` and `InputEvent::PointerContact {
     /// pointer_id, .. }` by name. Also flat at the crate root.
-    pub use frust_core::event::{PointerId, PointerSource, ScaleEvent, ScalePhase};
+    pub use frust_core::event::{
+        PenTilt, PointerDetails, PointerId, PointerSource, PointerTool, ScaleEvent, ScalePhase,
+    };
     pub use frust_core::{
         AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, DiscardScene, EventCtx,
         EventOutcome, EventResult, HeroDirective, HeroFrames, InputEvent, Key, KeyEvent, LayoutCtx,
@@ -4489,8 +4496,8 @@ mod scroll_physics_reexport {
 mod pinch_reexport {
     use crate::authoring::Point;
     use crate::{
-        PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, PointerId,
-        PointerSource, ScaleEvent, ScalePhase, pinch_detector, text,
+        PINCH_SLOP, PinchDetectorView, PinchDetectorWidget, PinchRecognizer, PointerDetails,
+        PointerId, PointerSource, ScaleEvent, ScalePhase, pinch_detector, text,
     };
 
     // A build-time proof the types name-resolve through the facade.
@@ -4523,6 +4530,7 @@ mod pinch_reexport {
         assert_eq!(PointerId::MOUSE, crate::authoring::PointerId::MOUSE);
         assert_eq!(PointerId::touch(1).slot, 1);
         assert_eq!(PointerId::touch(1).source, PointerSource::Touch);
+        let _: crate::authoring::PointerDetails = PointerDetails::for_pointer(PointerId::MOUSE);
         assert_eq!(
             PointerId::MOUSE.source,
             crate::authoring::PointerSource::Mouse

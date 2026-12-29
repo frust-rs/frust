@@ -11,7 +11,6 @@ use std::any::Any;
 use std::time::{Duration, Instant};
 
 use frust_core::FrameTime;
-use frust_core::event::InputEvent;
 use frust_reactive::ReactiveRuntime;
 use frust_scene::SceneBuilder;
 use frust_shell_common::perf::{self, UiSpans};
@@ -392,9 +391,10 @@ impl IosAppHandle {
 
         // Report this frame's time as the input clock before any input is
         // dispatched: resampled samples are delivered at this frame's boundary,
-        // so it is their event time. Direct deliveries (touch with the
-        // resampler off, hardware keys, IME, edit commands) have no frame-clock
-        // reading at receipt and read the last paint's clock.
+        // so it is their event time. A contact `dispatch_touch` sends at once
+        // reports the latest tick itself. The other direct deliveries (mouse,
+        // hosted touch, hardware keys, IME, edit commands) report nothing at
+        // receipt and read the clock as the last paint or contact left it.
         self.app
             .advance_input_time(FrameTime::from_nanos(timestamp_ns));
 
@@ -403,29 +403,14 @@ impl IosAppHandle {
         // tree BEFORE the rebuild, so the rebuild reflects this frame's resampled
         // input (same `resample_clock` domain the raw samples were stamped in). A
         // no-op when disabled (touches went straight through in `dispatch_touch`).
-        // The scratch buffer and the tree are borrowed as disjoint fields so the
-        // batch can be iterated in place while dispatching.
+        // Whatever a pen sample already flushed since the last frame is no longer
+        // here.
         if self.resampler.is_enabled() {
             let now_nanos = self.resample_clock.elapsed().as_nanos() as u64;
             self.pointer_scratch.clear();
             self.resampler
                 .resample(now_nanos, &mut self.pointer_scratch);
-            // One owner install for the whole drained batch (see
-            // [`under_root_owner`]), so the per-frame cost stays flat regardless
-            // of how many samples landed.
-            let app = &mut self.app;
-            let scratch = &self.pointer_scratch;
-            under_root_owner(|| {
-                // Each sample rebuilds the identified carrier for its own
-                // lane's contact, so the root routes it under the
-                // multi-contact contract.
-                for sample in scratch {
-                    let _ = app.event(&InputEvent::PointerContact {
-                        pointer_id: sample.pointer_id,
-                        event: sample.event,
-                    });
-                }
-            });
+            self.dispatch_pointer_scratch();
         }
 
         // Rebuild under the root `Owner` AND inside the persistent

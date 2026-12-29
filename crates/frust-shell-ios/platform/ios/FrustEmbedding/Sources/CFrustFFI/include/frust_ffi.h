@@ -52,6 +52,16 @@ uint8_t frust_render_frame(void *handle, uint64_t timestamp_ns);
 // `x`/`y` are logical points (`touch.location(in:)`) — already density-scaled,
 // so the Rust side passes them through without dividing by the display scale.
 void  frust_dispatch_touch(void *handle, uint32_t phase, uint32_t pointer_id, float x, float y);
+// A contact with its tool; `phase`, `pointer_id`, `x` and `y` are
+// frust_dispatch_touch's, which is this call for a finger reporting nothing.
+// `tool` is a fixed numeric ABI shared with the Rust glue — DO NOT renumber
+// without changing both sides:
+//   0 = finger, 1 = pen; 2 is reserved for an eraser, which iOS never sends.
+// `pressure` is 0..1, or negative for not reported. `tilt` and `orientation`
+// are radians as in frust-core's `PenTilt` (tilt 0 upright, pi/2 flat;
+// orientation 0 up the screen, pi/2 right), or NaN for not reported. A finger
+// reports none of the three.
+void  frust_dispatch_contact(void *handle, uint32_t phase, uint32_t pointer_id, float x, float y, uint32_t tool, float pressure, float tilt, float orientation);
 // Mouse and trackpad pointer, delivered as the mouse (never a touch contact)
 // and never resampled. Coordinates and deltas are logical points, like
 // frust_dispatch_touch's. frust_mouse_hover is every pointer move, with or

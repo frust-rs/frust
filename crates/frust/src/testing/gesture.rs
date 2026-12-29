@@ -1,6 +1,7 @@
 //! Scripted pointer input for a [`Tester`]: single-pointer composites ([`Tester::tap`],
 //! [`Tester::long_press`], [`Tester::drag`], ..) and raw gestures ([`Tester::start_gesture`],
-//! [`Tester::start_touch`]) moved and released through a [`Gesture`] handle.
+//! [`Tester::start_touch`], [`Tester::start_pen`], [`Tester::start_contact`]) moved and released
+//! through a [`Gesture`] handle.
 //!
 //! Every helper sends one event per call through [`Tester::send`], positions in window
 //! coordinates. Events carry no clock, and a widget learns elapsed time only from the paints
@@ -16,10 +17,14 @@
 //! and above unless the widget that captured the gesture's first contact opted into its other
 //! contacts (`EventCtx::capture_contacts`), as `pan_zoom` and `pinch_detector` do. A second finger
 //! over any other widget reaches nothing.
+//!
+//! A pen is a touch-source contact in the same slots ([`start_pen`](Tester::start_pen)). Its
+//! tool, pressure and tilt ride beside each event (`InputEvent::PointerContactDetailed`), and
+//! the routing above does not depend on them.
 
 use std::time::Duration;
 
-use frust_core::event::PointerId;
+use frust_core::event::{PenTilt, PointerDetails, PointerId, PointerTool};
 use frust_core::input::PAN_SLOP;
 use frust_core::{
     EventOutcome, InputEvent, PointerButton, PointerEvent, PointerPhase, ScrollDelta, TOUCH_SLOP,
@@ -39,8 +44,9 @@ const LONG_PRESS_MS: u64 = frust_core::input::LONG_PRESS_MS as u64;
 /// ([`frust_core::input::PAN_SLOP`]), which also crosses an axis drag's slop in any direction.
 const DRAG_LEAD_IN: f64 = PAN_SLOP + 1.0;
 
-/// One pointer held down by [`Tester::start_gesture`], [`Tester::start_touch`] or
-/// [`Tester::press`]: its contact identity and where it is now.
+/// One pointer held down by [`Tester::start_gesture`], [`Tester::start_touch`],
+/// [`Tester::start_pen`], [`Tester::start_contact`] or [`Tester::press`]: its contact identity,
+/// where it is now and what it reports ([`PointerDetails`]).
 ///
 /// Move it with [`Tester::move_by`] / [`Tester::move_to`] and end it with [`Tester::up`] or
 /// [`Tester::cancel`] (Flutter's `TestGesture`).
@@ -48,11 +54,16 @@ const DRAG_LEAD_IN: f64 = PAN_SLOP + 1.0;
 pub struct Gesture {
     pointer: PointerId,
     position: Point,
+    details: PointerDetails,
 }
 
 impl Gesture {
     pub(crate) fn new(pointer: PointerId, position: Point) -> Self {
-        Self { pointer, position }
+        Self {
+            pointer,
+            position,
+            details: PointerDetails::for_pointer(pointer),
+        }
     }
 
     /// The contact: [`PointerId::MOUSE`] or a touch slot.
@@ -65,8 +76,75 @@ impl Gesture {
         self.position
     }
 
+    /// The tool, pressure and tilt the gesture's next event carries.
+    ///
+    /// ```
+    /// # use frust::PointerTool;
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let pen = tester.start_pen(0, (10.0, 10.0));
+    /// assert_eq!(pen.details().tool, PointerTool::Pen);
+    /// assert_eq!(pen.details().pressure, Some(0.5));
+    /// # tester.up(pen);
+    /// ```
+    pub fn details(&self) -> PointerDetails {
+        self.details
+    }
+
+    /// Replace the details the next `Move`, `Up` or `Cancel` carries; nothing is sent now.
+    ///
+    /// The mouse ([`PointerId::MOUSE`]) always sends a bare pointer event, so details set on a
+    /// mouse gesture reach no widget.
+    ///
+    /// ```
+    /// # use frust::{PointerDetails, PointerTool};
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let mut pen = tester.start_pen(0, (10.0, 10.0));
+    /// pen.set_details(PointerDetails::new(PointerTool::Eraser));
+    /// tester.up(pen); // this `Up` is an eraser's
+    /// ```
+    pub fn set_details(&mut self, details: PointerDetails) {
+        self.details = details;
+    }
+
+    /// Set the pressure the next event carries, clamped like
+    /// [`PointerDetails::with_pressure`] (a NaN reports none).
+    ///
+    /// ```
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let mut pen = tester.start_pen(0, (10.0, 10.0));
+    /// pen.set_pressure(1.5);
+    /// assert_eq!(pen.details().pressure, Some(1.0));
+    /// # tester.up(pen);
+    /// ```
+    pub fn set_pressure(&mut self, pressure: f32) {
+        self.details = self.details.with_pressure(pressure);
+    }
+
+    /// Set the tilt the next event carries; `None` reports no tilt.
+    ///
+    /// ```
+    /// # use frust::PenTilt;
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let mut pen = tester.start_pen(0, (10.0, 10.0));
+    /// pen.set_tilt(Some(PenTilt { tilt: 0.4, orientation: 0.0 }));
+    /// tester.move_to(&mut pen, (20.0, 10.0)); // this `Move` carries the tilt
+    /// # tester.up(pen);
+    /// ```
+    pub fn set_tilt(&mut self, tilt: Option<PenTilt>) {
+        self.details.tilt = tilt;
+    }
+
     /// The event this gesture sends for `phase`: a bare `Pointer` for the mouse, a
-    /// `PointerContact` for a touch slot.
+    /// `PointerContact` for a touch slot with nothing to report beyond its id, and a
+    /// `PointerContactDetailed` otherwise.
     fn event(&self, phase: PointerPhase) -> InputEvent {
         let event = PointerEvent {
             phase,
@@ -75,10 +153,16 @@ impl Gesture {
         };
         if self.pointer == PointerId::MOUSE {
             InputEvent::Pointer(event)
-        } else {
+        } else if self.details == PointerDetails::for_pointer(self.pointer) {
             InputEvent::PointerContact {
                 pointer_id: self.pointer,
                 event,
+            }
+        } else {
+            InputEvent::PointerContactDetailed {
+                pointer_id: self.pointer,
+                event,
+                details: self.details,
             }
         }
     }
@@ -151,6 +235,55 @@ impl<S: 'static, V: View<S>> Tester<S, V> {
     /// `start_touch(0, ..)` then `start_touch(1, ..)` over such a widget.
     pub fn start_touch(&mut self, slot: u32, at: impl Into<Target>) -> Gesture {
         let gesture = Gesture::new(PointerId::touch(slot), self.resolve_target(at.into()));
+        self.send(&gesture.event(PointerPhase::Down));
+        gesture
+    }
+
+    /// Put a pen down in touch slot `slot` at `at`: tool [`PointerTool::Pen`], pressure
+    /// `Some(0.5)`, no tilt. It sends an `InputEvent::PointerContactDetailed` with
+    /// `PointerId::touch(slot)`.
+    ///
+    /// A pen is a touch-source contact and shares slot numbering with fingers, as on a device:
+    /// a pen landing while a finger holds slot `0` takes slot `1`, and is routed like any
+    /// other contact there (see [`start_touch`](Self::start_touch)).
+    ///
+    /// ```
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let mut pen = tester.start_pen(0, (10.0, 10.0));
+    /// pen.set_pressure(0.8);
+    /// tester.move_to(&mut pen, (40.0, 10.0));
+    /// tester.up(pen);
+    /// ```
+    pub fn start_pen(&mut self, slot: u32, at: impl Into<Target>) -> Gesture {
+        let pen = PointerDetails::new(PointerTool::Pen).with_pressure(0.5);
+        self.start_contact(slot, pen, at)
+    }
+
+    /// Put a contact reporting `details` down in touch slot `slot` at `at`: the general form
+    /// of [`start_pen`](Self::start_pen), for an eraser or a finger with explicit details.
+    ///
+    /// With `PointerDetails::new(PointerTool::Finger)` it sends the same event
+    /// [`start_touch`](Self::start_touch) does.
+    ///
+    /// ```
+    /// # use frust::{PointerDetails, PointerTool};
+    /// # use frust::testing::Tester;
+    /// # let size = kurbo::Size::new(100.0, 100.0);
+    /// # let mut tester = Tester::new((), |_: &mut ()| frust::text("ink"), size);
+    /// let details = PointerDetails::new(PointerTool::Eraser);
+    /// let eraser = tester.start_contact(0, details, (10.0, 10.0));
+    /// tester.up(eraser);
+    /// ```
+    pub fn start_contact(
+        &mut self,
+        slot: u32,
+        details: PointerDetails,
+        at: impl Into<Target>,
+    ) -> Gesture {
+        let mut gesture = Gesture::new(PointerId::touch(slot), self.resolve_target(at.into()));
+        gesture.details = details;
         self.send(&gesture.event(PointerPhase::Down));
         gesture
     }
@@ -1139,5 +1272,388 @@ mod tests {
         let held = &tester.state().0;
         assert!(!held.is_empty());
         assert!(held.iter().all(|m| *m == Modifiers::ALT), "{held:?}");
+    }
+}
+
+/// Pen contacts against real widgets, through the public `frust` API alone apart from the one
+/// assertion on the event a gesture builds.
+#[cfg(test)]
+mod pen_tests {
+    use kurbo::{Point, Size, Vec2};
+
+    use super::FRAME;
+    use crate::authoring::{
+        BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx,
+        PaintCtx, PaintScene, PointerButton, PointerPhase, View, Widget,
+    };
+    use crate::testing::{Gesture, Tester};
+    use crate::{
+        CanvasContact, DragUpdateDetails, GestureDetectorView, PenTilt, PinchRecognizer,
+        PointerDetails, PointerId, PointerTool,
+    };
+
+    const SIZE: Size = Size::new(400.0, 400.0);
+
+    #[test]
+    fn only_a_contact_with_something_to_report_sends_the_detailed_event() {
+        let mut tester = Tester::new((), |_: &mut ()| crate::text("ink"), SIZE);
+        let mut mouse = tester.start_gesture((10.0, 10.0));
+        mouse.set_pressure(0.8);
+        assert!(matches!(
+            mouse.event(PointerPhase::Move),
+            InputEvent::Pointer(_)
+        ));
+        tester.up(mouse);
+
+        let plain = |event: InputEvent| matches!(event, InputEvent::PointerContact { .. });
+        let mut finger = tester.start_touch(0, (10.0, 10.0));
+        assert!(plain(finger.event(PointerPhase::Down)));
+        finger.set_pressure(0.8);
+        assert!(!plain(finger.event(PointerPhase::Move)));
+        finger.set_details(PointerDetails::new(PointerTool::Finger));
+        assert!(plain(finger.event(PointerPhase::Up)));
+        tester.up(finger);
+
+        let mut pen = tester.start_pen(0, (10.0, 10.0));
+        assert_eq!(
+            pen.details(),
+            PointerDetails::new(PointerTool::Pen).with_pressure(0.5)
+        );
+        pen.set_pressure(-1.0);
+        assert_eq!(pen.details().pressure, Some(0.0));
+        pen.set_pressure(f32::NAN);
+        assert_eq!(pen.details().pressure, None);
+        assert!(matches!(
+            pen.event(PointerPhase::Up),
+            InputEvent::PointerContactDetailed { .. }
+        ));
+        tester.up(pen);
+    }
+
+    #[test]
+    fn a_pen_pan_reports_its_tool_and_pressure_in_the_update() {
+        let mut tester = Tester::new(
+            Vec::new(),
+            |_: &mut Vec<PointerDetails>| {
+                crate::GestureDetector(crate::colored_box().size(400.0, 400.0)).on_pan_update(
+                    |s: &mut Vec<PointerDetails>, d: DragUpdateDetails| s.push(d.pointer),
+                )
+            },
+            SIZE,
+        );
+        let mut pen = tester.start_pen(0, (50.0, 50.0));
+        pen.set_pressure(0.8);
+        // The first move crosses the pan slop and starts the drag; the second updates it.
+        tester.move_by(&mut pen, Vec2::new(60.0, 0.0));
+        tester.move_by(&mut pen, Vec2::new(20.0, 0.0));
+        tester.up(pen);
+        let updates = tester.state();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].tool, PointerTool::Pen);
+        assert_eq!(updates[0].pressure, Some(0.8));
+    }
+
+    /// Every contact a full-bleed canvas reported.
+    type Contacts = Vec<CanvasContact>;
+
+    fn contact_canvas(_: &mut Contacts) -> crate::CanvasView<Contacts> {
+        crate::canvas(|_: &mut dyn PaintScene, _: Size, _: &PaintCtx| {})
+            .on_contact(|s: &mut Contacts, c: CanvasContact| s.push(c))
+    }
+
+    #[test]
+    fn a_canvas_sees_each_pressure_and_a_tilt_set_between_moves() {
+        let mut tester = Tester::new(Vec::new(), contact_canvas, SIZE);
+        let tilt = PenTilt {
+            tilt: 0.3,
+            orientation: -0.5,
+        };
+        let mut pen = tester.start_pen(0, (50.0, 50.0));
+        pen.set_pressure(0.6);
+        tester.move_by(&mut pen, Vec2::new(10.0, 0.0));
+        pen.set_tilt(Some(tilt));
+        pen.set_pressure(0.9);
+        tester.move_by(&mut pen, Vec2::new(10.0, 0.0));
+        pen.set_tilt(None);
+        tester.up(pen);
+        let seen: Vec<_> = tester
+            .state()
+            .iter()
+            .map(|c| (c.event.phase, c.details.pressure, c.details.tilt))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (PointerPhase::Down, Some(0.5), None),
+                (PointerPhase::Move, Some(0.6), None),
+                (PointerPhase::Move, Some(0.9), Some(tilt)),
+                (PointerPhase::Up, Some(0.9), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_eraser_contact_reports_the_eraser_tool() {
+        let mut tester = Tester::new(Vec::new(), contact_canvas, SIZE);
+        let details = PointerDetails::new(PointerTool::Eraser);
+        let eraser = tester.start_contact(0, details, (50.0, 50.0));
+        tester.up(eraser);
+        let seen = tester.state();
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|c| c.details.tool == PointerTool::Eraser));
+        assert!(seen.iter().all(|c| c.pointer_id == PointerId::touch(0)));
+    }
+
+    /// What the [`PaintPad`] recipe made of its contacts.
+    struct Ink {
+        /// The pen's samples: phase, position and pressure.
+        stroke: Vec<(PointerPhase, Point, Option<f32>)>,
+        /// Whether a pen is down and its stroke unfinished.
+        inking: bool,
+        /// The product of the two-finger pinch's scale deltas.
+        scale: f64,
+        /// Every contact that went down, in order.
+        downs: Vec<(PointerId, PointerTool)>,
+    }
+
+    impl Default for Ink {
+        fn default() -> Self {
+            Ink {
+                stroke: Vec::new(),
+                inking: false,
+                scale: 1.0,
+                downs: Vec::new(),
+            }
+        }
+    }
+
+    /// THE RECIPE: a paint surface where the pen inks and two fingers pinch, told apart by
+    /// [`PointerDetails::tool`] in one widget's `event`.
+    struct PaintPad;
+
+    #[derive(Default)]
+    struct PaintPadWidget {
+        pinch: PinchRecognizer,
+        /// The gesture's first contact: the root delivers the others only while it is down.
+        claimant: Option<PointerId>,
+    }
+
+    impl View<Ink> for PaintPad {
+        type Element = PaintPadWidget;
+
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> PaintPadWidget {
+            PaintPadWidget::default()
+        }
+
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _el: &mut PaintPadWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    impl Widget for PaintPadWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let InputEvent::Pointer(p) = event else {
+                return EventResult::Ignored;
+            };
+            let id = ctx.pointer_id();
+            let details = ctx.pointer_details();
+            let time_ms = ctx.input_time().as_secs_f64() * 1000.0;
+            let ends = matches!(p.phase, PointerPhase::Up | PointerPhase::Cancel);
+            if p.phase == PointerPhase::Down && p.button == PointerButton::Primary {
+                ctx.capture_pointer();
+                ctx.capture_contacts();
+                self.claimant.get_or_insert(id);
+                ctx.state_mut::<Ink>().downs.push((id, details.tool));
+            }
+            // A move with nothing down is a hover.
+            if self.claimant.is_none() {
+                return EventResult::Ignored;
+            }
+            match details.tool {
+                PointerTool::Pen => {
+                    let ink = ctx.state_mut::<Ink>();
+                    ink.stroke.push((p.phase, p.position, details.pressure));
+                    ink.inking = !ends;
+                }
+                PointerTool::Finger => {
+                    if let Some(scale) = self.pinch.handle(id, p, time_ms) {
+                        ctx.state_mut::<Ink>().scale *= scale.scale_delta;
+                    }
+                }
+                _ => {}
+            }
+            // Nothing more arrives for any contact once the claimant lifts, so close
+            // whatever the others left open.
+            if ends && self.claimant == Some(id) {
+                self.claimant = None;
+                self.pinch.reset();
+                ctx.state_mut::<Ink>().inking = false;
+            }
+            ctx.request_redraw();
+            EventResult::Handled
+        }
+    }
+
+    fn paint_pad() -> Tester<Ink, PaintPad> {
+        Tester::new(Ink::default(), |_: &mut Ink| PaintPad, SIZE)
+    }
+
+    /// Ink three moves at rising pressure while the fingers `left` and `right` spread.
+    fn ink_and_spread(
+        tester: &mut Tester<Ink, PaintPad>,
+        mut pen: Gesture,
+        mut left: Gesture,
+        mut right: Gesture,
+    ) {
+        for (step, pressure) in [(1.0, 0.6), (2.0, 0.7), (3.0, 0.9)] {
+            tester.pump(FRAME);
+            pen.set_pressure(pressure);
+            tester.move_to(&mut pen, (50.0 + 10.0 * step, 50.0));
+            tester.move_to(&mut left, (180.0 - 30.0 * step, 200.0));
+            tester.move_to(&mut right, (220.0 + 30.0 * step, 200.0));
+        }
+        tester.up(pen);
+        tester.up(right);
+        tester.up(left);
+    }
+
+    fn assert_inked_and_zoomed(ink: &Ink) {
+        let at = |x| Point::new(x, 50.0);
+        assert_eq!(
+            ink.stroke,
+            [
+                (PointerPhase::Down, at(50.0), Some(0.5)),
+                (PointerPhase::Move, at(60.0), Some(0.6)),
+                (PointerPhase::Move, at(70.0), Some(0.7)),
+                (PointerPhase::Move, at(80.0), Some(0.9)),
+                (PointerPhase::Up, at(80.0), Some(0.9)),
+            ]
+        );
+        assert!(!ink.inking);
+        assert!(ink.scale > 1.0, "scale {}", ink.scale);
+    }
+
+    #[test]
+    fn paint_pad_recipe_inks_with_the_pen_and_pinches_with_fingers() {
+        // (i) The pen first, then two fingers.
+        let mut tester = paint_pad();
+        let pen = tester.start_pen(0, (50.0, 50.0));
+        let left = tester.start_touch(1, (180.0, 200.0));
+        let right = tester.start_touch(2, (220.0, 200.0));
+        ink_and_spread(&mut tester, pen, left, right);
+        assert_inked_and_zoomed(tester.state());
+
+        // (ii) Two fingers first, then the pen.
+        let mut tester = paint_pad();
+        let left = tester.start_touch(0, (180.0, 200.0));
+        let right = tester.start_touch(1, (220.0, 200.0));
+        let pen = tester.start_pen(2, (50.0, 50.0));
+        ink_and_spread(&mut tester, pen, left, right);
+        assert_inked_and_zoomed(tester.state());
+
+        // (iii) A resting palm first: the pen is the second contact and still inks.
+        let mut tester = paint_pad();
+        let palm = tester.start_touch(0, (300.0, 350.0));
+        let mut pen = tester.start_pen(1, (50.0, 50.0));
+        tester.move_to(&mut pen, (60.0, 50.0));
+        tester.up(pen);
+        tester.up(palm);
+        let ink = tester.state();
+        assert_eq!(
+            ink.downs,
+            [
+                (PointerId::touch(0), PointerTool::Finger),
+                (PointerId::touch(1), PointerTool::Pen),
+            ]
+        );
+        assert_eq!(ink.stroke.len(), 3);
+        assert_eq!(ink.scale, 1.0, "one finger never pinches");
+    }
+
+    #[test]
+    fn a_palm_that_lifts_first_ends_the_delivery_of_the_pen_beside_it() {
+        // The framework releases the capture with the claimant, and a slot above 0 reaches
+        // nothing without one: the pen gets no further event, not even an `Up`.
+        let mut tester = paint_pad();
+        let palm = tester.start_touch(0, (300.0, 350.0));
+        let mut pen = tester.start_pen(1, (50.0, 50.0));
+        tester.up(palm);
+        assert!(!tester.state().inking, "the recipe closes the open stroke");
+        assert!(!tester.move_to(&mut pen, (60.0, 50.0)).handled);
+        assert!(!tester.up(pen).handled);
+        assert_eq!(tester.state().stroke.len(), 1, "the Down alone");
+    }
+
+    /// The detector callbacks that ran, with the tool of each tap-down.
+    type Presses = Vec<(&'static str, Option<PointerTool>)>;
+
+    fn detector<V: View<Presses>>(child: V) -> GestureDetectorView<Presses> {
+        crate::GestureDetector(child)
+            .on_tap_down(|s: &mut Presses, d| s.push(("down", Some(d.pointer.tool))))
+            .on_tap_cancel(|s: &mut Presses| s.push(("cancel", None)))
+            .on_long_press(|s: &mut Presses| s.push(("long", None)))
+    }
+
+    /// Hold past the long-press threshold.
+    fn hold<V: View<Presses>>(tester: &mut Tester<Presses, V>) {
+        for _ in 0..40 {
+            tester.pump(FRAME);
+        }
+    }
+
+    #[test]
+    fn a_stock_detector_drops_the_second_contact_whatever_its_tool() {
+        // Routing is unchanged by design: nothing below this detector opts into the other
+        // contacts, so the root drops the second one, finger or pen.
+        let build = |_: &mut Presses| detector(crate::colored_box().size(400.0, 400.0));
+        let mut tester = Tester::new(Presses::new(), build, SIZE);
+        let pen = tester.start_pen(0, (50.0, 50.0));
+        let mut finger = tester.start_touch(1, (90.0, 50.0));
+        assert!(!tester.move_to(&mut finger, (95.0, 50.0)).handled);
+        hold(&mut tester);
+        tester.up(finger);
+        tester.up(pen);
+        assert_eq!(
+            *tester.state(),
+            [("down", Some(PointerTool::Pen)), ("long", None)]
+        );
+
+        // The same for a pen landing beside a resting finger: the pen reaches nothing.
+        let mut tester = Tester::new(Presses::new(), build, SIZE);
+        let finger = tester.start_touch(0, (90.0, 50.0));
+        let mut pen = tester.start_pen(1, (50.0, 50.0));
+        assert!(!tester.move_to(&mut pen, (55.0, 50.0)).handled);
+        tester.up(pen);
+        tester.up(finger);
+        assert_eq!(*tester.state(), [("down", Some(PointerTool::Finger))]);
+    }
+
+    #[test]
+    fn a_stock_detector_over_a_contact_captor_cancels_its_pending_press() {
+        // Routing is unchanged by design: `pan_zoom` opts into the other contacts, so the
+        // second one reaches the detector above it, which ends the press. No tool is filtered.
+        let build =
+            |_: &mut Presses| detector(crate::pan_zoom(crate::colored_box().size(400.0, 400.0)));
+        let mut tester = Tester::new(Presses::new(), build, SIZE);
+        let pen = tester.start_pen(0, (50.0, 50.0));
+        let finger = tester.start_touch(1, (90.0, 50.0));
+        hold(&mut tester);
+        tester.up(finger);
+        tester.up(pen);
+        assert_eq!(
+            *tester.state(),
+            [("down", Some(PointerTool::Pen)), ("cancel", None)]
+        );
     }
 }

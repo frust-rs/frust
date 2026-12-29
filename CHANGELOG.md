@@ -116,6 +116,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   direction and text, and sub as one text, the same as a pressable card. The text is the node's
   value, and the node has no label or description any more. Update any tests or automation that find
   the card by its label or description to match its value.
+- `InputEvent` has a new variant,
+  `InputEvent::PointerContactDetailed { pointer_id, event, details }`, the shell-facing form of
+  `PointerContact` that also carries the contact's `PointerDetails`. An
+  exhaustive `match` on `InputEvent` outside the framework no longer compiles until it adds an arm:
+  handle it where `PointerContact` is handled, or add a wildcard arm. Widgets never receive it; the
+  root delivers it as `InputEvent::Pointer`, as it does `PointerContact`.
 
 ### Added
 
@@ -282,6 +288,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-glyph`: `stat_card` takes `sub`, `sub_color`, `trailing`, `chevron` and `on_press`, which
   makes the whole card a button. Only the primary button completes a press on it; releasing another
   button during a held press ends the press without firing it.
+- Pen input on iOS and Android, unverified on pen hardware: `PointerTool`, `PointerDetails` (tool,
+  optional pressure and `PenTilt`), `EventCtx::pointer_details()`, a `pointer` field on the gesture
+  details and `CanvasView::on_contact` with `CanvasContact`. Shells send the new
+  `InputEvent::PointerContactDetailed` (see Breaking) through `frust_dispatch_contact` and
+  `nativeOnContact`; the old touch entries remain and mean a finger. A pen contact is sent at once, behind any finger samples still
+  buffered. Desktop and web report no pen details. The playground's Pointer page has a Pen area.
+- `frust::testing`: `Tester::start_pen` and `start_contact`, and `Gesture::details`, `set_details`,
+  `set_pressure` and `set_tilt`.
 
 ### Fixed
 
@@ -323,6 +337,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-glyph`: a long command palette label or detail no longer runs under the trailing hint and
   key caps; it ends in an ellipsis before them. A long hint or many key caps on a narrow panel no
   longer leave the label without room.
+- Android: a touch the system cancelled as a palm (`FLAG_CANCELED`, API 33 and later) now reaches
+  the tree as a cancel, not a completed lift.
 
 ## 0.6.10 — 2026-12-21
 

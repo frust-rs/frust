@@ -13,7 +13,8 @@
 //!   resampled (Flutter's `PointerEventResampler` contract, adapted). Samples
 //!   are kept in one lane per [`PointerId`](frust_core::event::PointerId), so
 //!   simultaneous contacts are each resampled along their own path and never
-//!   mix.
+//!   mix. [`PointerResampler::flush`] empties the buffer early, unresampled,
+//!   when an event that is not resampled must not overtake it.
 //! - [`frame_interval_nanos`] / [`deadline_overrun`] — the deadline-aware
 //!   scheduling helpers: estimate a frame-target budget from the
 //!   tick-to-tick timestamp delta, and decide whether a frame's measured work
@@ -123,7 +124,7 @@ impl RawPointerSample {
 }
 
 /// One resampled event and the contact it belongs to — what
-/// [`PointerResampler::resample`] emits, so the shell can rebuild the
+/// [`PointerResampler::resample`] and [`PointerResampler::flush`] emit, so the shell can rebuild the
 /// [`InputEvent::PointerContact`](frust_core::event::InputEvent::PointerContact)
 /// carrier for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,10 +173,14 @@ type Keyed = ((u64, u64), ResampledPointer);
 /// A lane opens with its contact's first sample and ends once its `Up`/`Cancel`
 /// has been emitted. Each lane resamples exactly as a single-pointer resampler
 /// would; the events of several lanes are merged back into arrival order.
+///
+/// A shell that sends some contact (a pen) straight to the tree calls
+/// [`flush`](Self::flush) first, so the buffered samples keep their place ahead
+/// of it.
 #[derive(Debug)]
 pub struct PointerResampler {
-    /// When `false`, [`resample`](Self::resample) drains every buffered sample
-    /// verbatim in arrival order — the [`NO_RESAMPLE_VAR`] kill switch and
+    /// When `false`, [`resample`](Self::resample) and [`flush`](Self::flush)
+    /// drain every buffered sample verbatim in arrival order — the [`NO_RESAMPLE_VAR`] kill switch and
     /// [`disabled`](Self::disabled) path (pre-resampling behavior verbatim).
     enabled: bool,
     /// The live lanes, in the order their contacts first appeared.
@@ -278,6 +283,28 @@ impl PointerResampler {
     /// finger's `Down` that preceded it. A lane whose `Up`/`Cancel` was emitted
     /// and that has nothing left buffered is retired.
     pub fn resample(&mut self, frame_time_nanos: u64, out: &mut Vec<ResampledPointer>) {
+        let sample_time = frame_time_nanos.saturating_sub(SAMPLE_OFFSET_NANOS);
+        self.drain(Some(sample_time), out);
+    }
+
+    /// Append **every** buffered sample to `out`, however new, leaving nothing
+    /// pending: what a shell dispatches before an event that bypasses this
+    /// buffer, so the event cannot overtake samples that arrived first.
+    ///
+    /// Like [`resample`](Self::resample), except that no position is
+    /// interpolated or predicted: a run of `Move`s becomes one `Move` at the
+    /// run's last reported position (skipped when the lane already emitted that
+    /// position). Transitions stay verbatim, lanes merge in arrival order and
+    /// ended lanes are retired. A contact still down keeps its lane, and later
+    /// samples resample as usual. On a **disabled** resampler the two are the
+    /// same.
+    pub fn flush(&mut self, out: &mut Vec<ResampledPointer>) {
+        self.drain(None, out);
+    }
+
+    /// [`resample`](Self::resample) up to a sample instant, or
+    /// [`flush`](Self::flush) for `None`.
+    fn drain(&mut self, sample_time: Option<u64>, out: &mut Vec<ResampledPointer>) {
         if !self.enabled {
             // Verbatim, in arrival order across every lane.
             self.merge.clear();
@@ -298,10 +325,9 @@ impl PointerResampler {
             return;
         }
 
-        let sample_time = frame_time_nanos.saturating_sub(SAMPLE_OFFSET_NANOS);
         self.merge.clear();
         for lane in &mut self.lanes {
-            lane.resample(sample_time, &mut self.merge);
+            lane.drain(sample_time, &mut self.merge);
         }
         // Stable, and each lane's own events are already in key order, so this
         // only interleaves lanes — it never reorders within one (and a single
@@ -316,12 +342,18 @@ impl PointerResampler {
 }
 
 impl Lane {
-    /// This lane's half of [`PointerResampler::resample`]: drain its samples up
-    /// to `sample_time` into `out`, each keyed for the cross-lane merge.
-    fn resample(&mut self, sample_time: u64, out: &mut Vec<Keyed>) {
+    /// This lane's half of [`PointerResampler::drain`]: drain its samples up to
+    /// `sample_time` (all of them for `None`) into `out`, each keyed for the
+    /// cross-lane merge.
+    fn drain(&mut self, sample_time: Option<u64>, out: &mut Vec<Keyed>) {
         // Position at the sample instant, computed from the pre-drain queue
         // snapshot so every coalesced Move this frame lands on the same point.
-        let sample_pos = self.position_at(sample_time);
+        let sample_pos = sample_time.and_then(|t| self.position_at(t));
+        // Without an instant, a Move run lands on its own last raw position.
+        let move_pos = |run: Option<Queued>| match sample_time {
+            Some(_) => sample_pos,
+            None => run.map(|last| last.sample.position),
+        };
 
         // The last move sample of the run being coalesced, if any.
         let mut pending_move: Option<Queued> = None;
@@ -329,7 +361,7 @@ impl Lane {
         // Copy the front's timestamp out so the immutable `front()` borrow
         // ends before the body pops/mutates.
         while let Some(time_nanos) = self.queue.front().map(|q| q.sample.time_nanos) {
-            if time_nanos > sample_time {
+            if sample_time.is_some_and(|instant| time_nanos > instant) {
                 break; // not yet reached — leave it (and everything after) buffered
             }
             let queued = self.queue.pop_front().expect("front was just observed");
@@ -341,14 +373,16 @@ impl Lane {
                     // A transition ends any coalesced Move run before it (a
                     // well-formed stream never nests one, but keep ordering
                     // lossless regardless).
-                    self.flush_move(pending_move.take(), sample_pos, out);
+                    self.flush_move(pending_move, move_pos(pending_move), out);
+                    pending_move = None;
                     self.emit(queued, out);
                     self.last_emitted = Some(queued.sample.position);
                 }
                 PointerPhase::Up | PointerPhase::Cancel => {
                     // Bring the pointer to its resampled position first, then
                     // lift/cancel at the raw reported position.
-                    self.flush_move(pending_move.take(), sample_pos, out);
+                    self.flush_move(pending_move, move_pos(pending_move), out);
+                    pending_move = None;
                     self.emit(queued, out);
                     self.last_emitted = None; // contact ended — nothing to hold
                 }
@@ -356,8 +390,8 @@ impl Lane {
         }
 
         // Trailing coalesced Moves become one interpolated Move at the sample
-        // position.
-        self.flush_move(pending_move, sample_pos, out);
+        // position (raw for a flush).
+        self.flush_move(pending_move, move_pos(pending_move), out);
     }
 
     /// Emit one raw transition verbatim.
@@ -372,19 +406,13 @@ impl Lane {
     }
 
     /// Emit the single coalesced `Move` for a run of buffered move samples
-    /// (`last` is the run's final sample), at the frame's resampled position —
-    /// skipped when there was no move, no resolvable position, or the position
+    /// (`last` is the run's final sample), at `pos` — skipped when there was no move, no resolvable position, or the position
     /// is unchanged from the last emit.
-    fn flush_move(
-        &mut self,
-        last: Option<Queued>,
-        sample_pos: Option<Point>,
-        out: &mut Vec<Keyed>,
-    ) {
+    fn flush_move(&mut self, last: Option<Queued>, pos: Option<Point>, out: &mut Vec<Keyed>) {
         let Some(last) = last else {
             return;
         };
-        if let Some(pos) = sample_pos
+        if let Some(pos) = pos
             && self.last_emitted != Some(pos)
         {
             out.push((
@@ -533,7 +561,19 @@ fn kill_switch(compile_time: Option<&str>, runtime: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use frust_core::event::{InputEvent, PointerDetails, PointerTool};
+    use frust_core::layout::BoxConstraints;
+    use frust_core::view::{BuildCtx, ChangeFlags, View};
+    use frust_core::widget::{LayoutCtx, PaintCtx, Widget};
+    use frust_core::{EventCtx, EventResult, PaintScene};
+    use kurbo::Size;
+
     use super::*;
+    use crate::app_tree::new_boxed_app;
 
     fn sample(phase: PointerPhase, x: f64, y: f64, time_nanos: u64) -> RawPointerSample {
         sample_for(PointerId::touch(0), phase, x, y, time_nanos)
@@ -882,6 +922,226 @@ mod tests {
             ]
         );
         assert!(!r.has_pending());
+    }
+
+    // -----------------------------------------------------------------
+    // Early flush
+    // -----------------------------------------------------------------
+
+    fn flush(resampler: &mut PointerResampler) -> Vec<ResampledPointer> {
+        let mut out = Vec::new();
+        resampler.flush(&mut out);
+        out
+    }
+
+    fn summary(out: &[ResampledPointer]) -> Vec<(PointerId, PointerPhase, f64)> {
+        out.iter()
+            .map(|r| (r.pointer_id, r.event.phase, r.event.position.x))
+            .collect()
+    }
+
+    const FINGER: PointerId = PointerId::touch(0);
+
+    #[test]
+    fn flush_delivers_every_sample_at_raw_positions() {
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample(PointerPhase::Down, 0.0, 0.0, 0));
+        r.push(sample(PointerPhase::Move, 10.0, 0.0, 10_000_000));
+        r.push(sample(PointerPhase::Move, 20.0, 0.0, 20_000_000));
+        // Nothing past the Down is due yet at the first sample instant.
+        let mut out = drain_tagged(&mut r, 0);
+        assert!(r.has_pending());
+        out.extend(flush(&mut r));
+        assert_eq!(
+            summary(&out),
+            vec![
+                (FINGER, PointerPhase::Down, 0.0),
+                (FINGER, PointerPhase::Move, 20.0),
+            ]
+        );
+        assert!(!r.has_pending());
+    }
+
+    #[test]
+    fn flush_keeps_arrival_order_and_retires_ended_lanes() {
+        let (a, b) = (PointerId::touch(0), PointerId::touch(1));
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample_for(a, PointerPhase::Down, 0.0, 0.0, 0));
+        r.push(sample_for(b, PointerPhase::Down, 50.0, 0.0, 1_000_000));
+        r.push(sample_for(a, PointerPhase::Move, 5.0, 0.0, 2_000_000));
+        r.push(sample_for(b, PointerPhase::Up, 50.0, 0.0, 3_000_000));
+        assert_eq!(
+            summary(&flush(&mut r)),
+            vec![
+                (a, PointerPhase::Down, 0.0),
+                (b, PointerPhase::Down, 50.0),
+                (a, PointerPhase::Move, 5.0),
+                (b, PointerPhase::Up, 50.0),
+            ]
+        );
+        assert_eq!(r.lanes.len(), 1);
+        assert_eq!(r.lanes[0].pointer_id, a);
+    }
+
+    #[test]
+    fn a_contact_keeps_resampling_after_a_flush() {
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample(PointerPhase::Down, 0.0, 0.0, 0));
+        r.push(sample(PointerPhase::Move, 10.0, 0.0, 10_000_000));
+        assert_eq!(flush(&mut r).len(), 2);
+
+        // A frame with nothing new, then one whose instant precedes the next
+        // samples: neither repeats nor steps back from the flushed position.
+        assert!(drain(&mut r, 9_000_000).is_empty());
+        r.push(sample(PointerPhase::Move, 20.0, 0.0, 20_000_000));
+        r.push(sample(PointerPhase::Move, 30.0, 0.0, 30_000_000));
+        assert!(drain(&mut r, 15_000_000).is_empty());
+
+        let out = drain(&mut r, 25_000_000);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].position, Point::new(25.0, 0.0));
+        assert!(r.has_pending());
+    }
+
+    #[test]
+    fn one_sample_after_a_flush_is_not_predicted_from_flushed_ones() {
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample(PointerPhase::Down, 0.0, 0.0, 0));
+        r.push(sample(PointerPhase::Move, 10.0, 0.0, 10_000_000));
+        flush(&mut r);
+        r.push(sample(PointerPhase::Move, 12.0, 0.0, 20_000_000));
+        let out = drain(&mut r, 26_000_000);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].position, Point::new(12.0, 0.0));
+    }
+
+    #[test]
+    fn flush_skips_a_move_to_the_emitted_position() {
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample(PointerPhase::Down, 5.0, 5.0, 0));
+        assert_eq!(drain(&mut r, 0).len(), 1);
+        r.push(sample(PointerPhase::Move, 5.0, 5.0, 2_000_000));
+        assert!(flush(&mut r).is_empty());
+        assert!(!r.has_pending());
+    }
+
+    #[test]
+    fn flush_delivers_a_buffered_lift_before_its_slot_is_reused() {
+        for lift in [PointerPhase::Up, PointerPhase::Cancel] {
+            let mut r = PointerResampler::with_enabled(true);
+            r.push(sample(PointerPhase::Down, 1.0, 0.0, 0));
+            assert_eq!(drain(&mut r, 0).len(), 1);
+            r.push(sample(lift, 2.0, 0.0, 9_000_000));
+            assert_eq!(summary(&flush(&mut r)), vec![(FINGER, lift, 2.0)]);
+            assert!(r.lanes.is_empty());
+        }
+    }
+
+    #[test]
+    fn flush_on_a_disabled_resampler_equals_resample() {
+        let filled = || {
+            let mut r = PointerResampler::disabled();
+            r.push(sample(PointerPhase::Down, 0.0, 0.0, 0));
+            r.push(sample_for(
+                PointerId::touch(1),
+                PointerPhase::Down,
+                9.0,
+                0.0,
+                1,
+            ));
+            r.push(sample(PointerPhase::Move, 1.0, 0.0, 2));
+            r.push(sample(PointerPhase::Move, 2.0, 0.0, 3));
+            r
+        };
+        let flushed = flush(&mut filled());
+        assert_eq!(flushed.len(), 4);
+        assert_eq!(flushed, drain_tagged(&mut filled(), 0));
+    }
+
+    #[test]
+    fn flush_with_nothing_buffered_appends_nothing() {
+        for enabled in [true, false] {
+            let mut r = PointerResampler::with_enabled(enabled);
+            assert!(flush(&mut r).is_empty());
+            r.push(sample(PointerPhase::Down, 1.0, 0.0, 0));
+            flush(&mut r);
+            assert!(flush(&mut r).is_empty());
+        }
+    }
+
+    type Seen = Rc<RefCell<Vec<(PointerId, PointerPhase, PointerTool)>>>;
+
+    /// A canvas-like widget: captures on `Down` and takes the other contacts.
+    #[derive(Clone)]
+    struct Canvas(Seen);
+    impl Widget for Canvas {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let InputEvent::Pointer(pointer) = event else {
+                return EventResult::Ignored;
+            };
+            let tool = ctx.pointer_details().tool;
+            self.0
+                .borrow_mut()
+                .push((ctx.pointer_id(), pointer.phase, tool));
+            if pointer.phase == PointerPhase::Down {
+                ctx.capture_pointer();
+                ctx.capture_contacts();
+            }
+            EventResult::Handled
+        }
+    }
+    impl View<()> for Canvas {
+        type Element = Canvas;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> Canvas {
+            self.clone()
+        }
+        fn rebuild(&self, _: &Self, _: &mut Canvas, _: &mut BuildCtx<'_>) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    /// Down of a palm in slot 0, then of a pen in slot 1 before the frame
+    /// drain; returns what the canvas saw.
+    fn palm_then_pen(flush_first: bool) -> Vec<(PointerId, PointerPhase, PointerTool)> {
+        let seen = Seen::default();
+        let canvas = Canvas(seen.clone());
+        let mut app = new_boxed_app((), move |_: &mut ()| canvas.clone());
+        app.rebuild();
+        app.layout(Size::new(100.0, 100.0), &mut () as &mut dyn Any);
+
+        let mut r = PointerResampler::with_enabled(true);
+        r.push(sample(PointerPhase::Down, 80.0, 80.0, 0));
+        if flush_first {
+            for finger in flush(&mut r) {
+                app.event(&InputEvent::PointerContact {
+                    pointer_id: finger.pointer_id,
+                    event: finger.event,
+                });
+            }
+        }
+        app.event(&InputEvent::PointerContactDetailed {
+            pointer_id: PointerId::touch(1),
+            event: sample(PointerPhase::Down, 20.0, 20.0, 0).as_event(),
+            details: PointerDetails::new(PointerTool::Pen),
+        });
+        seen.take()
+    }
+
+    #[test]
+    fn a_pen_down_after_a_flushed_finger_down_reaches_the_widget() {
+        assert_eq!(
+            palm_then_pen(true),
+            vec![
+                (FINGER, PointerPhase::Down, PointerTool::Finger),
+                (PointerId::touch(1), PointerPhase::Down, PointerTool::Pen),
+            ]
+        );
+        // The case the flush exists for: ahead of the finger, the pen is lost.
+        assert!(palm_then_pen(false).is_empty());
     }
 
     // -----------------------------------------------------------------

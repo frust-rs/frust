@@ -1757,3 +1757,320 @@ fn a_pass_reports_the_scroll_its_pods_consumed_and_the_next_pass_starts_from_zer
     );
     assert_eq!(send(PointerPhase::Up, 65.0, 70.0), Vec2::ZERO);
 }
+
+// --- Pointer details ------------------------------------------------------------------------
+
+type DetailsLog = std::rc::Rc<std::cell::RefCell<Vec<DetailsSeen>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DetailsSeen {
+    who: char,
+    phase: PointerPhase,
+    id: PointerId,
+    details: PointerDetails,
+}
+
+/// A leaf recording what it reads; it captures on `Down`, opting into other contacts if asked.
+struct DetailsProbe {
+    who: char,
+    opts_in: bool,
+    log: DetailsLog,
+}
+
+impl crate::widget::Widget for DetailsProbe {
+    fn layout(
+        &mut self,
+        _ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        bc.constrain(Size::new(100.0, 100.0))
+    }
+    fn paint(
+        &mut self,
+        _ctx: &mut crate::widget::PaintCtx,
+        _scene: &mut dyn crate::widget::PaintScene,
+    ) {
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        let InputEvent::Pointer(p) = event else {
+            return EventResult::Ignored;
+        };
+        self.log.borrow_mut().push(DetailsSeen {
+            who: self.who,
+            phase: p.phase,
+            id: ctx.pointer_id(),
+            details: ctx.pointer_details(),
+        });
+        if p.phase == PointerPhase::Down {
+            ctx.capture_pointer();
+            if self.opts_in {
+                ctx.capture_contacts();
+            }
+        }
+        EventResult::Handled
+    }
+}
+
+/// Records as `'r'`, then forwards to its child.
+struct DetailsNest {
+    child: crate::widget::ChildPod,
+    log: DetailsLog,
+}
+
+impl crate::widget::Widget for DetailsNest {
+    fn layout(
+        &mut self,
+        ctx: &mut crate::widget::LayoutCtx,
+        bc: &crate::layout::BoxConstraints,
+    ) -> Size {
+        self.child.layout_child(ctx, bc)
+    }
+    fn paint(
+        &mut self,
+        ctx: &mut crate::widget::PaintCtx,
+        scene: &mut dyn crate::widget::PaintScene,
+    ) {
+        self.child.paint_child(ctx, scene);
+    }
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if let InputEvent::Pointer(p) = event {
+            self.log.borrow_mut().push(DetailsSeen {
+                who: 'r',
+                phase: p.phase,
+                id: ctx.pointer_id(),
+                details: ctx.pointer_details(),
+            });
+        }
+        self.child.event_child(ctx, event)
+    }
+}
+
+struct DetailsProbeView {
+    who: char,
+    opts_in: bool,
+    log: DetailsLog,
+}
+
+impl crate::view::View<()> for DetailsProbeView {
+    type Element = DetailsProbe;
+    fn build(&self, _ctx: &mut crate::view::BuildCtx<'_>) -> DetailsProbe {
+        DetailsProbe {
+            who: self.who,
+            opts_in: self.opts_in,
+            log: self.log.clone(),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut DetailsProbe,
+        _ctx: &mut crate::view::BuildCtx<'_>,
+    ) -> crate::view::ChangeFlags {
+        crate::view::ChangeFlags::NONE
+    }
+}
+
+struct DetailsNestView {
+    opts_in: bool,
+    log: DetailsLog,
+}
+
+impl crate::view::View<()> for DetailsNestView {
+    type Element = DetailsNest;
+    fn build(&self, _ctx: &mut crate::view::BuildCtx<'_>) -> DetailsNest {
+        DetailsNest {
+            child: crate::widget::ChildPod::new(Box::new(DetailsProbe {
+                who: 'c',
+                opts_in: self.opts_in,
+                log: self.log.clone(),
+            })),
+            log: self.log.clone(),
+        }
+    }
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut DetailsNest,
+        _ctx: &mut crate::view::BuildCtx<'_>,
+    ) -> crate::view::ChangeFlags {
+        crate::view::ChangeFlags::NONE
+    }
+}
+
+/// Lay out and paint a root over `view`.
+fn details_root<V: crate::view::View<()>>(view: impl Fn() -> V) -> crate::app::RenderRoot<(), V> {
+    let mut root = crate::app::RenderRoot::new();
+    root.rebuild(&mut |_: &mut ()| view(), &mut ());
+    root.layout(Size::new(100.0, 100.0));
+    root.paint(
+        &mut crate::widget::DiscardScene,
+        crate::anim::FrameTime::ZERO,
+    );
+    root
+}
+
+fn at(phase: PointerPhase) -> PointerEvent {
+    PointerEvent {
+        phase,
+        position: Point::new(10.0, 10.0),
+        button: PointerButton::Primary,
+    }
+}
+
+fn detailed(slot: u32, phase: PointerPhase, details: PointerDetails) -> InputEvent {
+    InputEvent::PointerContactDetailed {
+        pointer_id: PointerId::touch(slot),
+        event: at(phase),
+        details,
+    }
+}
+
+fn pen_details(pressure: f32) -> PointerDetails {
+    PointerDetails::new(PointerTool::Pen)
+        .with_pressure(pressure)
+        .with_tilt(PenTilt {
+            tilt: 0.5,
+            orientation: -1.0,
+        })
+}
+
+#[test]
+fn a_detailed_contact_and_every_pod_on_its_path_read_its_details() {
+    let log = DetailsLog::default();
+    let mut root = details_root(|| DetailsNestView {
+        opts_in: false,
+        log: log.clone(),
+    });
+    let sent = [
+        (PointerPhase::Down, pen_details(0.25)),
+        (PointerPhase::Move, pen_details(0.75)),
+        (PointerPhase::Up, pen_details(0.5)),
+    ];
+    for (phase, details) in sent {
+        root.event(&mut (), &detailed(0, phase, details));
+    }
+    let expected: Vec<DetailsSeen> = sent
+        .iter()
+        .flat_map(|&(phase, details)| {
+            ['r', 'c'].map(|who| DetailsSeen {
+                who,
+                phase,
+                id: PointerId::touch(0),
+                details,
+            })
+        })
+        .collect();
+    assert_eq!(*log.borrow(), expected);
+}
+
+#[test]
+fn a_plain_contact_is_a_finger_a_bare_pointer_the_mouse_and_nothing_leaks() {
+    let log = DetailsLog::default();
+    let mut root = details_root(|| DetailsProbeView {
+        who: 'a',
+        opts_in: false,
+        log: log.clone(),
+    });
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        root.event(&mut (), &detailed(0, phase, pen_details(1.0)));
+    }
+    root.event(&mut (), &InputEvent::Pointer(at(PointerPhase::Down)));
+    root.event(&mut (), &InputEvent::Pointer(at(PointerPhase::Up)));
+    root.event(
+        &mut (),
+        &InputEvent::PointerContact {
+            pointer_id: PointerId::touch(0),
+            event: at(PointerPhase::Down),
+        },
+    );
+    let log = log.borrow();
+    let mouse = PointerDetails::new(PointerTool::Mouse);
+    let finger = PointerDetails::new(PointerTool::Finger);
+    assert_eq!(finger.pressure, None);
+    assert_eq!(finger.tilt, None);
+    let read: Vec<PointerDetails> = log.iter().map(|seen| seen.details).collect();
+    assert_eq!(
+        read,
+        [pen_details(1.0), pen_details(1.0), mouse, mouse, finger]
+    );
+}
+
+#[test]
+fn a_component_boundary_and_a_child_context_see_the_pass_details() {
+    let mut count = 0u32;
+    let pass = ContactPass::enter(PointerId::touch(0), false).carrying(pen_details(0.5));
+    {
+        // A component builds a fresh context over its own state.
+        let mut ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
+        assert_eq!(ctx.pointer_details(), pen_details(0.5));
+        let child = ctx.child_ctx(Point::ZERO, Size::ZERO, false, false, false);
+        assert_eq!(child.pointer_details(), pen_details(0.5));
+    }
+    drop(pass);
+    let ctx = EventCtx::new(&mut count, Point::ZERO, Size::ZERO);
+    assert_eq!(
+        ctx.pointer_details(),
+        PointerDetails::new(PointerTool::Mouse)
+    );
+}
+
+#[test]
+fn a_captor_reads_each_contacts_own_details() {
+    let finger = PointerDetails::new(PointerTool::Finger);
+    let pen = pen_details(0.5);
+    for (first, second) in [(pen, finger), (finger, pen)] {
+        let log = DetailsLog::default();
+        let mut root = details_root(|| DetailsNestView {
+            opts_in: true,
+            log: log.clone(),
+        });
+        root.event(&mut (), &detailed(0, PointerPhase::Down, first));
+        root.event(&mut (), &detailed(1, PointerPhase::Down, second));
+        root.event(&mut (), &detailed(0, PointerPhase::Move, first));
+        let captor: Vec<(PointerId, PointerDetails)> = log
+            .borrow()
+            .iter()
+            .filter(|seen| seen.who == 'c')
+            .map(|seen| (seen.id, seen.details))
+            .collect();
+        assert_eq!(
+            captor,
+            [
+                (PointerId::touch(0), first),
+                (PointerId::touch(1), second),
+                (PointerId::touch(0), first),
+            ]
+        );
+    }
+}
+
+#[test]
+fn with_pressure_clamps_and_drops_a_nan() {
+    let pen = PointerDetails::new(PointerTool::Pen);
+    assert_eq!(pen.with_pressure(1.7).pressure, Some(1.0));
+    assert_eq!(pen.with_pressure(-0.2).pressure, Some(0.0));
+    assert_eq!(pen.with_pressure(f32::NAN).pressure, None);
+    assert_eq!(
+        pen.with_pressure(0.5).with_pressure(f32::NAN).pressure,
+        None
+    );
+}
+
+#[test]
+fn a_detailed_contact_keeps_its_details_through_translated_and_transformed() {
+    let contact = detailed(2, PointerPhase::Move, pen_details(0.5));
+    let offset = Vec2::new(-4.0, -6.0);
+    let expected = InputEvent::PointerContactDetailed {
+        pointer_id: PointerId::touch(2),
+        event: PointerEvent {
+            position: Point::new(6.0, 4.0),
+            ..at(PointerPhase::Move)
+        },
+        details: pen_details(0.5),
+    };
+    assert_eq!(contact.position(), Point::new(10.0, 10.0));
+    assert_eq!(contact.translated(offset), expected);
+    assert_eq!(contact.transformed(&Affine::translate(offset)), expected);
+    assert!(!contact.is_focus_routed());
+    assert!(!contact.is_broadcast());
+}

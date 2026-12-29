@@ -305,3 +305,117 @@ from the screen edge, or a second route to the same action, is the workaround.
 **Trigger for removal**: a custom preset can declare which page owns the hero.
 
 **Evidence**: `crates/frust-widgets/src/nav/hero.rs`, `crates/frust-widgets/src/nav/transition.rs`.
+
+### `pen-input-mobile-unverified` — pen input on iOS and Android has never run against a pen
+
+**Observed**: the platform code follows the platform documentation and Flutter's embeddings. Its platform side is checked by source-text tests only; tool, pressure, tilt, orientation, eraser and palm cancel are unconfirmed on a device.
+
+**Applies to**: Android and iOS.
+
+**Why accepted**: no pen device was available.
+
+**Trigger for removal**: the pen manual test in `docs/shells/manual-tests-mobile-ui.md` is run on both platforms.
+
+**Evidence**: the `pen_contact_contract.rs` tests of `frust-shell-ios` and `frust-shell-android`.
+
+### `finger-contacts-report-no-pressure` — a finger reports no pressure
+
+**Observed**: `PointerDetails::pressure` is `None` for a finger, also where the screen or platform could report one.
+
+**Applies to**: every shell.
+
+**Why accepted**: the mobile embeddings read pressure and angles for a pen or eraser only.
+
+**Trigger for removal**: finger pressure is read and forwarded.
+
+**Evidence**: `FrustView.contact(for:)` and `FrustSurfaceView.forwardContact`.
+
+### `pencil-estimated-force-never-corrected` — a Pencil stroke's first samples may keep an estimated force
+
+**Observed**: UIKit can deliver an estimated force and correct it later; the later update is not read, so the estimate stands.
+
+**Applies to**: Apple Pencil on iOS.
+
+**Why accepted**: Flutter's embedding does the same, and a sent sample is not revised.
+
+**Trigger for removal**: `touchesEstimatedPropertiesUpdated` is read and the tree can take a correction.
+
+**Evidence**: `FrustView.swift`; `neither_coalesced_nor_predicted_touches_are_read`. Not observed on a device.
+
+### `hosted-surface-contacts-read-as-mouse` — a hosted platform-view surface forwards no pen details
+
+**Observed**: a contact on a hosted surface is sent without a tool, so a widget there reads `PointerTool::Mouse` with no pressure or tilt, for a finger and a pen alike.
+
+**Applies to**: widgets inside a hosted surface on Android and iOS.
+
+**Workaround**: do not decide by tool inside a hosted surface.
+
+**Why accepted**: the hosted touch entry carries a phase and a position only.
+
+**Trigger for removal**: the hosted entries carry the tool and details.
+
+**Evidence**: `hosted_pointer_event` in `crates/frust-shell-common/src/hosted_surface.rs`; `unwrap_contact` in `crates/frust-core/src/app/dispatch.rs`.
+
+### `pen-extras-not-delivered` — pen hover, barrel buttons, roll, double-tap and squeeze are not delivered
+
+**Observed**: a hovering pen sends nothing, a pen contact is always the primary button, no roll is reported, and Apple Pencil double-tap and squeeze raise no event.
+
+**Applies to**: Android and iOS.
+
+**Why accepted**: `PointerDetails` holds tool, pressure and tilt only.
+
+**Trigger for removal**: the embeddings and the event types carry them.
+
+**Evidence**: `FrustView.swift` (`isPencilHover`) and `FrustSurfaceView.kt`.
+
+### `pen-and-fingers-need-one-widget` — a pen and fingers on two separate widgets at once are not supported
+
+**Observed**: a window has one capture and the stock recognisers have no tool filter. When the gesture's first contact (a palm, say) lifts, the others, a pen included, get no further event, not even an `Up` or `Cancel`.
+
+**Applies to**: every platform with more than one contact.
+
+**Workaround**: one widget that captures contacts and dispatches by tool (`docs/core/pointer-contacts-and-gestures.md`).
+
+**Why accepted**: pen support did not change routing.
+
+**Trigger for removal**: contacts can be captured per widget.
+
+**Evidence**: `a_palm_that_lifts_first_ends_the_delivery_of_the_pen_beside_it` in `crates/frust/src/testing/gesture.rs`.
+
+### `canvas-reports-one-contact-and-no-cancel` — `CanvasView` callbacks see one contact and no `Cancel`
+
+**Observed**: `canvas` does not call `capture_contacts`, so `on_contact` never sees a pen that lands after a resting palm; a `Cancel`, or an `Up` outside the hit test, fires no callback.
+
+**Applies to**: `CanvasView::on_pointer` and `on_contact`.
+
+**Workaround**: a custom widget, as in `pen-and-fingers-need-one-widget`.
+
+**Why accepted**: a `Cancel` arm may not touch app state, and opting in would make a canvas the captor over recognisers below and above it.
+
+**Trigger for removal**: the canvas gets a contact opt-in and a way to report a cancel.
+
+**Evidence**: `crates/frust-widgets/src/canvas.rs`; `the_canvas_does_not_receive_a_second_contact` in the playground.
+
+### `pen-contact-order-and-time-are-approximate` — some order, smoothing and time gaps remain beside a pen
+
+**Observed**: each pen or eraser contact first delivers the buffered finger samples, unresampled. Order within one platform callback is the platform's. Mouse and hosted-surface touches do not flush that buffer, so they can arrive ahead of earlier finger samples. A contact sent at once after a pause or surface loss, before the next frame tick is recorded, reads an older event time.
+
+**Applies to**: Android and iOS; the smoothing and flush gaps need touch resampling on.
+
+**Why accepted**: resampling a pen would delay its samples.
+
+**Trigger for removal**: every contact goes through one ordered, clocked queue.
+
+**Evidence**: each shell's `app/input.rs` (`dispatch_touch`) and `app/frame.rs`; `PointerResampler::flush`. From code reading and host tests only.
+
+### `glyph-secondary-tap-reports-mouse` — Glyph list rows and tab chips report every secondary tap as the mouse's
+
+**Observed**: `SecondaryTapDetails::pointer` from these widgets always has tool `Mouse`.
+
+**Applies to**: `frust-glyph` list rows and tab chips.
+
+**Why accepted**: they build the details with `SecondaryTapDetails::new` alone.
+
+**Trigger for removal**: they pass `ctx.pointer_details()` to `with_pointer`.
+
+**Evidence**: `plugins/glyph/src/list_row.rs`, `tab_chips.rs`.

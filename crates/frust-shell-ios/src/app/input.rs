@@ -3,9 +3,10 @@
 //! [`under_root_owner`] — the reactive-owner wrap every event pass in this
 //! shell runs under.
 
+use frust_core::FrameTime;
 use frust_core::event::{
-    EditCommand, EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
-    PointerButton, PointerEvent, PointerId, PointerPhase,
+    EditCommand, EditingState, ImeState, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PenTilt,
+    PointerButton, PointerDetails, PointerEvent, PointerId, PointerPhase, PointerTool,
 };
 use frust_core::selection_toolbar::SelectionToolbarRequest;
 use frust_reactive::ReactiveRuntime;
@@ -88,7 +89,56 @@ fn pointer_id_for_slot(slot: u32) -> PointerId {
     PointerId::touch(slot)
 }
 
+/// Whether a contact is buffered for the frame drain rather than sent at once.
+/// A pen never is, so none of its phases enters a resampler lane.
+fn is_resampled(tool: PointerTool, resampler_enabled: bool) -> bool {
+    resampler_enabled && tool != PointerTool::Pen
+}
+
+/// The event a contact that is not resampled is sent as: a pen carries its
+/// details, a finger stays the plain identified contact.
+fn direct_event(pointer_id: PointerId, event: PointerEvent, details: PointerDetails) -> InputEvent {
+    if details.tool == PointerTool::Pen {
+        InputEvent::PointerContactDetailed {
+            pointer_id,
+            event,
+            details,
+        }
+    } else {
+        InputEvent::PointerContact { pointer_id, event }
+    }
+}
+
 impl IosAppHandle {
+    /// `frust_dispatch_contact`'s tool codes, an ABI shared with
+    /// `FrustContactCode` in FrustView.swift: DO NOT renumber. `2` is reserved
+    /// for an eraser, which iOS never sends.
+    pub(crate) const TOOL_FINGER: u32 = 0;
+    /// The pen's code; see [`Self::TOOL_FINGER`].
+    pub(crate) const TOOL_PEN: u32 = 1;
+
+    /// Decode what `frust_dispatch_contact` reports beside a position. A
+    /// negative or NaN `pressure` is none, as is a tilt with either angle NaN.
+    /// Any code but [`Self::TOOL_PEN`] is a finger, which reports neither.
+    pub(crate) fn contact_details(
+        tool: u32,
+        pressure: f32,
+        tilt: f32,
+        orientation: f32,
+    ) -> PointerDetails {
+        if tool != Self::TOOL_PEN {
+            return PointerDetails::new(PointerTool::Finger);
+        }
+        let mut details = PointerDetails::new(PointerTool::Pen);
+        if pressure >= 0.0 {
+            details = details.with_pressure(pressure);
+        }
+        if tilt.is_finite() && orientation.is_finite() {
+            details = details.with_tilt(PenTilt { tilt, orientation });
+        }
+        details
+    }
+
     /// Deliver one touch contact to the tree.
     ///
     /// **Coordinate asymmetry vs Android:** UIKit's `touch.location(in:)` is
@@ -104,11 +154,24 @@ impl IosAppHandle {
     /// [`PointerId::touch`]`(slot)` on an [`InputEvent::PointerContact`], so the
     /// root's multi-contact contract (and the resampler's per-contact lane)
     /// apply to every contact, not just the first. The single-touch story is
-    /// unchanged for `slot == 0`. The redraw is implicit — the `CADisplayLink`
-    /// loop posts a frame every vsync, so the mutated state is picked up on the
-    /// next `frame()` without an explicit schedule (contrast the desktop shell's
-    /// `request_redraw`).
-    pub(crate) fn dispatch_touch(&mut self, phase: TouchPhase, slot: u32, x: f32, y: f32) {
+    /// unchanged for `slot == 0`.
+    ///
+    /// A pen (`details.tool`) takes the same slot but is never resampled: each
+    /// of its phases is sent at once as
+    /// [`InputEvent::PointerContactDetailed`]. Finger samples still buffered for
+    /// the next frame are delivered first, unresampled, so contacts reach the
+    /// tree in the order they arrived. The redraw is implicit — the
+    /// `CADisplayLink` loop posts a frame every vsync, so the mutated state is
+    /// picked up on the next `frame()` without an explicit schedule (contrast
+    /// the desktop shell's `request_redraw`).
+    pub(crate) fn dispatch_touch(
+        &mut self,
+        phase: TouchPhase,
+        slot: u32,
+        x: f32,
+        y: f32,
+        details: PointerDetails,
+    ) {
         let position = Point::new(x as f64, y as f64);
         let core_phase = core_phase_from_touch_phase(phase);
         // Latch for the frame gate: a touch between frames must force the next
@@ -119,9 +182,11 @@ impl IosAppHandle {
         // on the shared resample clock) for [`Self::frame`] to emit a
         // frame-boundary-interpolated position; Down/Up/Cancel still pass
         // through losslessly. When the kill switch disabled the resampler,
-        // deliver directly instead — pre-resampling behavior verbatim.
+        // deliver directly instead — pre-resampling behavior verbatim. A pen
+        // always takes the direct branch, behind the finger samples already
+        // buffered.
         let pointer_id = pointer_id_for_slot(slot);
-        if self.resampler.is_enabled() {
+        if is_resampled(details.tool, self.resampler.is_enabled()) {
             let time_nanos = self.resample_clock.elapsed().as_nanos() as u64;
             self.resampler.push(RawPointerSample {
                 pointer_id,
@@ -131,17 +196,43 @@ impl IosAppHandle {
                 time_nanos,
             });
         } else {
-            let event = InputEvent::PointerContact {
-                pointer_id,
-                event: PointerEvent {
-                    phase: core_phase,
-                    position,
-                    button: PointerButton::Primary,
-                },
+            // Nothing below waits for `frame()`, which skips while idle, so
+            // report the latest display-link tick as the event time. Ticks are
+            // recorded on skipped frames too, and none is later than the next
+            // paint's time.
+            if let Some(tick) = self.last_frame_time_nanos {
+                self.app.advance_input_time(FrameTime::from_nanos(tick));
+            }
+            // Finger samples that arrived first go first.
+            self.pointer_scratch.clear();
+            self.resampler.flush(&mut self.pointer_scratch);
+            self.dispatch_pointer_scratch();
+            let contact = PointerEvent {
+                phase: core_phase,
+                position,
+                button: PointerButton::Primary,
             };
+            let event = direct_event(pointer_id, contact, details);
             let app = &mut self.app;
             let _ = under_root_owner(|| app.event(&event));
         }
+    }
+
+    /// Deliver the finger samples drained into `pointer_scratch`, in order, as
+    /// identified contacts. One owner install for the whole batch (see
+    /// [`under_root_owner`]), so the cost stays flat however many samples landed.
+    pub(super) fn dispatch_pointer_scratch(&mut self) {
+        // Disjoint field borrows: the batch is iterated in place.
+        let app = &mut self.app;
+        let scratch = &self.pointer_scratch;
+        under_root_owner(|| {
+            for sample in scratch {
+                let _ = app.event(&InputEvent::PointerContact {
+                    pointer_id: sample.pointer_id,
+                    event: sample.event,
+                });
+            }
+        });
     }
 
     /// Deliver one touch on hosted surface `surface_id`'s view
@@ -535,6 +626,76 @@ mod tests {
         assert_eq!(pointer_id_for_slot(0), PointerId::touch(0));
         assert_eq!(pointer_id_for_slot(1), PointerId::touch(1));
         assert_eq!(pointer_id_for_slot(7), PointerId::touch(7));
+    }
+
+    #[test]
+    fn a_pen_reports_its_pressure_and_tilt() {
+        let details = IosAppHandle::contact_details(1, 0.5, 0.25, -1.0);
+        assert_eq!(details.tool, PointerTool::Pen);
+        assert_eq!(details.pressure, Some(0.5));
+        assert_eq!(
+            details.tilt,
+            Some(PenTilt {
+                tilt: 0.25,
+                orientation: -1.0
+            })
+        );
+    }
+
+    #[test]
+    fn unreported_and_out_of_range_pen_values() {
+        let pen = |p, t, o| IosAppHandle::contact_details(1, p, t, o);
+        assert_eq!(pen(-1.0, 0.25, 0.0).pressure, None);
+        assert_eq!(pen(f32::NAN, 0.25, 0.0).pressure, None);
+        assert_eq!(pen(0.0, 0.25, 0.0).pressure, Some(0.0));
+        assert_eq!(pen(1.5, 0.25, 0.0).pressure, Some(1.0));
+        assert_eq!(pen(0.5, f32::NAN, f32::NAN).tilt, None);
+        assert_eq!(pen(0.5, f32::NAN, 0.0).tilt, None);
+        assert_eq!(pen(0.5, 0.25, f32::NAN).tilt, None);
+    }
+
+    #[test]
+    fn a_finger_reports_nothing_whatever_it_is_sent() {
+        for tool in [0, 2, 7] {
+            assert_eq!(
+                IosAppHandle::contact_details(tool, 0.5, 0.25, 1.0),
+                PointerDetails::new(PointerTool::Finger)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pen_bypasses_the_resampler_and_a_finger_does_not() {
+        assert!(!is_resampled(PointerTool::Pen, true));
+        assert!(!is_resampled(PointerTool::Pen, false));
+        assert!(is_resampled(PointerTool::Finger, true));
+        assert!(!is_resampled(PointerTool::Finger, false));
+    }
+
+    #[test]
+    fn a_direct_contact_carries_details_for_a_pen_only() {
+        let id = PointerId::touch(1);
+        let event = PointerEvent {
+            phase: PointerPhase::Down,
+            position: Point::new(1.0, 2.0),
+            button: PointerButton::Primary,
+        };
+        let pen = PointerDetails::new(PointerTool::Pen);
+        assert_eq!(
+            direct_event(id, event, pen),
+            InputEvent::PointerContactDetailed {
+                pointer_id: id,
+                event,
+                details: pen
+            }
+        );
+        assert_eq!(
+            direct_event(id, event, PointerDetails::new(PointerTool::Finger)),
+            InputEvent::PointerContact {
+                pointer_id: id,
+                event
+            }
+        );
     }
 
     #[test]

@@ -7,17 +7,19 @@ use crate::thread_state;
 
 use super::ctx::EventResult;
 use super::input::{InputEvent, OverlayEvent, OverlayEventKind};
-use super::pointer::PointerId;
+use super::pointer::{PointerDetails, PointerId, PointerTool};
 
 /// What the contact pass running on this thread knows; bracketed by [`ContactPass`]. A per-thread
 /// slot as well as an `EventCtx` field because a component dispatches through a fresh context;
 /// seeding from here keeps the contact id and the opt-in visible across that boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ContactPassState {
     /// Whether a root opened a pass; an opt-in made outside one records nothing.
     open: bool,
     /// The contact being dispatched; seeds a fresh `EventCtx`'s `pointer_id`.
     pointer_id: PointerId,
+    /// What that contact reports beside its event; seeds `EventCtx::pointer_details`.
+    details: PointerDetails,
     /// A non-claimant contact is travelling a live capture's path; while set,
     /// `ChildPod::set_active` refuses to drop a recorded active link.
     secondary: bool,
@@ -33,6 +35,7 @@ impl ContactPassState {
     pub(crate) const IDLE: ContactPassState = ContactPassState {
         open: false,
         pointer_id: PointerId::MOUSE,
+        details: PointerDetails::new(PointerTool::Mouse),
         secondary: false,
         contacts_requested: false,
         capture_released: false,
@@ -47,18 +50,30 @@ pub(crate) struct ContactPass {
 }
 
 impl ContactPass {
-    /// Open a pass dispatching `pointer_id`; `secondary` marks a non-claimant contact.
+    /// Open a pass dispatching `pointer_id`; `secondary` marks a non-claimant contact. Its
+    /// details are [`PointerDetails::for_pointer`]'s until [`carrying`](Self::carrying).
     pub(crate) fn enter(pointer_id: PointerId, secondary: bool) -> Self {
         let saved = thread_state::with(|t| {
             t.contact_pass.replace(ContactPassState {
                 open: true,
                 pointer_id,
+                details: PointerDetails::for_pointer(pointer_id),
                 secondary,
                 contacts_requested: false,
                 capture_released: false,
             })
         });
         Self { saved }
+    }
+
+    /// Publish `details` as what this pass's contact reports.
+    pub(crate) fn carrying(self, details: PointerDetails) -> Self {
+        thread_state::with(|t| {
+            let mut state = t.contact_pass.get();
+            state.details = details;
+            t.contact_pass.set(state);
+        });
+        self
     }
 
     /// Whether a widget opted into the other contacts during this pass and no later release in it
@@ -92,6 +107,11 @@ impl Drop for ContactPass {
 /// The contact the running pass dispatches; [`PointerId::MOUSE`] outside any pass.
 pub(crate) fn current_pointer_id() -> PointerId {
     thread_state::with(|t| t.contact_pass.get().pointer_id)
+}
+
+/// What the running pass's contact reports; the mouse's details outside any pass.
+pub(crate) fn current_pointer_details() -> PointerDetails {
+    thread_state::with(|t| t.contact_pass.get().details)
 }
 
 /// The pointer `Down`s root dispatches on this thread have received so far; `0` before the first.

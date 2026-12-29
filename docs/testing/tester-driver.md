@@ -28,6 +28,7 @@ runs inside the Tester's owner so signals and contexts it creates belong to that
 | `tap` / `longPress` | `tap` / `long_press` |
 | `drag` / `timedDrag` | `drag` / `timed_drag` |
 | `startGesture` | `start_gesture` (mouse), `start_touch(slot, at)` (touch contact) |
+| `createGesture(kind: stylus)` | `start_pen(slot, at)`, `start_contact(slot, details, at)` |
 | `TestPointer.hover` / `PointerScrollEvent` | `hover(at)` / `scroll_at(at, delta)` |
 | `TestPointer.removePointer` (pointer leaves the window) | `pointer_leave()` (true when a hover ended; pump to see it); `cursor()` reads the shape |
 | a held modifier (`sendKeyDownEvent(shift)`) | `set_modifiers(m)` / `with_modifiers(m, f)` |
@@ -56,11 +57,16 @@ runs inside the Tester's owner so signals and contexts it creates belong to that
 - `tap` does not pump. Callbacks that fire on a frame (a long press, the callback owed by a
   `Cancel`, any other Housekeeping-delivered fire) need a pump; such a fire costs two pumps to
   settle.
-- `start_gesture` and `start_touch` return a `Gesture`; drive it with `move_by`, `move_to`, `up`,
-  `cancel` on the Tester. `drag` sends a 37 px lead-in move past the slop first, so the drag updates
-  add up to exactly `delta` while the pointer ends lead-in past `at + delta`; use `start_gesture` +
-  `move_to` to land on an exact point. `long_press` holds past the 500 ms threshold plus one frame,
-  then pumps once more before Up.
+- `start_gesture`, `start_touch`, `start_pen` and `start_contact` return a `Gesture`; drive it with
+  `move_by`, `move_to`, `up`, `cancel` on the Tester. `drag` sends a 37 px lead-in move past the
+  slop first, so the drag updates add up to exactly `delta` while the pointer ends lead-in past
+  `at + delta`; use `start_gesture` + `move_to` to land on an exact point. `long_press` holds past
+  the 500 ms threshold plus one frame, then pumps once more before Up.
+- `start_pen` puts down a `Pen` contact with pressure `0.5` and no tilt; `start_contact` takes any
+  `PointerDetails`. Both use touch slots, shared with fingers. `Gesture::set_pressure`, `set_tilt`
+  and `set_details` change what the next event carries (nothing is sent by the setter), and
+  `details()` reads it. A mouse gesture always sends a bare `Pointer`, so details set on it reach no
+  widget.
 - A touch in slot >= 1 reaches only a widget that captured and opted into the gesture's other
   contacts (`pan_zoom`, pinch); use it for multi-touch tests.
 - The key, hover and scroll helpers do not pump. `set_modifiers` sends no event; it holds a chord

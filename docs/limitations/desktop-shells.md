@@ -322,3 +322,15 @@ shell logs and keeps waiting rather than guess which waits are safe to cut.
 **Trigger for removal**: the adapter keeps invoke beside expand/collapse, or the wrapper and the widgets answer expand and collapse.
 
 **Evidence**: the rustdoc of `SemanticsView::expanded`; `accesskit_consumer` 0.39.2 (`is_invocable`, `supports_expand_collapse`) and `accesskit_windows` 0.35.2 (`set_expanded`). From source, not run with a Windows screen reader.
+
+### `desktop-pen-has-no-tool-or-pressure` — a pen on desktop reports no tool or pressure
+
+**Observed**: the desktop shell builds pointer events from mouse events only and handles no winit `Touch` event. On macOS and Linux a pen reaches the tree only as the mouse the system emulates. On Windows the pinned winit reports a pen as a `Touch` event and does not pass the message on, so a pen there may reach nothing at all.
+
+**Applies to**: macOS, Linux and Windows shells.
+
+**Why accepted**: the desktop shells read no touch or tablet input.
+
+**Trigger for removal**: the desktop shell maps touch and tablet input.
+
+**Evidence**: `crates/frust-shell-desktop/src/app_handler.rs`; winit 0.30.13's Windows `WM_POINTER` handler. From source, not run with a pen.

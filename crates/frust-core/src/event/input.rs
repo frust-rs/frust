@@ -10,7 +10,9 @@ use crate::shortcuts::ShortcutId;
 
 use super::ime::ImeEvent;
 use super::key::{EditCommand, KeyEvent};
-use super::pointer::{PointerEvent, PointerId, ScaleEvent, ScalePhase, ScrollDelta};
+use super::pointer::{
+    PointerDetails, PointerEvent, PointerId, ScaleEvent, ScalePhase, ScrollDelta,
+};
 
 /// What an [`InputEvent::Overlay`] carries: the owner's key and the input, in window space.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +102,16 @@ pub enum InputEvent {
         pointer_id: PointerId,
         event: PointerEvent,
     },
+    /// The shell-facing form of [`InputEvent::PointerContact`] that also carries the contact's
+    /// [`PointerDetails`]. Widgets never receive it: the root dispatches `event` as
+    /// [`InputEvent::Pointer`] and reports `pointer_id` via `EventCtx::pointer_id` and `details`
+    /// via `EventCtx::pointer_details`. The multi-contact contract (a), (b), (c) on
+    /// [`InputEvent::PointerContact`] applies to it unchanged.
+    PointerContactDetailed {
+        pointer_id: PointerId,
+        event: PointerEvent,
+        details: PointerDetails,
+    },
     /// A scroll event at `position` carrying `delta`.
     Scroll {
         /// Where the scroll occurred, in the receiving widget's local logical space.
@@ -140,7 +152,9 @@ impl InputEvent {
     /// focus-routed events and broadcasts, which callers must never hit-test on.
     pub fn position(&self) -> Point {
         match self {
-            InputEvent::Pointer(p) | InputEvent::PointerContact { event: p, .. } => p.position,
+            InputEvent::Pointer(p)
+            | InputEvent::PointerContact { event: p, .. }
+            | InputEvent::PointerContactDetailed { event: p, .. } => p.position,
             InputEvent::Scroll { position, .. } => *position,
             InputEvent::Scale(scale) => scale.focal,
             InputEvent::FileDrop(drop) if drop.phase == FileDropPhase::Ended => Point::ZERO,
@@ -171,6 +185,18 @@ impl InputEvent {
                     position: event.position + offset,
                     ..*event
                 },
+            },
+            InputEvent::PointerContactDetailed {
+                pointer_id,
+                event,
+                details,
+            } => InputEvent::PointerContactDetailed {
+                pointer_id: *pointer_id,
+                event: PointerEvent {
+                    position: event.position + offset,
+                    ..*event
+                },
+                details: *details,
             },
             InputEvent::Scroll { position, delta } => InputEvent::Scroll {
                 position: *position + offset,
@@ -212,6 +238,18 @@ impl InputEvent {
                     position: *affine * event.position,
                     ..*event
                 },
+            },
+            InputEvent::PointerContactDetailed {
+                pointer_id,
+                event,
+                details,
+            } => InputEvent::PointerContactDetailed {
+                pointer_id: *pointer_id,
+                event: PointerEvent {
+                    position: *affine * event.position,
+                    ..*event
+                },
+                details: *details,
             },
             InputEvent::Scroll { position, delta } => InputEvent::Scroll {
                 position: *affine * *position,

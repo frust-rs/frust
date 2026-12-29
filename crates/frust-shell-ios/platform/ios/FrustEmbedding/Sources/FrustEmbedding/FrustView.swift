@@ -46,6 +46,24 @@ enum FrustEditCommand {
     static let selectAll: UInt8 = 3
 }
 
+/// `frust_dispatch_contact`'s tool codes, shared with the Rust glue: DO NOT
+/// renumber without changing both sides. 2 is reserved for an eraser, which
+/// iOS never sends.
+enum FrustContactCode {
+    static let finger: UInt32 = 0
+    static let pen: UInt32 = 1
+}
+
+/// What one contact reports beside its position: a `FrustContactCode` tool,
+/// `pressure` in 0...1 (negative: not reported) and the pen angles in radians
+/// (NaN: not reported).
+struct FrustContact {
+    let tool: UInt32
+    let pressure: Float
+    let tilt: Float
+    let orientation: Float
+}
+
 /// The `phase` and `button` codes `frust_mouse_button` takes.
 ///
 /// **DO NOT renumber.** A fixed numeric ABI shared with the Rust glue
@@ -540,12 +558,13 @@ final class FrustView: UIView {
     // (`onMouseButton`/`onMouseHover`), never as a touch contact.
     //
     // The controller sets
-    // `onTouch` to bridge into the `frust_dispatch_touch` FFI call; `phase` is
+    // `onTouch` to bridge into the `frust_dispatch_contact` FFI call; `phase` is
     // the fixed ABI shared with the Rust side (0 = began, 1 = moved, 2 = ended,
     // 3 = cancelled); `pointer_id` is the per-sequence slot `forward(_:phase:)`
     // assigns below (0 for a gesture's first-down touch, counting up for each
-    // additional live contact — the convention the Android shell shares).
-    var onTouch: ((UInt32, UInt32, CGPoint) -> Void)?
+    // additional live contact — the convention the Android shell shares);
+    // `contact` is what `contact(for:)` read off the touch.
+    var onTouch: ((UInt32, UInt32, CGPoint, FrustContact) -> Void)?
 
     /// Set by the view controller: receives the raw `UIKeyModifierFlags` held
     /// when a touch begins, so a Shift- or Command-click reaches the tree with
@@ -646,7 +665,7 @@ final class FrustView: UIView {
     private func forward(_ touches: Set<UITouch>, phase: UInt32) {
         for touch in touches {
             let touchSlot = slot(for: touch)
-            onTouch?(phase, touchSlot, touch.location(in: self))
+            onTouch?(phase, touchSlot, touch.location(in: self), Self.contact(for: touch))
             if phase == 2 || phase == 3 {
                 let id = ObjectIdentifier(touch)
                 touchSlots.removeValue(forKey: id)
@@ -659,6 +678,34 @@ final class FrustView: UIView {
         if touchSlots.isEmpty {
             freeSlots.removeAll()
         }
+    }
+
+    /// The tool `touch` is made with and, for a pencil, how hard it presses
+    /// and how it is held, in the framework's `PenTilt` angles. The mapping
+    /// follows Flutter's iOS embedding.
+    private static func contact(for touch: UITouch) -> FrustContact {
+        guard touch.type == .pencil else {
+            return FrustContact(
+                tool: FrustContactCode.finger, pressure: -1, tilt: .nan, orientation: .nan)
+        }
+        var pressure: Float = -1
+        if touch.maximumPossibleForce > 0 {
+            pressure = Float(min(max(touch.force / touch.maximumPossibleForce, 0), 1))
+        }
+        // UIKit's altitude is 0 flat on the screen; tilt is 0 upright.
+        let tilt: CGFloat = .pi / 2 - touch.altitudeAngle
+        // `in: nil` is the window's axes, as Flutter reads them; the Frust view
+        // is not rotated relative to its window.
+        var orientation: CGFloat = touch.azimuthAngle(in: nil) - .pi / 2
+        // Wrap into (-pi, pi].
+        if orientation <= -.pi {
+            orientation += 2 * .pi
+        } else if orientation > .pi {
+            orientation -= 2 * .pi
+        }
+        return FrustContact(
+            tool: FrustContactCode.pen, pressure: pressure, tilt: Float(tilt),
+            orientation: Float(orientation))
     }
 
     // MARK: - Pointer input (mouse and trackpad)
@@ -686,7 +733,7 @@ final class FrustView: UIView {
     // that goes down the finger touch path as a tap, never the mouse
     // buttons. Hover and scroll do not depend on the key.
     //
-    // Coordinates are this view's points, the space `frust_dispatch_touch`
+    // Coordinates are this view's points, the space `frust_dispatch_contact`
     // uses. The controller binds the four closures to the FFI, as it does
     // `onTouch`.
 

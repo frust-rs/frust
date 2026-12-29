@@ -13,8 +13,8 @@ use crate::anim::FrameTime;
 use crate::event::{
     ContactFrame, ContactPass, EditCommand, EventCtx, EventOutcome, EventResult, FileDropEvent,
     FileDropPhase, ImeState, InputClockPass, InputEvent, Key, KeyEvent, Modifiers, ModifiersPass,
-    NamedKey, OverlayEvent, OverlayEventKind, PlatformTextInputPass, PointerButton, PointerId,
-    PointerPhase, PointerSource, RequestPass,
+    NamedKey, OverlayEvent, OverlayEventKind, PlatformTextInputPass, PointerButton, PointerDetails,
+    PointerId, PointerPhase, PointerSource, RequestPass,
 };
 use crate::focus_handle::{Deferral, Intent, PressPass};
 use crate::focus_scope::FocusTarget;
@@ -253,17 +253,34 @@ fn is_pointer_down(event: &InputEvent) -> bool {
     pointer.phase == PointerPhase::Down
 }
 
-/// Contact gate, first half: unwrap a `PointerContact` into a bare `Pointer` (returned, for the
-/// caller to hold) and name its contact. A bare `Pointer` is the mouse; other events keep the
-/// enclosing pass's contact.
-fn unwrap_contact(event: &InputEvent) -> (Option<InputEvent>, PointerId) {
+/// Contact gate, first half: unwrap a contact (plain or detailed) into a bare `Pointer` (returned,
+/// for the caller to hold), name it and say what it reports. A bare `Pointer` is the mouse; other
+/// events keep the enclosing pass's contact and details.
+fn unwrap_contact(event: &InputEvent) -> (Option<InputEvent>, PointerId, PointerDetails) {
     match event {
         InputEvent::PointerContact {
             pointer_id,
             event: pointer,
-        } => (Some(InputEvent::Pointer(*pointer)), *pointer_id),
-        InputEvent::Pointer(_) => (None, PointerId::MOUSE),
-        _ => (None, crate::event::current_pointer_id()),
+        } => (
+            Some(InputEvent::Pointer(*pointer)),
+            *pointer_id,
+            PointerDetails::for_pointer(*pointer_id),
+        ),
+        InputEvent::PointerContactDetailed {
+            pointer_id,
+            event: pointer,
+            details,
+        } => (Some(InputEvent::Pointer(*pointer)), *pointer_id, *details),
+        InputEvent::Pointer(_) => (
+            None,
+            PointerId::MOUSE,
+            PointerDetails::for_pointer(PointerId::MOUSE),
+        ),
+        _ => (
+            None,
+            crate::event::current_pointer_id(),
+            crate::event::current_pointer_details(),
+        ),
     }
 }
 
@@ -354,7 +371,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return (EventOutcome::default(), false);
         };
         self.trap_modal_focus();
-        let (unwrapped, pointer_id) = unwrap_contact(event);
+        let (unwrapped, pointer_id, details) = unwrap_contact(event);
         let event = unwrapped.as_ref().unwrap_or(event);
         // Counted before the gate and the overlay route can swallow it, and only for the bare
         // `Down`: the overlay route's re-entry carries an `Overlay` event, so no `Down` counts
@@ -373,9 +390,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let Some(secondary) = self.gate_contact(event, pointer_id) else {
             return (EventOutcome::default(), false);
         };
-        // Published for the whole dispatch, file-drop follow-up included (`EventCtx::pointer_id`,
-        // the contact opt-in, `ChildPod::set_active`); restored on drop at the end of this call.
-        let contact_pass = ContactPass::enter(pointer_id, secondary);
+        // Published for the whole dispatch, file-drop follow-up included (`EventCtx::pointer_id`
+        // and `pointer_details`, the contact opt-in, `ChildPod::set_active`); restored on drop at
+        // the end of this call.
+        let contact_pass = ContactPass::enter(pointer_id, secondary).carrying(details);
         let _clock = InputClockPass::enter(self.input_clock);
 
         // A pointer over a floated surface reaches nothing below, not even the blur rule.
@@ -635,7 +653,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 focus_claim_honoured = self.commit_focus_request(root);
             }
             // Unreachable: the contact gate unwrapped every contact.
-            InputEvent::PointerContact { .. } => {}
+            InputEvent::PointerContact { .. } | InputEvent::PointerContactDetailed { .. } => {}
             InputEvent::Pointer(pointer) => {
                 focus_claim_honoured = self.commit_pointer(
                     pointer.phase,
@@ -1609,8 +1627,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             return OverlayRoute::Continue(EventOutcome::default());
         }
         let (position, kind) = match event {
-            // The gate already unwrapped contacts; the second pattern is for totality.
-            InputEvent::Pointer(pointer) | InputEvent::PointerContact { event: pointer, .. } => {
+            // The gate already unwrapped contacts; the contact patterns are for totality.
+            InputEvent::Pointer(pointer)
+            | InputEvent::PointerContact { event: pointer, .. }
+            | InputEvent::PointerContactDetailed { event: pointer, .. } => {
                 (pointer.position, OverlayEventKind::Pointer(*pointer))
             }
             InputEvent::Scroll { position, delta } => (
@@ -1667,7 +1687,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         // gesture (`docs/CODE_STANDARDS.md`'s Interaction Semantics).
         let dismissing = matches!(
             event,
-            InputEvent::Pointer(pointer) | InputEvent::PointerContact { event: pointer, .. }
+            InputEvent::Pointer(pointer)
+            | InputEvent::PointerContact { event: pointer, .. }
+            | InputEvent::PointerContactDetailed { event: pointer, .. }
                 if pointer.phase == PointerPhase::Down
                     && pointer.button == PointerButton::Primary
         );
