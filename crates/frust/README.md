@@ -1,8 +1,8 @@
 # frust
 
-Frust is a Rust-native, mobile-first declarative UI framework: write one `View` tree in Rust and
-ship it to Android, iOS, macOS, Windows, Linux, and the web, rendered everywhere by the
-frust-owned `frust-engine` GPU pipeline.
+Frust is a UI framework for building iOS and Android apps in Rust, and the same code runs on
+macOS, Windows, Linux and the web. You write one declarative `View` tree in Rust, and it is
+rendered everywhere by the frust-owned `frust-engine` GPU pipeline.
 
 `frust` is the facade crate. Application code depends on this single crate; it exposes `run`, the
 canonical app entry point, and curates the view, widget and reactive vocabulary from the

@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Frust: a Rust-native, mobile-first declarative UI framework; the facade crate application code depends on."
+description = "Frust: build iOS, Android, desktop and web apps in Rust with one declarative UI framework; the facade crate application code depends on."
 repository.workspace = true
 homepage.workspace = true
-keywords.workspace = true
+documentation = "https://frust.dev/docs"
+keywords = ["gui", "mobile", "android", "ios", "cross-platform"]
 categories.workspace = true
 readme = "README.md"
 

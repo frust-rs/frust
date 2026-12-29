@@ -7,7 +7,7 @@ license.workspace = true
 description = "The `frust` command-line tool: scaffold, run, build and diagnose Frust apps on desktop, Android and iOS, or open the terminal workbench."
 repository.workspace = true
 homepage.workspace = true
-keywords.workspace = true
+keywords = ["cli", "mobile", "android", "ios", "gui"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
 

@@ -1,6 +1,6 @@
 # frust-cli
 
-The command-line tool for Frust, a Rust-native declarative UI framework. `cargo install frust-cli` installs a binary named `frust`.
+The command-line tool for Frust, a framework for building iOS, Android, desktop and web apps in Rust. `cargo install frust-cli` installs a binary named `frust`.
 
 ```sh
 cargo install frust-cli
