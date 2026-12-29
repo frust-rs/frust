@@ -7,9 +7,13 @@ use std::time::Duration;
 
 use common::{PHONE, launch, on_the_tabs, one_app, shows};
 use frust::accesskit::Role;
-use frust::kurbo::Rect;
+use frust::authoring::{ImeEvent, InputEvent};
+use frust::kurbo::{Rect, Size};
+use frust::peniko::Brush;
 use frust::testing::{Tester, TesterOptions, find};
-use frust::{Theme, View, WindowEdgeInsets, WindowInsets, WindowMetrics, component};
+use frust::{
+    Color, EditCommand, Theme, View, WindowEdgeInsets, WindowInsets, WindowMetrics, component,
+};
 use frust_scene::Command;
 use showcase::launch::ENTER_LABEL;
 use showcase::{ShowcaseApp, theme};
@@ -177,26 +181,137 @@ fn the_email_form_takes_the_buttons_place_and_gives_it_back() {
 }
 
 #[test]
-fn a_focused_field_shows_a_dark_caret() {
+fn the_field_s_caret_and_selection_show_on_white() {
     let _app = one_app();
     let mut app = launch();
     app.tap(find::label(Role::Button, EMAIL));
     pump(&mut app, 2);
-    let carets = |app: &mut Tester<(), _>| {
+    app.tap(find::label(Role::TextInput, "Email address"));
+    app.send(&InputEvent::Ime(ImeEvent::Commit("ada@example.com".into())));
+    pump(&mut app, 2);
+    let filled = |app: &mut Tester<(), _>, color: Color| -> Vec<Rect> {
         app.scene()
             .commands()
             .iter()
-            .filter(|command| {
-                matches!(command, Command::FillRect { rect, brush, .. }
-                    if rect.width() < 3.0
-                        && *brush == frust::peniko::Brush::Solid(theme::ON_LIGHT))
+            .filter_map(|command| match command {
+                Command::FillRect { rect, brush, .. } if *brush == Brush::Solid(color) => {
+                    Some(*rect)
+                }
+                _ => None,
             })
-            .count()
+            .collect()
     };
-    assert_eq!(carets(&mut app), 0);
-    app.tap(find::label(Role::TextInput, "Email address"));
+    let selection = theme::ON_LIGHT.with_alpha(0.2);
+    let carets = filled(&mut app, theme::ON_LIGHT);
+    assert_eq!(carets.len(), 1);
+    assert!(carets[0].width() < 3.0, "{carets:?}");
+    assert_eq!(filled(&mut app, selection), []);
+
+    app.send(&InputEvent::EditCommand(EditCommand::SelectAll));
     pump(&mut app, 2);
-    assert_eq!(carets(&mut app), 1);
+    let selected = filled(&mut app, selection);
+    assert_eq!(selected.len(), 1);
+    assert!(selected[0].width() > 80.0, "{selected:?}");
+}
+
+/// Whether the last frame painted the headline, the only text of its size.
+fn paints_headline<V: View<()>>(app: &mut Tester<(), V>) -> bool {
+    app.scene().commands().iter().any(|command| {
+        matches!(command, Command::GlyphRun(run) if run.font_size == theme::HEADLINE.size)
+    })
+}
+
+#[test]
+fn the_headline_gives_way_where_there_is_no_room_for_it() {
+    let _app = one_app();
+    let mut app = launch();
+    // Width, height, keyboard, and whether the headline has room.
+    let screens = [
+        (390.0, 844.0, 0.0, true),
+        (390.0, 844.0, 260.0, true),
+        (390.0, 844.0, 336.0, true),
+        (375.0, 667.0, 0.0, true),
+        (375.0, 667.0, 260.0, false),
+        (375.0, 667.0, 336.0, false),
+        (360.0, 640.0, 0.0, true),
+        (360.0, 640.0, 260.0, false),
+        (360.0, 640.0, 336.0, false),
+        (844.0, 390.0, 0.0, false),
+        // No room for the wordmark either.
+        (844.0, 390.0, 200.0, false),
+    ];
+    for (top, controls) in [
+        (find::label(Role::Button, ENTER_LABEL), [ENTER_LABEL, EMAIL]),
+        (
+            find::label(Role::TextInput, "Email address"),
+            ["Back", "Continue"],
+        ),
+    ] {
+        if controls[0] == "Back" {
+            app.tap(find::label(Role::Button, EMAIL));
+        }
+        for (width, height, keyboard, room) in screens {
+            let screen = format!("{width}x{height}, keyboard {keyboard}, {controls:?}");
+            app.set_metrics(WindowMetrics::new(
+                Size::new(width, height),
+                1.0,
+                WindowInsets::new(
+                    WindowEdgeInsets::ZERO,
+                    WindowEdgeInsets::new(0.0, 0.0, 0.0, keyboard),
+                ),
+            ));
+            // Past the fade.
+            pump(&mut app, 12);
+            let block_top = app.bounds(&top).y0;
+            assert!(block_top >= 0.0, "{screen}: {block_top}");
+            for control in controls {
+                let bounds = button(&app, control);
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= width && bounds.y1 <= height - keyboard,
+                    "{screen}: {control} at {bounds:?}"
+                );
+            }
+            let headline = app.find(&find::label(Role::Heading, HEADLINE));
+            assert_eq!(headline.len(), usize::from(room), "{screen}");
+            assert_eq!(paints_headline(&mut app), room, "{screen}");
+            if let Some(headline) = headline.first() {
+                assert!(headline.bounds.y1 <= block_top, "{screen}");
+            }
+            let wordmark = app.find(&find::text("Portfolio"));
+            assert_eq!(wordmark.is_empty(), height - keyboard < 200.0, "{screen}");
+            if let Some(wordmark) = wordmark.first() {
+                assert!(wordmark.bounds.y1 <= block_top, "{screen}");
+            }
+        }
+        // It comes back with the room.
+        app.set_metrics(WindowMetrics::new(PHONE, 1.0, WindowInsets::default()));
+        pump(&mut app, 12);
+        assert!(paints_headline(&mut app));
+    }
+}
+
+/// The source the engine compiles: its prelude, a line break, the fragment stage.
+#[test]
+fn the_shader_is_valid_wgsl() {
+    let source = format!(
+        "{}\n{}",
+        frust_gpu::effects::VERTEX_PRELUDE,
+        include_str!("../src/launch_shader.wgsl")
+    );
+    let module = naga::front::wgsl::parse_str(&source)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    assert!(
+        module
+            .entry_points
+            .iter()
+            .any(|entry| entry.name == "fs_main" && entry.stage == naga::ShaderStage::Fragment)
+    );
 }
 
 #[test]

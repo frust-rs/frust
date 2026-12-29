@@ -3556,10 +3556,12 @@ name = "showcase"
 version = "0.1.0"
 dependencies = [
  "frust-charts",
+ "frust-gpu",
  "frust-native-widgets",
  "frust-scene",
  "frust-ui",
  "log",
+ "naga",
 ]
 
 [[package]]
