@@ -1,16 +1,250 @@
-//! The launch screen. Card b8-02b owns this file.
+//! The launch screen. Its background animates for ever, so these tests pump a
+//! fixed number of frames; the entrance is over 1.95 s in, the opening 2.2 s in.
 
 mod common;
 
-use common::{launch, one_app};
+use std::time::Duration;
+
+use common::{PHONE, launch, on_the_tabs, one_app, shows};
 use frust::accesskit::Role;
-use frust::testing::find;
+use frust::kurbo::Rect;
+use frust::testing::{Tester, TesterOptions, find};
+use frust::{Theme, View, WindowEdgeInsets, WindowInsets, WindowMetrics, component};
+use frust_scene::Command;
 use showcase::launch::ENTER_LABEL;
+use showcase::{ShowcaseApp, theme};
+
+const FRAME: Duration = Duration::from_millis(16);
+const HEADLINE: &str = "Everything you own, in one place.";
+const EMAIL: &str = "Continue with email";
+
+/// The app after its very first frame.
+fn first_frame(theme: Theme) -> Tester<(), impl View<()>> {
+    let options = TesterOptions::default().theme(theme);
+    Tester::new_with(PHONE, &options, || {
+        ((), |_: &mut ()| component(ShowcaseApp))
+    })
+}
+
+fn pump<V: View<()>>(app: &mut Tester<(), V>, frames: usize) {
+    for _ in 0..frames {
+        app.pump(FRAME);
+    }
+}
+
+fn button<V: View<()>>(app: &Tester<(), V>, label: &str) -> Rect {
+    app.bounds(&find::label(Role::Button, label))
+}
+
+fn has_button<V: View<()>>(app: &Tester<(), V>, label: &str) -> bool {
+    !app.find(&find::label(Role::Button, label)).is_empty()
+}
+
+/// The place, the time and value 0 of the one shader the screen draws.
+fn shader<V: View<()>>(app: &mut Tester<(), V>) -> (Rect, f32, f32) {
+    let scene = app.scene();
+    let quads: Vec<_> = scene
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::ShaderQuad {
+                dest,
+                transform,
+                time,
+                params,
+                ..
+            } => Some((
+                transform.transform_rect_bbox(*dest),
+                *time,
+                params.values()[0],
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quads.len(), 1);
+    quads[0]
+}
 
 #[test]
-fn one_control_enters_the_app() {
+fn the_first_view_has_the_design_s_places_and_one_control_that_enters() {
     let _app = one_app();
-    let tester = launch();
-    let enter = tester.find(&find::label(Role::Button, ENTER_LABEL));
-    assert_eq!(enter.len(), 1);
+    let app = launch();
+    assert!(shows(&app, "Portfolio"));
+    let headline = app.bounds(&find::label(Role::Heading, HEADLINE));
+    assert_eq!((headline.x0, headline.y0), (24.0, 132.0));
+    assert_eq!(headline.height(), 144.0);
+
+    assert_eq!(
+        app.find(&find::label(Role::Button, ENTER_LABEL)).len(),
+        1,
+        "one control enters the app"
+    );
+    let phone = button(&app, ENTER_LABEL);
+    assert_eq!(phone, Rect::new(20.0, 688.0, 370.0, 744.0));
+    assert_eq!(button(&app, EMAIL), Rect::new(20.0, 756.0, 370.0, 812.0));
+}
+
+#[test]
+fn the_headline_arrives_before_the_buttons() {
+    let _app = one_app();
+    let mut app = first_frame(theme::theme());
+    let headline = |app: &Tester<(), _>| app.bounds(&find::label(Role::Heading, HEADLINE)).y0;
+    // 0.88 s: neither has started; both wait 14 px under their places.
+    pump(&mut app, 55);
+    assert_eq!(headline(&app), 146.0);
+    assert_eq!(button(&app, ENTER_LABEL).y0, 702.0);
+    // 1.12 s: the headline is on its way.
+    pump(&mut app, 15);
+    let rising = headline(&app);
+    assert!(rising > 132.0 && rising < 146.0, "{rising}");
+    assert_eq!(button(&app, ENTER_LABEL).y0, 702.0);
+    // 2 s: both have arrived.
+    pump(&mut app, 55);
+    assert_eq!(headline(&app), 132.0);
+    assert_eq!(button(&app, ENTER_LABEL).y0, 688.0);
+}
+
+#[test]
+fn the_shader_fills_the_screen_and_opens_over_2_2_seconds() {
+    let _app = one_app();
+    let mut app = first_frame(theme::theme());
+    let (place, _, mut last) = shader(&mut app);
+    assert_eq!(place, PHONE.to_rect());
+    assert_eq!(last, 0.0);
+
+    for _ in 0..10 {
+        // 208 ms at a time.
+        pump(&mut app, 13);
+        let (_, _, open) = shader(&mut app);
+        assert!(open > last && open < 1.0, "{open} after {last}");
+        last = open;
+    }
+    // 1 - (1 - k)^3 at 1.1 s, half way, is 0.875; by 2.08 s it is nearly there.
+    assert!(last > 0.999, "{last}");
+    pump(&mut app, 12);
+    let (_, before, open) = shader(&mut app);
+    assert_eq!(open, 1.0);
+    pump(&mut app, 60);
+    let (_, after, open) = shader(&mut app);
+    assert_eq!(open, 1.0);
+    assert!(after > before, "the picture moves on");
+}
+
+#[test]
+fn the_opening_eases_out() {
+    let _app = one_app();
+    let mut app = first_frame(theme::theme());
+    // The build shows what the frame before it wrote: 69 steps, 1.104 s.
+    pump(&mut app, 70);
+    let (_, _, open) = shader(&mut app);
+    assert!((open - 0.875).abs() < 0.01, "{open}");
+}
+
+#[test]
+fn reduced_motion_shows_the_open_picture_and_asks_for_no_frame() {
+    let _app = one_app();
+    let mut reduced = theme::theme();
+    reduced.motion.reduce_motion = true;
+    let mut app = first_frame(reduced);
+    let (_, time, open) = shader(&mut app);
+    assert_eq!((time, open), (2.9, 1.0));
+    assert_eq!(app.bounds(&find::label(Role::Heading, HEADLINE)).y0, 132.0);
+    for _ in 0..5 {
+        assert!(!app.pump(FRAME).needs_frame);
+    }
+    assert_eq!(shader(&mut app).1, 2.9);
+}
+
+#[test]
+fn the_email_form_takes_the_buttons_place_and_gives_it_back() {
+    let _app = one_app();
+    let mut app = launch();
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    assert!(!has_button(&app, ENTER_LABEL));
+    let field = find::label(Role::TextInput, "Email address");
+    assert_eq!(app.bounds(&field), Rect::new(20.0, 688.0, 370.0, 744.0));
+    assert_eq!(button(&app, "Back"), Rect::new(20.0, 756.0, 76.0, 812.0));
+    assert_eq!(
+        button(&app, "Continue"),
+        Rect::new(88.0, 756.0, 370.0, 812.0)
+    );
+
+    app.tap(find::label(Role::Button, "Back"));
+    pump(&mut app, 2);
+    assert!(app.find(&field).is_empty());
+    assert!(has_button(&app, ENTER_LABEL) && has_button(&app, EMAIL));
+}
+
+#[test]
+fn a_focused_field_shows_a_dark_caret() {
+    let _app = one_app();
+    let mut app = launch();
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    let carets = |app: &mut Tester<(), _>| {
+        app.scene()
+            .commands()
+            .iter()
+            .filter(|command| {
+                matches!(command, Command::FillRect { rect, brush, .. }
+                    if rect.width() < 3.0
+                        && *brush == frust::peniko::Brush::Solid(theme::ON_LIGHT))
+            })
+            .count()
+    };
+    assert_eq!(carets(&mut app), 0);
+    app.tap(find::label(Role::TextInput, "Email address"));
+    pump(&mut app, 2);
+    assert_eq!(carets(&mut app), 1);
+}
+
+#[test]
+fn the_insets_and_the_keyboard_move_the_words_not_the_shader() {
+    let _app = one_app();
+    let mut app = launch();
+    app.tap(find::label(Role::Button, EMAIL));
+    let bars = WindowEdgeInsets::new(0.0, 59.0, 0.0, 34.0);
+    let keyboard = WindowEdgeInsets::new(0.0, 0.0, 0.0, 336.0);
+
+    app.set_metrics(WindowMetrics::new(
+        PHONE,
+        1.0,
+        WindowInsets::new(bars, WindowEdgeInsets::ZERO),
+    ));
+    pump(&mut app, 2);
+    assert_eq!(app.bounds(&find::label(Role::Heading, HEADLINE)).y0, 147.0);
+    assert_eq!(button(&app, "Continue").y1, 844.0 - 34.0 - 12.0);
+
+    app.set_metrics(WindowMetrics::new(
+        PHONE,
+        1.0,
+        WindowInsets::new(bars, keyboard),
+    ));
+    pump(&mut app, 2);
+    let field = app.bounds(&find::label(Role::TextInput, "Email address"));
+    assert_eq!(button(&app, "Continue").y1, 844.0 - 336.0 - 12.0);
+    assert_eq!(field.y1, 844.0 - 336.0 - 12.0 - 56.0 - 12.0);
+    assert_eq!(app.bounds(&find::label(Role::Heading, HEADLINE)).y0, 147.0);
+    assert_eq!(shader(&mut app).0, PHONE.to_rect());
+}
+
+#[test]
+fn the_phone_button_enters_the_app() {
+    let _app = one_app();
+    let mut app = launch();
+    app.tap(find::label(Role::Button, ENTER_LABEL));
+    app.pump_and_settle();
+    assert!(on_the_tabs(&app));
+}
+
+#[test]
+fn the_email_form_s_continue_enters_the_app() {
+    let _app = one_app();
+    let mut app = launch();
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    app.tap(find::label(Role::Button, "Continue"));
+    app.pump_and_settle();
+    assert!(on_the_tabs(&app));
 }

@@ -1,12 +1,26 @@
-//! The launch screen. A placeholder: card b8-02b fills this file.
+//! The launch screen: the design's animated shader, over it the wordmark, the
+//! headline and two ways in, one of them through an email form.
 
+use std::rc::Rc;
+use std::time::Duration;
+
+use frust::authoring::{
+    BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent, LayoutCtx,
+    PaintCtx, PaintScene, SemanticsCtx, Widget, build_child, rebuild_child, route_event_single,
+    teardown_child, visit_children,
+};
+use frust::kurbo::{Point, Rect, Size};
 use frust::{
-    Alignment, ButtonStyle, Component, CrossAxisAlignment, MainAxisAlignment, View, button, column,
-    container, text,
+    Align, Alignment, Component, CrossAxisAlignment, Curve, EdgeInsets, FrameTime, Get,
+    GetUntracked, KeyboardType, Padding, RwSignal, Set, ShaderProgram, SizedBox, Theme, View,
+    canvas, colored_box, column, component, container, either, icon, icon_button, ignore_pointer,
+    row, safe_area, semantics, shader_view, stack, text, text_input, use_context,
 };
 
+use crate::icons;
 use crate::nav::AppNav;
-use crate::theme;
+use crate::theme::{self, TypeToken};
+use crate::widgets::PillButton;
 
 /// The label of the control on this screen's first view that enters the app.
 /// However the screen looks, exactly one control carries it and a tap on it
@@ -14,33 +28,404 @@ use crate::theme;
 /// form's "Continue" enters the app too, under its own label.
 pub const ENTER_LABEL: &str = "Continue with phone";
 
+/// The background's fragment shader.
+const SHADER: &str = include_str!("launch_shader.wgsl");
+/// How long the shader's colour takes to rise out of black.
+const OPENING: Duration = Duration::from_millis(2200);
+/// The most one frame adds to the opening, so a slow first frame does not eat it.
+const LONGEST_STEP: Duration = Duration::from_millis(50);
+/// The shader time of the still picture under reduced motion. The shader adds
+/// its own 1.5 s, which makes the design's 4.4.
+const STILL_TIME: f32 = 2.9;
+
+/// When the headline starts to arrive.
+const HEADLINE_DELAY: Duration = Duration::from_millis(900);
+/// When the buttons start to arrive.
+const BUTTONS_DELAY: Duration = Duration::from_millis(1150);
+/// How long an arrival takes, and how it eases.
+const ARRIVAL: Duration = Duration::from_millis(800);
+const ARRIVAL_CURVE: Curve = Curve::Cubic(0.2, 0.7, 0.2, 1.0);
+/// How far below its place an arrival starts.
+const ARRIVAL_RISE: f64 = 14.0;
+
+const WORDMARK: TypeToken = TypeToken {
+    weight: theme::SEMIBOLD,
+    ..theme::DISC
+};
+/// The brand mark's disc, and the mark on it.
+const MARK_DISC: f64 = 36.0;
+const MARK_ICON: f64 = 22.0;
+/// The space at both sides of the wordmark and the headline.
+const TEXT_GUTTER: f64 = 24.0;
+/// The status bar of the design's screen, the least the top inset counts for.
+const LEAST_TOP: f64 = 44.0;
+/// The space between the status bar and the wordmark.
+const TOP_GAP: f64 = 16.0;
+/// The space between two buttons, and under the last one: over the keyboard,
+/// the home indicator, or [`LEAST_BOTTOM`] of nothing.
+const BUTTON_GAP: f64 = 12.0;
+const LEAST_BOTTOM: f64 = 20.0;
+/// The space at both ends of the email field.
+const FIELD_PADDING: f64 = 24.0;
+
 /// The first screen, on [`theme::LAUNCH_GROUND`]. Every way on ends in [`AppNav::enter_app`].
 pub struct LaunchScreen {
     /// Enters the app.
     pub nav: AppNav,
 }
 
+/// What the launch screen keeps between builds.
+pub struct LaunchState {
+    /// Made once: a program made in `build` would be compiled on every build.
+    program: ShaderProgram,
+    /// How far the shader's colour has risen, 0 to 1. [`Opening`] writes it.
+    open: RwSignal<f32>,
+    /// Whether the email form stands in the buttons' place.
+    by_email: RwSignal<bool>,
+    address: RwSignal<String>,
+    /// The email field's caret while the field has the focus.
+    caret: RwSignal<Option<Rect>>,
+}
+
 impl Component for LaunchScreen {
+    type State = LaunchState;
+
+    fn init(&self) -> LaunchState {
+        LaunchState {
+            program: ShaderProgram::new(SHADER),
+            open: RwSignal::new(0.0),
+            by_email: RwSignal::new(false),
+            address: RwSignal::new(String::new()),
+            caret: RwSignal::new(None),
+        }
+    }
+
+    fn build(&self, state: &mut LaunchState) -> impl View<LaunchState> {
+        let still = use_context::<Theme>().is_some_and(|theme| theme.motion.reduce_motion);
+        let open = if still { 1.0 } else { state.open.get() };
+        let by_email = state.by_email;
+        let enter: Rc<dyn Fn()> = {
+            let nav = self.nav.clone();
+            Rc::new(move || nav.enter_app())
+        };
+
+        stack()
+            .child(colored_box().fill(theme::LAUNCH_GROUND).expand())
+            .child(
+                shader_view(state.program.clone())
+                    .unpaced(true)
+                    .time(STILL_TIME)
+                    .set_float(0, open),
+            )
+            .child(Opening { open: state.open })
+            .child(
+                safe_area(Padding(
+                    EdgeInsets::symmetric(TEXT_GUTTER, TOP_GAP),
+                    column()
+                        .cross_axis(CrossAxisAlignment::Start)
+                        .gap(36.0)
+                        .child(
+                            row()
+                                .cross_axis(CrossAxisAlignment::Center)
+                                .gap(10.0)
+                                .child(
+                                    container(
+                                        icon(icons::BRAND_MARK)
+                                            .size(MARK_ICON)
+                                            .color(theme::ON_LIGHT),
+                                    )
+                                    .size_centered(MARK_DISC, MARK_DISC)
+                                    .fill(theme::TEXT)
+                                    .radius(MARK_DISC / 2.0),
+                                )
+                                .child(text("Portfolio").style(WORDMARK.style(theme::TEXT))),
+                        )
+                        .child(Arrive {
+                            delay: HEADLINE_DELAY,
+                            child: semantics(
+                                text("Everything\nyou own, in\none place.")
+                                    .style(theme::HEADLINE.style(theme::TEXT)),
+                            )
+                            .heading(1)
+                            .label("Everything you own, in one place."),
+                        }),
+                ))
+                .minimum(EdgeInsets {
+                    top: LEAST_TOP,
+                    ..EdgeInsets::all(0.0)
+                }),
+            )
+            .child(
+                safe_area(Align(
+                    Alignment::BOTTOM_LEFT,
+                    Padding(
+                        EdgeInsets {
+                            top: 0.0,
+                            bottom: BUTTON_GAP,
+                            ..EdgeInsets::all(theme::GUTTER)
+                        },
+                        Arrive {
+                            delay: BUTTONS_DELAY,
+                            child: either(
+                                by_email.get(),
+                                || {
+                                    column()
+                                        .gap(BUTTON_GAP)
+                                        .child(component(EmailField {
+                                            address: state.address,
+                                            caret: state.caret,
+                                        }))
+                                        .child(
+                                            row()
+                                                .gap(BUTTON_GAP)
+                                                .child(
+                                                    container(
+                                                        icon_button(
+                                                            icons::BACK,
+                                                            "Back",
+                                                            move |_: &mut LaunchState| {
+                                                                by_email.set(false);
+                                                            },
+                                                        )
+                                                        .ink(theme::TEXT)
+                                                        .icon_size(24.0)
+                                                        .slot_size(theme::LAUNCH_BUTTON),
+                                                    )
+                                                    .fill(theme::GROUND)
+                                                    .radius(theme::LAUNCH_BUTTON / 2.0),
+                                                )
+                                                .flex(
+                                                    1,
+                                                    component(PillButton {
+                                                        label: "Continue".to_string(),
+                                                        height: theme::LAUNCH_BUTTON,
+                                                        fill: theme::GROUND,
+                                                        ink: theme::TEXT,
+                                                        on_press: Rc::clone(&enter),
+                                                    }),
+                                                ),
+                                        )
+                                },
+                                || {
+                                    column()
+                                        .gap(BUTTON_GAP)
+                                        .child(component(PillButton {
+                                            label: ENTER_LABEL.to_string(),
+                                            height: theme::LAUNCH_BUTTON,
+                                            fill: theme::TEXT,
+                                            ink: theme::ON_LIGHT,
+                                            on_press: Rc::clone(&enter),
+                                        }))
+                                        .child(component(PillButton {
+                                            label: "Continue with email".to_string(),
+                                            height: theme::LAUNCH_BUTTON,
+                                            fill: theme::GROUND,
+                                            ink: theme::TEXT,
+                                            on_press: Rc::new(move || by_email.set(true)),
+                                        }))
+                                },
+                            ),
+                        },
+                    ),
+                ))
+                .top(false)
+                .keyboard(true)
+                .minimum(EdgeInsets {
+                    bottom: LEAST_BOTTOM,
+                    ..EdgeInsets::all(0.0)
+                }),
+            )
+    }
+}
+
+/// The white email field.
+///
+/// The base field draws its caret in the theme's primary colour, which is white
+/// here, and has no setting for it. So this one draws a dark bar over the caret
+/// at the place the field reports; the bar does not blink.
+struct EmailField {
+    address: RwSignal<String>,
+    caret: RwSignal<Option<Rect>>,
+}
+
+impl Component for EmailField {
     type State = ();
 
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let nav = self.nav.clone();
-        container(frust::Align(
-            Alignment::CENTER,
-            column()
-                .main_axis(MainAxisAlignment::Center)
-                .cross_axis(CrossAxisAlignment::Center)
-                .gap(24.0)
-                .child(text("Portfolio").style(theme::HEADLINE.style(theme::TEXT)))
+        let (address, caret) = (self.address, self.caret);
+        let bar = caret.get();
+        let line = f64::from(theme::ROW.line);
+        SizedBox(None, Some(theme::LAUNCH_BUTTON)).child(
+            stack()
                 .child(
-                    button(ENTER_LABEL, move |_: &mut ()| nav.enter_app())
-                        .style(ButtonStyle::Primary)
-                        .label_style(theme::TITLE.style(theme::ON_LIGHT)),
-                ),
-        ))
-        .fill(theme::LAUNCH_GROUND)
-        .expand()
+                    text_input(address.get(), move |_: &mut (), typed| address.set(typed))
+                        .label("Email address")
+                        .placeholder("Email address")
+                        .placeholder_color(theme::PLACEHOLDER_ON_LIGHT)
+                        .keyboard_type(KeyboardType::Email)
+                        .autocorrect(false)
+                        .autocapitalize(false)
+                        .text_style(theme::ROW.style(theme::ON_LIGHT))
+                        .background(theme::TEXT)
+                        .border_width(0.0)
+                        .corner_radius(theme::LAUNCH_BUTTON / 2.0)
+                        .padding(FIELD_PADDING, (theme::LAUNCH_BUTTON - line) / 2.0)
+                        .on_caret_change(move |_: &mut (), info| caret.set(Some(info.rect)))
+                        .on_focus_change(move |_: &mut (), focused| {
+                            if !focused {
+                                caret.set(None);
+                            }
+                        }),
+                )
+                .child(ignore_pointer(
+                    canvas(move |scene, _, _| {
+                        if let Some(bar) = bar {
+                            scene.fill_rect(bar.origin(), bar.size(), theme::ON_LIGHT);
+                        }
+                    })
+                    .repaint_key(bar.map(|bar| [bar.x0, bar.y0, bar.x1, bar.y1].map(f64::to_bits))),
+                )),
+        )
     }
+}
+
+/// Draws nothing: raises `open` from 0 to 1 over [`OPENING`], one step a frame.
+struct Opening {
+    open: RwSignal<f32>,
+}
+
+struct OpeningWidget {
+    open: RwSignal<f32>,
+    age: Duration,
+    last: Option<FrameTime>,
+}
+
+impl<State: 'static> View<State> for Opening {
+    type Element = OpeningWidget;
+
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> OpeningWidget {
+        OpeningWidget {
+            open: self.open,
+            age: Duration::ZERO,
+            last: None,
+        }
+    }
+
+    fn rebuild(
+        &self,
+        _prev: &Self,
+        _element: &mut OpeningWidget,
+        _ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+impl Widget for OpeningWidget {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::ZERO)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {
+        let now = ctx.frame_time();
+        let step = now.saturating_sub(self.last.replace(now).unwrap_or(now));
+        self.age += step.min(LONGEST_STEP);
+        if Theme::from_paint_ctx(ctx).is_some_and(|theme| theme.motion.reduce_motion) {
+            // Motion allowed again later finds the picture open.
+            self.age = OPENING;
+        }
+        let left = 1.0 - (self.age.as_secs_f32() / OPENING.as_secs_f32()).min(1.0);
+        let open = 1.0 - left.powi(3);
+        // Only a change is written: each write asks for a build.
+        if self.open.get_untracked() != open {
+            self.open.set(open);
+        }
+        if left > 0.0 {
+            ctx.request_frame();
+        }
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+}
+
+/// Fades `child` in while it rises [`ARRIVAL_RISE`] to its place, once, `delay`
+/// after its first frame. Under reduced motion it is in place at once.
+struct Arrive<V> {
+    delay: Duration,
+    child: V,
+}
+
+struct ArriveWidget {
+    delay: Duration,
+    start: Option<FrameTime>,
+    child: ChildPod,
+}
+
+impl<State: 'static, V: View<State>> View<State> for Arrive<V> {
+    type Element = ArriveWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> ArriveWidget {
+        ArriveWidget {
+            delay: self.delay,
+            start: None,
+            child: build_child(&self.child, ctx),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut ArriveWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        element.delay = self.delay;
+        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut ArriveWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for ArriveWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        self.child.layout_child(ctx, bc)
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let now = ctx.frame_time();
+        let age = now.saturating_sub(*self.start.get_or_insert(now));
+        let progress = age.saturating_sub(self.delay).as_secs_f64() / ARRIVAL.as_secs_f64();
+        let still = Theme::from_paint_ctx(ctx).is_some_and(|theme| theme.motion.reduce_motion);
+        if still || progress >= 1.0 {
+            self.child.set_origin(Point::ZERO);
+            self.child.paint_child(ctx, scene);
+            return;
+        }
+        let arrived = ARRIVAL_CURVE.transform(progress);
+        let rise = Point::new(0.0, (1.0 - arrived) * ARRIVAL_RISE);
+        self.child.set_origin(rise);
+        scene.push_layer(ctx.origin() + rise.to_vec2(), ctx.size(), arrived as f32);
+        self.child.paint_child(ctx, scene);
+        scene.pop_layer();
+        ctx.request_frame();
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    visit_children!(child);
 }
