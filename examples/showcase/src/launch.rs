@@ -9,7 +9,8 @@ use frust::authoring::{
     PaintCtx, PaintScene, SemanticsCtx, Widget, build_child, rebuild_child, route_event_single,
     teardown_child, visit_children,
 };
-use frust::kurbo::{Point, Size};
+use frust::kurbo::{Point, RoundedRect, Shape, Size};
+use frust::peniko::Brush;
 use frust::{
     Component, CrossAxisAlignment, Curve, EdgeInsets, FrameTime, Get, GetUntracked, KeyboardType,
     MotionExtras, Padding, RwSignal, Set, ShaderProgram, StrokedIconSource, Theme, View,
@@ -71,6 +72,9 @@ const LEAST_BOTTOM: f64 = 20.0;
 const FIELD_PADDING: f64 = 24.0;
 /// How strongly the ink tints the white field behind selected text.
 const SELECTION_ALPHA: f32 = 0.2;
+/// The ring around the focused email field, and the space between the two.
+const RING_WIDTH: f64 = 3.0;
+const RING_GAP: f64 = 3.0;
 /// The back chevron, a little heavier here than on the other screens.
 const BACK: StrokedIconSource = StrokedIconSource {
     stroke_width: 2.0,
@@ -190,8 +194,8 @@ impl Component for LaunchScreen {
                                     || {
                                         column()
                                             .gap(BUTTON_GAP)
-                                            .child(
-                                                text_input(
+                                            .child(FocusRing {
+                                                child: text_input(
                                                     address.get(),
                                                     move |_: &mut LaunchState, typed| {
                                                         address.set(typed);
@@ -215,7 +219,7 @@ impl Component for LaunchScreen {
                                                     FIELD_PADDING,
                                                     (theme::LAUNCH_BUTTON - line) / 2.0,
                                                 ),
-                                            )
+                                            })
                                             .child(
                                                 row()
                                                     .gap(BUTTON_GAP)
@@ -397,10 +401,83 @@ impl Widget for ArriveWidget {
         let arrived = ARRIVAL_CURVE.transform(progress);
         let rise = Point::new(0.0, (1.0 - arrived) * ARRIVAL_RISE);
         self.child.set_origin(rise);
-        scene.push_layer(ctx.origin() + rise.to_vec2(), ctx.size(), arrived as f32);
+        // The layer clips, so it leaves room for a ring around a field at its edge.
+        let room = RING_GAP + RING_WIDTH;
+        let layer = (ctx.size().to_rect() + rise.to_vec2()).inflate(room, room);
+        scene.push_layer(
+            ctx.origin() + layer.origin().to_vec2(),
+            layer.size(),
+            arrived as f32,
+        );
         self.child.paint_child(ctx, scene);
         scene.pop_layer();
         ctx.request_frame();
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+
+    visit_children!(child);
+}
+
+/// Draws the design's ring around `child`, a pill, outside its box, while the
+/// focus is in it. The ring takes no part in layout or in hit testing.
+struct FocusRing<V> {
+    child: V,
+}
+
+struct FocusRingWidget {
+    child: ChildPod,
+}
+
+impl<State: 'static, V: View<State>> View<State> for FocusRing<V> {
+    type Element = FocusRingWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> FocusRingWidget {
+        FocusRingWidget {
+            child: build_child(&self.child, ctx),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut FocusRingWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        rebuild_child(&prev.child, &self.child, &mut element.child, ctx)
+    }
+
+    fn teardown(&self, element: &mut FocusRingWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child(&self.child, &mut element.child, ctx);
+    }
+}
+
+impl Widget for FocusRingWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = self.child.layout_child(ctx, bc);
+        self.child.set_origin(Point::ZERO);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+        // The context answers for the path down to here, the child for the rest.
+        if ctx.has_focus() && self.child.holds_live_focus() {
+            let out = RING_GAP + RING_WIDTH / 2.0;
+            let line = ctx.size().to_rect().inflate(out, out);
+            let ring = RoundedRect::from_rect(line, line.height() / 2.0).to_path(0.01);
+            scene.stroke_path(ctx.origin(), &ring, RING_WIDTH, &Brush::Solid(theme::TEXT));
+        }
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {

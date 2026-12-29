@@ -8,13 +8,13 @@ use std::time::Duration;
 use common::{PHONE, launch, on_the_tabs, one_app, shows};
 use frust::accesskit::Role;
 use frust::authoring::{ImeEvent, InputEvent};
-use frust::kurbo::{Rect, Size};
+use frust::kurbo::{Point, Rect, Shape, Size};
 use frust::peniko::Brush;
 use frust::testing::{Tester, TesterOptions, find};
 use frust::{
     Color, EditCommand, Theme, View, WindowEdgeInsets, WindowInsets, WindowMetrics, component,
 };
-use frust_scene::Command;
+use frust_scene::{Command, PathStyle};
 use showcase::launch::ENTER_LABEL;
 use showcase::{ShowcaseApp, theme};
 
@@ -212,6 +212,111 @@ fn the_field_s_caret_and_selection_show_on_white() {
     let selected = filled(&mut app, selection);
     assert_eq!(selected.len(), 1);
     assert!(selected[0].width() > 80.0, "{selected:?}");
+}
+
+/// The line of every 3 px stroke in the text colour, and the clips of the
+/// layers it is drawn in.
+fn rings<V: View<()>>(app: &mut Tester<(), V>) -> Vec<(Rect, Vec<Rect>)> {
+    let mut clips = Vec::new();
+    let mut found = Vec::new();
+    for command in app.scene().commands() {
+        match command {
+            Command::PushLayer {
+                rect, transform, ..
+            }
+            | Command::PushClip {
+                rect, transform, ..
+            } => clips.push(transform.transform_rect_bbox(*rect)),
+            Command::PopLayer | Command::PopClip => {
+                clips.pop();
+            }
+            Command::Path {
+                path,
+                style: PathStyle::Stroke { width, dash: None },
+                brush,
+                transform,
+            } if *width == 3.0 && *brush == Brush::Solid(theme::TEXT) => {
+                let line = transform.transform_rect_bbox(path.bounding_box());
+                found.push((line, clips.clone()));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn the_focused_field_wears_the_design_s_ring() {
+    let _app = one_app();
+    let mut app = launch();
+    assert_eq!(rings(&mut app), []);
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    assert_eq!(rings(&mut app), [], "not before the field has focus");
+
+    let field = find::label(Role::TextInput, "Email address");
+    app.tap(field.clone());
+    pump(&mut app, 2);
+    let ring = rings(&mut app);
+    assert_eq!(ring.len(), 1);
+    let (line, clips) = &ring[0];
+    // 4.5 px out, so that the stroke covers 3 to 6 px out.
+    let expected = Rect::new(15.5, 683.5, 374.5, 748.5);
+    let off = [
+        line.x0 - expected.x0,
+        line.y0 - expected.y0,
+        line.x1 - expected.x1,
+        line.y1 - expected.y1,
+    ];
+    assert!(off.iter().all(|by| by.abs() < 0.01), "{line:?}");
+    let painted = expected.inflate(1.5, 1.5);
+    for clip in clips {
+        assert_eq!(clip.intersect(painted), painted, "{clip:?} cuts the ring");
+    }
+    // Nothing moved for it.
+    assert_eq!(app.bounds(&field), Rect::new(20.0, 688.0, 370.0, 744.0));
+    assert_eq!(button(&app, "Back"), Rect::new(20.0, 756.0, 76.0, 812.0));
+    assert_eq!(
+        button(&app, "Continue"),
+        Rect::new(88.0, 756.0, 370.0, 812.0)
+    );
+
+    app.tap(Point::new(195.0, 400.0));
+    pump(&mut app, 2);
+    assert_eq!(rings(&mut app), [], "a tap elsewhere takes the focus");
+    app.tap(field.clone());
+    pump(&mut app, 2);
+    assert_eq!(rings(&mut app).len(), 1);
+
+    app.tap(find::label(Role::Button, "Back"));
+    pump(&mut app, 2);
+    assert_eq!(rings(&mut app), []);
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    assert_eq!(rings(&mut app), [], "a new form starts without focus");
+}
+
+#[test]
+fn the_ring_is_whole_while_the_form_still_arrives() {
+    let _app = one_app();
+    let mut app = first_frame(theme::theme());
+    // 1.44 s: the buttons are on their way.
+    pump(&mut app, 90);
+    app.tap(find::label(Role::Button, EMAIL));
+    pump(&mut app, 2);
+    let field = find::label(Role::TextInput, "Email address");
+    app.tap(field.clone());
+    pump(&mut app, 2);
+    assert!(app.bounds(&field).y0 > 688.0, "it still rises");
+    let ring = rings(&mut app);
+    assert_eq!(ring.len(), 1);
+    let (line, clips) = &ring[0];
+    assert!(!clips.is_empty());
+    // The stroke's outer edge, less what the curve's flattening may add.
+    let painted = line.inflate(1.49, 1.49);
+    for clip in clips {
+        assert_eq!(clip.intersect(painted), painted, "{clip:?} cuts the ring");
+    }
 }
 
 /// Whether the last frame painted the headline, the only text of its size.
