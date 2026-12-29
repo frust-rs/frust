@@ -60,6 +60,8 @@
 //! ones its first quad in painter order carries, counting only quads that are
 //! rendered (not culled, and with a rectangle a target can be sized from): the
 //! same quad supplies both, and a later quad's own values are not used.
+//! A zero-size quad counts (its target is 1x1), as does a clipped one, and an
+//! off-screen one unless `set_frame_target_extent` was called.
 //! Showing one shader with two sets of values at once takes two programs.
 //!
 //! # Target stability under resize
@@ -263,7 +265,7 @@ fn quad_is_culled(bbox: Rect, target_rect: Option<Rect>, inside_retained: bool) 
 
 /// Every fragment program `scene` draws, in painter order of first appearance,
 /// each with the largest extent its quads ask for and the time and params its
-/// first quad carries.
+/// first rendered quad carries.
 ///
 /// Pure over the display list and `root` — no GPU state, no device — so the
 /// frame's whole demand can be asserted without a queue. `root` is the frame
