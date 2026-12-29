@@ -37,6 +37,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   rate (30 Hz by default); `.unpaced(true)` asks for every display frame. `frust::{shader_view,
   ShaderView, ShaderProgram, ShaderParams}` are exported, and `frust::authoring::scene` gains
   `ShaderParams`.
+- `frust-widgets`: `text_input(..).caret_color(color)` and `.selection_color(color)` override one
+  field's caret and selection highlight, for example on a light field in a dark theme. The selection
+  colour is used as given, so choose its alpha. A disabled field dims both. Unset, the colours are
+  unchanged.
 
 ## 0.6.11 — 2026-12-29
 

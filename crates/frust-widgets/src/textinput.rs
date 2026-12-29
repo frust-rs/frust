@@ -435,7 +435,8 @@
 //! The field's chrome **colors** (background/border/focus-accent/placeholder/
 //! selection/caret) resolve from the active [`Theme`]'s `ColorScheme` (see
 //! [`Chrome::resolve`]), so an app restyles them by installing a different
-//! `Theme`. Its **geometry** ([`PAD_X`]/[`PAD_Y`] inner padding, [`BORDER_W`]
+//! `Theme`; one field can override its own placeholder, background, unfocused
+//! border, caret or selection colour. Its **geometry** ([`PAD_X`]/[`PAD_Y`] inner padding, [`BORDER_W`]
 //! border thickness, [`RADIUS`] corner radius, [`CARET_W`] caret width) is
 //! instead reachable per-instance, through [`TextInputView::padding`] and its
 //! `border_width`/`corner_radius`/`caret_width` siblings; each defaults to the
@@ -572,7 +573,8 @@ impl Chrome {
     /// A per-field `placeholder_override` replaces the resolved placeholder
     /// colour *before* the disabled dimming, so an overridden colour dims by
     /// the same rule as the themed one. The same holds for `border_override`
-    /// (the unfocused border) and, deliberately without dimming, for
+    /// (the unfocused border), `caret_override`, `selection_override` (used as
+    /// given, alpha included) and, deliberately without dimming, for
     /// `background_override` (the background is never dimmed — see below).
     fn resolve(
         theme: Option<&Theme>,
@@ -580,6 +582,8 @@ impl Chrome {
         placeholder_override: Option<Color>,
         background_override: Option<Color>,
         border_override: Option<Color>,
+        caret_override: Option<Color>,
+        selection_override: Option<Color>,
     ) -> Self {
         let mut chrome = match theme {
             Some(theme) => {
@@ -610,6 +614,12 @@ impl Chrome {
         }
         if let Some(color) = border_override {
             chrome.border = color;
+        }
+        if let Some(color) = caret_override {
+            chrome.caret = color;
+        }
+        if let Some(color) = selection_override {
+            chrome.selection = color;
         }
         if !enabled {
             // `bg` is deliberately left opaque: it is this field's own
@@ -730,6 +740,10 @@ pub struct TextInputView<State: 'static> {
     placeholder_while_focused: bool,
     /// Per-field placeholder colour overriding the resolved one.
     placeholder_color: Option<Color>,
+    /// Per-field caret colour — see [`TextInputView::caret_color`].
+    caret_color: Option<Color>,
+    /// Per-field selection fill — see [`TextInputView::selection_color`].
+    selection_color: Option<Color>,
     /// Per-field background fill replacing the resolved one — see
     /// [`TextInputView::background`].
     background: Option<Color>,
@@ -828,6 +842,8 @@ pub fn text_input<State: 'static, F: Fn(&mut State, String) + 'static>(
         placeholder: String::new(),
         placeholder_while_focused: true,
         placeholder_color: None,
+        caret_color: None,
+        selection_color: None,
         background: None,
         border_color: None,
         chromeless: false,
@@ -896,6 +912,45 @@ impl<State: 'static> TextInputView<State> {
     /// the unthemed constant, supplies it).
     pub fn placeholder_color(mut self, color: Color) -> Self {
         self.placeholder_color = Some(color);
+        self
+    }
+
+    /// Override the caret colour for this field, for example on a light field
+    /// in a dark theme whose primary colour would not show; see also
+    /// [`selection_color`](Self::selection_color). A disabled field dims the
+    /// override like the themed colour. The field draws no underline under an
+    /// IME composition, so the caret is all this colours. Unset by default (the
+    /// theme's primary, or the unthemed constant, supplies it).
+    ///
+    /// ```ignore
+    /// fn build(&self, _ctx: &mut BuildCtx<'_>) -> impl View {
+    ///     text_input(self.email.clone(), |s: &mut App, v: String| s.email = v)
+    ///         .background(Color::WHITE)
+    ///         .caret_color(Color::from_rgb8(0x11, 0x18, 0x27))
+    /// }
+    /// ```
+    pub fn caret_color(mut self, color: Color) -> Self {
+        self.caret_color = Some(color);
+        self
+    }
+
+    /// Override the selection highlight for this field, for example on a light
+    /// field in a dark theme whose primary colour would not show; see also
+    /// [`caret_color`](Self::caret_color). The colour is used as given, so
+    /// choose its alpha: the highlight paints behind the glyphs, and an opaque
+    /// colour close to the text's own hides the selected text. A disabled field
+    /// dims the override like the themed colour. Unset by default (the theme's
+    /// primary, or the unthemed constant, at a reduced alpha).
+    ///
+    /// ```ignore
+    /// fn build(&self, _ctx: &mut BuildCtx<'_>) -> impl View {
+    ///     text_input(self.email.clone(), |s: &mut App, v: String| s.email = v)
+    ///         .background(Color::WHITE)
+    ///         .selection_color(Color::from_rgba8(0x11, 0x18, 0x27, 0x40))
+    /// }
+    /// ```
+    pub fn selection_color(mut self, color: Color) -> Self {
+        self.selection_color = Some(color);
         self
     }
 
@@ -1538,6 +1593,8 @@ pub struct TextInputWidget {
     placeholder: String,
     placeholder_while_focused: bool,
     placeholder_color: Option<Color>,
+    caret_color: Option<Color>,
+    selection_color: Option<Color>,
     /// Chrome overrides — see [`TextInputView::background`],
     /// [`TextInputView::border_color`] and [`TextInputView::chromeless`].
     background: Option<Color>,
@@ -3021,6 +3078,8 @@ impl<State: 'static> View<State> for TextInputView<State> {
             placeholder: self.placeholder.clone(),
             placeholder_while_focused: self.placeholder_while_focused,
             placeholder_color: self.placeholder_color,
+            caret_color: self.caret_color,
+            selection_color: self.selection_color,
             background: self.background,
             border_color: self.border_color,
             chromeless: self.chromeless,
@@ -3130,6 +3189,14 @@ impl<State: 'static> View<State> for TextInputView<State> {
         }
         if prev.placeholder_color != self.placeholder_color {
             element.placeholder_color = self.placeholder_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.caret_color != self.caret_color {
+            element.caret_color = self.caret_color;
+            flags |= ChangeFlags::PAINT;
+        }
+        if prev.selection_color != self.selection_color {
+            element.selection_color = self.selection_color;
             flags |= ChangeFlags::PAINT;
         }
         // Chrome overrides only feed the paint pass (no box-model input), so a
@@ -3447,6 +3514,8 @@ impl Widget for TextInputWidget {
             self.placeholder_color,
             self.background,
             self.border_color,
+            self.caret_color,
+            self.selection_color,
         );
 
         // Record the blink epoch from the raw input clock once per pending
@@ -8452,8 +8521,8 @@ mod tests {
             ("translucent-role", Some(translucent)),
         ];
         for (name, theme) in languages {
-            let enabled = Chrome::resolve(theme.as_ref(), true, None, None, None);
-            let disabled = Chrome::resolve(theme.as_ref(), false, None, None, None);
+            let enabled = Chrome::resolve(theme.as_ref(), true, None, None, None, None, None);
+            let disabled = Chrome::resolve(theme.as_ref(), false, None, None, None, None, None);
             assert_eq!(
                 disabled.placeholder,
                 enabled.placeholder.multiply_alpha(DISABLED_CONTENT_ALPHA),
@@ -8851,7 +8920,8 @@ mod tests {
             if let Some(theme) = theme.clone() {
                 root.set_theme(Box::new(theme));
             }
-            let live_border = Chrome::resolve(theme.as_ref(), true, None, None, None).border;
+            let live_border =
+                Chrome::resolve(theme.as_ref(), true, None, None, None, None, None).border;
             let rec = paint_chrome(&mut root);
             assert_eq!(
                 rec.rrects[0], live_border,
@@ -12948,6 +13018,129 @@ mod tests {
             paint_placeholder(&mut root).glyph_colors,
             vec![custom.multiply_alpha(DISABLED_CONTENT_ALPHA)]
         );
+    }
+
+    const CUSTOM_CARET: Color = Color::from_rgb8(0x11, 0x18, 0x27);
+    const CUSTOM_SELECTION: Color = Color::from_rgba8(0x11, 0x18, 0x27, 0x40);
+
+    fn coloured(state: &mut AppState) -> TextInputView<AppState> {
+        build(state)
+            .caret_color(CUSTOM_CARET)
+            .selection_color(CUSTOM_SELECTION)
+    }
+
+    /// The plain rect fills (selection, then caret) of a focused field whose
+    /// text is selected, built by `logic` under `theme`.
+    fn selected_rects(
+        logic: fn(&mut AppState) -> TextInputView<AppState>,
+        theme: Option<Theme>,
+    ) -> Vec<Color> {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut { logic }, &mut state);
+        if let Some(theme) = theme {
+            root.set_theme(Box::new(theme));
+        }
+        root.layout(Size::new(300.0, 200.0));
+        focused_with_selection(&mut state, &mut root, "abc");
+        paint_chrome(&mut root).rects
+    }
+
+    #[test]
+    fn caret_and_selection_overrides_are_painted_themed_and_unthemed() {
+        for theme in [None, Some(Theme::neutral())] {
+            assert_eq!(
+                selected_rects(coloured, theme),
+                vec![CUSTOM_SELECTION, CUSTOM_CARET],
+                "both used as given"
+            );
+        }
+    }
+
+    #[test]
+    fn unset_caret_and_selection_keep_the_resolved_colours() {
+        assert_eq!(selected_rects(build, None), vec![SELECTION, CARET]);
+        let theme = Theme::neutral();
+        let primary = theme.scheme().primary;
+        assert_eq!(
+            selected_rects(build, Some(theme)),
+            vec![primary.with_alpha(SELECTION_ALPHA), primary]
+        );
+    }
+
+    #[test]
+    fn a_disabled_field_dims_overridden_caret_and_selection_colours() {
+        // A disabled field holds no focus and so paints neither; the resolved
+        // chrome is where the dim is observable.
+        for theme in [None, Some(Theme::neutral())] {
+            let chrome = Chrome::resolve(
+                theme.as_ref(),
+                false,
+                None,
+                None,
+                None,
+                Some(CUSTOM_CARET),
+                Some(CUSTOM_SELECTION),
+            );
+            assert_eq!(
+                chrome.caret,
+                CUSTOM_CARET.multiply_alpha(DISABLED_CONTENT_ALPHA)
+            );
+            assert_eq!(
+                chrome.selection,
+                CUSTOM_SELECTION.multiply_alpha(DISABLED_CONTENT_ALPHA)
+            );
+        }
+    }
+
+    #[test]
+    fn a_caret_or_selection_colour_change_repaints_without_relayout() {
+        type Logic = fn(&mut AppState) -> TextInputView<AppState>;
+        let caret: Logic = |s| build(s).caret_color(CUSTOM_CARET);
+        let selection: Logic = |s| build(s).selection_color(CUSTOM_SELECTION);
+        for mut logic in [caret, selection] {
+            let mut state = AppState::default();
+            let mut root = harness(&mut state);
+            // Set, then dropped again.
+            let set = root.rebuild(&mut logic, &mut state);
+            let dropped = root.rebuild(&mut { build as Logic }, &mut state);
+            for flags in [set, dropped] {
+                assert!(flags.contains(ChangeFlags::PAINT));
+                assert!(!flags.contains(ChangeFlags::LAYOUT));
+            }
+        }
+        // The retained widget adopts the new value.
+        let mut state = AppState::default();
+        let mut root = harness(&mut state);
+        root.rebuild(&mut { coloured as Logic }, &mut state);
+        assert_eq!(widget(&root).caret_color, Some(CUSTOM_CARET));
+        assert_eq!(widget(&root).selection_color, Some(CUSTOM_SELECTION));
+    }
+
+    #[test]
+    fn multiline_field_paints_overridden_caret_and_selection_colours() {
+        let mut state = AppState::default();
+        let mut root = RenderRoot::new();
+        root.rebuild(&mut |s: &mut AppState| coloured(s).multiline(3), &mut state);
+        root.layout(Size::new(300.0, 800.0));
+        root.event(&mut state, &pointer(PointerPhase::Down, 10.0, 10.0));
+        root.event(&mut state, &ch("a"));
+        root.event(&mut state, &named(NamedKey::Enter, Modifiers::default()));
+        root.event(&mut state, &ch("b"));
+        root.layout(Size::new(300.0, 800.0));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        root.event(&mut state, &named(NamedKey::ArrowUp, shift));
+        let rects = paint_chrome(&mut root).rects;
+        let (caret, highlights) = rects.split_last().expect("caret painted");
+        assert_eq!(*caret, CUSTOM_CARET);
+        assert!(
+            highlights.len() >= 2,
+            "one highlight per line: {highlights:?}"
+        );
+        assert!(highlights.iter().all(|c| *c == CUSTOM_SELECTION));
     }
 
     #[test]
