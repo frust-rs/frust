@@ -30,6 +30,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   and existing shader sources compile and draw as before. When one program is drawn more than once
   in a frame, every draw shows the `time` and `params` of the first one that is rendered; use a
   second `ShaderProgram` to show different values at the same time.
+- `frust-widgets` and the facade: `shader_view(program)`, a widget that fills its box with a
+  fragment shader. `.set_float(index, value)` sets one of the eight values, `.animating(bool)` runs
+  or holds the time (uncalled, it runs unless the platform asks for reduced motion), `.time(seconds)`
+  picks the still frame and `.time_scale(scale)` the speed. `frust::{shader_view, ShaderView,
+  ShaderProgram, ShaderParams}` are exported, and `frust::authoring::scene` gains `ShaderParams`.
 
 ## 0.6.11 — 2026-12-29
 
