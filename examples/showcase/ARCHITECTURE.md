@@ -16,8 +16,8 @@ are being filled in.
 | `src/widgets/` | `RoundButton`, `PillButton`, `RangeControl`, `LetterDisc`, `DisclosureRow`, `ValueRow`, `DetailText`, `AssetRow`, `FigureSwitch` | done, shared |
 | `src/tabs/mod.rs` | `Tab`, `TabProps` | done, shared |
 | `src/sheets/mod.rs` | Which body a sheet has, and its ground | done, shared |
-| `src/launch.rs` | `LaunchScreen`, `ENTER_LABEL` | in progress, card b |
-| `src/launch_shader.wgsl` | The launch background's shader | in progress, card b |
+| `src/launch.rs` | `LaunchScreen`, `ENTER_LABEL`: the shader background, the headline, the two ways in, the email form | done, card b |
+| `src/launch_shader.wgsl` | The launch background's shader, read through `shader_view`; value 0 is how far it has opened | done, card b |
 | `src/tabs/{portfolio,insights,markets}.rs` | The tab bodies | done, card c |
 | `src/charts/value.rs` | `ValueChart`: the value line and its scrub | done, card c |
 | `src/charts/donut.rs` | `Donut`: the allocation ring | done, card c |

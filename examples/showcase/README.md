@@ -5,8 +5,12 @@ navigation and the sheets, and Frust draws everything between them, in the same
 screens. The app has a launch screen, three tabs (Portfolio, Insights, Markets)
 and two sheets (a holding, and Add transaction).
 
-The shell, the three tabs, their charts and the two sheets are in place. The launch
-screen is in progress. `ARCHITECTURE.md` says which file each of them is in.
+The launch screen, the shell, the three tabs, their charts and the two sheets are in
+place. `ARCHITECTURE.md` says which file each of them is in.
+
+- **Launch:** a shader fills the screen and opens out of black while the headline
+  and the two buttons arrive; "Continue with email" swaps the buttons for an email
+  field. With reduced motion the picture is still and already open.
 
 - **Portfolio:** the value and its change, a chart that reads any point under a
   finger, a choice of range, and the holdings, whose figure column switches
@@ -35,7 +39,7 @@ the app uses no network.
 | Holding container | OS | `show_native_sheet_view` with a Frust body |
 | Add transaction container | drawn | a page of the `navigator` |
 | Bought / Sold, date | OS | `native_segmented` and `native_date_picker` from `frust-native-widgets` |
-| Launch background | drawn | a shader |
+| Launch background | drawn | `shader_view` with a WGSL shader; the app sets how far it has opened with `.set_float(0, ..)` |
 | Tab content change | drawn | `pattern_switcher`, shared axis X, keyed on the selected tab |
 | Charts (value line with scrub, small lines, donut, bars, earnings columns) | drawn | `frust-charts` where it fits, `frust::canvas` otherwise |
 | Everything else (headers, lists, range control, disclosures, keypad, email field) | drawn | base widgets with the app's own theme |
