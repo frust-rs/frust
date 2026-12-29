@@ -68,7 +68,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   old threshold was 1300 logical px per second, so on a narrower navigator a slower rightward flick
   now pops the page. A leftward flick now cancels even past half way. Below the flick speed the page
   pops only past half way, measured from where the navigator takes the gesture. There is no setting
-  for the old rule. To keep a page from being swiped away, push it with
+  for the old rule. Speed is measured at the lift, so a finger that rests before lifting no longer
+  counts as a flick. On a navigator wider than 1300 logical px a flick must now be faster than
+  before to decide the release. To keep a page from being swiped away, push it with
   `PushOptions::pop_swipe(false)`.
 - `frust-widgets`: the `PageTransition::IosPush` preset looks different. The page below is no longer
   faded during a push; instead a black scrim covers it and the top page casts a shadow at its start
@@ -116,7 +118,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   direction and text, and sub as one text, the same as a pressable card. The text is the node's
   value, and the node has no label or description any more. Update any tests or automation that find
   the card by its label or description to match its value.
-- `InputEvent` has a new variant,
+- `frust build` and `frust run` (Android): directories in `build/android/jniLibs` named for an
+  Android ABI the build does not target are now deleted before Gradle runs, files you placed there
+  by hand included (see Fixed). Declare such a library with `[[native-library]]` instead.
+- `frust-core` (also `frust::authoring`): `InputEvent` has a new variant,
   `InputEvent::PointerContactDetailed { pointer_id, event, details }`, the shell-facing form of
   `PointerContact` that also carries the contact's `PointerDetails`. An
   exhaustive `match` on `InputEvent` outside the framework no longer compiles until it adds an arm:
@@ -200,8 +205,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   every CPU; `approximate_bounds` in the result says when the font's own box stood in for a glyph
   that cannot be measured. It lives in the new crate `frust-text-raster`. The pixels are not
   promised to match on-screen text; underline, line-through and bitmap emoji are not drawn, and
-  `skipped_glyphs` counts the glyphs left out. Chinese in the macOS system font is drawn from the
-  system's own outlines. Register only fonts you trust ([guide](docs/render/text-rasterize.md)).
+  `skipped_glyphs` counts the glyphs left out. On Apple platforms, Chinese in the system font is
+  drawn from the system's own outlines when the system confirms the font; elsewhere such glyphs are
+  counted in `skipped_glyphs`. Register only fonts you trust ([guide](docs/render/text-rasterize.md)).
 - `frust-coretext`: a new crate that reads glyph outlines through CoreText for Apple fonts the Rust
   font stack cannot read. `frust-engine` and `frust-text-raster` use it; apps do not use it
   directly.
@@ -224,7 +230,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   are the `WIDTH_CLASS_*_MIN` and `HEIGHT_CLASS_*_MIN` constants
   ([guide](docs/core/app-lifecycle-and-window.md)).
 - `frust` / `frust-widgets`: `two_pane(first, second)` splits along an active fold, shows both panes
-  side by side from 840 logical px, and otherwise shows the one chosen with `.single(PaneChoice)`
+  side by side from 840 logical px of its own width (`.breakpoint` changes that), and otherwise
+  shows the one chosen with `.single(PaneChoice)`, or the pane that holds keyboard focus
   ([layout](docs/widgets/layout-and-overlays.md)). The split at a fold was checked on a foldable emulator only.
 - Android: Ctrl + mouse wheel zooms content that handles `InputEvent::Scale`, such as `pan_zoom`.
   Checked on an emulator with a virtual mouse.
@@ -290,8 +297,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   button during a held press ends the press without firing it.
 - Pen input on iOS and Android, unverified on pen hardware: `PointerTool`, `PointerDetails` (tool,
   optional pressure and `PenTilt`), `EventCtx::pointer_details()`, a `pointer` field on the gesture
-  details and `CanvasView::on_contact` with `CanvasContact`. Shells send the new
-  `InputEvent::PointerContactDetailed` (see Breaking) through `frust_dispatch_contact` and
+  details and `CanvasView::on_contact` with `CanvasContact`. Shells send a pen or eraser contact as
+  the new `InputEvent::PointerContactDetailed` (see Breaking; a finger is still `PointerContact`)
+  through `frust_dispatch_contact` and
   `nativeOnContact`; the old touch entries remain and mean a finger. A pen contact is sent at once, behind any finger samples still
   buffered. Desktop and web report no pen details. The playground's Pointer page has a Pen area.
 - `frust::testing`: `Tester::start_pen` and `start_contact`, and `Gesture::details`, `set_details`,
@@ -311,9 +319,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   document before closing it; a cancel after the copy has finished keeps the file and returns
   `Saved`, unless closing the file then fails.
 - `frust-file-dialogs`: `FolderEntry::copy_to` now copies to a hidden temporary file and takes its
-  name at the end, so a file that appears under the name meanwhile is kept.
+  name at the end, so a file that appears under the name meanwhile is kept. Where hard links are
+  missing or denied (FAT and exFAT volumes, Android), a file created in the instant before the
+  final rename can still be replaced.
 - `frust-reactive`: `push_deep_link` no longer panics when it is called before the reactive runtime
-  is initialized, on any thread; the link is dropped with a logged warning.
+  is initialized, on any thread; the link is dropped with a warning on stderr.
 - `frust build` and `frust run` (Android): an APK no longer carries the app's own and declared native
   libraries for an ABI that only an earlier build targeted, so an arm64 release built after an
   emulator build does not also ship the x86_64 library. The directories in `build/android/jniLibs`
@@ -339,6 +349,35 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   longer leave the label without room.
 - Android: a touch the system cancelled as a palm (`FLAG_CANCELED`, API 33 and later) now reaches
   the tree as a cancel, not a completed lift.
+
+### Known issues
+
+Each of these is something that was not checked for this release, not something known to be broken.
+
+- Pen input was not run on pen hardware (`pen-input-mobile-unverified` in
+  [docs/limitations/view-reconcile-navigation.md](docs/limitations/view-reconcile-navigation.md)).
+- Android stylus handwriting was run with a simulated pen only
+  (`stylus-handwriting-android-scope` in
+  [docs/limitations/text-input.md](docs/limitations/text-input.md)).
+- `frust-notifications`: the iOS forwarding, delivery through APNs and through FCM, and action
+  buttons with the headless handler were not run on a device
+  (`notifications-ios-forwarding-not-device-run`, `notifications-apns-not-run`,
+  `notifications-fcm-not-run` and `notifications-actions-headless-not-device-run` in
+  [docs/limitations/notifications.md](docs/limitations/notifications.md)).
+- Folds, posture and `two_pane` at a fold were checked on a foldable emulator only
+  (`android-foldables-emulator-only` in
+  [docs/limitations/android-platform.md](docs/limitations/android-platform.md)).
+- `frust build apk --release --debug-signed` was not installed on a phone.
+- The iOS edge swipe back was not traced on a 120 Hz display.
+- Chinese drawn by `frust::text_raster::rasterize` from Apple's system font was not compared by eye
+  with the same text on screen.
+- Still open from 0.6.10: the native sheet checks not run on a device
+  (`native-sheet-view-device-unchecked` and `native-sheet-view-ios-device-unchecked` in
+  [docs/limitations/native-widgets-chrome-presentation.md](docs/limitations/native-widgets-chrome-presentation.md)),
+  the memory each open Android sheet takes (`android-hosted-surface-memory` in
+  [docs/limitations/android-platform.md](docs/limitations/android-platform.md)), and three phone
+  checks: on an iPhone, that a touch shows no focus ring on the beUI controls and that the Material
+  filled text field looks right; on an Android phone, a double tap on the camera's capture button.
 
 ## 0.6.10 — 2026-12-21
 
