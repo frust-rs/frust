@@ -372,7 +372,7 @@ fn shader_stack_dev_override_name_set_is_identical_across_synced_manifests() {
 /// (worse) quietly demotes a per-frame crate to `"z"` in one app and not the
 /// others, making two apps' frame numbers incomparable.
 ///
-/// Scope is `android_package_override_manifests()` — the eleven manifests that
+/// Scope is `android_package_override_manifests()` — the twelve manifests that
 /// build an Android artifact. `examples/web-gallery` is deliberately excluded;
 /// the next test pins that exclusion so it stays a decision rather than an
 /// oversight.
