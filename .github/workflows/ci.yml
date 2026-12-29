@@ -192,6 +192,8 @@ jobs:
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/native-widgets-demo
             gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
+          - dir: examples/showcase
+            gate: cargo test --locked && cargo clippy --all-targets --locked -- -D warnings && cargo fmt --check
           - dir: examples/onnx-vision
             # The build fetches the ONNX Runtime archive (cached under the user cache
             # directory); `--offline` and ORT_SKIP_DOWNLOAD fail the link. The live

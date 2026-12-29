@@ -1,0 +1,12 @@
+[app]
+name = "showcase"
+org = "dev.frust"
+display-name = "Portfolio"
+description = "Portfolio, a Frust sample app: OS navigation and sheets beside Frust-drawn widgets in the same screens"
+
+# Rendered into `macos/Info.plist`; editing it here does not rewrite that file.
+[desktop]
+name = "Portfolio"
+identifier = "dev.frust.showcase"
+# Source for every platform icon; at least 512x512.
+icon = "assets/logo.png"
