@@ -13,6 +13,24 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- `frust-scene`: `Command::ShaderQuad` has a new field, `params: ShaderParams`. Code that builds the
+  command itself must add `params: ShaderParams::default()`; code that matches it with every field
+  named must add `params` or `..`. Drawing through `draw_shader` is unchanged.
+- `frust-gpu`: `ShaderEffects::encode_pass` takes a last argument, `params: [f32; 8]`. Pass
+  `[0.0; 8]` for the previous behaviour.
+
+### Added
+
+- `frust-scene` and `frust-core`: a shader draw can carry eight `f32` values chosen by the app.
+  `draw_shader_with(&program, dest, time, params)` on `SceneBuilder` and `PaintScene` takes a
+  `ShaderParams` (`ShaderParams::new([..])`, or `ShaderParams::default().with(index, value)`), and
+  the fragment source reads value `i` as `frust_u.params[i / 4][i % 4]`. `draw_shader` passes zeros,
+  and existing shader sources compile and draw as before. When one program is drawn more than once
+  in a frame, every draw shows the `time` and `params` of the first one that is rendered; use a
+  second `ShaderProgram` to show different values at the same time.
+
 ## 0.6.11 — 2026-12-29
 
 ### Breaking

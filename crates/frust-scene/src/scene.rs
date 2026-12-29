@@ -4,7 +4,7 @@ use kurbo::{Affine, BezPath, Point, Rect};
 use peniko::{Brush, Color, ImageData};
 
 use crate::glyph::GlyphRun;
-use crate::shader::ShaderProgram;
+use crate::shader::{ShaderParams, ShaderProgram};
 
 /// Per-corner radii for a rounded rectangle, in the pre-transform coordinate
 /// space.
@@ -436,14 +436,16 @@ pub enum Command {
     /// `program` is compiled (and cache-keyed on [`ShaderProgram::id`]) by
     /// `frust-engine`'s effects module. Output is treated as premultiplied
     /// alpha. `time` is seconds, app-supplied (from `PaintCtx::frame_time` at
-    /// the widget layer), threaded into the shader's uniform buffer. This
-    /// command lives at the scene layer to preserve purity: the render backend
-    /// interprets the compiled shader output.
+    /// the widget layer), threaded into the shader's uniform buffer. `params`
+    /// are eight more app-supplied values that travel the same way (see
+    /// [`ShaderParams`]). This command lives at the scene layer to preserve
+    /// purity: the render backend interprets the compiled shader output.
     ShaderQuad {
         program: ShaderProgram,
         dest: Rect,
         transform: Affine,
         time: f32,
+        params: ShaderParams,
     },
     /// Marks the start of a retained-layer bracket, under a transform.
     ///
@@ -753,6 +755,7 @@ mod tests {
                 dest: rect,
                 transform: t,
                 time: 0.0,
+                params: ShaderParams::default(),
             },
             Command::DrawRetained {
                 key: 1,

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// Re-exported so widgets can name [`PaintScene`]'s argument types.
 pub use frust_scene::{CornerRadii, DashPattern, FillRule, StrokeCap, StrokeJoin, StrokeStyle};
-use frust_scene::{GlyphRun, SceneBuilder, ShaderProgram};
+use frust_scene::{GlyphRun, SceneBuilder, ShaderParams, ShaderProgram};
 use kurbo::{Affine, BezPath, Point, Rect, Size};
 use peniko::{Brush, Color};
 
@@ -90,6 +90,18 @@ pub trait PaintScene {
     /// `program` must be a retained handle — minting one per paint or `build`
     /// misses the pipeline cache every frame.
     fn draw_shader(&mut self, _program: &ShaderProgram, _dest: Rect, _time: f32) {}
+
+    /// [`Self::draw_shader`] carrying eight app values the shader reads as
+    /// `frust_u.params[i / 4][i % 4]`. A program drawn twice in one frame shows
+    /// the first rendered draw's `time` and `params` in both places.
+    fn draw_shader_with(
+        &mut self,
+        _program: &ShaderProgram,
+        _dest: Rect,
+        _time: f32,
+        _params: ShaderParams,
+    ) {
+    }
 
     /// Composite the scene texture `id` (bound by `frust_gpu::ExternalPass::record`)
     /// into `dest`, blended; an unbound id draws nothing and warns once.
@@ -298,6 +310,16 @@ impl PaintScene for SceneBuilder<'_> {
 
     fn draw_shader(&mut self, program: &ShaderProgram, dest: Rect, time: f32) {
         SceneBuilder::draw_shader(self, program, dest, time);
+    }
+
+    fn draw_shader_with(
+        &mut self,
+        program: &ShaderProgram,
+        dest: Rect,
+        time: f32,
+        params: ShaderParams,
+    ) {
+        SceneBuilder::draw_shader_with(self, program, dest, time, params);
     }
 
     fn draw_scene_texture(&mut self, id: u64, dest: Rect) {
@@ -2826,7 +2848,7 @@ mod tests {
     struct RecordingScene {
         rects: Vec<(Point, Size)>,
         texts: Vec<(Point, String)>,
-        shaders: Vec<(u64, Rect, f32)>,
+        shaders: Vec<(u64, Rect, f32, ShaderParams)>,
         scene_textures: Vec<(u64, Rect)>,
     }
 
@@ -2838,7 +2860,16 @@ mod tests {
             self.texts.push((origin, text.to_string()));
         }
         fn draw_shader(&mut self, program: &ShaderProgram, dest: Rect, time: f32) {
-            self.shaders.push((program.id(), dest, time));
+            self.draw_shader_with(program, dest, time, ShaderParams::default());
+        }
+        fn draw_shader_with(
+            &mut self,
+            program: &ShaderProgram,
+            dest: Rect,
+            time: f32,
+            params: ShaderParams,
+        ) {
+            self.shaders.push((program.id(), dest, time, params));
         }
         fn draw_scene_texture(&mut self, id: u64, dest: Rect) {
             self.scene_textures.push((id, dest));
@@ -3195,6 +3226,29 @@ mod tests {
         assert_eq!(scene.shaders[0].0, program.id());
         assert_eq!(scene.shaders[0].1, dest);
         assert_eq!(scene.shaders[0].2, time);
+        assert_eq!(scene.shaders[0].3, ShaderParams::default());
+    }
+
+    #[test]
+    fn a_shader_drawn_with_params_reaches_the_display_list() {
+        let program = ShaderProgram::new("fn main() {}");
+        let dest = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let params = ShaderParams::default().with(0, 0.5).with(7, 2.0);
+        let mut list = frust_scene::Scene::new();
+        let mut builder = SceneBuilder::new(&mut list);
+        let scene: &mut dyn PaintScene = &mut builder;
+        scene.draw_shader_with(&program, dest, 1.5, params);
+        scene.draw_shader(&program, dest, 1.5);
+
+        let recorded: Vec<_> = list
+            .commands()
+            .iter()
+            .map(|command| match command {
+                frust_scene::Command::ShaderQuad { time, params, .. } => (*time, *params),
+                other => panic!("expected ShaderQuad, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(recorded, [(1.5, params), (1.5, ShaderParams::default())]);
     }
 
     #[test]
@@ -5018,6 +5072,12 @@ mod tests {
 
         let program = ShaderProgram::new("fn main() {}");
         scene.draw_shader(&program, Rect::new(0.0, 0.0, 10.0, 10.0), 1.5);
+        scene.draw_shader_with(
+            &program,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            1.5,
+            ShaderParams::default().with(0, 1.0),
+        );
 
         scene.draw_shadow(origin, size, 4.0, 2.0, color);
         scene.fill_rect_brush(origin, size, &brush);

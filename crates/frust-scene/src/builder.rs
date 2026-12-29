@@ -5,7 +5,7 @@ use peniko::{Brush, Color, ImageData};
 
 use crate::glyph::GlyphRun;
 use crate::scene::{Command, CornerRadii, DashPattern, FillRule, PathStyle, Scene, StrokeStyle};
-use crate::shader::ShaderProgram;
+use crate::shader::{ShaderParams, ShaderProgram};
 
 /// Records paint commands into a [`Scene`], maintaining a transform stack.
 ///
@@ -377,14 +377,33 @@ impl<'a> SceneBuilder<'a> {
     ///
     /// `program` is cloned into the command — cheap, since [`ShaderProgram`]
     /// clones its id and its `Arc<str>` source handle, never the source
-    /// text. `time` is seconds, app-supplied.
+    /// text. `time` is seconds, app-supplied. The draw carries all-zero
+    /// [`ShaderParams`]; [`Self::draw_shader_with`] passes others.
     pub fn draw_shader(&mut self, program: &ShaderProgram, dest: Rect, time: f32) {
+        self.draw_shader_with(program, dest, time, ShaderParams::default());
+    }
+
+    /// [`Self::draw_shader`] carrying `params`, eight app-chosen values the
+    /// fragment source reads as `frust_u.params[i / 4][i % 4]`.
+    ///
+    /// One program renders once per frame, so when it is drawn more than once
+    /// in a frame every draw shows the params (and `time`) of the first one
+    /// that is rendered. Draws that need different values at the same time need
+    /// a [`ShaderProgram`] each.
+    pub fn draw_shader_with(
+        &mut self,
+        program: &ShaderProgram,
+        dest: Rect,
+        time: f32,
+        params: ShaderParams,
+    ) {
         let transform = self.current_transform();
         self.scene.push(Command::ShaderQuad {
             program: program.clone(),
             dest,
             transform,
             time,
+            params,
         });
     }
 
@@ -821,11 +840,42 @@ mod tests {
                 dest: got_dest,
                 transform,
                 time,
+                params,
             } => {
                 assert_eq!(got_program.id(), program.id());
                 assert_eq!(*got_dest, dest);
                 assert_eq!(*transform, Affine::IDENTITY);
                 assert_eq!(*time, 1.5);
+                assert_eq!(*params, ShaderParams::default(), "no params means zeros");
+            }
+            other => panic!("expected ShaderQuad, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn draw_shader_with_records_every_field_under_the_current_transform() {
+        let mut scene = Scene::new();
+        let mut builder = SceneBuilder::new(&mut scene);
+        let translate = Affine::translate((5.0, 6.0));
+        builder.push_transform(translate);
+        let program = ShaderProgram::new("fn main() {}");
+        let dest = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let params = ShaderParams::new([0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        builder.draw_shader_with(&program, dest, 1.5, params);
+
+        match &scene.commands()[0] {
+            Command::ShaderQuad {
+                program: got_program,
+                dest: got_dest,
+                transform,
+                time,
+                params: got_params,
+            } => {
+                assert_eq!(got_program.id(), program.id());
+                assert_eq!(*got_dest, dest);
+                assert_eq!(*transform, translate);
+                assert_eq!(*time, 1.5);
+                assert_eq!(*got_params, params);
             }
             other => panic!("expected ShaderQuad, got {other:?}"),
         }
