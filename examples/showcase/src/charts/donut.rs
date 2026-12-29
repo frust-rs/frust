@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use frust::kurbo::{Point, Size};
+use frust::kurbo::{BezPath, Point, Size};
 use frust::peniko::Brush;
 use frust::{
     Align, Alignment, Component, CrossAxisAlignment, Get, MainAxisAlignment, RwSignal, Set,
@@ -91,16 +91,8 @@ impl Component for Segment {
             } else {
                 (WIDTH, FADED)
             };
-            let shape = sector_path(
-                CENTER,
-                RADIUS - width / 2.0,
-                RADIUS + width / 2.0,
-                arc.start + END_GAP,
-                arc.sweep - 2.0 * END_GAP,
-                0.0,
-            );
             let color = ALLOCATION[index].color.with_alpha(alpha);
-            scene.fill_path(Point::ZERO, &shape, &Brush::Solid(color));
+            scene.fill_path(Point::ZERO, &arc.shape(width), &Brush::Solid(color));
         })
         .size(Size::new(SIDE, SIDE))
         .repaint_key(on)
@@ -123,6 +115,18 @@ impl Arc {
             start: before * TAU - FRAC_PI_2,
             sweep: ALLOCATION[index].fraction() * TAU,
         }
+    }
+
+    /// Its part of a ring `width` wide: empty when the gaps leave nothing of it.
+    fn shape(self, width: f64) -> BezPath {
+        sector_path(
+            CENTER,
+            RADIUS - width / 2.0,
+            RADIUS + width / 2.0,
+            self.start + END_GAP,
+            (self.sweep - 2.0 * END_GAP).max(0.0),
+            0.0,
+        )
     }
 
     fn takes(self, point: Point) -> bool {
@@ -148,6 +152,47 @@ mod tests {
         }
         let turn: f64 = arcs.iter().map(|arc| arc.sweep).sum();
         assert!((turn - TAU).abs() < 1e-6, "{turn}");
+    }
+
+    #[test]
+    fn a_slice_of_nothing_draws_nothing() {
+        for sweep in [0.0, END_GAP] {
+            let arc = Arc { start: 1.0, sweep };
+            assert!(arc.shape(WIDTH).elements().is_empty(), "{sweep}");
+        }
+    }
+
+    #[test]
+    fn the_selected_segment_is_thicker_than_the_others() {
+        let options = TesterOptions::default().theme(theme::theme());
+        let mut tester = Tester::new_with(Size::new(SIDE, SIDE), &options, || {
+            let selected = RwSignal::new(0);
+            (selected, move |_: &mut RwSignal<usize>| {
+                component(Donut { selected })
+            })
+        });
+        for index in [0, 3] {
+            tester.state().set(index);
+            tester.pump_and_settle();
+            let radii: Vec<f64> = tester
+                .scene()
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    frust_scene::Command::Path { path, .. } => Some(path),
+                    _ => None,
+                })
+                .map(|path| {
+                    let ends = path.elements().iter().filter_map(|el| el.end_point());
+                    ends.map(|end| end.distance(CENTER)).fold(0.0, f64::max)
+                })
+                .collect();
+            assert_eq!(radii.len(), ALLOCATION.len());
+            for (segment, radius) in radii.into_iter().enumerate() {
+                let expected = if segment == index { 112.0 } else { 108.0 };
+                assert!((radius - expected).abs() < 1e-6, "{segment}: {radius}");
+            }
+        }
     }
 
     #[test]

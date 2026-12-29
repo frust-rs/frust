@@ -138,8 +138,7 @@ impl Component for MarketsTab {
                             EdgeInsets {
                                 left: 24.0,
                                 right: 24.0,
-                                // The page has given the first 18 px.
-                                top: 2.0,
+                                top: 20.0,
                                 bottom: 20.0,
                             },
                             text(NO_MATCH).style(theme::EMPTY.style(theme::TEXT_MUTED)),

@@ -1,7 +1,7 @@
 //! The value-over-time chart of the Portfolio tab and the asset sheet.
 
-use frust::authoring::DashPattern;
 use frust::authoring::scene::{StrokeCap, StrokeJoin, StrokeStyle};
+use frust::authoring::{DashPattern, PaintScene};
 use frust::kurbo::{BezPath, Circle, Line, Point, Shape, Size};
 use frust::peniko::{Brush, Gradient};
 use frust::{
@@ -96,24 +96,7 @@ impl Component for ValueChart {
             stack()
                 .child(
                     canvas(move |scene, size, _| {
-                        let plot = Plot::new(&path, size);
-                        scene.fill_path(Point::ZERO, &plot.area(&path), &plot.area_brush());
-                        scene.stroke_path_styled(
-                            Point::ZERO,
-                            &plot.base_line().to_path(0.1),
-                            BASE_WIDTH,
-                            Some(BASE_DASH),
-                            StrokeStyle::new(StrokeCap::Butt, StrokeJoin::Miter),
-                            &Brush::Solid(theme::CHART_BASE),
-                        );
-                        let end = plot.point(index, path.values()[index]);
-                        for (radius, alpha) in [(HALO_RADIUS, HALO_ALPHA), (DOT_RADIUS, 1.0)] {
-                            scene.fill_path(
-                                Point::ZERO,
-                                &Circle::new(end, radius).to_path(0.1),
-                                &Brush::Solid(dot.with_alpha(alpha)),
-                            );
-                        }
+                        draw_under(scene, size, path.values(), index, dot);
                     })
                     .repaint_key((state.series.revision(), index)),
                 )
@@ -126,7 +109,7 @@ impl Component for ValueChart {
                     },
                     time_series()
                         .series(state.series.clone(), line)
-                        .domain(domain(&self.path, self.height))
+                        .domain(domain(self.path.values(), self.height))
                         .height(self.height as f32)
                         .crosshair(theme::TEXT, 1.0)
                         .semantics("Value over time")
@@ -144,23 +127,52 @@ impl Component for ValueChart {
     }
 }
 
+/// What lies under the line: the area, the dashed base line, and the dot on
+/// sample `index`.
+fn draw_under(scene: &mut dyn PaintScene, size: Size, values: &[f64], index: usize, dot: Color) {
+    let plot = Plot::new(values, size);
+    scene.fill_path(Point::ZERO, &plot.area(values), &plot.area_brush());
+    scene.stroke_path_styled(
+        Point::ZERO,
+        &plot.base_line().to_path(0.1),
+        BASE_WIDTH,
+        Some(BASE_DASH),
+        StrokeStyle::new(StrokeCap::Butt, StrokeJoin::Miter),
+        &Brush::Solid(theme::CHART_BASE),
+    );
+    let end = plot.point(index, values[index]);
+    for (radius, alpha) in [(HALO_RADIUS, HALO_ALPHA), (DOT_RADIUS, 1.0)] {
+        scene.fill_path(
+            Point::ZERO,
+            &Circle::new(end, radius).to_path(0.1),
+            &Brush::Solid(dot.with_alpha(alpha)),
+        );
+    }
+}
+
 /// Red below the value the range began with, green from it.
 fn line_tone(path: &PricePath) -> ToneScale {
     ToneScale::new(theme::LOSS).stop(path.start() as f32, theme::GAIN)
 }
 
-/// The path's lowest and highest value.
-fn extent(path: &PricePath) -> (f64, f64) {
-    let values = path.values().iter().copied();
-    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-        (low.min(value), high.max(value))
-    })
+/// The lowest and the highest value; around values that are all the same, a
+/// span with them in its middle.
+fn extent(values: &[f64]) -> (f64, f64) {
+    let ends = (f64::INFINITY, f64::NEG_INFINITY);
+    let (low, high) = values.iter().fold(ends, |(low, high), value| {
+        (low.min(*value), high.max(*value))
+    });
+    if high > low {
+        (low, high)
+    } else {
+        (low - 0.5, high + 0.5)
+    }
 }
 
 /// The values at the bottom and the top edge of a chart `height` high, so that
 /// `time_series` puts a value where [`Plot::point`] does.
-fn domain(path: &PricePath, height: f64) -> YDomain {
-    let (low, high) = extent(path);
+fn domain(values: &[f64], height: f64) -> YDomain {
+    let (low, high) = extent(values);
     let margin = (high - low) / (height - 2.0 * INSET_Y) * INSET_Y;
     YDomain::Fixed {
         min: (low - margin) as f32,
@@ -178,15 +190,15 @@ struct Plot {
 }
 
 impl Plot {
-    fn new(path: &PricePath, size: Size) -> Self {
-        let (low, high) = extent(path);
+    fn new(values: &[f64], size: Size) -> Self {
+        let (low, high) = extent(values);
         let mut plot = Self {
             size,
             low,
             high,
             base: 0.0,
         };
-        plot.base = plot.point(0, path.start()).y;
+        plot.base = plot.point(0, values[0]).y;
         plot
     }
 
@@ -201,10 +213,10 @@ impl Plot {
     }
 
     /// The shape between the line and the base line, on both sides of it.
-    fn area(&self, path: &PricePath) -> BezPath {
+    fn area(&self, values: &[f64]) -> BezPath {
         let mut area = BezPath::new();
         area.move_to((0.0, self.base));
-        for (index, value) in path.values().iter().enumerate() {
+        for (index, value) in values.iter().enumerate() {
             area.line_to(self.point(index, *value));
         }
         area.line_to((self.size.width - INSET_RIGHT, self.base));
@@ -234,9 +246,10 @@ impl Plot {
 #[cfg(test)]
 mod tests {
     use frust::component;
-    use frust::kurbo::Vec2;
+    use frust::kurbo::{Rect, Vec2};
     use frust::testing::{Tester, TesterOptions, find};
     use frust::{ScrollController, column, scroll_view};
+    use frust_scene::{Command, PathStyle};
 
     use super::*;
     use crate::data::{Range, portfolio_path};
@@ -341,7 +354,7 @@ mod tests {
     fn the_colours_of_line_and_area_change_at_the_base_line() {
         for range in Range::ALL {
             let path = portfolio_path(range);
-            let base = Plot::new(&path, SIZE).base;
+            let base = Plot::new(path.values(), SIZE).base;
             assert!(base > INSET_Y - 0.01 && base < SIZE.height - INSET_Y + 0.01);
 
             let options = TesterOptions::default().theme(theme::theme());
@@ -359,7 +372,7 @@ mod tests {
                 .commands()
                 .iter()
                 .filter_map(|command| match command {
-                    frust_scene::Command::Path { brush, .. } => Some(hard_edges(brush)),
+                    Command::Path { brush, .. } => Some(hard_edges(brush)),
                     _ => None,
                 })
                 .flatten()
@@ -371,12 +384,120 @@ mod tests {
         }
     }
 
+    /// The base line, the dot with its halo and the scrub line, by what paints them.
+    #[test]
+    fn the_marks_are_drawn_and_the_scrub_line_only_under_a_finger() {
+        let options = TesterOptions::default().theme(theme::theme());
+        let mut tester = Tester::new_with(SIZE, &options, || {
+            let scrub = RwSignal::new(None);
+            ((), move |_: &mut ()| component(chart(scrub)))
+        });
+        tester.pump_and_settle();
+        assert_marks(&mut tester, None);
+        let finger = tester.press((188.0, 90.0));
+        tester.pump_and_settle();
+        assert_marks(&mut tester, Some(45));
+        tester.up(finger);
+        tester.pump_and_settle();
+        assert_marks(&mut tester, None);
+    }
+
+    fn assert_marks<V: View<()>>(tester: &mut Tester<(), V>, scrubbed: Option<usize>) {
+        let path = portfolio_path(Range::Day);
+        let plot = Plot::new(path.values(), SIZE);
+        let reading = path.reading(scrubbed);
+        let dot = theme::tone_color(reading.tone);
+        let (mut dashes, mut circles, mut rules) = (Vec::new(), Vec::new(), Vec::new());
+        for command in tester.scene().commands() {
+            match command {
+                Command::Path {
+                    path, style, brush, ..
+                } => match style {
+                    PathStyle::StrokeStyled {
+                        width,
+                        dash: Some(dash),
+                        ..
+                    } => {
+                        assert_eq!(*brush, Brush::Solid(theme::CHART_BASE));
+                        dashes.push((path.bounding_box(), *width, *dash));
+                    }
+                    PathStyle::Fill => {
+                        for alpha in [HALO_ALPHA, 1.0] {
+                            if *brush == Brush::Solid(dot.with_alpha(alpha)) {
+                                circles.push((path.bounding_box(), alpha));
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                Command::FillRect { rect, brush, .. } => rules.push((*rect, brush.clone())),
+                _ => {}
+            }
+        }
+
+        let base = Rect::new(0.0, plot.base, SIZE.width, plot.base);
+        assert_eq!(dashes, [(base, 1.0, DashPattern::new(3.0, 4.0))]);
+
+        let at = plot.point(reading.index, reading.value);
+        assert_eq!(circles.len(), 2, "the halo and the dot");
+        for ((bounds, alpha), (radius, strength)) in
+            circles.into_iter().zip([(9.0, 0.25), (4.5, 1.0)])
+        {
+            assert_eq!(alpha, strength);
+            assert!(
+                bounds.center().distance(at) < 0.01,
+                "{bounds:?}, not {at:?}"
+            );
+            assert!((bounds.width() - 2.0 * radius).abs() < 0.01, "{bounds:?}");
+        }
+
+        assert_eq!(rules.len(), usize::from(scrubbed.is_some()));
+        for (rect, brush) in rules {
+            assert_eq!(brush, Brush::Solid(theme::TEXT));
+            assert_eq!((rect.width(), rect.height()), (1.0, SIZE.height));
+            assert!(
+                (rect.center().x - at.x).abs() <= 1.0,
+                "{rect:?}, not {at:?}"
+            );
+        }
+    }
+
+    /// No [`PricePath`] is flat today, so this draws from the values.
+    #[test]
+    fn a_flat_path_lies_in_the_middle() {
+        let values = [250.0; PricePath::STEPS + 1];
+        let mut tester = Tester::new_with(SIZE, &TesterOptions::default(), || {
+            ((), move |_: &mut ()| {
+                canvas(move |scene, size, _| {
+                    draw_under(scene, size, &values, PricePath::STEPS, theme::GAIN);
+                })
+            })
+        });
+        tester.pump_and_settle();
+        let mut drawn = 0;
+        for command in tester.scene().commands() {
+            if let Command::Path { path, brush, .. } = command {
+                drawn += 1;
+                assert!(path.is_finite(), "{path:?}");
+                assert!((path.bounding_box().center().y - SIZE.height / 2.0).abs() < 0.01);
+                if let Brush::Gradient(gradient) = brush {
+                    assert!(gradient.stops.iter().all(|stop| stop.offset.is_finite()));
+                }
+            }
+        }
+        assert_eq!(drawn, 4, "the area, the base line, the halo and the dot");
+
+        let (bottom, top) = domain(&values, SIZE.height).resolve(None);
+        assert!(bottom < 250.0 && top > 250.0);
+        assert!(((bottom + top) / 2.0 - 250.0).abs() < 0.001);
+    }
+
     #[test]
     fn both_widgets_put_a_value_at_the_same_height() {
         let path = portfolio_path(Range::Year);
-        let plot = Plot::new(&path, SIZE);
-        let (bottom, top) = domain(&path, SIZE.height).resolve(None);
-        let (low, high) = extent(&path);
+        let plot = Plot::new(path.values(), SIZE);
+        let (bottom, top) = domain(path.values(), SIZE.height).resolve(None);
+        let (low, high) = extent(path.values());
         assert!((plot.point(0, low).y - (SIZE.height - INSET_Y)).abs() < 1e-9);
         assert!((plot.point(0, high).y - INSET_Y).abs() < 1e-9);
         for (index, value) in path.values().iter().enumerate() {

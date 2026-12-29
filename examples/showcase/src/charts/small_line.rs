@@ -29,7 +29,7 @@ impl Component for SmallLine {
 
     fn init(&self) -> SmallLineState {
         SmallLineState {
-            series: Series::new(self.values.len()),
+            series: Series::new(self.values.len().max(1)),
             drawn: Vec::new(),
         }
     }
@@ -58,6 +58,10 @@ fn domain(values: &[f64]) -> YDomain {
 
 #[cfg(test)]
 mod tests {
+    use frust::component;
+    use frust::kurbo::Size;
+    use frust::testing::{Tester, TesterOptions};
+
     use super::*;
     use crate::data::{AssetId, INDICES};
 
@@ -70,5 +74,25 @@ mod tests {
             assert!(held(bottom) && held(top) && bottom < top);
             assert!(values.iter().all(|v| (bottom..=top).contains(&(*v as f32))));
         }
+    }
+
+    #[test]
+    fn no_values_paint_nothing() {
+        let drawn = |values: Vec<f64>| {
+            let mut tester =
+                Tester::new_with(Size::new(64.0, 28.0), &TesterOptions::default(), || {
+                    let line = SmallLine {
+                        values,
+                        tone: Tone::Gain,
+                        stroke: 1.5,
+                    };
+                    ((), move |_: &mut ()| component(line.clone()))
+                });
+            tester.pump_and_settle();
+            let scene = tester.scene();
+            scene.commands().iter().filter(|c| c.is_drawing()).count()
+        };
+        assert_eq!(drawn(vec![1.0, 2.0]), 1);
+        assert_eq!(drawn(Vec::new()), 0);
     }
 }

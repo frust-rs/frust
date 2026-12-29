@@ -64,6 +64,7 @@ impl Component for MonthBar {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
+        let largest = DIVIDENDS.into_iter().fold(0.0, f64::max);
         let (bar, letter) = if self.month + 1 == usize::from(TODAY.1) {
             (theme::BAR_NOW, theme::BAR_NOW_TEXT)
         } else {
@@ -74,7 +75,7 @@ impl Component for MonthBar {
             .cross_axis(CrossAxisAlignment::Stretch)
             .gap(LETTER_GAP)
             .child(
-                SizedBox(None, Some(bar_height(DIVIDENDS[self.month]))).child(
+                SizedBox(None, Some(bar_height(DIVIDENDS[self.month], largest))).child(
                     colored_box()
                         .fill(bar)
                         .radius(CornerRadii::new(BAR_RADIUS, BAR_RADIUS, 0.0, 0.0))
@@ -90,22 +91,59 @@ impl Component for MonthBar {
     }
 }
 
-fn bar_height(paid: f64) -> f64 {
-    let largest = DIVIDENDS.into_iter().fold(0.0, f64::max);
+/// The bar of a month that paid `paid`, in a year whose best month paid `largest`.
+fn bar_height(paid: f64, largest: f64) -> f64 {
+    if largest <= 0.0 {
+        return MIN_BAR;
+    }
     MIN_BAR + paid / largest * BAR_RISE
 }
 
 #[cfg(test)]
 mod tests {
+    use frust::kurbo::Size;
+    use frust::peniko::Brush;
+    use frust::testing::{Tester, TesterOptions};
+
     use super::*;
 
     #[test]
     fn the_bars_scale_to_the_largest_month_and_leave_room_for_the_letters() {
         let largest = DIVIDENDS.into_iter().fold(0.0, f64::max);
-        assert_eq!(bar_height(largest), MIN_BAR + BAR_RISE);
-        assert_eq!(bar_height(largest / 2.0), MIN_BAR + BAR_RISE / 2.0);
-        assert_eq!(bar_height(0.0), MIN_BAR);
-        let column = bar_height(largest) + LETTER_GAP + f64::from(theme::TICK.line);
+        assert_eq!(bar_height(largest, largest), MIN_BAR + BAR_RISE);
+        assert_eq!(bar_height(largest / 2.0, largest), MIN_BAR + BAR_RISE / 2.0);
+        assert_eq!(bar_height(0.0, largest), MIN_BAR);
+        let column = bar_height(largest, largest) + LETTER_GAP + f64::from(theme::TICK.line);
         assert!(column <= HEIGHT);
+    }
+
+    #[test]
+    fn a_year_without_dividends_has_the_smallest_bars() {
+        assert_eq!(bar_height(0.0, 0.0), MIN_BAR);
+    }
+
+    #[test]
+    fn only_december_has_the_current_months_colour() {
+        let options = TesterOptions::default().theme(theme::theme());
+        let mut tester = Tester::new_with(Size::new(390.0, 140.0), &options, || {
+            ((), |_: &mut ()| component(DividendBars))
+        });
+        tester.pump_and_settle();
+        let mut bars: Vec<(f64, Brush)> = tester
+            .scene()
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                frust_scene::Command::RoundedRect { rect, brush, .. } => {
+                    Some((rect.x0, brush.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        bars.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let colours: Vec<Brush> = bars.into_iter().map(|(_, brush)| brush).collect();
+        let mut expected = vec![Brush::Solid(theme::BAR); 12];
+        expected[11] = Brush::Solid(theme::BAR_NOW);
+        assert_eq!(colours, expected);
     }
 }

@@ -250,6 +250,9 @@ fn the_search_filters_the_rows() {
     // "tidez"
     type_key(&mut tester, "z");
     assert_shows(&tester, &[NO_MATCH]);
+    // 18 px and the sentence's own 20 under the header, which ends at 60.
+    let sentence = tester.bounds(&find::text(NO_MATCH));
+    assert_eq!((sentence.x0, sentence.y0), (24.0, 98.0));
     assert!(!shows(&tester, "Tidemint"));
 }
 
