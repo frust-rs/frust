@@ -100,7 +100,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `DEVTOOLS` | crates/frust-devtools, frust-devtools-protocol | A | `docs/devtools/` |
 | `GPU`/`ENGINE` | crates/frust-gpu, crates/frust-engine, crates/frust-coretext | – | – (inside `docs/render/`) |
 
-**Excluded** (consumers, not units — index line + own README only): examples/huddle, examples/shadertoy, examples/web-spike, examples/web-gallery, examples/glyph-catalog, examples/playground, examples/design-system-sample, examples/material3-demo, examples/beui-demo, examples/native-widgets-demo, examples/onnx-vision, examples/hotpatch-spike, examples/shadcn-demo, examples/custom-titlebar, examples/gallery,
+**Excluded** (consumers, not units — index line + own README only): examples/huddle, examples/shadertoy, examples/web-spike, examples/web-gallery, examples/glyph-catalog, examples/playground, examples/design-system-sample, examples/material3-demo, examples/beui-demo, examples/native-widgets-demo, examples/showcase (also keeps its own ARCHITECTURE.md), examples/onnx-vision, examples/hotpatch-spike, examples/shadcn-demo, examples/custom-titlebar, examples/gallery,
 benchmarks/frust_bench, testing/hotpatch-canary, editors/vscode-frust. `crates/frust-testing` (the
 golden and widget-snapshot harness) is not a unit either: it documents under `docs/testing/`.
 

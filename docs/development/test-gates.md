@@ -46,6 +46,8 @@ Additionally run:
         && cargo clippy --all-targets -- -D warnings && cargo fmt --check) \
   && (cd examples/native-widgets-demo && cargo test \
         && cargo clippy --all-targets -- -D warnings && cargo fmt --check) \
+  && (cd examples/showcase && cargo test \
+        && cargo clippy --all-targets -- -D warnings && cargo fmt --check) \
   && (cd examples/design-system-sample && cargo test \
         && cargo clippy --all-targets -- -D warnings && cargo fmt --check) \
   && (cd examples/material3-demo && cargo test \
@@ -55,7 +57,7 @@ Additionally run:
   && (cd plugins/clean-signals-frust && cargo test && cargo clippy --all-targets -- -D warnings)
 ```
 
-All seven gate from their own directory rather than `-p` from the repo root, being standalone
+All eight gate from their own directory rather than `-p` from the repo root, being standalone
 workspaces excluded from the root one (*Version-Pin Policy*) — the same shape `examples/shadertoy`,
 `examples/glyph-catalog`, `examples/onnx-vision`, `examples/web-gallery` and `examples/web-spike`
 gate under, per their own READMEs (the latter two against the wasm32 target). `huddle` and

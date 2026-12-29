@@ -43,11 +43,11 @@ The rules below bind every pin, wherever its row lives:
   instead, which prunes orphaned entries (`cargo generate-lockfile` is for adding/widening); review
   the diff. **Carve-out for a duplicate-collapsing bump** (e.g. `parley_engine` aligning
   `skrifa`/`read-fonts` onto `glifo`'s copies): `cargo generate-lockfile` re-resolves unrelated
-  crates, so run `cargo update -p <crate> --precise <version>` inside each of the sixteen
+  crates, so run `cargo update -p <crate> --precise <version>` inside each of the seventeen
   workspaces, then a plain `cargo metadata` for missing path-dep edges; audit every lock diff's
   `name`/`version` lines. **Carve-out for a security patch update** (a fixed release for an
   advisory, or the successor of a yanked version, inside an unchanged manifest requirement). Same
-  command, one crate at a time, in every one of the sixteen workspaces whose lockfile carries the
+  command, one crate at a time, in every one of the seventeen workspaces whose lockfile carries the
   crate; take the smallest fixed release unless the owner decides otherwise. Audit each lock diff,
   re-run that pin's tripwire, remove the matching `deny.toml` `ignore` entry in the same change,
   then run `scripts/ci/advisories.sh` (every tracked lockfile). An exact-pin or major move follows
