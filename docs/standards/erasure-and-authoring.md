@@ -33,6 +33,6 @@ crate manifest.
   app crate's `Cargo.toml` depends on `frust` plus plugin crates only. For the long tail use the
   whole-crate valves `frust::kurbo`, `frust::peniko`, `frust::accesskit` — each is version-pinned in
   one place (`docs/DEVELOPMENT.md` § Version-Pin Policy). Enforced across `benchmarks/frust_bench`
-  and the five in-repo example apps (`huddle`, `shadertoy`, `glyph-catalog`, `playground`,
-  `native-widgets-demo`) by `crates/frust/tests/authoring_seam_conformance.rs`; the plugin tier is
-  exempt ([PLUGINS_CODE_STANDARDS.md](../PLUGINS_CODE_STANDARDS.md)).
+  and six in-repo example apps (`huddle`, `shadertoy`, `glyph-catalog`, `playground`,
+  `native-widgets-demo`, `showcase`) by `crates/frust/tests/authoring_seam_conformance.rs`; the
+  plugin tier is exempt ([PLUGINS_CODE_STANDARDS.md](../PLUGINS_CODE_STANDARDS.md)).

@@ -15,9 +15,9 @@ or running the size report.
 "symbols"`, `panic = "abort"`, the global `opt-level` left at its default 3) is hand-synced
 across the manifests `crates/frust-cli/tests/profile_sync.rs` lists: root,
 `crates/frust-drive/templates/app/Cargo.toml.tmpl`, the examples `huddle`, `glyph-catalog`,
-`material3-demo`, `beui-demo`, `onnx-vision`, `playground`, `shadertoy`, `native-widgets-demo` and
-`web-gallery`, and `benchmarks/frust_bench`. Every one of them that builds an Android artifact (all
-but the wasm-only `web-gallery`) additionally carries an identical
+`material3-demo`, `beui-demo`, `onnx-vision`, `playground`, `shadertoy`, `native-widgets-demo`,
+`showcase` and `web-gallery`, and `benchmarks/frust_bench`. Every one of them that builds an Android
+artifact (all but the wasm-only `web-gallery`) additionally carries an identical
 `[profile.release.package.<crate>] opt-level = "z"` **cold set**: `naga`, `codespan-reporting`,
 `ash`, `gpu-allocator`, `serde_json`, `fontique`, `mio`, `image`, `png`.
 `frust-engine`, `frust-gpu`, `frust-render`, `frust-text`, `harfrust`, `skrifa`, `read-fonts` and
