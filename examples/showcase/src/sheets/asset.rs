@@ -80,12 +80,16 @@ impl Component for AssetSheet {
 
     fn build(&self, state: &mut AssetSheetState) -> impl View<AssetSheetState> {
         let earnings = state.earnings;
+        // On a page Back returns from the earnings. In Android's OS sheet it
+        // closes the sheet: the dialog takes the press, and the app never sees it.
         if earnings.get() {
+            self.scope.hold_back(move || earnings.set(false));
             Either::Left(component(Earnings {
                 asset: self.asset,
                 on_close: Rc::new(move || earnings.set(false)),
             }))
         } else {
+            self.scope.release_back();
             Either::Right(component(Detail {
                 asset: self.asset.asset(),
                 scope: self.scope.clone(),
@@ -208,7 +212,7 @@ impl Component for Detail {
                                                 rows.child(component(ValueRow {
                                                     title: "Earnings".to_string(),
                                                     figure: latest.headline(),
-                                                    tone: latest_tone(),
+                                                    tone: latest.tone(),
                                                     height: theme::DETAIL_ROW,
                                                     open: None,
                                                     on_press: Rc::new(move || earnings.set(true)),
@@ -380,14 +384,6 @@ fn glow_line() -> (Point, Point) {
         Point::new(center.x - x, center.y - y),
         Point::new(center.x + x, center.y + y),
     )
-}
-
-/// The tone of the latest report.
-fn latest_tone() -> Tone {
-    let latest = &EARNINGS[LATEST_QUARTER];
-    latest
-        .actual
-        .map_or(Tone::Plain, |actual| Tone::of(actual - latest.expected))
 }
 
 /// The three parts of the rating, under its row.

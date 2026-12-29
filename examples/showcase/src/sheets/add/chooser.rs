@@ -3,14 +3,14 @@
 use std::rc::Rc;
 
 use frust::{
-    Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Get, Padding, Set, SizedBox, View,
-    column, component, container, row, scroll_view, text,
+    Component, CrossAxisAlignment, EdgeInsets, Get, Padding, Set, View, column, component,
+    container, scroll_view,
 };
 
-use super::Draft;
+use super::{Draft, Screen, ScreenHeader};
 use crate::data::{AssetId, Tone};
-use crate::widgets::{AssetRow, LetterDisc, RoundButton};
-use crate::{icons, theme};
+use crate::theme;
+use crate::widgets::{AssetRow, LetterDisc};
 
 /// Every asset, the chosen one marked. A tap on one chooses it and goes back to
 /// the form; the back button only goes back.
@@ -25,9 +25,7 @@ impl Component for Chooser {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let Draft {
-            asset, choosing, ..
-        } = self.draft;
+        let Draft { asset, screen, .. } = self.draft;
         let chosen = asset.get();
         let rows = AssetId::ALL.into_iter().fold(
             column().cross_axis(CrossAxisAlignment::Stretch),
@@ -41,7 +39,7 @@ impl Component for Chooser {
                     tone: Tone::Plain,
                     on_press: Some(Rc::new(move || {
                         asset.set(Some(id));
-                        choosing.set(false);
+                        screen.set(Screen::Form);
                     })),
                 }))
             },
@@ -49,33 +47,10 @@ impl Component for Chooser {
 
         column()
             .cross_axis(CrossAxisAlignment::Stretch)
-            .child(Padding(
-                EdgeInsets {
-                    left: theme::GUTTER,
-                    right: theme::GUTTER,
-                    top: theme::HEADER_TOP,
-                    bottom: theme::HEADER_BOTTOM,
-                },
-                row()
-                    .cross_axis(CrossAxisAlignment::Center)
-                    .child(component(RoundButton {
-                        icon: icons::BACK,
-                        label: "Back".to_string(),
-                        ink: theme::TEXT,
-                        icon_size: 24.0,
-                        on_press: Rc::new(move || choosing.set(false)),
-                    }))
-                    .flex(
-                        1,
-                        SizedBox(None, Some(f64::from(theme::TITLE.line))).child(Align(
-                            Alignment::CENTER,
-                            text("Choose an asset")
-                                .style(theme::TITLE.style(theme::TEXT))
-                                .heading(1),
-                        )),
-                    )
-                    .child(SizedBox(Some(theme::CONTROL_SIZE), None)),
-            ))
+            .child(component(ScreenHeader {
+                title: "Choose an asset",
+                screen,
+            }))
             .flex(
                 1,
                 scroll_view(Padding(

@@ -935,6 +935,12 @@ impl Quarter {
         }
     }
 
+    /// The tone of [`Quarter::headline`].
+    pub fn tone(&self) -> Tone {
+        self.actual
+            .map_or(Tone::Plain, |actual| Tone::of(actual - self.expected))
+    }
+
     /// The line under it: `Q4 2026, reported Oct 27`.
     pub fn caption(&self) -> String {
         match self.reported {
@@ -1263,6 +1269,15 @@ mod tests {
                 "Beat by $0.05",
                 "Not out yet"
             ]
+        );
+        let missed = Quarter {
+            actual: Some(3.0),
+            ..EARNINGS[0]
+        };
+        assert_eq!(missed.headline(), "Missed by $0.14");
+        assert_eq!(
+            [&EARNINGS[0], &missed, &EARNINGS[4]].map(Quarter::tone),
+            [Tone::Gain, Tone::Loss, Tone::Plain]
         );
         assert_eq!(usd(EARNINGS[0].expected), "$3.14");
         let latest = EARNINGS[LATEST_QUARTER];

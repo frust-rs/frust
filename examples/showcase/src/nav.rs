@@ -7,6 +7,8 @@
 //! up, so every flow works on every target. One sheet is up at a time, and
 //! `Up` is the one record of it, whichever way it opened.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 use frust::{
@@ -193,17 +195,25 @@ impl AppNav {
     /// Opens `up` as a page, and records that it is one.
     fn push(&self, up: Up) {
         self.slot.up.set(Some(Up { page: true, ..up }));
+        let back = BackHold::default();
         let scope = SheetScope {
             slot: self.slot,
             id: up.id,
-            page: Some(self.pages.clone()),
+            page: Some(SheetNav {
+                pages: self.pages.clone(),
+                back: back.clone(),
+            }),
         };
         // Runs for every way the page can go: a button, Back or an edge swipe.
         let options = PushOptions::opaque()
             .transition(SHEET_PAGE)
+            .can_pop(Rc::clone(&back.can_pop))
+            .dismiss_signal(Rc::clone(&back.presses))
             .on_result(move |state: &mut AppState, _| state.nav.gone(up.id));
         self.pages.push_with_options(
             move || {
+                // The navigator counts a held press, then builds its pages.
+                back.answer();
                 component(SheetPage {
                     sheet: up.sheet,
                     scope: scope.clone(),
@@ -227,6 +237,51 @@ impl AppNav {
     }
 }
 
+/// The navigator a page is in, and what Back does to the page.
+#[derive(Clone)]
+struct SheetNav {
+    pages: NavigatorController<AppState>,
+    back: BackHold,
+}
+
+/// What Back does instead of closing the page.
+type BackAction = Rc<dyn Fn()>;
+
+/// Keeps Back, by button or edge swipe, from popping a page whose body shows a
+/// screen of its own in its place.
+#[derive(Clone)]
+struct BackHold {
+    /// The navigator reads it at each press and swipe.
+    can_pop: Rc<Cell<bool>>,
+    /// How many presses the navigator did not pop for.
+    presses: Rc<Cell<u64>>,
+    answered: Rc<Cell<u64>>,
+    /// What such a press does.
+    action: Rc<RefCell<Option<BackAction>>>,
+}
+
+impl Default for BackHold {
+    fn default() -> Self {
+        Self {
+            can_pop: Rc::new(Cell::new(true)),
+            presses: Rc::default(),
+            answered: Rc::default(),
+            action: Rc::default(),
+        }
+    }
+}
+
+impl BackHold {
+    fn answer(&self) {
+        if self.answered.replace(self.presses.get()) != self.presses.get() {
+            let action = self.action.borrow().clone();
+            if let Some(action) = action {
+                action();
+            }
+        }
+    }
+}
+
 /// What a sheet's body holds to close or replace the sheet it is in. Once that
 /// sheet has gone, both calls do nothing.
 #[derive(Clone)]
@@ -235,7 +290,7 @@ pub struct SheetScope {
     /// The opening this scope belongs to.
     id: u64,
     /// The navigator, when the sheet is a page.
-    page: Option<NavigatorController<AppState>>,
+    page: Option<SheetNav>,
 }
 
 impl SheetScope {
@@ -245,9 +300,29 @@ impl SheetScope {
             return;
         };
         match (&self.page, up.handle) {
-            (Some(pages), _) => pages.pop(),
+            (Some(page), _) => page.pages.pop(),
             (None, Some(handle)) => handle.dismiss(),
             (None, None) => {}
+        }
+    }
+
+    /// While the body shows a screen in its own place: Back runs `action` and the
+    /// page stays, and an edge swipe does nothing. Ends with
+    /// [`SheetScope::release_back`].
+    ///
+    /// For a page only. In an OS sheet the OS takes Back, and closes the sheet.
+    pub fn hold_back(&self, action: impl Fn() + 'static) {
+        if let Some(page) = &self.page {
+            *page.back.action.borrow_mut() = Some(Rc::new(action));
+            page.back.can_pop.set(false);
+        }
+    }
+
+    /// Back closes the page again.
+    pub fn release_back(&self) {
+        if let Some(page) = &self.page {
+            page.back.can_pop.set(true);
+            *page.back.action.borrow_mut() = None;
         }
     }
 
@@ -293,7 +368,10 @@ mod tests {
         SheetScope {
             slot: nav.slot,
             id: nav.slot.up.get_untracked().expect("a sheet is up").id,
-            page: Some(nav.pages.clone()),
+            page: Some(SheetNav {
+                pages: nav.pages.clone(),
+                back: BackHold::default(),
+            }),
         }
     }
 

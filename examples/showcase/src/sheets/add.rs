@@ -4,52 +4,84 @@
 
 mod chooser;
 mod keypad;
+mod wheels;
 
 use std::rc::Rc;
 
+use frust::kurbo::Point;
+use frust::peniko::Gradient;
 use frust::{
-    Component, CrossAxisAlignment, EdgeInsets, Either, GestureDetector, Get, MainAxisAlignment,
-    Padding, RwSignal, Set, SizedBox, View, column, component, container, icon, row, scroll_view,
-    semantics, text,
+    Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3,
+    GestureDetector, Get, MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, colored_box,
+    column, component, container, icon, ignore_pointer, row, scroll_view, semantics, stack, text,
 };
 use frust_native_widgets::{CivilDate, native_date_picker, native_segmented};
 
 use self::chooser::Chooser;
 use self::keypad::{Amount, Keypad};
+use self::wheels::Wheels;
 use crate::data::{AssetId, TODAY, date_label};
 use crate::nav::SheetScope;
+use crate::theme::TypeToken;
 use crate::widgets::{PillButton, RoundButton};
 use crate::{icons, theme};
 
 /// The OS segmented control's box: the design's.
 const SIDE_CONTROL: (f64, f64) = (200.0, theme::CONTROL_SIZE);
-/// The OS date picker's box. It is a button that opens a calendar on iOS and a
-/// text field on macOS; Android has no such small form and shows three wheels.
-const DATE_CONTROL: (f64, f64) = if cfg!(target_os = "android") {
-    (240.0, 180.0)
-} else if cfg!(target_os = "ios") {
-    (140.0, 36.0)
-} else {
-    (120.0, 22.0)
-};
-/// Whether the OS has a date picker. Elsewhere its place would stay empty, so
-/// the date is written there.
-const HAS_DATE_CONTROL: bool = cfg!(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos"
-));
-/// A row of the card, and the date's, which is as high as its control needs.
+/// What a screen reader calls the OS date picker.
+const DATE_NAME: &str = "Date of the transaction";
+
+/// Where the date is chosen, which differs with the OS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DateControl {
+    /// In the form's row, by an OS picker: a button that opens a calendar on
+    /// iOS, a text field on macOS.
+    InRow {
+        /// The picker's box.
+        size: (f64, f64),
+        /// The space under the box, for a picker that draws low in it.
+        under: f64,
+    },
+    /// On a screen in the form's place, by an OS picker of this box: Android's
+    /// wheels would push the keypad off the screen.
+    InPlace((f64, f64)),
+    /// Nowhere: the OS has no picker, and its row says the date.
+    Missing,
+}
+
+impl DateControl {
+    const HERE: Self = if cfg!(target_os = "android") {
+        Self::InPlace((240.0, 212.0))
+    } else if cfg!(target_os = "ios") {
+        Self::InRow {
+            size: (140.0, 36.0),
+            under: 0.0,
+        }
+    } else if cfg!(target_os = "macos") {
+        // AppKit's own height for the field; its text stands 2.5 px too low there.
+        Self::InRow {
+            size: (120.0, 24.0),
+            under: 5.0,
+        }
+    } else {
+        Self::Missing
+    };
+}
+
+/// A row of the card.
 const ROW: f64 = 56.0;
-const DATE_ROW: f64 = if DATE_CONTROL.1 > ROW {
-    DATE_CONTROL.1
-} else {
-    ROW
+/// The name of a row of the card.
+const ROW_NAME: TypeToken = TypeToken {
+    weight: theme::REGULAR,
+    ..theme::ROW
 };
 const ROW_SIDE: f64 = 18.0;
 const CHEVRON: f64 = 18.0;
 /// The space under the button.
 const FOOT_BOTTOM: f64 = 28.0;
+/// Over the button the form fades out: on a screen too short for it, that says
+/// there is more.
+const FOOT_FADE: f64 = 34.0;
 
 /// The page's body.
 pub struct AddSheet {
@@ -63,21 +95,51 @@ impl Component for AddSheet {
     type State = Draft;
 
     fn init(&self) -> Draft {
-        Draft::new(self.asset)
+        let draft = Draft::new(self.asset);
+        #[cfg(test)]
+        tests::DRAFT.set(Some(draft));
+        draft
     }
 
     fn build(&self, draft: &mut Draft) -> impl View<Draft> {
         let draft = *draft;
-        if draft.choosing.get() {
-            Either::Left(component(Chooser { draft }))
+        #[cfg(not(test))]
+        let date_control = DateControl::HERE;
+        #[cfg(test)]
+        let date_control = tests::DATE_CONTROL.get();
+
+        let screen = draft.screen;
+        let shown = screen.get();
+        if shown == Screen::Form {
+            self.scope.release_back();
         } else {
-            let scope = self.scope.clone();
-            Either::Right(component(Form {
-                draft,
-                on_close: Rc::new(move || scope.close()),
-            }))
+            self.scope.hold_back(move || screen.set(Screen::Form));
+        }
+        match (shown, date_control) {
+            (Screen::Assets, _) => EitherOf3::A(component(Chooser { draft })),
+            (Screen::Date, DateControl::InPlace(size)) => {
+                EitherOf3::B(component(Wheels { draft, size }))
+            }
+            _ => {
+                let scope = self.scope.clone();
+                EitherOf3::C(component(Form {
+                    draft,
+                    date_control,
+                    on_close: Rc::new(move || scope.close()),
+                }))
+            }
         }
     }
+}
+
+/// What the page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Form,
+    /// The list of assets, in the form's place.
+    Assets,
+    /// The date, in the form's place; only for [`DateControl::InPlace`].
+    Date,
 }
 
 /// Which way the transaction went, in the order of the control's segments.
@@ -100,15 +162,14 @@ impl Side {
 }
 
 /// The transaction as it is written. Signals of [`AddSheet`]: the form is torn
-/// down while the list of assets shows.
+/// down while another [`Screen`] shows.
 #[derive(Clone, Copy)]
 pub struct Draft {
     amount: RwSignal<Amount>,
     side: RwSignal<Side>,
     asset: RwSignal<Option<AssetId>>,
     date: RwSignal<CivilDate>,
-    /// Whether the list of assets shows, not the form.
-    choosing: RwSignal<bool>,
+    screen: RwSignal<Screen>,
 }
 
 impl Draft {
@@ -119,7 +180,7 @@ impl Draft {
             side: RwSignal::new(Side::default()),
             asset: RwSignal::new(asset),
             date: RwSignal::new(CivilDate::new(year, month, day).expect("TODAY is a date")),
-            choosing: RwSignal::new(false),
+            screen: RwSignal::new(Screen::Form),
         }
     }
 
@@ -139,6 +200,7 @@ impl Draft {
 /// The form itself.
 struct Form {
     draft: Draft,
+    date_control: DateControl,
     on_close: Rc<dyn Fn()>,
 }
 
@@ -181,33 +243,51 @@ impl Component for Form {
             ))
             .flex(
                 1,
-                scroll_view(
-                    column()
-                        .cross_axis(CrossAxisAlignment::Stretch)
-                        .child(SizedBox(None, Some(40.0)))
-                        .child(component(AmountLines { draft }))
-                        .child(SizedBox(None, Some(34.0)))
-                        .child(Padding(
-                            EdgeInsets::symmetric(theme::GUTTER, 0.0),
-                            column()
-                                .cross_axis(CrossAxisAlignment::Stretch)
-                                .child(
-                                    container(Padding(
-                                        EdgeInsets::symmetric(0.0, 2.0),
-                                        column()
-                                            .cross_axis(CrossAxisAlignment::Stretch)
-                                            .child(component(AssetField { draft }))
-                                            .child(component(DateField { draft })),
-                                    ))
-                                    .fill(theme::SHEET)
-                                    .radius(theme::PANEL_RADIUS),
+                stack()
+                    .child(scroll_view(
+                        column()
+                            .cross_axis(CrossAxisAlignment::Stretch)
+                            .child(SizedBox(None, Some(40.0)))
+                            .child(component(AmountLines { draft }))
+                            .child(SizedBox(None, Some(34.0)))
+                            .child(Padding(
+                                EdgeInsets::symmetric(theme::GUTTER, 0.0),
+                                column()
+                                    .cross_axis(CrossAxisAlignment::Stretch)
+                                    .child(
+                                        container(Padding(
+                                            EdgeInsets::symmetric(0.0, 2.0),
+                                            column()
+                                                .cross_axis(CrossAxisAlignment::Stretch)
+                                                .child(component(AssetField { draft }))
+                                                .child(component(DateField {
+                                                    draft,
+                                                    control: self.date_control,
+                                                })),
+                                        ))
+                                        .fill(theme::SHEET)
+                                        .radius(theme::PANEL_RADIUS),
+                                    )
+                                    .child(SizedBox(None, Some(26.0)))
+                                    .child(component(Keypad {
+                                        amount: draft.amount,
+                                    })),
+                            )),
+                    ))
+                    .child(ignore_pointer(Align(
+                        Alignment::new(0.0, 1.0),
+                        SizedBox(None, Some(FOOT_FADE)).child(
+                            colored_box()
+                                .fill_brush(
+                                    Gradient::new_linear(Point::ZERO, Point::new(0.0, FOOT_FADE))
+                                        .with_stops([
+                                            (0.0, theme::GROUND.with_alpha(0.0)),
+                                            (1.0, theme::GROUND),
+                                        ]),
                                 )
-                                .child(SizedBox(None, Some(26.0)))
-                                .child(component(Keypad {
-                                    amount: draft.amount,
-                                })),
-                        )),
-                ),
+                                .expand(),
+                        ),
+                    ))),
             )
             .child(component(Confirm {
                 draft,
@@ -256,35 +336,20 @@ impl Component for AssetField {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let choosing = self.draft.choosing;
-        let name = self
-            .draft
-            .asset
-            .get()
-            .map_or("Choose", |id| id.asset().name);
-        semantics(
-            GestureDetector(
-                SizedBox(None, Some(ROW)).child(Padding(
-                    EdgeInsets::symmetric(ROW_SIDE, 0.0),
-                    row()
-                        .cross_axis(CrossAxisAlignment::Center)
-                        .gap(4.0)
-                        .flex(1, text("Asset").style(theme::ROW.style(theme::TEXT_MUTED)))
-                        .child(text(name).style(theme::TITLE.style(theme::TEXT)))
-                        .child(icon(icons::CHEVRON_DOWN).size(CHEVRON).color(theme::TEXT)),
-                )),
-            )
-            .on_tap(move |_: &mut ()| choosing.set(true)),
-        )
-        .button()
-        .label("Asset")
-        .value(name)
+        let asset = self.draft.asset.get();
+        component(OpenRow {
+            name: "Asset",
+            value: asset.map_or("Choose", |id| id.asset().name).to_string(),
+            opens: Screen::Assets,
+            screen: self.draft.screen,
+        })
     }
 }
 
-/// The date, chosen with the OS date picker.
+/// The row of the date: the OS picker, or what leads to it.
 struct DateField {
     draft: Draft,
+    control: DateControl,
 }
 
 impl Component for DateField {
@@ -293,27 +358,132 @@ impl Component for DateField {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let date = self.draft.date;
+        let Draft { date, screen, .. } = self.draft;
         let shown = date.get();
-        let (width, height) = DATE_CONTROL;
-        SizedBox(None, Some(DATE_ROW)).child(Padding(
-            EdgeInsets::symmetric(ROW_SIDE, 0.0),
+        let picker = match self.control {
+            DateControl::InPlace(_) => {
+                return Either::Left(component(OpenRow {
+                    name: "Date",
+                    value: written(shown),
+                    opens: Screen::Date,
+                    screen,
+                }));
+            }
+            DateControl::InRow {
+                size: (width, height),
+                under,
+            } => Either::Left(Padding(
+                EdgeInsets {
+                    left: 0.0,
+                    right: 0.0,
+                    top: 0.0,
+                    bottom: under,
+                },
+                component(
+                    native_date_picker(shown)
+                        .content_description(DATE_NAME)
+                        .size(width, height)
+                        .on_change(move |asked| date.set(asked)),
+                ),
+            )),
+            DateControl::Missing => {
+                Either::Right(text(written(shown)).style(theme::TITLE.style(theme::TEXT)))
+            }
+        };
+        Either::Right(
+            SizedBox(None, Some(ROW)).child(Padding(
+                EdgeInsets::symmetric(ROW_SIDE, 0.0),
+                row()
+                    .main_axis(MainAxisAlignment::SpaceBetween)
+                    .cross_axis(CrossAxisAlignment::Center)
+                    .child(text("Date").style(ROW_NAME.style(theme::TEXT_MUTED)))
+                    .child(picker),
+            )),
+        )
+    }
+}
+
+/// `date` in words.
+fn written(date: CivilDate) -> String {
+    date_label(date.year(), date.month(), date.day())
+}
+
+/// A row of the card that opens another [`Screen`] in the form's place.
+struct OpenRow {
+    name: &'static str,
+    value: String,
+    opens: Screen,
+    screen: RwSignal<Screen>,
+}
+
+impl Component for OpenRow {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let (opens, screen) = (self.opens, self.screen);
+        semantics(
+            GestureDetector(
+                SizedBox(None, Some(ROW)).child(Padding(
+                    EdgeInsets::symmetric(ROW_SIDE, 0.0),
+                    row()
+                        .cross_axis(CrossAxisAlignment::Center)
+                        .gap(4.0)
+                        .flex(1, text(self.name).style(ROW_NAME.style(theme::TEXT_MUTED)))
+                        .child(text(self.value.clone()).style(theme::TITLE.style(theme::TEXT)))
+                        .child(icon(icons::CHEVRON_DOWN).size(CHEVRON).color(theme::TEXT)),
+                )),
+            )
+            .on_tap(move |_: &mut ()| screen.set(opens)),
+        )
+        .button()
+        .label(self.name)
+        .value(self.value.clone())
+    }
+}
+
+/// The header of a [`Screen`] that stands in the form's place: back to the form,
+/// and the title in the middle.
+struct ScreenHeader {
+    title: &'static str,
+    screen: RwSignal<Screen>,
+}
+
+impl Component for ScreenHeader {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let screen = self.screen;
+        Padding(
+            EdgeInsets {
+                left: theme::GUTTER,
+                right: theme::GUTTER,
+                top: theme::HEADER_TOP,
+                bottom: theme::HEADER_BOTTOM,
+            },
             row()
-                .main_axis(MainAxisAlignment::SpaceBetween)
                 .cross_axis(CrossAxisAlignment::Center)
-                .child(text("Date").style(theme::ROW.style(theme::TEXT_MUTED)))
-                .child(if HAS_DATE_CONTROL {
-                    Either::Left(component(
-                        native_date_picker(shown)
-                            .content_description("Date of the transaction")
-                            .size(width, height)
-                            .on_change(move |asked| date.set(asked)),
-                    ))
-                } else {
-                    let label = date_label(shown.year(), shown.month(), shown.day());
-                    Either::Right(text(label).style(theme::TITLE.style(theme::TEXT)))
-                }),
-        ))
+                .child(component(RoundButton {
+                    icon: icons::BACK,
+                    label: "Back".to_string(),
+                    ink: theme::TEXT,
+                    icon_size: 24.0,
+                    on_press: Rc::new(move || screen.set(Screen::Form)),
+                }))
+                .flex(
+                    1,
+                    SizedBox(None, Some(f64::from(theme::TITLE.line))).child(Align(
+                        Alignment::CENTER,
+                        text(self.title)
+                            .style(theme::TITLE.style(theme::TEXT))
+                            .heading(1),
+                    )),
+                )
+                .child(SizedBox(Some(theme::CONTROL_SIZE), None)),
+        )
     }
 }
 
@@ -341,7 +511,7 @@ impl Component for Confirm {
             EdgeInsets {
                 left: theme::GUTTER,
                 right: theme::GUTTER,
-                top: theme::HEADER_BOTTOM,
+                top: 0.0,
                 bottom: FOOT_BOTTOM,
             },
             semantics(component(PillButton {
@@ -363,122 +533,4 @@ impl Component for Confirm {
 }
 
 #[cfg(test)]
-mod tests {
-    use frust::accesskit::Role;
-    use frust::kurbo::Size;
-    use frust::testing::{Tester, TesterOptions, find};
-    use frust::{GetUntracked, Update};
-
-    use super::*;
-
-    /// What [`AddSheet`] shows for a draft, without the navigator.
-    struct Body {
-        draft: Draft,
-        closed: RwSignal<u32>,
-    }
-
-    impl Component for Body {
-        type State = ();
-
-        fn init(&self) {}
-
-        fn build(&self, _state: &mut ()) -> impl View<()> {
-            let (draft, closed) = (self.draft, self.closed);
-            if draft.choosing.get() {
-                Either::Left(component(Chooser { draft }))
-            } else {
-                Either::Right(component(Form {
-                    draft,
-                    on_close: Rc::new(move || closed.update(|times| *times += 1)),
-                }))
-            }
-        }
-    }
-
-    type Parts = (Draft, RwSignal<u32>);
-
-    fn body(asset: Option<AssetId>) -> Tester<Parts, impl View<Parts>> {
-        let options = TesterOptions::default().theme(theme::theme());
-        let mut tester = Tester::new_with(Size::new(390.0, 844.0), &options, || {
-            let parts = (Draft::new(asset), RwSignal::new(0));
-            (parts, |parts: &mut Parts| {
-                component(Body {
-                    draft: parts.0,
-                    closed: parts.1,
-                })
-            })
-        });
-        tester.pump_and_settle();
-        tester
-    }
-
-    /// The OS controls cannot be pressed here, so this calls what they call.
-    #[test]
-    fn what_the_os_controls_asked_for_outlives_the_list_of_assets() {
-        let mut tester = body(None);
-        let draft = tester.state().0;
-        assert_eq!(draft.side.get_untracked(), Side::Bought);
-        draft.choose_side(1);
-        assert_eq!(draft.side.get_untracked(), Side::Sold);
-        draft.choose_side(2);
-        assert_eq!(draft.side.get_untracked(), Side::Sold, "no such segment");
-        let day = CivilDate::new(2026, 11, 5).unwrap();
-        draft.date.set(day);
-
-        tester.pump_and_settle();
-        tester.tap(find::label(Role::Button, "Asset"));
-        tester.pump_and_settle();
-        tester.tap(find::label(Role::Button, "Nimbrel"));
-        tester.pump_and_settle();
-        assert_eq!(draft.side.get_untracked(), Side::Sold);
-        assert_eq!(draft.date.get_untracked(), day);
-        assert_eq!(draft.asset.get_untracked(), Some(AssetId::Nimbrel));
-    }
-
-    #[test]
-    fn the_longest_amount_fits_between_the_gutters() {
-        let mut tester = body(None);
-        let draft = tester.state().0;
-        for key in "999999.99".chars() {
-            let key = match key {
-                '.' => keypad::Key::Point,
-                digit => keypad::Key::Digit(digit as u8 - b'0'),
-            };
-            draft.amount.update(|amount| *amount = amount.press(key));
-        }
-        tester.pump_and_settle();
-        let amount = tester.bounds(&find::text("$999,999.99"));
-        assert_eq!(amount.height(), f64::from(theme::AMOUNT.line));
-        assert!(amount.x0 >= theme::GUTTER && amount.x1 <= 390.0 - theme::GUTTER);
-    }
-
-    #[test]
-    fn the_button_adds_only_an_amount_of_an_asset() {
-        let mut tester = body(None);
-        let (draft, closed) = *tester.state();
-        let add = find::label(Role::Button, "Add transaction");
-        let mut try_with = |amount: &str, asset| {
-            draft.asset.set(asset);
-            draft
-                .amount
-                .set(amount.chars().fold(Amount::default(), |typed, key| {
-                    typed.press(keypad::Key::Digit(key as u8 - b'0'))
-                }));
-            tester.pump_and_settle();
-            let before = closed.get_untracked();
-            tester.tap(&add);
-            tester.pump_and_settle();
-            let node = tester.get_semantics(&add).node;
-            let tree = tester.semantics();
-            let (_, node) = tree.nodes.iter().find(|(id, _)| Some(*id) == node).unwrap();
-            let disabled = node.is_disabled();
-            let added = closed.get_untracked() > before;
-            assert_eq!(added, !disabled);
-            added
-        };
-        assert!(!try_with("0", None));
-        assert!(!try_with("5", None));
-        assert!(!try_with("0", Some(AssetId::Larkwyn)));
-        assert!(try_with("5", Some(AssetId::Larkwyn)));
-    }
-}
+mod tests;

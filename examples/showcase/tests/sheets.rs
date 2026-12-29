@@ -1,6 +1,6 @@
 //! The sheets, as the pages they are off a phone. The OS segmented control and
-//! date picker of the Add screen take no tap here: what they do is tested beside
-//! them, in `src/sheets/add.rs`.
+//! date picker of the Add screen take no tap here: what they are asked to show is
+//! tested in `src/sheets/add/tests.rs`.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 mod common;
@@ -8,13 +8,13 @@ mod common;
 use std::time::Duration;
 
 use common::{PHONE, enter, on_the_tabs, one_app, shows};
-use frust::View;
 use frust::accesskit::Role;
-use frust::kurbo::{BezPath, Shape, Vec2};
+use frust::kurbo::{BezPath, Rect, Shape, Vec2};
 use frust::peniko::Brush;
 use frust::testing::{Finder, Tester, find};
+use frust::{Color, View, push_back_press};
 use frust_scene::Command;
-use showcase::data::{AssetId, PricePath, Range, split_usd};
+use showcase::data::{AssetId, EARNINGS, PricePath, RATING_PARTS, Range, split_usd};
 use showcase::theme;
 
 fn button(label: &str) -> Finder {
@@ -55,6 +55,38 @@ fn chart_area<V: View<()>>(tester: &mut Tester<(), V>) -> BezPath {
             _ => None,
         })
         .expect("a chart")
+}
+
+/// Where everything filled or stroked with `color` stands.
+fn drawn_in<V: View<()>>(tester: &mut Tester<(), V>, color: Color) -> Vec<Rect> {
+    let ours = |brush: &Brush| matches!(brush, Brush::Solid(solid) if *solid == color);
+    let scene = tester.scene();
+    let commands = scene.commands().iter();
+    commands
+        .filter_map(|command| match command {
+            Command::RoundedRect {
+                rect,
+                brush,
+                transform,
+                ..
+            } if ours(brush) => Some(transform.transform_rect_bbox(*rect)),
+            Command::Path {
+                path,
+                brush,
+                transform,
+                ..
+            } if ours(brush) => Some(transform.transform_rect_bbox(path.bounding_box())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a card is filled with a gradient that starts with `color`.
+fn glows<V: View<()>>(tester: &mut Tester<(), V>, color: Color) -> bool {
+    tester.scene().commands().iter().any(|command| {
+        matches!(command, Command::RoundedRect { brush: Brush::Gradient(gradient), .. }
+            if gradient.stops[0].color.to_alpha_color::<frust::peniko::color::Srgb>() == color)
+    })
 }
 
 /// Whether the Add page's own button is out of use.
@@ -225,6 +257,131 @@ fn the_earnings_take_the_sheets_place_and_give_it_back() {
 }
 
 #[test]
+fn the_detail_stands_as_it_was_after_the_earnings() {
+    let _app = one_app();
+    let mut tester = enter();
+    open(&mut tester, AssetId::Larkwyn);
+    press(&mut tester, "Stop watching");
+    press(&mut tester, "Market cap");
+    press(&mut tester, "Rating");
+    let top = tester.bounds(&button("Earnings")).y0;
+    tester.drag((195.0, 500.0), Vec2::new(0.0, -120.0));
+    tester.pump_and_settle();
+    let scrolled = tester.bounds(&button("Earnings")).y0;
+    assert!(scrolled < top - 50.0, "{top} to {scrolled}");
+
+    press(&mut tester, "Earnings");
+    assert!(shows(&tester, "Larkwyn earnings"));
+    press(&mut tester, "Close");
+    assert_eq!(tester.bounds(&button("Earnings")).y0, scrolled);
+    assert!(!tester.find(&button("Watch")).is_empty());
+    assert!(shows(&tester, "Health") && shows(&tester, "$20,128.04"));
+}
+
+#[test]
+fn back_leaves_the_earnings_and_then_the_asset() {
+    let _app = one_app();
+    let mut tester = enter();
+    open(&mut tester, AssetId::Larkwyn);
+    for _ in 0..2 {
+        press(&mut tester, "Earnings");
+        assert!(shows(&tester, "Larkwyn earnings"));
+        push_back_press();
+        tester.pump_and_settle();
+        assert!(!shows(&tester, "Larkwyn earnings"));
+        assert!(shows(&tester, "You own 137 shares"));
+    }
+    push_back_press();
+    tester.pump_and_settle();
+    assert!(on_the_tabs(&tester));
+}
+
+#[test]
+fn the_earnings_open_on_the_latest_report() {
+    let _app = one_app();
+    let mut tester = enter();
+    open(&mut tester, AssetId::Larkwyn);
+    press(&mut tester, "Earnings");
+    let chosen = tester.find(&find::value("Selected"));
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(chosen[0].bounds, tester.bounds(&button("Q4 2026")));
+    assert!(shows(&tester, "$3.48"));
+}
+
+/// $3.70 stands 29 px down its column, and 65 cents less 205 px lower.
+#[test]
+fn every_mark_stands_at_its_figure() {
+    let _app = one_app();
+    let mut tester = enter();
+    open(&mut tester, AssetId::Larkwyn);
+    press(&mut tester, "Earnings");
+    // Not the small ones beside the two figures' names.
+    let large = |marks: Vec<Rect>| -> Vec<Rect> {
+        marks
+            .into_iter()
+            .filter(|mark| mark.width() > 15.0)
+            .collect()
+    };
+    let expected = large(drawn_in(&mut tester, theme::EXPECTED));
+    let actual = large(drawn_in(&mut tester, theme::GAIN));
+    let reported = EARNINGS.iter().filter(|quarter| quarter.actual.is_some());
+    assert_eq!((expected.len(), actual.len()), (5, reported.count()));
+    for quarter in &EARNINGS {
+        let column = tester.bounds(&button(quarter.name));
+        let stands = |marks: &[Rect], dollars: f64| {
+            let y = column.y0 + 29.0 + (3.70 - dollars) / 0.65 * 205.0;
+            marks.iter().any(|mark| {
+                let off = mark.center() - column.center();
+                off.x.abs() < 0.1 && (mark.center().y - y).abs() < 0.1
+            })
+        };
+        assert!(stands(&expected, quarter.expected), "{}", quarter.name);
+        if let Some(dollars) = quarter.actual {
+            assert!(stands(&actual, dollars), "{}", quarter.name);
+        }
+    }
+}
+
+#[test]
+fn a_rating_bar_is_as_long_as_its_points() {
+    let _app = one_app();
+    let mut tester = enter();
+    open(&mut tester, AssetId::Larkwyn);
+    press(&mut tester, "Rating");
+    let bars = |tester: &mut Tester<(), _>, color| -> Vec<Rect> {
+        let all = drawn_in(tester, color).into_iter();
+        all.filter(|bar| bar.height() == 6.0).collect()
+    };
+    let (tracks, bars) = (
+        bars(&mut tester, theme::TRACK),
+        bars(&mut tester, theme::GAIN),
+    );
+    assert_eq!((tracks.len(), bars.len()), (3, 3));
+    for ((track, bar), (name, points)) in tracks.iter().zip(&bars).zip(RATING_PARTS) {
+        assert_eq!((bar.x0, bar.y0), (track.x0, track.y0));
+        let share = bar.width() / track.width();
+        assert!(
+            (share - f64::from(points) / 100.0).abs() < 0.005,
+            "{name}: {share}"
+        );
+    }
+}
+
+#[test]
+fn the_summary_glows_with_the_gain_or_the_loss() {
+    let _app = one_app();
+    let mut tester = enter();
+    for (asset, on, off) in [
+        (AssetId::Larkwyn, theme::GLOW_GAIN, theme::GLOW_LOSS),
+        (AssetId::Tidemint, theme::GLOW_LOSS, theme::GLOW_GAIN),
+    ] {
+        open(&mut tester, asset);
+        assert!(glows(&mut tester, on) && !glows(&mut tester, off));
+        press(&mut tester, "Back");
+    }
+}
+
+#[test]
 fn the_details_button_gives_way_to_add_for_that_asset() {
     let _app = one_app();
     let mut tester = enter();
@@ -295,14 +452,21 @@ fn the_asset_is_chosen_in_the_forms_place_and_the_form_keeps_its_amount() {
     }
     assert!(add_is_disabled(&tester), "no asset");
 
-    // Back changes nothing.
-    press(&mut tester, "Asset");
-    assert!(shows(&tester, "Choose an asset") && !shows(&tester, "$2,400"));
-    for id in AssetId::ALL {
-        assert!(!tester.find(&button(id.asset().name)).is_empty());
+    // Back changes nothing: the button, and the system's.
+    for system in [false, true] {
+        press(&mut tester, "Asset");
+        assert!(shows(&tester, "Choose an asset") && !shows(&tester, "$2,400"));
+        for id in AssetId::ALL {
+            assert!(!tester.find(&button(id.asset().name)).is_empty());
+        }
+        if system {
+            push_back_press();
+            tester.pump_and_settle();
+        } else {
+            press(&mut tester, "Back");
+        }
+        assert!(shows(&tester, "$2,400") && shows(&tester, "No asset chosen"));
     }
-    press(&mut tester, "Back");
-    assert!(shows(&tester, "$2,400") && shows(&tester, "No asset chosen"));
 
     press(&mut tester, "Asset");
     press(&mut tester, "Larkwyn");
@@ -331,7 +495,6 @@ fn the_add_page_has_the_designs_places() {
     assert_eq!(y0(&button("Close")), theme::HEADER_TOP);
     assert_eq!(y0(&find::text("$0")), 92.0);
     assert_eq!(y0(&button("Asset")), 224.0);
-    // Off Android, where the date takes one row.
     assert_eq!(y0(&button("1")), 364.0);
     let last = tester.bounds(&button("Delete"));
     assert_eq!(last.y1, 628.0);
@@ -345,7 +508,8 @@ fn the_add_page_has_the_designs_places() {
         assert_eq!(sides.center().x, PHONE.width / 2.0);
         let date = tester.bounds(&find::text("Date of the transaction"));
         assert_eq!(date.x1, PHONE.width - theme::GUTTER - 18.0);
-        assert!(date.y0 > 280.0 && date.y1 < 336.0);
+        // AppKit writes the date 14.5 px down: on the row's middle, 308.
+        assert_eq!((date.y0, date.height()), (293.5, 24.0));
     }
     #[cfg(not(target_os = "macos"))]
     assert!(shows(&tester, "Dec 29, 2026"), "no OS date picker here");

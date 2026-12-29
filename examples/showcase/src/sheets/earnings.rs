@@ -14,7 +14,7 @@ use frust::{
     component, container, row, scroll_view, semantics, stack, text,
 };
 
-use crate::data::{AssetId, EARNINGS, LATEST_QUARTER, Quarter, Tone, usd};
+use crate::data::{AssetId, EARNINGS, LATEST_QUARTER, Quarter, usd};
 use crate::widgets::RoundButton;
 use crate::{icons, theme};
 
@@ -61,9 +61,6 @@ impl Component for Earnings {
         let chosen = *chosen;
         let quarter = &EARNINGS[chosen.get()];
         let name = self.asset.asset().name;
-        let result = quarter
-            .actual
-            .map_or(Tone::Plain, |actual| Tone::of(actual - quarter.expected));
         let actual = quarter.actual.map_or_else(|| "Not yet".to_string(), usd);
         let columns = (0..EARNINGS.len()).fold(row(), |columns, index| {
             columns.flex(1, component(QuarterColumn { index, chosen }))
@@ -111,8 +108,9 @@ impl Component for Earnings {
                                 .cross_axis(CrossAxisAlignment::Stretch)
                                 .gap(6.0)
                                 .child(
-                                    text(quarter.headline())
-                                        .style(theme::RESULT.style(theme::tone_color(result))),
+                                    text(quarter.headline()).style(
+                                        theme::RESULT.style(theme::tone_color(quarter.tone())),
+                                    ),
                                 )
                                 .child(
                                     text(quarter.caption())
