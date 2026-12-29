@@ -21,13 +21,15 @@ pub struct ShaderView {
     animating: Option<bool>,
     time: f32,
     time_scale: f32,
+    unpaced: bool,
 }
 
 /// Paints `program` over the whole box, the counterpart of painting with a
 /// Flutter `FragmentShader`. Takes the largest size its constraints allow, so
 /// give it a bounded box inside a scroll view, and put widgets over it with
 /// [`stack()`](crate::stack()). Publishes no accessibility node: wrap it in
-/// [`semantics(..)`](crate::semantics()) if the picture carries meaning.
+/// [`semantics(..)`](crate::semantics()) if the picture carries meaning. If the
+/// WGSL fails to compile nothing is drawn, so put a colour behind the view.
 ///
 /// **Create the program once**, in `Component::init` or other retained state.
 /// [`ShaderProgram::new`] in `build` recompiles and restarts time every rebuild.
@@ -67,6 +69,7 @@ pub fn shader_view(program: ShaderProgram) -> ShaderView {
         animating: None,
         time: 0.0,
         time_scale: 1.0,
+        unpaced: false,
     }
 }
 
@@ -84,9 +87,13 @@ impl ShaderView {
     }
 
     /// Whether the shader's time runs. While it does, every paint asks for the
-    /// next frame and `time` is the seconds since the widget first painted,
-    /// wrapped at one hour. As a decorative loop it is paced to the theme's
-    /// `MotionScheme::cosmetic_loop_rate` (30 Hz unless the theme raises it).
+    /// next frame (see [`Self::unpaced`] for the rate) and `time` is the seconds
+    /// since the widget first painted, times [`Self::time_scale`].
+    ///
+    /// That scaled time wraps at one hour, so `time_scale(2.0)` wraps after 30
+    /// minutes. At the wrap `time` jumps back to 0. Time spent in the background
+    /// counts, and turning animation back on continues from the first paint, not
+    /// from the held frame.
     ///
     /// `false` paints once per change, at [`Self::time`]. Uncalled, it animates
     /// unless reduced motion is on; `true` animates even then.
@@ -109,6 +116,20 @@ impl ShaderView {
     #[must_use]
     pub fn time_scale(mut self, scale: f32) -> Self {
         self.time_scale = scale;
+        self
+    }
+
+    /// Whether an animating view asks for every display frame. Default `false`:
+    /// it follows the rule for decorative loops
+    /// (`docs/widgets/animation-and-time.md`) and runs at the theme's
+    /// `MotionScheme::cosmetic_loop_rate`, 30 Hz by default.
+    ///
+    /// Pass `true` for a picture that fills the screen or must stay in step with
+    /// app-driven motion; it costs more power. It has no effect when the view is
+    /// not animating.
+    #[must_use]
+    pub fn unpaced(mut self, unpaced: bool) -> Self {
+        self.unpaced = unpaced;
         self
     }
 }
@@ -135,6 +156,7 @@ impl<State: 'static> View<State> for ShaderView {
             && prev.animating == self.animating
             && prev.time == self.time
             && prev.time_scale == self.time_scale
+            && prev.unpaced == self.unpaced
         {
             return ChangeFlags::NONE;
         }
@@ -175,7 +197,11 @@ impl Widget for ShaderViewWidget {
         scene.draw_shader_with(&self.view.program, dest, time, self.view.params);
 
         if animating {
-            ctx.request_frame_paced();
+            if self.view.unpaced {
+                ctx.request_frame();
+            } else {
+                ctx.request_frame_paced();
+            }
         }
     }
 }
@@ -206,7 +232,8 @@ mod tests {
     }
 
     /// What one paint recorded: the program id, rectangle, time and floats of
-    /// its single quad, and whether it asked for a (paced) frame.
+    /// its single quad, whether it asked for a frame, and whether only a paced
+    /// one.
     #[derive(Debug, PartialEq)]
     struct Painted {
         program: u64,
@@ -214,6 +241,7 @@ mod tests {
         time: f32,
         params: [f32; ShaderParams::LEN],
         wants_frame: bool,
+        paced: bool,
     }
 
     fn paint_themed(w: &mut ShaderViewWidget, secs: f64, theme: Option<&Theme>) -> Painted {
@@ -224,11 +252,6 @@ mod tests {
         }
         let mut scene = Scene::new();
         w.paint(&mut ctx, &mut SceneBuilder::new(&mut scene));
-        assert_eq!(
-            ctx.needs_frame(),
-            ctx.needs_frame_paced_only(),
-            "a decorative loop only ever asks for paced frames"
-        );
         match scene.commands() {
             [
                 Command::ShaderQuad {
@@ -244,6 +267,7 @@ mod tests {
                 time: *time,
                 params: params.values(),
                 wants_frame: ctx.needs_frame(),
+                paced: ctx.needs_frame_paced_only(),
             },
             other => panic!("expected one ShaderQuad, got {other:?}"),
         }
@@ -281,6 +305,7 @@ mod tests {
                 time: 0.0,
                 params: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0],
                 wants_frame: true,
+                paced: true,
             }
         );
     }
@@ -326,6 +351,45 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_float_repaints_the_still_frame_under_reduced_motion() {
+        let theme = reduced_theme();
+        let prev = shader_view(program()).time(4.0);
+        let mut w = build(&prev);
+        paint_themed(&mut w, 0.0, Some(&theme));
+
+        let next = prev.clone().set_float(0, 1.0);
+        assert_eq!(rebuild(&prev, &next, &mut w), ChangeFlags::PAINT);
+        let painted = paint_themed(&mut w, 2.0, Some(&theme));
+        assert_eq!(painted.params[0], 1.0);
+        assert_eq!((painted.time, painted.wants_frame), (4.0, false));
+    }
+
+    #[test]
+    fn the_default_asks_for_paced_frames_and_unpaced_for_every_frame() {
+        let request = |view: ShaderView| {
+            let painted = paint(&mut build(&view), 0.0);
+            (painted.wants_frame, painted.paced)
+        };
+        let base = shader_view(program());
+        assert_eq!(request(base.clone()), (true, true));
+        assert_eq!(request(base.clone().unpaced(true)), (true, false));
+        let still = base.unpaced(true).animating(false);
+        assert_eq!(request(still), (false, false), "no effect on a still view");
+    }
+
+    #[test]
+    fn a_changed_unpaced_repaints_and_keeps_the_time_origin() {
+        let prev = shader_view(program());
+        let mut w = build(&prev);
+        paint(&mut w, 0.0);
+
+        let next = prev.clone().unpaced(true);
+        assert_eq!(rebuild(&prev, &next, &mut w), ChangeFlags::PAINT);
+        let painted = paint(&mut w, 2.0);
+        assert_eq!((painted.time, painted.paced), (2.0, false));
+    }
+
+    #[test]
     fn a_changed_float_repaints_and_keeps_the_time_origin() {
         let program = program();
         let prev = shader_view(program.clone());
@@ -348,6 +412,7 @@ mod tests {
             base.clone().time(1.0),
             base.clone().time_scale(2.0),
             base.clone().animating(false),
+            base.clone().unpaced(true),
         ] {
             assert_eq!(rebuild(&base, &next, &mut w), ChangeFlags::PAINT);
         }

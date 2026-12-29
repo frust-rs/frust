@@ -33,8 +33,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-widgets` and the facade: `shader_view(program)`, a widget that fills its box with a
   fragment shader. `.set_float(index, value)` sets one of the eight values, `.animating(bool)` runs
   or holds the time (uncalled, it runs unless the platform asks for reduced motion), `.time(seconds)`
-  picks the still frame and `.time_scale(scale)` the speed. `frust::{shader_view, ShaderView,
-  ShaderProgram, ShaderParams}` are exported, and `frust::authoring::scene` gains `ShaderParams`.
+  picks the still frame and `.time_scale(scale)` the speed. It animates at the theme's cosmetic loop
+  rate (30 Hz by default); `.unpaced(true)` asks for every display frame. `frust::{shader_view,
+  ShaderView, ShaderProgram, ShaderParams}` are exported, and `frust::authoring::scene` gains
+  `ShaderParams`.
 
 ## 0.6.11 — 2026-12-29
 
