@@ -479,6 +479,17 @@ The sections, in order:
     inside it that shows `Grab` on hover and `Grabbing` during a pan, and a square under
     `pinch_detector(..).rotation(true)` whose two-finger or trackpad rotation and scale
     accumulate into readouts (**Reset** zeroes them).
+32. **NativeLib** — the `[[native-library]]` fixture: **Load** asks `frust::paths::native_library`
+    for the bundled `probe` library, loads it, calls two functions in it, and shows the path and
+    results or the loader's error.
+33. **Assets** — the `[assets]` fixture: reads the declared `assets/probe/` files through
+    `frust::assets` (stamp, key list, a text file, an image, and the real-file paths).
+34. **Notifications** — the `frust-notifications` check page: show, schedule, cancel, badge, actions
+    and the headless handler, with every result and event in a newest-first log.
+35. **Shader** — `frust::shader_view` drawing a WGSL fragment shader in a 320×240 box: a **Warmth**
+    slider sets value 0 (blue to orange) and an **Animate** switch runs or holds the animation,
+    which also stops while the app bar's reduce-motion toggle is on or its animations toggle is
+    off. Deep link: `frustplay://section/shader`.
 
 The Terminal fixtures live in [`fixtures/terminal/`](fixtures/terminal/README.md)
 (bytes + the deterministic generator that produced them, embedded with

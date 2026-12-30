@@ -97,8 +97,8 @@ number can never be reused. A yanked release gets a note in its GitHub release e
 ## Standalone-workspace gates
 
 The root gate does not cover the standalone workspaces (`examples/huddle`, `examples/playground`,
-`examples/native-widgets-demo`, `examples/design-system-sample`, `examples/material3-demo`,
-`examples/beui-demo`, `examples/onnx-vision`, `plugins/clean-signals-frust`, `benchmarks/frust_bench`, `testing/hotpatch-canary`, and the other
+`examples/native-widgets-demo`, `examples/showcase`, `examples/design-system-sample`,
+`examples/material3-demo`, `examples/beui-demo`, `examples/onnx-vision`, `plugins/clean-signals-frust`, `benchmarks/frust_bench`, `testing/hotpatch-canary`, and the other
 excluded examples). Their gates must pass, run from their own directories, before tagging;
 [DEVELOPMENT.md](DEVELOPMENT.md) § Test is canonical for the gates. The `standalone` job of
 [ci.yml](../.github/workflows/ci.yml) covers the workspaces in its matrix; `examples/hotpatch-spike`

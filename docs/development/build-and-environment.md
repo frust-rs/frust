@@ -45,13 +45,14 @@ cargo build --workspace --locked
 ```
 
 `--locked` must always pass — it is part of the verify gate below and is how manifest/lockfile drift
-is caught. It is not this workspace's rule alone: sixteen lockfiles are held to it — this root plus
-the fifteen standalone workspaces (`benchmarks/frust_bench`, `testing/hotpatch-canary`,
-`plugins/clean-signals-frust`, and twelve under `examples/`: `beui-demo`, `design-system-sample`,
+is caught. It is not this workspace's rule alone: seventeen lockfiles are held to it — this root
+plus the sixteen standalone workspaces (`benchmarks/frust_bench`, `testing/hotpatch-canary`,
+`plugins/clean-signals-frust`, and thirteen under `examples/`: `beui-demo`, `design-system-sample`,
 `glyph-catalog`, `hotpatch-spike`, `huddle`, `material3-demo`, `native-widgets-demo`, `onnx-vision`,
-`playground`, `shadertoy`, `web-gallery`, `web-spike`) a pin move keeps current — and such a move
-regenerates all sixteen lockfiles with targeted per-crate updates rather than a blind re-resolve
-(see *Version-Pin Policy*). **Dev-profile shader-stack overrides.** Seven of the manifests the
+`playground`, `shadertoy`, `showcase`, `web-gallery`, `web-spike`) a pin move keeps current — and
+such a move regenerates all seventeen lockfiles with targeted per-crate updates rather than a blind
+re-resolve (see *Version-Pin Policy*).
+**Dev-profile shader-stack overrides.** Seven of the manifests the
 `profile_sync` tripwire checks (root `Cargo.toml`,
 `crates/frust-drive/templates/app/Cargo.toml.tmpl`, `examples/huddle/Cargo.toml`,
 `examples/glyph-catalog/Cargo.toml`, `examples/material3-demo/Cargo.toml`,

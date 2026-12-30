@@ -23,6 +23,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-native-widgets`: `SheetSpec::background` and `SheetSpec::with_background(argb)` paint an OS
+  sheet's own ground, which shows around a body that does not reach the sheet's edges (the grabber's
+  band and the bottom safe area). Unset, the system's sheet colour stays.
 - `frust-scene` and `frust-core`: a shader draw can carry eight `f32` values chosen by the app.
   `draw_shader_with(&program, dest, time, params)` on `SceneBuilder` and `PaintScene` takes a
   `ShaderParams` (`ShaderParams::new([..])`, or `ShaderParams::default().with(index, value)`), and

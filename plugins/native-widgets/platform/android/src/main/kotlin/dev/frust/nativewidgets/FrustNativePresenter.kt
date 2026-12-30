@@ -525,6 +525,7 @@ object FrustNativePresenter {
             // Full height, so a half-expanded detent shows the content's head.
             sheet.layoutParams = sheet.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
             if (spec.has("cornerRadius")) applyCornerRadius(sheet, spec.getDouble("cornerRadius").toFloat())
+            if (spec.has("background")) applyBackground(sheet, spec.getLong("background").toInt())
 
             val behavior = dialog.behavior
             val live = LiveSheet(generation, dialog, activity, behavior, sheet, detents, body)
@@ -901,6 +902,32 @@ object FrustNativePresenter {
                     v.removeOnLayoutChangeListener(this)
                     val shape = v.background as? MaterialShapeDrawable ?: return
                     shape.shapeAppearanceModel = shape.shapeAppearanceModel.toBuilder().setTopLeftCornerSize(radius).setTopRightCornerSize(radius).build()
+                }
+            },
+        )
+    }
+
+    /**
+     * Fill the sheet's background with `argb` once the behavior has installed
+     * its shape background (on the first layout).
+     */
+    private fun applyBackground(sheet: FrameLayout, argb: Int) {
+        sheet.addOnLayoutChangeListener(
+            object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    v: View,
+                    left: Int,
+                    top: Int,
+                    right: Int,
+                    bottom: Int,
+                    oldLeft: Int,
+                    oldTop: Int,
+                    oldRight: Int,
+                    oldBottom: Int,
+                ) {
+                    v.removeOnLayoutChangeListener(this)
+                    val shape = v.background as? MaterialShapeDrawable ?: return
+                    shape.fillColor = ColorStateList.valueOf(argb)
                 }
             },
         )

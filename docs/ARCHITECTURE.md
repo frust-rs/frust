@@ -32,7 +32,8 @@ topic files in one directory per unit; the directory map and byte budgets are in
 
 ## Examples
 
-Consumers of the framework, not units — each keeps its own README, not an ARCHITECTURE.md:
+Consumers of the framework, not units — each keeps its own README, not an ARCHITECTURE.md
+(`examples/showcase` is the exception and has both):
 
 | Example | What it shows |
 |---------|---------------|
@@ -41,6 +42,7 @@ Consumers of the framework, not units — each keeps its own README, not an ARCH
 | `examples/glyph-catalog` | Glyph design-system showcase (theme only) |
 | `examples/playground` | Plugin functionality, platform views, responsiveness, and general testing showcase; a standalone workspace |
 | `examples/native-widgets-demo` | `frust-native-widgets` showcase and device-gate vehicle — every native control beside its frust-drawn peer, one page per widget family; standalone workspace |
+| `examples/showcase` | Sample portfolio app: OS tabs, an OS sheet and OS controls around Frust-drawn screens, charts and a `shader_view` launch screen; standalone workspace |
 | `examples/design-system-sample` | Out-of-tree design-system proof, built on `frust`'s public API alone; standalone workspace |
 | `examples/shadcn-demo` | `frust-shadcn` catalog gallery (desktop-only); root-workspace member |
 | `examples/material3-demo` | `frust-material` catalog gallery — Material 3 Expressive design system; standalone workspace |

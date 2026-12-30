@@ -23,7 +23,7 @@
    `Cargo.toml`, `crates/frust-drive/templates/app/Cargo.toml.tmpl`, `examples/huddle/Cargo.toml`,
    `examples/glyph-catalog/Cargo.toml`, `examples/material3-demo/Cargo.toml`,
    `examples/beui-demo/Cargo.toml`, `examples/onnx-vision/Cargo.toml`; `[profile.release]` also in
-   five more standalone workspaces, twelve in all) — there is no single
+   six more standalone workspaces, thirteen in all) — there is no single
    source of truth, only the tripwire test `cargo test -p frust-cli --test profile_sync`. Flag any
    manifest edit that touches one copy without the others.
 4. **Plugin backend parity.** A new public API surface on the shared-preferences, secure-storage,

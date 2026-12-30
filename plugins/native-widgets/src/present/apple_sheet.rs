@@ -22,6 +22,7 @@
 //! | `corner_radius` | `preferredCornerRadius` |
 //! | `dismissible` | `presentationControllerShouldDismiss:` |
 //! | `tint` / `dark` | the root view's `tintColor` / the controller's `overrideUserInterfaceStyle` |
+//! | `background` | the root view's `backgroundColor`, in place of `systemBackgroundColor` |
 //! | (always) | `modalPresentationStyle = .pageSheet`, `prefersEdgeAttachedInCompactHeight = true`, `widthFollowsPreferredContentSizeWhenEdgeAttached = true` |
 //!
 //! The rows stack top to bottom inside the safe area, top-aligned (the stack
@@ -763,6 +764,15 @@ fn configure_sheet(
     }
 }
 
+/// The sheet's ground: [`SheetSpec::background`] when set, else the system
+/// background.
+fn ground_color(spec: &SheetSpec) -> Retained<UIColor> {
+    match spec.background {
+        Some(argb) => ui_color(argb as i32),
+        None => UIColor::systemBackgroundColor(),
+    }
+}
+
 /// The sheet's root view: a system-background `UIView` holding the
 /// top-aligned `UIStackView` of rows (module doc's *Mapping*).
 fn content_view(
@@ -771,7 +781,7 @@ fn content_view(
     target: &FrustNativeSheetController,
 ) -> Retained<UIView> {
     let root = UIView::new(mtm);
-    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    root.setBackgroundColor(Some(&ground_color(spec)));
     if let Some(tint) = spec.tint {
         // SAFETY: `tintColor` is documented nullable (nil restores the
         // inherited tint); a non-nil colour is always accepted.
@@ -887,7 +897,7 @@ fn body_view(
     controller: &FrustNativeSheetController,
 ) -> Retained<UIView> {
     let root = UIView::new(mtm);
-    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    root.setBackgroundColor(Some(&ground_color(spec)));
     if let Some(tint) = spec.tint {
         // SAFETY: as in `content_view`: a non-nil colour for a nullable
         // `tintColor`.
