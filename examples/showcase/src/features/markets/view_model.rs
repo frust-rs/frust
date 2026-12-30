@@ -151,3 +151,59 @@ impl MarketsViewModel {
         self.figure.update(|figure| *figure = figure.next());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::mock::MockRepository;
+
+    fn names(vm: &MarketsViewModel) -> Vec<&'static str> {
+        vm.rows().iter().map(|row| row.asset.name).collect()
+    }
+
+    #[test]
+    fn a_search_takes_the_lists_place() {
+        let vm = MarketsViewModel::new(&MockRepository);
+        assert!(!vm.is_searching());
+        assert_eq!(
+            names(&vm),
+            ["Quillon", "Larkwyn", "Morvane", "Nimbrel", "Wagonel"]
+        );
+        vm.list.set(MarketList::Crypto);
+        assert_eq!(names(&vm), ["Ferncoin", "Tidemint"]);
+
+        vm.set_query(" qlln ".to_string());
+        assert!(vm.is_searching());
+        assert_eq!(names(&vm), ["Quillon"]);
+        vm.set_query("zzz".to_string());
+        assert!(vm.is_searching() && vm.rows().is_empty());
+
+        // A blank text is no search: the list is back.
+        vm.set_query("  ".to_string());
+        assert!(!vm.is_searching());
+        assert_eq!(names(&vm), ["Ferncoin", "Tidemint"]);
+    }
+
+    #[test]
+    fn the_figure_column_shows_the_change_or_the_price() {
+        let vm = MarketsViewModel::new(&MockRepository);
+        let first = |vm: &MarketsViewModel| {
+            let row = vm.rows().remove(0);
+            (row.figure, row.tone)
+        };
+        assert_eq!(vm.figure_label(), "Today");
+        assert_eq!(first(&vm), ("+0.26%".to_string(), Tone::Gain));
+        vm.show_next_figure();
+        assert_eq!(vm.figure_label(), "Price");
+        assert_eq!(first(&vm), ("$342.43".to_string(), Tone::Plain));
+        vm.show_next_figure();
+        assert_eq!(vm.figure_label(), "Today");
+
+        let cards = vm.indices();
+        assert_eq!(
+            (cards[0].name, cards[0].change.as_str(), cards[0].tone),
+            ("Large cap", "+0.82%", Tone::Gain)
+        );
+        assert_eq!(cards[0].line.len(), 27);
+    }
+}

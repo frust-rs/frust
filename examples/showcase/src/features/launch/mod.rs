@@ -2,4 +2,4 @@
 
 mod view;
 
-pub use view::{ENTER_LABEL, LaunchScreen};
+pub use view::{ENTER_LABEL, LaunchView};

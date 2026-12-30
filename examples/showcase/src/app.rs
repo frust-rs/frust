@@ -6,7 +6,7 @@ use frust_native_widgets::native_sheet_host;
 
 use crate::data::mock::MockRepository;
 use crate::data::repository::Repository;
-use crate::features::launch::LaunchScreen;
+use crate::features::launch::LaunchView;
 use crate::routing::AppNav;
 
 /// The app: the launch screen, then the tabs, with the OS sheets' host around
@@ -32,7 +32,7 @@ impl Component for ShowcaseApp {
     fn build(&self, state: &mut AppState) -> impl View<AppState> {
         let nav = state.nav.clone();
         native_sheet_host(navigator(&state.nav.pages, move || {
-            component(LaunchScreen { nav: nav.clone() })
+            component(LaunchView { nav: nav.clone() })
         }))
     }
 }

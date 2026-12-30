@@ -82,7 +82,7 @@ const BACK: StrokedIconSource = StrokedIconSource {
 };
 
 /// The first screen, on [`theme::LAUNCH_GROUND`]. Every way on ends in [`AppNav::enter_app`].
-pub struct LaunchScreen {
+pub struct LaunchView {
     /// Enters the app.
     pub nav: AppNav,
 }
@@ -98,7 +98,7 @@ pub struct LaunchState {
     address: RwSignal<String>,
 }
 
-impl Component for LaunchScreen {
+impl Component for LaunchView {
     type State = LaunchState;
 
     fn init(&self) -> LaunchState {

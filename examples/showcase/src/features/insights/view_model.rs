@@ -64,3 +64,27 @@ impl InsightsViewModel {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use frust::GetUntracked;
+
+    use super::*;
+    use crate::data::mock::{ALLOCATION, MockRepository};
+
+    #[test]
+    fn only_the_dividends_are_open_at_first_and_a_slice_can_be_chosen() {
+        let vm = InsightsViewModel::new(&MockRepository);
+        let findings = vm.findings();
+        assert_eq!(findings[0].insight.id, InsightId::Dividends);
+        let open: Vec<bool> = findings
+            .iter()
+            .map(|finding| finding.open.get_untracked())
+            .collect();
+        assert_eq!(open, [true, false, false, false]);
+        assert_eq!(vm.slices(), ALLOCATION);
+        assert!(vm.is_selected(0));
+        vm.select(3);
+        assert!(vm.is_selected(3) && !vm.is_selected(0));
+    }
+}

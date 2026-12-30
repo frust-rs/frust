@@ -110,3 +110,45 @@ impl PortfolioViewModel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::mock::{MockRepository, portfolio_path};
+    use crate::data::models::AssetId;
+
+    #[test]
+    fn the_figure_column_moves_on_and_every_row_follows() {
+        let vm = PortfolioViewModel::new(&MockRepository);
+        assert_eq!(vm.figure_label(), "Today");
+        assert_eq!(vm.holdings().len(), AssetId::ALL.len());
+        // The fifth holding is the one that is down in total.
+        assert_eq!(vm.holdings()[4].figure, "+3.13%");
+        assert_eq!(vm.smaller_holdings().figure, "+0.30%");
+        vm.show_next_figure();
+        assert_eq!(vm.figure_label(), "Value");
+        assert_eq!(vm.holdings()[4].figure, "$15,687.20");
+        vm.show_next_figure();
+        let down = vm.holdings().remove(4);
+        assert_eq!(
+            (down.figure.as_str(), down.tone),
+            ("−$1,562.80", Tone::Loss)
+        );
+        vm.show_next_figure();
+        assert_eq!(vm.figure_label(), "Today");
+    }
+
+    #[test]
+    fn the_reading_follows_the_range_and_the_scrub() {
+        let vm = PortfolioViewModel::new(&MockRepository);
+        let day = vm.path();
+        assert_eq!(day, portfolio_path(Range::Day));
+        assert_eq!(vm.reading(&day).when, "today");
+        vm.scrub.set(Some(45));
+        assert_eq!(vm.reading(&day).when, "at 12:45 PM");
+        vm.end_scrub();
+        assert_eq!(vm.reading(&day), day.reading(None));
+        vm.range.set(Range::Week);
+        assert_eq!(vm.path(), portfolio_path(Range::Week));
+    }
+}

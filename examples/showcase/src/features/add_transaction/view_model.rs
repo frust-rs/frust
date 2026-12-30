@@ -238,7 +238,39 @@ impl AddTransactionViewModel {
 
 #[cfg(test)]
 mod tests {
+    use frust::GetUntracked;
+
     use super::*;
+    use crate::data::mock::MockRepository;
+
+    #[test]
+    fn a_transaction_is_ready_with_an_asset_and_an_amount() {
+        let vm = AddTransactionViewModel::new(&MockRepository, None);
+        assert_eq!(
+            (vm.asset_name(), vm.units_line().as_str()),
+            ("Choose", "No asset chosen")
+        );
+        for key in [Key::Digit(2), Key::Digit(4), Key::Digit(0), Key::Digit(0)] {
+            vm.press(key);
+        }
+        assert_eq!(vm.amount_label(), "$2,400");
+        assert!(!vm.is_ready());
+
+        vm.show(Screen::Assets);
+        vm.choose_asset(AssetId::Larkwyn);
+        assert_eq!(vm.screen.get_untracked(), Screen::Form);
+        assert!(vm.is_ready());
+        assert_eq!(
+            (vm.asset_name(), vm.units_line().as_str()),
+            ("Larkwyn", "8.29 shares at $289.42")
+        );
+        let chosen: Vec<bool> = vm.choices().iter().map(|choice| choice.chosen).collect();
+        assert_eq!(chosen, AssetId::ALL.map(|id| id == AssetId::Larkwyn));
+
+        assert_eq!(vm.date_label(), "Dec 29, 2026");
+        vm.set_date(CivilDate::new(2026, 11, 5).unwrap());
+        assert_eq!(vm.date_label(), "Nov 5, 2026");
+    }
 
     /// The amount after typing `keys`, `<` for Delete.
     fn typed(keys: &str) -> Amount {

@@ -1,6 +1,6 @@
-//! Add a transaction: a page (`nav::ADD_OPENS_AS`), so that OS controls show in
-//! it. Bought or Sold and the date are the OS's own; the amount, the keypad and
-//! the rest are drawn.
+//! Add a transaction: a page (`routing::ADD_OPENS_AS`), so that OS controls
+//! show in it. Bought or Sold and the date are the OS's own; the amount, the
+//! keypad and the rest are drawn.
 
 use std::rc::Rc;
 

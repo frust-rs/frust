@@ -134,3 +134,37 @@ impl AssetDetailViewModel {
         self.quarter.set(index);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::mock::{EARNINGS, LATEST_QUARTER, MockRepository};
+    use crate::data::repository::PortfolioRepository;
+
+    #[test]
+    fn the_star_is_lit_for_the_watchlist_and_is_the_sheets_own() {
+        let watched = AssetDetailViewModel::new(&MockRepository, AssetId::Larkwyn);
+        let other = AssetDetailViewModel::new(&MockRepository, AssetId::Quillon);
+        assert!(watched.is_watched() && !other.is_watched());
+        other.toggle_watch();
+        assert!(other.is_watched());
+        let watchlist = MockRepository.market_list(MarketList::Watchlist);
+        assert!(!watchlist.contains(&AssetId::Quillon));
+    }
+
+    #[test]
+    fn the_earnings_open_on_the_last_reported_quarter() {
+        let vm = AssetDetailViewModel::new(&MockRepository, AssetId::Larkwyn);
+        assert!(vm.is_stock() && !vm.shows_earnings());
+        vm.open_earnings();
+        assert!(vm.shows_earnings() && vm.is_chosen(LATEST_QUARTER));
+        assert_eq!(vm.chosen_quarter(), vm.latest_quarter());
+        vm.choose_quarter(0);
+        assert_eq!(vm.chosen_quarter(), EARNINGS[0]);
+        vm.close_earnings();
+        assert!(!vm.shows_earnings());
+        vm.open_earnings();
+        assert!(vm.is_chosen(LATEST_QUARTER));
+        assert!(!AssetDetailViewModel::new(&MockRepository, AssetId::Tidemint).is_stock());
+    }
+}

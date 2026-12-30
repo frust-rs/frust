@@ -2,7 +2,7 @@
 //! each body.
 //!
 //! The shell rebuilds a body from nothing when its tab is chosen, so state
-//! that should survive a visit to another tab belongs in the tab's `..State`,
+//! that should survive a visit to another tab belongs in the tab's view model,
 //! which the shell owns.
 
 use std::sync::Arc;

@@ -1,5 +1,5 @@
 //! The drawn widgets more than one screen uses. A widget only one screen uses
-//! lives in that screen's file.
+//! lives in that screen's folder.
 
 mod asset_row;
 mod disclosure_row;

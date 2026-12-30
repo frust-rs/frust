@@ -279,7 +279,7 @@ fn day_gain() -> f64 {
 }
 
 impl HoldingFigure {
-    /// The "Smaller holdings" row's figure and its tone.
+    /// The figure of the sample's "Smaller holdings" row, and its tone.
     pub fn of_smaller(self) -> (String, Tone) {
         let rest = SMALLER_HOLDINGS;
         self.written(rest.value, rest.cost, rest.day)
