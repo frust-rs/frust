@@ -1,5 +1,5 @@
 //! A stock's earnings, quarter by quarter. Not a sheet of its own: only one OS
-//! sheet can be up, so `AssetSheet` shows this in its own place.
+//! sheet can be up, so `AssetDetailView` shows this in its own place.
 
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
@@ -9,16 +9,14 @@ use frust::authoring::{CornerRadii, DashPattern, PaintScene};
 use frust::kurbo::{Circle, Point, Shape, Size};
 use frust::peniko::Brush;
 use frust::{
-    Align, Alignment, Color, Component, CrossAxisAlignment, EdgeInsets, GestureDetector, Get,
-    MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, canvas, colored_box, column,
-    component, container, row, scroll_view, semantics, stack, text,
+    Align, Alignment, Color, Component, CrossAxisAlignment, EdgeInsets, GestureDetector,
+    MainAxisAlignment, Padding, SizedBox, View, canvas, colored_box, column, component, container,
+    row, scroll_view, semantics, stack, text,
 };
 
+use super::view_model::AssetDetailViewModel;
 use crate::data::format::usd;
-
-use crate::data::mock::{EARNINGS, LATEST_QUARTER};
-
-use crate::data::models::{AssetId, Quarter};
+use crate::data::models::Quarter;
 use crate::theme;
 use crate::ui::icons;
 use crate::ui::widgets::RoundButton;
@@ -47,29 +45,28 @@ const RING_WIDTH: f64 = 2.0;
 const RING_PERIOD: f64 = 4.0 * RING_WIDTH;
 
 /// The earnings of one stock, on a panel of [`theme::SHEET`].
-pub struct Earnings {
-    /// The stock.
-    pub asset: AssetId,
-    /// Goes back to the asset.
-    pub on_close: Rc<dyn Fn()>,
+pub struct EarningsView {
+    /// The sheet's state: the stock, and the quarter that is named.
+    pub vm: AssetDetailViewModel,
 }
 
-impl Component for Earnings {
-    /// The index in [`EARNINGS`] of the chosen quarter.
-    type State = RwSignal<usize>;
+impl Component for EarningsView {
+    type State = ();
 
-    fn init(&self) -> RwSignal<usize> {
-        RwSignal::new(LATEST_QUARTER)
-    }
+    fn init(&self) {}
 
-    fn build(&self, chosen: &mut RwSignal<usize>) -> impl View<RwSignal<usize>> {
-        let chosen = *chosen;
-        let quarter = &EARNINGS[chosen.get()];
-        let name = self.asset.asset().name;
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let vm = self.vm;
+        let quarter = vm.chosen_quarter();
+        let name = vm.asset().name;
         let actual = quarter.actual.map_or_else(|| "Not yet".to_string(), usd);
-        let columns = (0..EARNINGS.len()).fold(row(), |columns, index| {
-            columns.flex(1, component(QuarterColumn { index, chosen }))
-        });
+        let columns =
+            vm.quarters()
+                .into_iter()
+                .enumerate()
+                .fold(row(), |columns, (index, quarter)| {
+                    columns.flex(1, component(QuarterColumn { index, quarter, vm }))
+                });
 
         column()
             .cross_axis(CrossAxisAlignment::Stretch)
@@ -99,7 +96,7 @@ impl Component for Earnings {
                                     label: "Close".to_string(),
                                     ink: theme::TEXT,
                                     icon_size: 24.0,
-                                    on_press: Rc::clone(&self.on_close),
+                                    on_press: Rc::new(move || vm.close_earnings()),
                                 })),
                         ))
                         .child(Padding(
@@ -186,7 +183,8 @@ impl Component for Earnings {
 /// chooses it.
 struct QuarterColumn {
     index: usize,
-    chosen: RwSignal<usize>,
+    quarter: Quarter,
+    vm: AssetDetailViewModel,
 }
 
 impl Component for QuarterColumn {
@@ -195,9 +193,8 @@ impl Component for QuarterColumn {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let (index, chosen) = (self.index, self.chosen);
-        let quarter: &'static Quarter = &EARNINGS[index];
-        let on = chosen.get() == index;
+        let (index, quarter, vm) = (self.index, self.quarter, self.vm);
+        let on = vm.is_chosen(index);
         let (ground, ink) = if on {
             (theme::SELECTED, theme::TEXT)
         } else {
@@ -237,7 +234,7 @@ impl Component for QuarterColumn {
                     .radius(theme::QUARTER_RADIUS),
                 ),
             )
-            .on_tap(move |_: &mut ()| chosen.set(index)),
+            .on_tap(move |_: &mut ()| vm.choose_quarter(index)),
         )
         .button()
         .label(quarter.name);
@@ -327,6 +324,7 @@ impl Component for Figure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::mock::EARNINGS;
 
     #[test]
     fn a_mark_stands_higher_for_more_and_stays_over_the_label() {

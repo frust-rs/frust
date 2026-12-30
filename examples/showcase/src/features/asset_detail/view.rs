@@ -8,15 +8,16 @@ use std::rc::Rc;
 use frust::kurbo::Point;
 use frust::peniko::Gradient;
 use frust::{
-    Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, Get, MainAxisAlignment,
-    Padding, RwSignal, ScrollController, Set, SizedBox, Update, View, colored_box, column,
-    component, container, ignore_pointer, row, scroll_view, semantics, stack, text,
+    Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, MainAxisAlignment,
+    Padding, ScrollController, SizedBox, View, colored_box, column, component, container,
+    ignore_pointer, row, scroll_view, semantics, stack, text,
 };
 
-use super::earnings::Earnings;
+use super::earnings::EarningsView;
+use super::view_model::AssetDetailViewModel;
 use crate::data::format::{signed_usd, split_usd, usd};
-use crate::data::mock::{EARNINGS, LATEST_QUARTER, RATING, RATING_PARTS};
-use crate::data::models::{Asset, AssetId, AssetKind, MarketList, PricePath, Range, Tone};
+use crate::data::models::{Asset, AssetId, PricePath, Tone};
+use crate::data::repository;
 use crate::routing::{Sheet, SheetScope};
 use crate::theme;
 use crate::ui::charts::value::{ASSET_HEIGHT, ValueChart};
@@ -46,7 +47,7 @@ const BAR_NAME: f64 = 76.0;
 const BAR_FIGURE: f64 = 28.0;
 
 /// The sheet's body.
-pub struct AssetSheet {
+pub struct AssetDetailView {
     /// The asset.
     pub asset: AssetId,
     /// Closes or replaces the sheet.
@@ -54,48 +55,36 @@ pub struct AssetSheet {
 }
 
 /// What the sheet keeps while the earnings stand in the detail's place. It goes
-/// with the sheet, the star too.
-#[derive(Clone)]
-pub struct AssetSheetState {
-    earnings: RwSignal<bool>,
-    starred: RwSignal<bool>,
-    range: RwSignal<Range>,
-    rating: RwSignal<bool>,
-    market_cap: RwSignal<bool>,
+/// with the sheet.
+pub struct AssetDetailState {
+    vm: AssetDetailViewModel,
+    /// Where the detail's rows stand.
     scroll: ScrollController,
 }
 
-impl Component for AssetSheet {
-    type State = AssetSheetState;
+impl Component for AssetDetailView {
+    type State = AssetDetailState;
 
-    fn init(&self) -> AssetSheetState {
-        let watched = MarketList::Watchlist.assets().contains(&self.asset);
-        AssetSheetState {
-            earnings: RwSignal::new(false),
-            starred: RwSignal::new(watched),
-            range: RwSignal::new(Range::Year),
-            rating: RwSignal::new(false),
-            market_cap: RwSignal::new(false),
+    fn init(&self) -> AssetDetailState {
+        AssetDetailState {
+            vm: AssetDetailViewModel::new(repository(), self.asset),
             scroll: ScrollController::new(),
         }
     }
 
-    fn build(&self, state: &mut AssetSheetState) -> impl View<AssetSheetState> {
-        let earnings = state.earnings;
+    fn build(&self, state: &mut AssetDetailState) -> impl View<AssetDetailState> {
+        let vm = state.vm;
         // On a page Back returns from the earnings. In Android's OS sheet it
         // closes the sheet: the dialog takes the press, and the app never sees it.
-        if earnings.get() {
-            self.scope.hold_back(move || earnings.set(false));
-            Either::Left(component(Earnings {
-                asset: self.asset,
-                on_close: Rc::new(move || earnings.set(false)),
-            }))
+        if vm.shows_earnings() {
+            self.scope.hold_back(move || vm.close_earnings());
+            Either::Left(component(EarningsView { vm }))
         } else {
             self.scope.release_back();
             Either::Right(component(Detail {
-                asset: self.asset.asset(),
+                vm,
                 scope: self.scope.clone(),
-                state: state.clone(),
+                scroll: state.scroll.clone(),
             }))
         }
     }
@@ -103,41 +92,31 @@ impl Component for AssetSheet {
 
 /// The asset itself, with "Add transaction" pinned over the rows.
 struct Detail {
-    asset: &'static Asset,
+    vm: AssetDetailViewModel,
     scope: SheetScope,
-    state: AssetSheetState,
+    scroll: ScrollController,
 }
 
 impl Component for Detail {
-    /// The chart's scrubbed sample.
-    type State = RwSignal<Option<usize>>;
+    type State = ();
 
-    fn init(&self) -> Self::State {
+    fn init(&self) {
         // Back from the earnings, the rows stand where they were.
-        let scroll = &self.state.scroll;
-        scroll.jump_to(scroll.offset());
-        RwSignal::new(None)
+        self.scroll.jump_to(self.scroll.offset());
+        // A scrub ends with the detail it began in.
+        self.vm.end_scrub();
     }
 
-    fn build(&self, scrub: &mut Self::State) -> impl View<Self::State> {
-        let scrub = *scrub;
-        let asset = self.asset;
-        let AssetSheetState {
-            earnings,
-            starred,
-            range,
-            rating,
-            market_cap,
-            ref scroll,
-        } = self.state;
-        let path = asset.path(range.get());
-        let (star, star_ink, star_label) = if starred.get() {
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let vm = self.vm;
+        let asset = vm.asset();
+        let path = vm.path();
+        let (star, star_ink, star_label) = if vm.is_watched() {
             (icons::STAR_FILLED, theme::AMBER, "Stop watching")
         } else {
             (icons::STAR, theme::TEXT, "Watch")
         };
         let (close, add, id) = (self.scope.clone(), self.scope.clone(), asset.id);
-        let latest = &EARNINGS[LATEST_QUARTER];
 
         stack()
             .child(
@@ -165,7 +144,7 @@ impl Component for Detail {
                                     row()
                                         .cross_axis(CrossAxisAlignment::Center)
                                         .gap(10.0)
-                                        .child(component(LetterDisc::header(asset)))
+                                        .child(component(LetterDisc::header(&asset)))
                                         .child(
                                             text(asset.name)
                                                 .style(theme::TITLE.style(theme::TEXT))
@@ -177,21 +156,19 @@ impl Component for Detail {
                                     label: star_label.to_string(),
                                     ink: star_ink,
                                     icon_size: STAR_SIZE,
-                                    on_press: Rc::new(move || {
-                                        starred.update(|starred| *starred = !*starred)
-                                    }),
+                                    on_press: Rc::new(move || vm.toggle_watch()),
                                 })),
                         ))
                         .child(SizedBox(None, Some(18.0)))
                         .child(component(Price {
                             path: path.clone(),
-                            scrub,
+                            vm,
                         }))
                         .child(SizedBox(None, Some(12.0)))
                         .child(component(ValueChart {
                             path,
                             height: ASSET_HEIGHT,
-                            scrub,
+                            scrub: vm.scrub,
                         }))
                         .child(SizedBox(None, Some(14.0)))
                         .child(Padding(
@@ -199,7 +176,7 @@ impl Component for Detail {
                             column()
                                 .cross_axis(CrossAxisAlignment::Stretch)
                                 .child(component(RangeControl {
-                                    selected: range,
+                                    selected: vm.range,
                                     ground: theme::SHEET,
                                 }))
                                 .child(SizedBox(None, Some(16.0)))
@@ -210,22 +187,26 @@ impl Component for Detail {
                                         EdgeInsets::symmetric(0.0, 4.0),
                                         column()
                                             .cross_axis(CrossAxisAlignment::Stretch)
-                                            .when(asset.kind == AssetKind::Stock, |rows| {
+                                            .when(vm.is_stock(), |rows| {
+                                                let latest = vm.latest_quarter();
+                                                let rating = vm.rating();
                                                 rows.child(component(ValueRow {
                                                     title: "Earnings".to_string(),
                                                     figure: latest.headline(),
                                                     tone: latest.tone(),
                                                     height: theme::DETAIL_ROW,
                                                     open: None,
-                                                    on_press: Rc::new(move || earnings.set(true)),
+                                                    on_press: Rc::new(move || vm.open_earnings()),
                                                 }))
                                                 .child(component(DisclosureRow {
                                                     title: "Rating".to_string(),
-                                                    figure: RATING.to_string(),
+                                                    figure: rating.summary.to_string(),
                                                     tone: Tone::Gain,
                                                     height: theme::DETAIL_ROW,
-                                                    open: rating,
-                                                    body: RatingBars,
+                                                    open: vm.rating_open,
+                                                    body: RatingBars {
+                                                        parts: rating.parts,
+                                                    },
                                                 }))
                                             })
                                             .child(component(DisclosureRow {
@@ -233,7 +214,7 @@ impl Component for Detail {
                                                 figure: asset.market_value.to_string(),
                                                 tone: Tone::Plain,
                                                 height: theme::DETAIL_ROW,
-                                                open: market_cap,
+                                                open: vm.market_cap_open,
                                                 body: Paid { asset },
                                             })),
                                     ))
@@ -243,7 +224,7 @@ impl Component for Detail {
                         ))
                         .child(SizedBox(None, Some(FOOT))),
                 )
-                .controller(scroll.clone()),
+                .controller(self.scroll.clone()),
             )
             .child(ignore_pointer(Align(
                 Alignment::new(0.0, 1.0),
@@ -283,7 +264,7 @@ impl Component for Detail {
 /// own, so a scrub does not build the rest again.
 struct Price {
     path: PricePath,
-    scrub: RwSignal<Option<usize>>,
+    vm: AssetDetailViewModel,
 }
 
 impl Component for Price {
@@ -292,7 +273,7 @@ impl Component for Price {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let reading = self.path.reading(self.scrub.get());
+        let reading = self.vm.reading(&self.path);
         let (whole, cents) = split_usd(reading.value);
         let change = theme::CHANGE.style(theme::tone_color(reading.tone));
         Padding(
@@ -323,7 +304,7 @@ impl Component for Price {
 /// What the holding is worth and what it gained, on a card that glows in the
 /// gain's colour.
 struct Summary {
-    asset: &'static Asset,
+    asset: Asset,
 }
 
 impl Component for Summary {
@@ -332,7 +313,7 @@ impl Component for Summary {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let asset = self.asset;
+        let asset = &self.asset;
         let tone = Tone::of(asset.gain());
         let glow = if tone == Tone::Loss {
             theme::GLOW_LOSS
@@ -390,7 +371,9 @@ fn glow_line() -> (Point, Point) {
 
 /// The three parts of the rating, under its row.
 #[derive(Clone, Copy)]
-struct RatingBars;
+struct RatingBars {
+    parts: [(&'static str, u32); 3],
+}
 
 impl Component for RatingBars {
     type State = ();
@@ -406,7 +389,7 @@ impl Component for RatingBars {
                 top: 2.0,
                 bottom: 18.0,
             },
-            RATING_PARTS.into_iter().fold(
+            self.parts.into_iter().fold(
                 column().cross_axis(CrossAxisAlignment::Stretch).gap(10.0),
                 |bars, (name, points)| {
                     bars.child(
@@ -450,7 +433,7 @@ impl Component for RatingBars {
 /// What was paid for the holding, under the market cap.
 #[derive(Clone, Copy)]
 struct Paid {
-    asset: &'static Asset,
+    asset: Asset,
 }
 
 impl Component for Paid {

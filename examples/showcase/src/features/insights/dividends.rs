@@ -11,7 +11,6 @@ use frust::{
 };
 
 use crate::data::format::{MONTH_LETTERS, TODAY};
-
 use crate::data::mock::DIVIDENDS;
 use crate::theme;
 
