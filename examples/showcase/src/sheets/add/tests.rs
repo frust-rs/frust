@@ -248,6 +248,8 @@ fn what_was_entered_outlives_the_list_of_assets() {
 
 #[test]
 fn the_longest_amount_fits_between_the_gutters() {
+    // A width in the app's own font: without it the host's fallback decides.
+    crate::theme::install();
     let (mut tester, draft) = page(Size::new(390.0, 844.0), DateControl::HERE);
     type_amount(draft, "999999.99");
     tester.pump_and_settle();
