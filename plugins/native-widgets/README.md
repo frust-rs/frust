@@ -657,7 +657,8 @@ shell (on iOS, a `FrustViewHost` that does not serve hosted surfaces), or if the
 body's surface is not ready in two seconds, `PresentError::Platform`. On iOS the
 body sits below the native title of the page sheet; with the keyboard up at a
 small detent, controls below the focused field stay covered until the sheet is
-enlarged.
+enlarged. An OS control or an overlay inside the body is not shown
+([`native-sheet-view-nested-views-not-shown`](../../docs/limitations/native-widgets-chrome-presentation.md)).
 
 *Scrolling.* A scroll view at its edge hands the drag to the sheet under the
 default (clamping) physics with no opt-in; `yield_drag_at_edge()` also skips its

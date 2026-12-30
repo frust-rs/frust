@@ -40,7 +40,7 @@ Animation transaction (`configure_committed`): wgpu's Metal configure enrols the
 thread's implicit transaction, and a thread with no run loop never commits it.
 
 - [gpu-device-and-surface.md](render/gpu-device-and-surface.md) — `frust-gpu` caps, import, context, lifecycle, surface, texture; the Design Rule. Read when changing the device or surface foundation.
-- [gpu-pipelines-and-pools.md](render/gpu-pipelines-and-pools.md) — `frust-gpu` shaders, pipelines, pools, staging, encoder, effects, diagnostics, lints. Read when changing GPU resource handling.
+- [gpu-pipelines-and-pools.md](render/gpu-pipelines-and-pools.md) — `frust-gpu` shaders, pipelines, pools, staging, encoder, effects, diagnostics, lints; the Shader Source Contract. Read when changing GPU resource handling or writing a fragment shader.
 - [engine-scene-compiler.md](render/engine-scene-compiler.md) — `frust-engine` compile, validation, parallel strips, clip, cull, layers. Read when changing how a `Scene` becomes strips.
 - [engine-glyph-lowering.md](render/engine-glyph-lowering.md) — `frust-engine::text` and `hvgl`. Read when changing glyph lowering or the atlas policy.
 - [engine-caches-and-atlas.md](render/engine-caches-and-atlas.md) — gradient, retained-page, image and atlas residency, GPU layouts. Read when changing resident engine state.

@@ -13,6 +13,35 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ## Unreleased
 
+### Breaking
+
+- `frust-scene`: `Command::ShaderQuad` has a new field, `params: ShaderParams`. Code that builds the
+  command itself must add `params: ShaderParams::default()`; code that matches it with every field
+  named must add `params` or `..`. Drawing through `draw_shader` is unchanged.
+- `frust-gpu`: `ShaderEffects::encode_pass` takes a last argument, `params: [f32; 8]`. Pass
+  `[0.0; 8]` for the previous behaviour.
+
+### Added
+
+- `frust-scene` and `frust-core`: a shader draw can carry eight `f32` values chosen by the app.
+  `draw_shader_with(&program, dest, time, params)` on `SceneBuilder` and `PaintScene` takes a
+  `ShaderParams` (`ShaderParams::new([..])`, or `ShaderParams::default().with(index, value)`), and
+  the fragment source reads value `i` as `frust_u.params[i / 4][i % 4]`. `draw_shader` passes zeros,
+  and existing shader sources compile and draw as before. When one program is drawn more than once
+  in a frame, every draw shows the `time` and `params` of the first one that is rendered; use a
+  second `ShaderProgram` to show different values at the same time.
+- `frust-widgets` and the facade: `shader_view(program)`, a widget that fills its box with a
+  fragment shader. `.set_float(index, value)` sets one of the eight values, `.animating(bool)` runs
+  or holds the time (uncalled, it runs unless the platform asks for reduced motion), `.time(seconds)`
+  picks the still frame and `.time_scale(scale)` the speed. It animates at the theme's cosmetic loop
+  rate (30 Hz by default); `.unpaced(true)` asks for every display frame. `frust::{shader_view,
+  ShaderView, ShaderProgram, ShaderParams}` are exported, and `frust::authoring::scene` gains
+  `ShaderParams`.
+- `frust-widgets`: `text_input(..).caret_color(color)` and `.selection_color(color)` override one
+  field's caret and selection highlight, for example on a light field in a dark theme. The selection
+  colour is used as given, so choose its alpha. A disabled field dims both. Unset, the colours are
+  unchanged.
+
 ## 0.6.11 — 2026-12-29
 
 ### Breaking

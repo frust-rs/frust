@@ -67,6 +67,12 @@ selection, caret and placeholder paint as before, and the box model (padding, bo
 unchanged, so toggling it never moves the text. Chromeless also removes the accent focus ring, so
 the app must draw its own focus cue; the other two setters are ignored while it is set.
 
+`.caret_color(color)` and `.selection_color(color)` replace one field's caret and selection
+highlight, which otherwise come from the theme's primary colour. Use them where that colour would
+not show, such as on a light field in a dark theme. The selection colour is used as given, so choose
+its alpha: the highlight paints behind the text. A disabled field dims both. The focused border
+still takes the theme's accent.
+
 `.text_size(px)` sets only the size of the typed text and the placeholder. Ink and family resolve as
 they would without the call (the theme's `on_surface` unless a `text_style` sets a colour; the
 declared or themed family), the size follows the theme's text scale, and it wins over a `text_style`

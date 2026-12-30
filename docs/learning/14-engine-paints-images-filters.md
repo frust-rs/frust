@@ -123,7 +123,7 @@ texture, an offscreen shader target). This lab reads each resource and runs its 
      view through `ExternalTextures`.
    - *Shader quads:* `ShaderQuadPass::prepare` runs before the frame, in the same encoder.
      `frame_demands` collapses every quad of one program into one demand (largest extent per axis,
-     first quad's time) and, when an extent was supplied with `set_frame_target_extent`, drops
+     first rendered quad's time and params) and, when an extent was supplied with `set_frame_target_extent`, drops
      quads entirely off-target (`quad_is_culled`, skipped inside an open `PushRetained` bracket).
      frust-render's
      `SurfaceRenderer` builds the pass but never calls that setter today (an open minor finding),

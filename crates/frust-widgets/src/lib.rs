@@ -79,6 +79,7 @@ mod scroll_core;
 mod scrollbar;
 mod selection_toolbar;
 mod semantics;
+mod shader_view;
 mod shortcuts;
 mod sized;
 mod slider;
@@ -207,6 +208,7 @@ pub use semantics::{
     SemanticsLabelView, SemanticsLabelWidget, SemanticsView, SemanticsWidget, semantics,
     semantics_label,
 };
+pub use shader_view::{ShaderView, ShaderViewWidget, shader_view};
 pub use shortcuts::{ShortcutsView, ShortcutsWidget, shortcuts};
 pub use sized::{
     ConstrainedBox, ConstrainedBoxView, ConstrainedBoxWidget, SizedBox, SizedBoxView,

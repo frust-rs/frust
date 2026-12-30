@@ -1,7 +1,7 @@
 //! The playground sections listed in [`SECTION_LABELS`], one module per section: `platform_views`,
 //! `camera`, `responsive`, `terminal`, `keys`, `i18n`, `video_player`,
 //! `url_launcher`, `auth_session`, `database`, `graph_canvas`,
-//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), `charts` (live charts fed from a background thread), and `sheet` (a resting bottom sheet on `DetentController`, opened on a pushed route), `floats`, and `page_fade_gate` (a page fade over glass and translucent children, pushed and popped by two big buttons), and `native_library` (loads the bundled probe library and calls it), `assets` (reads the declared probe assets through `frust::assets`), and `pointer_gate` (diagonal resize cursors, a Grab / Grabbing drag area and a two-finger rotation readout), and `notifications` (local notifications: show, schedule, cancel, badge and tap events) — each one an
+//! `scroll_control`, `drag_drop`, `tabs`, `images`, `slivers`, `desktop_services`, `shortcuts`, `network`, `glass`, `gpu_pass`, `device_memory`, `photos`, `accessibility` (the assistive-technology fixture page), and `forms` (the keyboard / back-swipe fixture page), `start_gate` (the `StartGate` splash / error / ready page), `charts` (live charts fed from a background thread), and `sheet` (a resting bottom sheet on `DetentController`, opened on a pushed route), `floats`, and `page_fade_gate` (a page fade over glass and translucent children, pushed and popped by two big buttons), and `native_library` (loads the bundled probe library and calls it), `assets` (reads the declared probe assets through `frust::assets`), and `pointer_gate` (diagonal resize cursors, a Grab / Grabbing drag area and a two-finger rotation readout), and `notifications` (local notifications: show, schedule, cancel, badge and tap events), and `shader` (a WGSL fragment shader through `shader_view`) — each one an
 //! OS-facing capability (or, for `graph_canvas`/`scroll_control`/`drag_drop`/
 //! `slivers`, a widget demo: `CanvasView`/`PanZoomView` for the first, a keyed
 //! `ListView` bound to a `ScrollController` for the second,
@@ -67,6 +67,7 @@ pub mod platform_views;
 pub mod pointer_gate;
 pub mod responsive;
 pub mod scroll_control;
+pub mod shader;
 pub mod sheet;
 pub mod shortcuts;
 pub mod slivers;
@@ -94,7 +95,7 @@ use crate::PlaygroundState;
 /// single line at that width. A page wanting a longer heading for itself
 /// (e.g. `platform_views`'s own on-page title) uses its own string literal
 /// rather than this array — see `pages/platform_views.rs`.
-pub const SECTION_LABELS: [&str; 34] = [
+pub const SECTION_LABELS: [&str; 35] = [
     "Platform",
     "Camera",
     "Layout",
@@ -129,6 +130,7 @@ pub const SECTION_LABELS: [&str; 34] = [
     "NativeLib",
     "Assets",
     "Notifications",
+    "Shader",
 ];
 
 /// How many of [`SECTION_LABELS`], in order, count as "primary" — shown
@@ -183,6 +185,7 @@ pub fn current(section: usize, state: &PlaygroundState) -> AnyView<PlaygroundSta
         31 => any(native_library::page(state)),
         32 => any(assets::page(state)),
         33 => any(notifications::page(state)),
+        34 => any(frust::component(shader::ShaderPage)),
         _ => any(platform_views::page(state)),
     }
 }
@@ -253,11 +256,17 @@ mod tests {
     }
 
     #[test]
-    fn notifications_label_resolves_to_the_last_section() {
+    fn notifications_label_stays_at_its_index() {
+        assert_eq!(section_index_for("Notifications"), Some(33));
+        assert_eq!(SECTION_LABELS[33], "Notifications");
+    }
+
+    #[test]
+    fn shader_label_resolves_to_the_last_section() {
         assert_eq!(
-            section_index_for("Notifications"),
+            section_index_for("Shader"),
             Some(SECTION_LABELS.len() - 1),
-            "Notifications is the last section"
+            "Shader is the last section"
         );
     }
 

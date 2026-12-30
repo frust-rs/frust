@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 463
+Entries: 467
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -34,7 +34,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 8 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
-| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 23 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
+| [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 24 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 10 | Native controls, typeface publishing, component listeners, density changes and platform parity gaps. |
 | [limitations/network-image-models.md](limitations/network-image-models.md) | 19 | The network image view and cache, the ONNX runtime plugin and the model store. |
 | [limitations/notifications.md](limitations/notifications.md) | 20 | Local notifications, actions, the headless handler, push tokens, and remote-notification forwarding and launch hooks on iOS. |
@@ -45,6 +45,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 20 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
+| [limitations/shader-effects.md](limitations/shader-effects.md) | 3 | Fragment shaders (`shader_view`, `draw_shader`): a program shared by several draws, headless rendering and the first-frame warning. |
 | [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, UI-thread work while backgrounded and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 20 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts, text scale, undo and stylus handwriting. |
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's `hvgl` fonts, decorations, size, untrusted fonts. |

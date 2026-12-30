@@ -8,7 +8,7 @@
 //! pipeline, the per-`(program, quantized size)` target pool, the
 //! fullscreen-triangle pass, the age-based reaps and the churn detector —
 //! lives one layer down in [`frust_gpu::effects`], which speaks `(id, wgsl,
-//! size, time)` primitives and knows nothing about scenes. What lives here is
+//! size, time, params)` primitives and knows nothing about scenes. What lives here is
 //! the half that reads a display list: which programs a frame draws, how big
 //! a target each one may ask for, and the id its rendered result is
 //! registered under.
@@ -56,8 +56,13 @@
 //! `ShaderProgram::id`, so any keying that also involved a size would need the
 //! two halves to agree on a floating-point extent computed twice. The cost is
 //! that the smaller of two quads samples a larger target — a resample, not a
-//! wrong pixel. The `time` the program renders at is the one its first quad in
-//! painter order carries.
+//! wrong pixel. The `time` and the `params` the program renders with are the
+//! ones its first quad in painter order carries, counting only quads that are
+//! rendered (not culled, and with a rectangle a target can be sized from): the
+//! same quad supplies both, and a later quad's own values are not used.
+//! A zero-size quad counts (its target is 1x1), as does a clipped one, and an
+//! off-screen one unless `set_frame_target_extent` was called.
+//! Showing one shader with two sets of values at once takes two programs.
 //!
 //! # Target stability under resize
 //!
@@ -132,7 +137,7 @@ use std::collections::{HashMap, HashSet};
 
 use frust_gpu::effects::quantized_target_key;
 use frust_gpu::{SceneTextureId, ShaderEffects};
-use frust_scene::{Command, Scene, ShaderProgram};
+use frust_scene::{Command, Scene, ShaderParams, ShaderProgram};
 use kurbo::{Affine, Rect};
 
 use crate::config;
@@ -151,7 +156,7 @@ use crate::renderer::EngineRenderer;
 pub const MAX_TEXTURE_DIM: u32 = 8192;
 
 /// One program's whole demand on a frame: which program, how large a target it
-/// wants, and the time to render it at.
+/// wants, and the time and params to render it with.
 ///
 /// Collapsed across every quad the frame draws that program with — see the
 /// module header's one-target-per-program rule.
@@ -161,8 +166,11 @@ pub struct QuadDemand<'a> {
     pub program: &'a ShaderProgram,
     /// The clamped target extent, in texels.
     pub size: (u32, u32),
-    /// The `time` uniform, from the program's first quad in painter order.
+    /// The `time` uniform, from the program's first rendered quad in painter
+    /// order.
     pub time: f32,
+    /// The `params` uniform, from the same quad [`Self::time`] comes from.
+    pub params: ShaderParams,
 }
 
 /// Clamp a requested target size to the renderable range: at most
@@ -256,8 +264,8 @@ fn quad_is_culled(bbox: Rect, target_rect: Option<Rect>, inside_retained: bool) 
 }
 
 /// Every fragment program `scene` draws, in painter order of first appearance,
-/// each with the largest extent its quads ask for and the time its first quad
-/// carries.
+/// each with the largest extent its quads ask for and the time and params its
+/// first rendered quad carries.
 ///
 /// Pure over the display list and `root` — no GPU state, no device — so the
 /// frame's whole demand can be asserted without a queue. `root` is the frame
@@ -321,6 +329,7 @@ fn frame_demands(
             dest,
             transform,
             time,
+            params,
         } = command
         else {
             continue;
@@ -339,7 +348,7 @@ fn frame_demands(
         };
         match demands.get_mut(&program.id()) {
             // A program already demanded this frame keeps its first quad's
-            // time and grows to cover the largest quad drawing it.
+            // time and params, and grows to cover the largest quad drawing it.
             Some(demand) => {
                 demand.size = (demand.size.0.max(size.0), demand.size.1.max(size.1));
             }
@@ -351,6 +360,7 @@ fn frame_demands(
                         program,
                         size,
                         time: *time,
+                        params: *params,
                     },
                 );
             }
@@ -561,8 +571,15 @@ impl ShaderQuadPass {
             self.effects
                 .ensure_pipeline(device, id, demand.program.source());
             self.effects.ensure_target(device, id, w, h);
-            self.effects
-                .encode_pass(encoder, queue, device, id, (w, h), demand.time);
+            self.effects.encode_pass(
+                encoder,
+                queue,
+                device,
+                id,
+                (w, h),
+                demand.time,
+                demand.params.values(),
+            );
             self.register(engine, device, id, (w, h));
         }
 
@@ -886,6 +903,45 @@ mod tests {
     }
 
     #[test]
+    fn a_program_renders_with_its_first_quads_params() {
+        let program = ShaderProgram::new(SOURCE);
+        let other = ShaderProgram::new(SOURCE);
+        let dest = Rect::new(0.0, 0.0, 8.0, 8.0);
+        let first = ShaderParams::new([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        let later = ShaderParams::default().with(3, 9.0);
+        let scene = scene_of(|builder| {
+            builder.draw_shader_with(&program, dest, 0.0, first);
+            builder.draw_shader_with(&program, dest, 0.0, later);
+            builder.draw_shader_with(&other, dest, 0.0, later);
+        });
+
+        let demands = frame_demands(&scene, Affine::IDENTITY, 8192, None);
+
+        assert_eq!(demands.len(), 2);
+        assert_eq!(demands[0].params, first);
+        assert_eq!(demands[1].params, later, "another program keeps its own");
+    }
+
+    #[test]
+    fn a_culled_quad_supplies_neither_time_nor_params() {
+        let program = ShaderProgram::new(SOURCE);
+        let shown = ShaderParams::default().with(0, 2.0);
+        let scene = scene_of(|builder| {
+            builder.draw_shader_with(
+                &program,
+                Rect::new(500.0, 500.0, 508.0, 508.0),
+                1.0,
+                ShaderParams::default().with(0, 1.0),
+            );
+            builder.draw_shader_with(&program, Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, shown);
+        });
+
+        let demands = frame_demands(&scene, Affine::IDENTITY, 8192, Some((64, 64)));
+
+        assert_eq!((demands[0].time, demands[0].params), (2.0, shown));
+    }
+
+    #[test]
     fn a_quad_whose_geometry_no_target_can_be_sized_from_is_dropped() {
         let program = ShaderProgram::new(SOURCE);
         let scene = scene_of(|builder| {
@@ -1157,5 +1213,101 @@ mod tests {
             frame_demands(&scene, Affine::IDENTITY, 8192, Some((64, 64))).len(),
             1
         );
+    }
+
+    /// Polls `future` to completion on the calling thread — device creation is
+    /// the only future the GPU test below awaits.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut future = std::pin::pin!(future);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    /// The whole chain on a real device: params recorded on a quad reach the
+    /// uniform block at the offsets the generated WGSL declares, a new set on
+    /// the next frame replaces them without a recompile, and a second quad of
+    /// the same program shows the first quad's set, not its own.
+    #[test]
+    #[ignore = "needs a real GPU adapter; run with `cargo test -p frust-engine --lib -- --ignored \
+                --test-threads=1` (pin the adapter with WGPU_BACKEND / WGPU_ADAPTER_NAME)"]
+    fn a_shader_reads_the_params_its_quad_carries() {
+        use crate::{EngineTarget, OutputAlpha};
+
+        const SIZE: u32 = 64;
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+        let mut context = frust_gpu::RenderContext::new();
+        let handle = block_on(context.device()).expect("device creation");
+        let (device, queue) = (&handle.device, &handle.queue);
+        let mut engine = EngineRenderer::new(device, &handle.caps, FORMAT, None)
+            .expect("the engine builds on this device");
+        let mut pass = ShaderQuadPass::new(None);
+        let target = frust_gpu::HeadlessTarget::new(device, SIZE, SIZE, FORMAT);
+        let program = ShaderProgram::new(
+            "@fragment fn fs_main(in: FrustVsOut) -> @location(0) vec4<f32> { \
+             return vec4(frust_u.params[0].x, frust_u.params[1].w, 0.0, 1.0); }",
+        );
+
+        // Renders one frame and answers the pixel inside each half of it.
+        let mut render = |scene: &Scene| -> [[u8; 4]; 2] {
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let root = Affine::IDENTITY;
+            pass.prepare(device, queue, &mut encoder, scene, root, &mut engine);
+            engine
+                .encode(
+                    device,
+                    queue,
+                    &mut encoder,
+                    scene,
+                    EngineTarget {
+                        view: target.view(),
+                        format: FORMAT,
+                        width: SIZE,
+                        height: SIZE,
+                        depth: None,
+                        output: OutputAlpha::Premultiplied,
+                    },
+                    peniko::color::palette::css::BLUE,
+                    root,
+                )
+                .expect("a well-formed frame encodes");
+            queue.submit([encoder.finish()]);
+            engine.end_frame(queue);
+            let frame = target.read_back(device, queue);
+            [16, 48].map(|x| {
+                let at = ((32 * SIZE + x) * 4) as usize;
+                frame[at..at + 4].try_into().expect("four bytes a pixel")
+            })
+        };
+
+        let left = Rect::new(0.0, 0.0, 32.0, 64.0);
+        let right = Rect::new(32.0, 0.0, 64.0, 64.0);
+        let red = ShaderParams::default().with(0, 1.0);
+        let green = ShaderParams::default().with(7, 1.0);
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        const BASE: [u8; 4] = [0, 0, 255, 255];
+
+        let one = |params| scene_of(|b| b.draw_shader_with(&program, left, 0.0, params));
+        assert_eq!(render(&one(red)), [RED, BASE], "value 0 is params[0].x");
+        assert_eq!(render(&one(green)), [GREEN, BASE], "value 7 is params[1].w");
+
+        let both = scene_of(|b| {
+            b.draw_shader_with(&program, left, 0.0, red);
+            b.draw_shader_with(&program, right, 0.0, green);
+        });
+        assert_eq!(render(&both), [RED, RED], "the first quad's params win");
+
+        let plain = scene_of(|b| b.draw_shader(&program, left, 0.0));
+        let black = [0, 0, 0, 255];
+        assert_eq!(render(&plain), [black, BASE], "no params reads zeros");
     }
 }

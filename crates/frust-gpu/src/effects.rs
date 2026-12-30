@@ -10,7 +10,7 @@
 //!   speeds first-frame compilation exactly like the renderer's own pipelines.
 //! - **Per-`(program, quantized size)` target state**
 //!   ([`ShaderEffects::ensure_target`]): an offscreen texture + view, a
-//!   16-byte uniform buffer, and the bind group binding them, keyed by
+//!   48-byte uniform buffer, and the bind group binding them, keyed by
 //!   `(id, w, h)` where `w`/`h` are [`quantized_target_key`]'s output rather
 //!   than the raw request. Quantizing before the key means a quad resizing
 //!   pixel-by-pixel (a window drag, an animated scale) reuses one texture
@@ -58,7 +58,7 @@
 //!   fast drag could otherwise mint before any of them aged out.
 //!
 //! It is deliberately decoupled from any scene vocabulary: the API speaks
-//! `(id: u64, wgsl: &str, size, time)` primitives, never a display list or a
+//! `(id: u64, wgsl: &str, size, time, params)` primitives, never a display list or a
 //! command, so the size-clamp and quad-placement policy that decides *which*
 //! `(id, size)` pairs a frame asks for lives in the layer above
 //! (`frust_engine::effects::shader_quad`), and only the GPU resources live
@@ -113,7 +113,9 @@
 //!
 //! - defines the fragment entry point **`fs_main`**
 //!   (`@fragment fn fs_main(in: FrustVsOut) -> @location(0) vec4<f32>`), and
-//! - reads the uniforms as `frust_u.resolution` / `frust_u.time`.
+//! - reads the uniforms as `frust_u.resolution` / `frust_u.time`, and the eight
+//!   app-supplied values as `frust_u.params`: value `i` is
+//!   `frust_u.params[i / 4][i % 4]`. A draw that supplies none reads zeros.
 //!
 //! ## No panics
 //!
@@ -129,9 +131,16 @@ use std::collections::{HashMap, HashSet};
 use crate::pool::{DEFAULT_MAX_UNUSED_FRAMES, quantize_extent};
 
 /// Byte size of the uniform buffer: `vec2<f32> resolution` (8) + `f32 time`
-/// (4) + `f32 _pad` (4). The WGSL struct rounds its 12-byte payload up to a
-/// 16-byte alignment boundary, so the buffer and the Rust-side packing both use 16.
-const UNIFORM_SIZE: u64 = 16;
+/// (4) + `f32 _pad` (4) + `array<vec4<f32>, 2> params` (32).
+///
+/// The array starts at [`PARAMS_OFFSET`], the 16-byte alignment a `vec4<f32>`
+/// requires, and its 16-byte stride is what the uniform address space demands
+/// of an array element, so the eight values are contiguous. An `array<f32, 8>`
+/// would have a 4-byte stride, which that address space refuses.
+const UNIFORM_SIZE: u64 = 48;
+
+/// Byte offset of `params` in the uniform block.
+const PARAMS_OFFSET: usize = 16;
 
 /// How many distinct shader-compile failures are logged at warn level before
 /// the warnings are suppressed — the rate limit that keeps a batch of broken
@@ -235,17 +244,19 @@ pub const CHURN_WARN_THRESHOLD: usize = 32;
 /// compiled program count, not compile failures).
 const MAX_CHURN_WARNINGS: u32 = 8;
 
-/// The fixed WGSL prelude prepended to every fragment source: the 16-byte
+/// The fixed WGSL prelude prepended to every fragment source: the 48-byte
 /// uniform block at `@group(0) @binding(0)` and the vertex-buffer-free
 /// fullscreen-triangle vertex stage.
 ///
 /// The fragment source appended after this must define `fs_main` and read
-/// `frust_u.resolution` / `frust_u.time` (see the module-level shader contract).
+/// `frust_u.resolution` / `frust_u.time` / `frust_u.params` (see the
+/// module-level shader contract).
 pub const VERTEX_PRELUDE: &str = r#"// --- frust shader-effect prelude (generated) ---
 struct Uniforms {
     resolution: vec2<f32>,
     time: f32,
     _pad: f32,
+    params: array<vec4<f32>, 2>,
 }
 @group(0) @binding(0) var<uniform> frust_u: Uniforms;
 
@@ -279,7 +290,7 @@ struct PipelineEntry {
 /// into: an offscreen `Rgba8Unorm` texture (`RENDER_ATTACHMENT |
 /// TEXTURE_BINDING | COPY_SRC` — the attachment the pass writes, the binding
 /// a consumer samples it through, and the copy source a read-back needs),
-/// its view, the 16-byte uniform buffer, and the bind group wiring the
+/// its view, the 48-byte uniform buffer, and the bind group wiring the
 /// buffer to `@binding(0)`.
 ///
 /// `used_w`/`used_h` are the *quantized*, device-ceiling-clamped extent the
@@ -362,14 +373,24 @@ pub struct ShaderEffects {
     next_generation: u64,
 }
 
-/// Pack the 16-byte uniform buffer contents: `resolution.x`, `resolution.y`,
-/// `time`, `_pad` as little-endian `f32`s. Pure — unit-testable byte layout.
-fn uniform_bytes(width: u32, height: u32, time: f32) -> [u8; UNIFORM_SIZE as usize] {
+/// Pack the 48-byte uniform buffer contents: `resolution.x`, `resolution.y`,
+/// `time`, `_pad`, then the eight `params` in order, as little-endian `f32`s.
+/// Pure — unit-testable byte layout.
+fn uniform_bytes(
+    width: u32,
+    height: u32,
+    time: f32,
+    params: [f32; 8],
+) -> [u8; UNIFORM_SIZE as usize] {
     let mut bytes = [0u8; UNIFORM_SIZE as usize];
     bytes[0..4].copy_from_slice(&(width as f32).to_le_bytes());
     bytes[4..8].copy_from_slice(&(height as f32).to_le_bytes());
     bytes[8..12].copy_from_slice(&time.to_le_bytes());
     // bytes[12..16] stays zero — the explicit `_pad` field.
+    let (slots, _) = bytes[PARAMS_OFFSET..].as_chunks_mut::<4>();
+    for (slot, value) in slots.iter_mut().zip(params) {
+        *slot = value.to_le_bytes();
+    }
     bytes
 }
 
@@ -802,7 +823,7 @@ impl ShaderEffects {
     /// Encode one fullscreen-triangle pass for program `id`, requested at
     /// `requested` (the caller's exact device-space extent — never the
     /// quantized target's own, larger size), into its target, writing the
-    /// uniform buffer (`resolution`, `time`) first. A no-op if the program's
+    /// uniform buffer (`resolution`, `time`, `params`) first. A no-op if the program's
     /// pipeline or its (quantized) target is missing. Adds no `queue.submit`
     /// — the caller owns encoder creation and submission ordering relative to
     /// the frame's own passes.
@@ -814,6 +835,7 @@ impl ShaderEffects {
     /// case the device ceiling shrank it below the request), so a quad
     /// samples back content sized exactly to itself even when its target is
     /// shared with, or larger than, other nearby-sized requests.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -822,6 +844,7 @@ impl ShaderEffects {
         id: u64,
         requested: (u32, u32),
         time: f32,
+        params: [f32; 8],
     ) {
         let (req_w, req_h) = (requested.0.max(1), requested.1.max(1));
         let (used_w, used_h, _ceiling) = Self::target_key(device, req_w, req_h);
@@ -841,7 +864,7 @@ impl ShaderEffects {
         queue.write_buffer(
             &target.uniforms,
             0,
-            &uniform_bytes(render_w, render_h, time),
+            &uniform_bytes(render_w, render_h, time, params),
         );
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1003,14 +1026,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uniform_bytes_is_16_and_little_endian() {
-        let bytes = uniform_bytes(1920, 1080, 2.5);
-        assert_eq!(bytes.len(), 16);
+    fn uniform_bytes_is_48_and_little_endian() {
+        let params = [1.0, -2.0, 3.5, 4.0, 5.0, 6.0, 7.0, 0.25];
+        let bytes = uniform_bytes(1920, 1080, 2.5, params);
+        assert_eq!(bytes.len(), 48);
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1920.0);
         assert_eq!(f32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1080.0);
         assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2.5);
         // The explicit `_pad` word is zero.
         assert_eq!(&bytes[12..16], &[0, 0, 0, 0]);
+        // Value `i` sits at `params[i / 4][i % 4]`: vec4 stride 16, lane 4.
+        for (i, value) in params.into_iter().enumerate() {
+            let at = PARAMS_OFFSET + (i / 4) * 16 + (i % 4) * 4;
+            assert_eq!(
+                f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()),
+                value,
+                "param {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn params_leave_the_first_16_uniform_bytes_alone() {
+        let without = uniform_bytes(640, 480, 1.25, [0.0; 8]);
+        let with = uniform_bytes(640, 480, 1.25, [9.0; 8]);
+        assert_eq!(without[..16], with[..16]);
+        assert_eq!(without[16..], [0u8; 32]);
     }
 
     #[test]

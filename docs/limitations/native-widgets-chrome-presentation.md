@@ -415,3 +415,17 @@ slot, but memory was not measured). A cancelled swipe and a second iPhone were n
 
 **Evidence**: the dated table above; `crates/frust-shell-ios/tests/hosted_surface.rs`,
 `crates/frust-shell-ios/tests/swift_contract.rs`.
+
+### `native-sheet-view-nested-views-not-shown` — an OS control or an overlay inside a view sheet's body is not shown
+
+**Observed**: an OS control (`native_segmented`, `native_date_picker` or any other platform view) placed in the body of `show_native_sheet_view` takes its layout space and shows nothing. An overlay opened from inside the body is not shown either. Neither case panics or logs a line.
+
+**Applies to**: the Frust body of an OS sheet, on Android and iOS.
+
+**Workaround**: draw the control with Frust widgets, or show that screen as an ordinary pushed page, where OS controls and overlays work.
+
+**Why accepted**: the body is a hosted surface, painted into a scene of its own. Overlays registered inside it are dropped, and its platform views and input shields are not published to the shell. This is outside the first version of hosted surfaces.
+
+**Trigger for removal**: hosted surfaces publish the platform views and the overlays of their subtree.
+
+**Evidence**: `crates/frust-core/src/hosted_surface.rs` (module docs, "Not in v1"); `crates/frust-core/src/widget.rs` (`absorb_hosted`, `register_overlay`); [core/overlay-portal.md](../core/overlay-portal.md).

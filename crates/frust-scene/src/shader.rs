@@ -1,4 +1,5 @@
-//! [`ShaderProgram`]: a runtime fragment-shader handle (WGSL source).
+//! [`ShaderProgram`]: a runtime fragment-shader handle (WGSL source), and
+//! [`ShaderParams`]: the values an app passes to one draw of it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +80,47 @@ impl ShaderProgram {
     }
 }
 
+/// Eight app-chosen `f32` values one shader draw carries, all zero by default.
+///
+/// The fragment source reads value `i` as `frust_u.params[i / 4][i % 4]`: the
+/// first four are `frust_u.params[0].xyzw`, the last four
+/// `frust_u.params[1].xyzw`. What each one means is between the app and its
+/// shader; changing a value costs a uniform write, never a recompile.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShaderParams([f32; Self::LEN]);
+
+impl ShaderParams {
+    /// How many values a draw carries.
+    pub const LEN: usize = 8;
+
+    /// Params holding `values`, in index order.
+    pub const fn new(values: [f32; Self::LEN]) -> Self {
+        Self(values)
+    }
+
+    /// These params with value `index` replaced by `value`.
+    ///
+    /// An `index` of [`Self::LEN`] or more is a caller bug: it panics in a
+    /// build with debug assertions and is ignored without them.
+    #[must_use]
+    pub fn with(mut self, index: usize, value: f32) -> Self {
+        debug_assert!(
+            index < Self::LEN,
+            "shader param index {index} is out of range (0..{})",
+            Self::LEN
+        );
+        if let Some(slot) = self.0.get_mut(index) {
+            *slot = value;
+        }
+        self
+    }
+
+    /// The values, in index order.
+    pub const fn values(&self) -> [f32; Self::LEN] {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +154,34 @@ mod tests {
     fn source_round_trips() {
         let program = ShaderProgram::new("fn main() {}");
         assert_eq!(program.source(), "fn main() {}");
+    }
+
+    #[test]
+    fn params_default_to_zero_and_keep_index_order() {
+        assert_eq!(ShaderParams::default().values(), [0.0; 8]);
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        assert_eq!(ShaderParams::new(values).values(), values);
+    }
+
+    #[test]
+    fn with_replaces_one_value() {
+        let params = ShaderParams::default().with(0, 0.25).with(7, 9.0);
+        assert_eq!(params.values(), [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "out of range")]
+    fn with_asserts_on_an_index_past_the_end() {
+        let _ = ShaderParams::default().with(8, 1.0);
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn with_ignores_an_index_past_the_end() {
+        assert_eq!(
+            ShaderParams::default().with(8, 1.0),
+            ShaderParams::default()
+        );
     }
 }

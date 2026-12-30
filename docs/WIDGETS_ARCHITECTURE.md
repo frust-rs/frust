@@ -25,7 +25,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [slivers.md](widgets/slivers.md) — `page_view`, `item_strip`, `viewport`/`slivers`. Read when changing the sliver viewport or a strip.
 - [navigation.md](widgets/navigation.md) — `nav`. Read when changing the navigator, router or page transitions.
 - [motion.md](widgets/motion.md) — `motion`. Read when changing implicit animation, `presence` or `detent`.
-- [canvas-and-surfaces.md](widgets/canvas-and-surfaces.md) — `canvas`, `repaint_boundary`, `glass_surface`. Read when changing custom painting or retained layers.
+- [canvas-and-surfaces.md](widgets/canvas-and-surfaces.md) — `canvas`, `shader_view`, `repaint_boundary`, `glass_surface`. Read when changing custom painting, the shader view or retained layers.
 - [gestures.md](widgets/gestures.md) — `pinch`, `pan_zoom`, `drag`. Read when changing drag-and-drop, pinch or pan-zoom.
 - [layout-and-overlays.md](widgets/layout-and-overlays.md) — `overlay`, `two_pane`. Read when changing anchored overlay placement or the fold-aware split.
 
@@ -56,7 +56,7 @@ Flows sit beside the module they drive, in the Data Flow section of:
 - [back-and-dismiss.md](widgets/back-and-dismiss.md) — edge-swipe policy, `overlay_host()`, back ranking and reach, `IndexedStack`.
 - [layout-and-overlays.md](widgets/layout-and-overlays.md) — safe-area, scaffold and overlay flows.
 - [gestures.md](widgets/gestures.md) — drag-and-drop, pinch and pan-zoom flows.
-- [canvas-and-surfaces.md](widgets/canvas-and-surfaces.md) — canvas and adjustable flows.
+- [canvas-and-surfaces.md](widgets/canvas-and-surfaces.md) — canvas, shader and adjustable flows.
 
 ## Key Types
 

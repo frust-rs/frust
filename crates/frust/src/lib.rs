@@ -556,6 +556,55 @@ pub use frust_widgets::{CanvasContact, CanvasSemantics, CanvasView, CanvasWidget
 /// that subtree from being replayed from cache — see the widget's own docs.
 pub use frust_widgets::{TextureFit, TextureView, TextureWidget, texture_view};
 
+/// A fragment shader filling its box: [`shader_view`] paints a
+/// [`ShaderProgram`] with a running `time` and up to eight app values, set with
+/// `.set_float(index, value)`; `.animating(false)` holds one still frame at
+/// `.time(seconds)`. See the function's own docs for reduced motion and for
+/// views that share a program. [`ShaderParams`] is the value set a custom
+/// widget passes to
+/// [`PaintScene::draw_shader_with`](authoring::PaintScene::draw_shader_with).
+///
+/// Create the program once, in `init`, never in `build`:
+///
+/// ```no_run
+/// use frust::{Component, ShaderProgram, View, shader_view, stack, text};
+///
+/// const TINT: &str = "
+/// @fragment
+/// fn fs_main(in: FrustVsOut) -> @location(0) vec4<f32> {
+///     let uv = in.position.xy / frust_u.resolution;
+///     let wave = 0.5 + 0.5 * sin(frust_u.time + uv.x * 6.0);
+///     return vec4<f32>(uv.y * wave, wave, frust_u.params[0].x, 1.0);
+/// }";
+///
+/// #[derive(Default)]
+/// struct Launch;
+///
+/// struct LaunchState {
+///     program: ShaderProgram,
+///     progress: f32,
+/// }
+///
+/// impl Component for Launch {
+///     type State = LaunchState;
+///
+///     fn init(&self) -> Self::State {
+///         LaunchState { program: ShaderProgram::new(TINT), progress: 0.0 }
+///     }
+///
+///     fn build(&self, state: &mut Self::State) -> impl View<Self::State> {
+///         stack()
+///             .child(shader_view(state.program.clone()).set_float(0, state.progress))
+///             .child(text("Loading"))
+///     }
+/// }
+///
+/// frust::app!(Launch);
+/// # fn main() {}
+/// ```
+pub use frust_scene::{ShaderParams, ShaderProgram};
+pub use frust_widgets::{ShaderView, ShaderViewWidget, shader_view};
+
 /// A pan/zoom viewport over one child — a node-and-edge graph, a map, a large
 /// image — without hand-rolling the gesture math. [`pan_zoom`] lays its child
 /// out at its natural size and places it under a scale-then-translate
@@ -1241,7 +1290,8 @@ pub mod authoring {
     pub mod scene {
         pub use frust_scene::{
             Command, CornerRadii, DashPattern, FillRule, FontHandle, Glyph, GlyphRun, PathStyle,
-            Scene, SceneBuilder, ShaderProgram, StrokeCap, StrokeJoin, StrokeStyle, arc_path,
+            Scene, SceneBuilder, ShaderParams, ShaderProgram, StrokeCap, StrokeJoin, StrokeStyle,
+            arc_path,
         };
     }
 }

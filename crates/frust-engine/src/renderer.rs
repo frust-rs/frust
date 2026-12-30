@@ -8139,8 +8139,9 @@ fn replay(builder: &mut SceneBuilder<'_>, prefix: Affine, command: &frust_scene:
             dest,
             transform,
             time,
+            params,
         } => under(builder, prefix * *transform, |b| {
-            b.draw_shader(program, *dest, *time);
+            b.draw_shader_with(program, *dest, *time, *params);
         }),
         Command::PushRetained {
             key,

@@ -19,7 +19,7 @@ pub use scene::{
     Command, CornerRadii, DashPattern, FillRule, PathStyle, Scene, StrokeCap, StrokeJoin,
     StrokeStyle,
 };
-pub use shader::ShaderProgram;
+pub use shader::{ShaderParams, ShaderProgram};
 
 /// Compile-time assertion that [`Scene`] is [`Send`].
 ///
