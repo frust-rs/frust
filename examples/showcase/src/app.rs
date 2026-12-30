@@ -1,9 +1,11 @@
-//! The root component: the launch screen, then the tabs, inside the navigator
-//! and the OS sheets' host.
+//! The root component: it provides the repository, and shows the launch screen
+//! and then the tabs inside the navigator and the OS sheets' host.
 
-use frust::{Component, View, component, navigator};
+use frust::{Component, View, component, navigator, provide_context};
 use frust_native_widgets::native_sheet_host;
 
+use crate::data::mock::MockRepository;
+use crate::data::repository::Repository;
 use crate::features::launch::LaunchScreen;
 use crate::routing::AppNav;
 
@@ -21,6 +23,9 @@ impl Component for ShowcaseApp {
     type State = AppState;
 
     fn init(&self) -> AppState {
+        // The one line that says where the app's figures come from. A view
+        // model takes it from `data::repository()`.
+        provide_context::<Repository>(&MockRepository);
         AppState { nav: AppNav::new() }
     }
 

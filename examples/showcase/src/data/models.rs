@@ -372,6 +372,15 @@ impl Quarter {
     }
 }
 
+/// What analysts make of a stock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rating {
+    /// The verdict and its score: `Buy, 74 of 100`.
+    pub summary: &'static str,
+    /// The score's three parts, each out of 100.
+    pub parts: [(&'static str, u32); 3],
+}
+
 // --- Tones ----------------------------------------------------------------------
 
 /// How a figure is coloured (`theme::tone_color`).

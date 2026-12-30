@@ -1,15 +1,93 @@
-//! The sample portfolio: the tables, and the seeded generator that draws a
-//! price path for them.
+//! The sample portfolio: the tables, the seeded generator that draws a price
+//! path for them, and [`MockRepository`], which answers from both.
 //!
 //! Every company, coin and ticker here is invented, and nothing is fetched:
 //! the same inputs always give the same path, on every platform.
+//!
+//! The tables and the lookups on them are public so that a test can say what a
+//! screen should show. The app itself asks the repository.
 
 use frust::Color;
 
 use super::models::{
     Asset, AssetId, AssetKind, HoldingFigure, Index, Insight, InsightId, MarketList, PricePath,
-    Quarter, Range, Slice, SmallerHoldings, Tone,
+    Quarter, Range, Rating, Slice, SmallerHoldings, Tone,
 };
+use super::repository::PortfolioRepository;
+
+// --- The repository -------------------------------------------------------------
+
+/// The sample data as the app's repository.
+pub struct MockRepository;
+
+impl PortfolioRepository for MockRepository {
+    fn assets(&self) -> Vec<Asset> {
+        ASSETS.to_vec()
+    }
+
+    fn asset(&self, id: AssetId) -> Asset {
+        *id.asset()
+    }
+
+    fn price_path(&self, id: AssetId, range: Range) -> PricePath {
+        id.asset().path(range)
+    }
+
+    fn sparkline(&self, id: AssetId) -> Vec<f64> {
+        id.asset().sparkline()
+    }
+
+    fn smaller_holdings(&self) -> SmallerHoldings {
+        SMALLER_HOLDINGS
+    }
+
+    fn portfolio_path(&self, range: Range) -> PricePath {
+        portfolio_path(range)
+    }
+
+    fn allocation(&self) -> Vec<Slice> {
+        ALLOCATION.to_vec()
+    }
+
+    fn insights(&self) -> Vec<Insight> {
+        INSIGHTS.to_vec()
+    }
+
+    fn market_status(&self) -> &'static str {
+        MARKET_STATUS
+    }
+
+    fn indices(&self) -> Vec<Index> {
+        INDICES.to_vec()
+    }
+
+    fn index_line(&self, index: &Index) -> Vec<f64> {
+        index.sparkline()
+    }
+
+    fn market_list(&self, list: MarketList) -> Vec<AssetId> {
+        list.assets().to_vec()
+    }
+
+    fn search(&self, query: &str) -> Vec<AssetId> {
+        search(query)
+    }
+
+    fn earnings(&self, _id: AssetId) -> Vec<Quarter> {
+        EARNINGS.to_vec()
+    }
+
+    fn latest_quarter(&self, _id: AssetId) -> usize {
+        LATEST_QUARTER
+    }
+
+    fn rating(&self, _id: AssetId) -> Rating {
+        Rating {
+            summary: RATING,
+            parts: RATING_PARTS,
+        }
+    }
+}
 
 // --- Assets ---------------------------------------------------------------------
 
@@ -523,6 +601,32 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 0.005
+    }
+
+    #[test]
+    fn the_repository_answers_from_the_tables() {
+        let repo = MockRepository;
+        assert_eq!(repo.assets(), ASSETS);
+        for id in AssetId::ALL {
+            assert_eq!(repo.asset(id), *id.asset());
+            assert_eq!(repo.sparkline(id), id.asset().sparkline());
+        }
+        let larkwyn = AssetId::Larkwyn;
+        assert_eq!(
+            repo.price_path(larkwyn, Range::Year),
+            larkwyn.asset().path(Range::Year)
+        );
+        assert_eq!(
+            repo.portfolio_path(Range::Week),
+            portfolio_path(Range::Week)
+        );
+        for list in MarketList::ALL {
+            assert_eq!(repo.market_list(list), list.assets());
+        }
+        assert_eq!(repo.search("qlln"), [AssetId::Quillon]);
+        let latest = repo.latest_quarter(larkwyn);
+        assert_eq!(repo.earnings(larkwyn)[latest], EARNINGS[LATEST_QUARTER]);
+        assert_eq!(repo.rating(larkwyn).parts, RATING_PARTS);
     }
 
     #[test]
