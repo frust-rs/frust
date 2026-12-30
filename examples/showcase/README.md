@@ -6,7 +6,12 @@ screens. The app has a launch screen, three tabs (Portfolio, Insights, Markets)
 and two sheets (a holding, and Add transaction).
 
 The launch screen, the shell, the three tabs, their charts and the two sheets are in
-place. `ARCHITECTURE.md` says which file each of them is in.
+place.
+
+The code is organised by feature, with a thin MVVM in each: a screen is a view
+and a view model in `src/features/<screen>/`, and the figures come from one
+repository in `src/data/`. `ARCHITECTURE.md` explains the structure, gives the
+file map, and says when an app needs more than this.
 
 - **Launch:** a shader fills the screen and opens out of black while the headline
   and the two buttons arrive; "Continue with email" swaps the buttons for an email
@@ -28,8 +33,8 @@ place. `ARCHITECTURE.md` says which file each of them is in.
   and the date. The app is a sample: the button only closes the screen.
 
 The design is this project's own. Every company, coin and ticker is invented,
-the index names are generic, and all figures are sample data in `src/data.rs`:
-the app uses no network.
+the index names are generic, and all figures are sample data in
+`src/data/mock.rs`: the app uses no network.
 
 ## Who draws what
 
@@ -80,5 +85,5 @@ cargo fmt --check
 ```
 
 The files in `tests/` run the whole app without a window at 390x844, one file per
-part; the data, the navigation and the shared widgets have their own tests beside
-them. `scripts/gen_tab_icons.py` redraws the tab icons.
+part; the data, the view models, the navigation and the shared widgets have their
+own tests beside them. `scripts/gen_tab_icons.py` redraws the tab icons.

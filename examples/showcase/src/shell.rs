@@ -1,6 +1,8 @@
 //! The main screen: the OS tab bar, the wash behind the tabs, the header and
 //! the body of the chosen tab.
 
+mod tab;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,14 +19,16 @@ use frust::{
 };
 use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
-use crate::nav::{AppNav, Sheet};
-use crate::tabs::insights::{InsightsState, InsightsTab};
-use crate::tabs::markets::{MarketsHeader, MarketsState, MarketsTab};
-use crate::tabs::portfolio::{PortfolioState, PortfolioTab};
-use crate::tabs::{Tab, TabProps};
+pub use self::tab::{Tab, TabProps};
+use crate::data::repository;
+use crate::features::insights::{InsightsView, InsightsViewModel};
+use crate::features::markets::{MarketsHeader, MarketsView, MarketsViewModel};
+use crate::features::portfolio::{PortfolioView, PortfolioViewModel};
+use crate::routing::{AppNav, Sheet};
+use crate::theme;
 use crate::theme::Tint;
-use crate::widgets::RoundButton;
-use crate::{icons, theme};
+use crate::ui::icons;
+use crate::ui::widgets::RoundButton;
 
 /// The avatar's figure, larger than its slot so its shoulders are cut.
 const AVATAR_FIGURE_SIZE: f64 = 36.0;
@@ -65,24 +69,26 @@ pub struct ShellState {
     /// The tab the last build showed.
     shown: Tab,
     scrolls: [ScrollController; 3],
-    portfolio: PortfolioState,
-    insights: InsightsState,
-    markets: MarketsState,
+    portfolio: PortfolioViewModel,
+    insights: InsightsViewModel,
+    markets: MarketsViewModel,
 }
 
 impl Component for Shell {
     type State = ShellState;
 
     fn init(&self) -> ShellState {
+        // The tabs' view models live here: they outlast a tab's body.
+        let repo = repository();
         ShellState {
             selection: RwSignal::new(Selection::default()),
             to_top: RwSignal::new(0),
             answered: 0,
             shown: Tab::default(),
             scrolls: std::array::from_fn(|_| ScrollController::new()),
-            portfolio: PortfolioState::default(),
-            insights: InsightsState::default(),
-            markets: MarketsState::default(),
+            portfolio: PortfolioViewModel::new(repo),
+            insights: InsightsViewModel::new(repo),
+            markets: MarketsViewModel::new(repo),
         }
     }
 
@@ -106,17 +112,17 @@ impl Component for Shell {
             scroll,
         };
         let body = match current {
-            Tab::Portfolio => EitherOf3::A(component(PortfolioTab {
+            Tab::Portfolio => EitherOf3::A(component(PortfolioView {
                 props,
-                state: state.portfolio,
+                vm: state.portfolio,
             })),
-            Tab::Insights => EitherOf3::B(component(InsightsTab {
+            Tab::Insights => EitherOf3::B(component(InsightsView {
                 props,
-                state: state.insights,
+                vm: state.insights,
             })),
-            Tab::Markets => EitherOf3::C(component(MarketsTab {
+            Tab::Markets => EitherOf3::C(component(MarketsView {
                 props,
-                state: state.markets,
+                vm: state.markets,
             })),
         };
         let page = safe_area(
@@ -332,7 +338,7 @@ impl Component for TopFade {
 struct Header {
     tab: Tab,
     nav: AppNav,
-    markets: MarketsState,
+    markets: MarketsViewModel,
 }
 
 impl Component for Header {
@@ -349,9 +355,7 @@ impl Component for Header {
                     .heading(1)
                     .label(self.tab.title()),
             )),
-            Tab::Markets => EitherOf3::C(component(MarketsHeader {
-                state: self.markets,
-            })),
+            Tab::Markets => EitherOf3::C(component(MarketsHeader { vm: self.markets })),
         };
         let nav = self.nav.clone();
         Padding(

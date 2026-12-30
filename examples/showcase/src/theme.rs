@@ -12,7 +12,7 @@ use frust::{
     register_app_fonts, set_app_theme,
 };
 
-use crate::data::Tone;
+use crate::data::models::Tone;
 
 // --- Palette ------------------------------------------------------------------
 
@@ -407,7 +407,7 @@ mod tests {
     use frust::text;
 
     use super::*;
-    use crate::data::INDICES;
+    use crate::data::mock::INDICES;
 
     #[test]
     fn the_bundled_file_registers_under_the_family_the_scale_names() {
