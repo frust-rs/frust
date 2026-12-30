@@ -162,6 +162,7 @@ impl AppNav {
         let slot = self.slot;
         let spec = SheetSpec::new(SheetContent::new())
             .with_theme(&theme::theme())
+            .with_background(argb(theme::GROUND))
             .with_detents([Detent::Large]);
         let presentation = show_native_sheet_view(spec, move || {
             component(SheetBody {
@@ -341,6 +342,12 @@ impl SheetScope {
 }
 
 /// The page path; the OS path needs a phone.
+/// `color` as the packed ARGB the OS sheet takes for its ground.
+fn argb(color: frust::Color) -> u32 {
+    let [r, g, b, a] = color.to_rgba8().to_u8_array();
+    u32::from_be_bytes([a, r, g, b])
+}
+
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use frust::kurbo::Size;

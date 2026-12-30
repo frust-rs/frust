@@ -589,6 +589,7 @@ fn share_spec(theme: &Theme) -> SheetSpec {
     )
     .with_detents([Detent::Medium, Detent::Large])
     .with_theme(theme) // tint + light/dark from the active frust theme
+    .with_background(0xFF00_0000) // the sheet's own ground, packed ARGB; default is the system's
 }
 
 // `theme` below is the active `frust::Theme`.

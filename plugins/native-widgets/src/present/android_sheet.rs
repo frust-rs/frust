@@ -28,6 +28,7 @@
 //! | `grabber` | a `BottomSheetDragHandleView` above the content |
 //! | `dismissible` | `setCancelable` (which also gates `isHideable`); `isDraggable` unless the sheet is neither dismissible nor has a second detent |
 //! | `corner_radius` / `dark` | the sheet background's corner size (dp) / the dialog context's night bit |
+//! | `background` | the sheet background's fill colour, in place of the theme's surface |
 //! | `scrolling_expands` / `largest_undimmed` | ignored: the scroll view always hands nested scrolls to the behavior, and the dialog dims at every height |
 //!
 //! `BottomSheetBehavior` holds one half-expanded ratio at a time, so of

@@ -611,6 +611,10 @@ pub struct SheetSpec {
     pub tint: Option<u32>,
     /// Pin the sheet's light/dark appearance; `None` follows the system.
     pub dark: Option<bool>,
+    /// A packed ARGB colour for the sheet's own ground: what shows around a
+    /// body that does not reach the sheet's edges, the grabber's band and the
+    /// bottom safe area included. `None` keeps the system's sheet colour.
+    pub background: Option<u32>,
     on_detent: Option<DetentListener>,
     row_taps: Vec<RowTap>,
     /// The hosted-surface id of the frust view the sheet shows as its body;
@@ -634,10 +638,20 @@ impl SheetSpec {
             dismissible: true,
             tint: None,
             dark: None,
+            background: None,
             on_detent: None,
             row_taps: Vec::new(),
             hosted_surface: None,
         }
+    }
+
+    /// Paint the sheet's own ground in `argb` (packed ARGB) instead of the
+    /// system's sheet colour: for a body with a ground of its own, so no band
+    /// of another colour shows above or below it.
+    #[must_use]
+    pub fn with_background(mut self, argb: u32) -> Self {
+        self.background = Some(argb);
+        self
     }
 
     /// Replace the detents.
@@ -1807,6 +1821,9 @@ pub(crate) mod wire {
         if let Some(dark) = spec.dark {
             put("dark", &dark.to_string());
         }
+        if let Some(background) = spec.background {
+            put("background", &background.to_string());
+        }
         if let Some(surface) = spec.hosted_surface {
             put("hostedSurface", &surface.to_string());
         }
@@ -2767,6 +2784,9 @@ mod tests {
                 .ends_with(",\"cornerRadius\":12.5,\"tint\":4278223103,\"dark\":true}")
         );
         assert!(!wire::sheet_json(&spec).contains("hostedSurface"));
+        assert!(!wire::sheet_json(&spec).contains("background"));
+        let grounded = spec.clone().with_background(0xFF00_0000);
+        assert!(wire::sheet_json(&grounded).ends_with(",\"dark\":true,\"background\":4278190080}"));
     }
 
     #[test]
