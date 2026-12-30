@@ -258,6 +258,24 @@ fn the_longest_amount_fits_between_the_gutters() {
     assert!(amount.x0 >= theme::GUTTER && amount.x1 <= 390.0 - theme::GUTTER);
 }
 
+/// 358.7 px is what "$999,999.99" measured at the design's size on a phone.
+#[test]
+fn a_long_amount_is_set_smaller_and_a_short_one_is_not() {
+    assert_eq!(amount_size("$2,450", 335.0), theme::AMOUNT.size);
+    assert_eq!(amount_size("$99,999.99", 350.0), theme::AMOUNT.size);
+    for width in [320.0, 335.0, 350.0] {
+        let size = f64::from(amount_size("$999,999.99", width));
+        assert!(
+            size < 60.0 && 358.7 * size / 60.0 <= width,
+            "{width}: {size}"
+        );
+    }
+    assert_eq!(
+        amount_size("$999,999.99", f64::INFINITY),
+        theme::AMOUNT.size
+    );
+}
+
 #[test]
 fn the_button_adds_only_an_amount_of_an_asset() {
     let add = button("Add transaction");

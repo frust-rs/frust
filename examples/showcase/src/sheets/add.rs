@@ -315,6 +315,35 @@ impl Component for Form {
     }
 }
 
+/// The advance of a figure or the dollar sign of [`theme::AMOUNT`], and of a
+/// comma or a point, as fractions of the type size. Measured on a phone in the
+/// bundled Inter with tabular figures and the token's tracking, and rounded up.
+const WIDE_ADVANCE: f64 = 0.63;
+const NARROW_ADVANCE: f64 = 0.21;
+
+/// The type size at which `label` fits `width`: the design's size while it
+/// fits, smaller for a long amount on a narrow screen.
+fn amount_size(label: &str, width: f64) -> f32 {
+    let ems: f64 = label
+        .chars()
+        .map(|c| {
+            if matches!(c, ',' | '.') {
+                NARROW_ADVANCE
+            } else {
+                WIDE_ADVANCE
+            }
+        })
+        .sum();
+    let full = f64::from(theme::AMOUNT.size);
+    #[allow(clippy::cast_possible_truncation)]
+    let fitted = (width / ems).floor() as f32;
+    if ems * full <= width {
+        theme::AMOUNT.size
+    } else {
+        fitted.max(24.0)
+    }
+}
+
 /// The amount, and how much of the asset it is. A component of its own, so a
 /// key does not build the OS controls again.
 struct AmountLines {
@@ -332,12 +361,23 @@ impl Component for AmountLines {
             Some(id) => id.asset().units_line(amount.dollars()),
             None => "No asset chosen".to_string(),
         };
+        let label = amount.label();
+        let width = use_context::<WindowMetrics>().map_or(f64::INFINITY, |window| {
+            let padding = window.insets.padding();
+            window.size.width - padding.left - padding.right - 2.0 * theme::GUTTER
+        });
+        let size = amount_size(&label, width);
         column()
             .cross_axis(CrossAxisAlignment::Center)
             .gap(6.0)
             .child(
-                text(amount.label())
-                    .style(theme::AMOUNT.style(theme::TEXT))
+                text(label)
+                    .style(
+                        theme::AMOUNT
+                            .style(theme::TEXT)
+                            .with_size(size)
+                            .with_letter_spacing(size * theme::AMOUNT.tracking),
+                    )
                     .heading(1),
             )
             .child(text(units).style(theme::NOTE.style(theme::TEXT_MUTED)))
