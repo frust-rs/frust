@@ -356,6 +356,7 @@ class FrustViewHost(
             slot.layoutParams.height = h
             slot.view.layoutParams = slot.layoutParams
         }
+        val moved = slot.view.translationX != x || slot.view.translationY != y
         slot.view.translationX = x
         slot.view.translationY = y
 
@@ -375,7 +376,17 @@ class FrustViewHost(
             slot.view.clipBounds = null
         }
 
-        slot.view.visibility = if (cmd.optBoolean("visible", true)) View.VISIBLE else View.INVISIBLE
+        val visibility = if (cmd.optBoolean("visible", true)) View.VISIBLE else View.INVISIBLE
+        // Mode A: the render surface is behind the window, so the window tells
+        // the compositor which of its regions are transparent, and it works
+        // that out at layout only, from where each view stands then. A
+        // translation is no layout: a view first laid out off the screen (a
+        // page sliding in) would stay in a region the compositor skips, and
+        // never show. So a move asks for a layout, which works it out again.
+        if (!translucent && (moved || slot.view.visibility != visibility)) {
+            root.requestLayout()
+        }
+        slot.view.visibility = visibility
         syncOverlayVisibility(cmd.optLong("slot"))
 
         // The z-shield list rides every update (same absolute physical-px
