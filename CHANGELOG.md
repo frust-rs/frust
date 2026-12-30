@@ -51,6 +51,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   scrolls, now shows where it ends up. On an opaque surface the window's transparent region was
   worked out only where the control was first laid out, so a control that started off the screen
   stayed invisible, though it took touches.
+- `frust-native-widgets` (Android): controls of a dark theme are built on the framework's night
+  theme. They were built on its light theme, so the date picker, which has no colour setter, drew
+  dark text in a dark app.
 
 ## 0.6.11 — 2026-12-29
 

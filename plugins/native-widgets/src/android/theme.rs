@@ -25,6 +25,13 @@
 //! verified 2026-07-26) — this plugin's floor is `minSdk` 29, so it is
 //! unconditionally available, no version gate needed.
 //!
+//! That context alone is not enough: it is a bare `ContextImpl` with no theme
+//! of its own, so a view built on it takes the framework's default theme,
+//! which is light in day and in night. [`night_qualified_context`] therefore
+//! wraps it in `Theme.DeviceDefault.DayNight` (API 29, this plugin's floor),
+//! whose attributes do follow the night bit. Without it a control that has no
+//! colour setter at all (`DatePicker`) draws dark text in a dark app.
+//!
 //! # Baked at construction, not live
 //!
 //! The wrapped Context only affects a view at the moment `new
@@ -64,8 +71,9 @@ pub(crate) fn brightness_is_dark(params_json: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// L1: wrap `base` in a `Configuration.uiMode`-forced `Context` — see the
-/// module doc's *why a wrapped Context* section.
+/// L1: wrap `base` in a `Configuration.uiMode`-forced `Context` that carries
+/// the framework's day/night theme — see the module doc's *why a wrapped
+/// Context* section.
 ///
 /// Copies `base`'s own live `Configuration` (locale, screen size, density —
 /// every axis but the night bits) rather than building one from scratch, so
@@ -128,13 +136,33 @@ pub(crate) fn night_qualified_context<'local>(
             JValue::Int((current_ui_mode & !mask) | desired),
         )?;
 
-        env.call_method(
-            base,
-            jni_str!("createConfigurationContext"),
-            jni_sig!("(Landroid/content/res/Configuration;)Landroid/content/Context;"),
-            &[JValue::Object(&config)],
-        )?
-        .l()
+        let configured = env
+            .call_method(
+                base,
+                jni_str!("createConfigurationContext"),
+                jni_sig!("(Landroid/content/res/Configuration;)Landroid/content/Context;"),
+                &[JValue::Object(&config)],
+            )?
+            .l()?;
+
+        // The configuration context is a bare `ContextImpl`: it carries none
+        // of `base`'s theme, and its own default is the framework's light
+        // theme whatever the night bit says. The day/night theme is the one
+        // whose attributes follow that bit.
+        let styles = env.find_class(jni_str!("android/R$style"))?;
+        let day_night = env
+            .get_static_field(
+                &styles,
+                jni_str!("Theme_DeviceDefault_DayNight"),
+                jni_sig!("I"),
+            )?
+            .i()?;
+        let wrapper = env.find_class(jni_str!("android/view/ContextThemeWrapper"))?;
+        env.new_object(
+            &wrapper,
+            jni_sig!("(Landroid/content/Context;I)V"),
+            &[JValue::Object(&configured), JValue::Int(day_night)],
+        )
     })
 }
 
