@@ -20,9 +20,10 @@ use frust::{
 use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
 pub use self::tab::{Tab, TabProps};
+use crate::data::repository;
 use crate::features::insights::{InsightsState, InsightsTab};
 use crate::features::markets::{MarketsHeader, MarketsState, MarketsTab};
-use crate::features::portfolio::{PortfolioState, PortfolioTab};
+use crate::features::portfolio::{PortfolioView, PortfolioViewModel};
 use crate::routing::{AppNav, Sheet};
 use crate::theme;
 use crate::theme::Tint;
@@ -68,7 +69,7 @@ pub struct ShellState {
     /// The tab the last build showed.
     shown: Tab,
     scrolls: [ScrollController; 3],
-    portfolio: PortfolioState,
+    portfolio: PortfolioViewModel,
     insights: InsightsState,
     markets: MarketsState,
 }
@@ -77,13 +78,15 @@ impl Component for Shell {
     type State = ShellState;
 
     fn init(&self) -> ShellState {
+        // The tabs' view models live here: they outlast a tab's body.
+        let repo = repository();
         ShellState {
             selection: RwSignal::new(Selection::default()),
             to_top: RwSignal::new(0),
             answered: 0,
             shown: Tab::default(),
             scrolls: std::array::from_fn(|_| ScrollController::new()),
-            portfolio: PortfolioState::default(),
+            portfolio: PortfolioViewModel::new(repo),
             insights: InsightsState::default(),
             markets: MarketsState::default(),
         }
@@ -109,9 +112,9 @@ impl Component for Shell {
             scroll,
         };
         let body = match current {
-            Tab::Portfolio => EitherOf3::A(component(PortfolioTab {
+            Tab::Portfolio => EitherOf3::A(component(PortfolioView {
                 props,
-                state: state.portfolio,
+                vm: state.portfolio,
             })),
             Tab::Insights => EitherOf3::B(component(InsightsTab {
                 props,
