@@ -37,7 +37,7 @@ pub struct PortfolioViewModel {
     /// The time the chart covers. The range control writes it.
     pub range: RwSignal<Range>,
     /// What the holdings' figure column shows.
-    pub figure: RwSignal<HoldingFigure>,
+    figure: RwSignal<HoldingFigure>,
     /// The chart's scrubbed sample: `None` unless a finger is on the chart.
     /// The chart writes it.
     pub scrub: RwSignal<Option<usize>>,

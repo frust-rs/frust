@@ -65,12 +65,12 @@ pub struct IndexQuote {
 pub struct MarketsViewModel {
     repo: Repository,
     /// The search text.
-    pub query: RwSignal<String>,
+    query: RwSignal<String>,
     /// The list that shows while the search text is blank. The list control
     /// writes it.
     pub list: RwSignal<MarketList>,
     /// What the figure column shows.
-    pub figure: RwSignal<MarketFigure>,
+    figure: RwSignal<MarketFigure>,
 }
 
 impl MarketsViewModel {
@@ -82,6 +82,11 @@ impl MarketsViewModel {
             list: RwSignal::new(MarketList::default()),
             figure: RwSignal::new(MarketFigure::default()),
         }
+    }
+
+    /// The search text, for the field that shows it.
+    pub fn query(&self) -> String {
+        self.query.get()
     }
 
     /// Takes what was typed into the search field.

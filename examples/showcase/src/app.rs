@@ -23,8 +23,8 @@ impl Component for ShowcaseApp {
     type State = AppState;
 
     fn init(&self) -> AppState {
-        // The one line that says where the app's figures come from. A view
-        // model takes it from `data::repository()`.
+        // The one line that says where the app's figures come from.
+        // `data::repository()` reads it back where a view model is made.
         provide_context::<Repository>(&MockRepository);
         AppState { nav: AppNav::new() }
     }

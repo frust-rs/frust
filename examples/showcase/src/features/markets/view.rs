@@ -296,7 +296,7 @@ impl Component for MarketsHeader {
         stack()
             .child(
                 // The field is the whole pill, so a tap on the icon types too.
-                text_input(vm.query.get(), move |_: &mut (), text| vm.set_query(text))
+                text_input(vm.query(), move |_: &mut (), text| vm.set_query(text))
                     .label("Search")
                     .placeholder("Search")
                     .placeholder_color(theme::TEXT_MUTED)
