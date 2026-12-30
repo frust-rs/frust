@@ -13,7 +13,7 @@ use frust::peniko::color::Srgb;
 use frust::testing::{Tester, find};
 use frust::{View, WindowEdgeInsets, WindowInsets, WindowMetrics};
 use frust_scene::Command;
-use showcase::tabs::Tab;
+use showcase::shell::Tab;
 use showcase::theme;
 
 #[test]

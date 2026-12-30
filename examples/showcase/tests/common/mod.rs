@@ -13,8 +13,9 @@ use frust::accesskit::Role;
 use frust::kurbo::Size;
 use frust::testing::{Tester, TesterOptions, find};
 use frust::{View, component};
-use showcase::launch::ENTER_LABEL;
-use showcase::{ShowcaseApp, theme};
+use showcase::app::ShowcaseApp;
+use showcase::features::launch::ENTER_LABEL;
+use showcase::theme;
 
 /// The design's screen.
 pub const PHONE: Size = Size::new(390.0, 844.0);

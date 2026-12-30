@@ -15,8 +15,9 @@ use frust::{
     Color, EditCommand, Theme, View, WindowEdgeInsets, WindowInsets, WindowMetrics, component,
 };
 use frust_scene::{Command, PathStyle};
-use showcase::launch::ENTER_LABEL;
-use showcase::{ShowcaseApp, theme};
+use showcase::app::ShowcaseApp;
+use showcase::features::launch::ENTER_LABEL;
+use showcase::theme;
 
 const FRAME: Duration = Duration::from_millis(16);
 const HEADLINE: &str = "Everything you own, in one place.";
@@ -402,7 +403,7 @@ fn the_shader_is_valid_wgsl() {
     let source = format!(
         "{}\n{}",
         frust_gpu::effects::VERTEX_PRELUDE,
-        include_str!("../src/launch_shader.wgsl")
+        include_str!("../src/features/launch/launch_shader.wgsl")
     );
     let module = naga::front::wgsl::parse_str(&source)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));

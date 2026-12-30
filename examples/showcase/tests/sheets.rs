@@ -1,6 +1,6 @@
 //! The sheets, as the pages they are off a phone. The OS segmented control and
 //! date picker of the Add screen take no tap here: what they are asked to show is
-//! tested in `src/sheets/add/tests.rs`.
+//! tested in `src/features/add_transaction/tests.rs`.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 mod common;
@@ -14,7 +14,9 @@ use frust::peniko::Brush;
 use frust::testing::{Finder, Tester, find};
 use frust::{Color, View, push_back_press};
 use frust_scene::Command;
-use showcase::data::{AssetId, EARNINGS, PricePath, RATING_PARTS, Range, split_usd};
+use showcase::data::format::split_usd;
+use showcase::data::mock::{EARNINGS, RATING_PARTS};
+use showcase::data::models::{AssetId, PricePath, Range};
 use showcase::theme;
 
 fn button(label: &str) -> Finder {

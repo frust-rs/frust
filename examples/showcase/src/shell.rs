@@ -1,6 +1,8 @@
 //! The main screen: the OS tab bar, the wash behind the tabs, the header and
 //! the body of the chosen tab.
 
+mod tab;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -17,14 +19,15 @@ use frust::{
 };
 use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
-use crate::nav::{AppNav, Sheet};
-use crate::tabs::insights::{InsightsState, InsightsTab};
-use crate::tabs::markets::{MarketsHeader, MarketsState, MarketsTab};
-use crate::tabs::portfolio::{PortfolioState, PortfolioTab};
-use crate::tabs::{Tab, TabProps};
+pub use self::tab::{Tab, TabProps};
+use crate::features::insights::{InsightsState, InsightsTab};
+use crate::features::markets::{MarketsHeader, MarketsState, MarketsTab};
+use crate::features::portfolio::{PortfolioState, PortfolioTab};
+use crate::routing::{AppNav, Sheet};
+use crate::theme;
 use crate::theme::Tint;
-use crate::widgets::RoundButton;
-use crate::{icons, theme};
+use crate::ui::icons;
+use crate::ui::widgets::RoundButton;
 
 /// The avatar's figure, larger than its slot so its shoulders are cut.
 const AVATAR_FIGURE_SIZE: f64 = 36.0;
