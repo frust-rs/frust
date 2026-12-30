@@ -40,9 +40,14 @@ pub fn bundled_font() {
 /// The app on its launch screen, past its 1.95 s entrance. It does not settle:
 /// the launch background animates for ever.
 pub fn launch() -> Tester<(), impl View<()>> {
+    launch_on(PHONE)
+}
+
+/// [`launch`] on a screen of another size.
+pub fn launch_on(screen: Size) -> Tester<(), impl View<()>> {
     bundled_font();
     let options = TesterOptions::default().theme(theme::theme());
-    let mut tester = Tester::new_with(PHONE, &options, || {
+    let mut tester = Tester::new_with(screen, &options, || {
         ((), |_: &mut ()| component(ShowcaseApp))
     });
     for _ in 0..200 {
@@ -54,7 +59,12 @@ pub fn launch() -> Tester<(), impl View<()>> {
 /// The app on its first tab. Settling works again here: the launch screen has
 /// been torn down.
 pub fn enter() -> Tester<(), impl View<()>> {
-    let mut tester = launch();
+    enter_on(PHONE)
+}
+
+/// [`enter`] on a screen of another size.
+pub fn enter_on(screen: Size) -> Tester<(), impl View<()>> {
+    let mut tester = launch_on(screen);
     tester.tap(find::label(Role::Button, ENTER_LABEL));
     tester.pump_and_settle();
     tester

@@ -246,23 +246,50 @@ fn what_was_entered_outlives_the_list_of_assets() {
     assert!(shows(&tester, "$24"));
 }
 
-/// The width itself is not asserted here: the host tests shape text in
-/// whatever font the host finds under the family's name, not in the bundled
-/// file, so a width measured here says nothing about a phone. The rule that
-/// keeps the amount inside the gutters is tested below against a width
-/// measured on a phone.
+/// The longest amount the keypad can type stands on one line between the
+/// gutters, on the design's screen and on narrower phones. The host tests shape
+/// text in the bundled font, so these are the widths of a phone.
 #[test]
 fn the_longest_amount_keeps_its_line() {
-    let (mut tester, draft) = page(Size::new(390.0, 844.0), DateControl::HERE);
-    type_amount(draft, "999999.99");
-    tester.pump_and_settle();
-    let amount = tester.bounds(&find::text("$999,999.99"));
-    assert_eq!(amount.height(), f64::from(theme::AMOUNT.line));
+    for width in [390.0, 375.0, 360.0] {
+        let (mut tester, draft) = page(Size::new(width, 844.0), DateControl::HERE);
+        type_amount(draft, "999999.99");
+        tester.pump_and_settle();
+        let runs = tester.text_runs();
+        let amount = runs.iter().find(|run| run.text == "$999,999.99");
+        let amount = amount.expect("the amount shows");
+        assert_eq!(amount.lines, 1, "at {width}");
+        let (left, right) = (
+            amount.bounds.center().x - amount.laid_out.width / 2.0,
+            amount.bounds.center().x + amount.laid_out.width / 2.0,
+        );
+        assert!(
+            left >= theme::GUTTER && right <= width - theme::GUTTER,
+            "at {width}: from {left} to {right}"
+        );
+        // No smaller than it must be: within two sizes of filling the room.
+        let room = width - 2.0 * theme::GUTTER;
+        assert!(
+            amount.laid_out.width > room * 0.94,
+            "at {width}: {amount:?}"
+        );
+        tester.assert_no_text_overflow();
+    }
 }
 
-/// 358.7 px is what "$999,999.99" measured at the design's size on a phone.
+/// 358.7 px is what "$999,999.99" measures at the design's size, on a phone
+/// and in these tests.
 #[test]
 fn a_long_amount_is_set_smaller_and_a_short_one_is_not() {
+    let mut tester = Tester::new(
+        (),
+        |_| text("$999,999.99").style(theme::AMOUNT.style(theme::TEXT)),
+        Size::new(800.0, 100.0),
+    );
+    tester.pump_and_settle();
+    let measured = tester.text_runs()[0].laid_out.width;
+    assert!((measured - 358.7).abs() < 0.05, "{measured}");
+
     assert_eq!(amount_size("$2,450", 335.0), theme::AMOUNT.size);
     assert_eq!(amount_size("$99,999.99", 350.0), theme::AMOUNT.size);
     for width in [320.0, 335.0, 350.0] {

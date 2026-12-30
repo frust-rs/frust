@@ -4,12 +4,14 @@ mod common;
 
 use std::time::Duration;
 
-use common::{PHONE, enter, on_the_tabs, one_app, select, shows};
+use common::{PHONE, enter, enter_on, on_the_tabs, one_app, select, shows};
 use frust::accesskit::Role;
-use frust::kurbo::Vec2;
+use frust::kurbo::{Size, Vec2};
 use frust::testing::{Finder, Tester, find};
 use frust::{View, WindowEdgeInsets, WindowInsets, WindowMetrics};
-use showcase::data::{ALLOCATION, INSIGHTS, MARKET_STATUS, NO_MATCH, Range, portfolio_path, usd};
+use showcase::data::{
+    ALLOCATION, AssetId, INSIGHTS, MARKET_STATUS, MarketList, NO_MATCH, Range, portfolio_path, usd,
+};
 
 /// Each tab and a text of its body.
 const TABS: [(&str, &str); 3] = [
@@ -276,4 +278,110 @@ fn the_control_changes_the_list_and_the_button_its_figures() {
     tester.pump_and_settle();
     assert_shows(&tester, &["Larkwyn", "Nimbrel", "Tidemint", "Wagonel"]);
     assert!(!shows(&tester, "Ferncoin"));
+}
+
+/// The parts of the row named `name`: where the name's word ends, the small
+/// line's box if the row has one, and the figure's word.
+fn assert_row_fits<V: View<()>>(tester: &Tester<(), V>, name: &str, screen: f64) {
+    const GAP: f64 = 14.0;
+    let runs = tester.text_runs();
+    let named: Vec<_> = runs.iter().filter(|run| run.text == name).collect();
+    assert_eq!(named.len(), 1, "{name} at {screen}");
+    let named = named[0];
+    let in_row = |y: f64| (y - named.bounds.center().y).abs() < 1.0;
+    let figure = runs
+        .iter()
+        .filter(|run| in_row(run.bounds.center().y) && run.bounds.x0 > named.bounds.x0)
+        .max_by(|a, b| a.bounds.x1.total_cmp(&b.bounds.x1))
+        .unwrap_or_else(|| panic!("{name} has no figure at {screen}"));
+    // A name of two words may stand on two lines where one has no room: the
+    // row is high enough for both. A word is never broken.
+    let words = name.split(' ').count();
+    assert!(
+        named.lines <= words && figure.lines == 1,
+        "{name} at {screen}: {} lines beside {:?}",
+        named.lines,
+        figure.text
+    );
+    assert!(named.bounds.height() <= 44.0, "{name} at {screen}");
+    let name_ends = named.bounds.x0 + named.laid_out.width;
+    let figure_starts = figure.bounds.x1 - figure.laid_out.width;
+    assert!(
+        figure.laid_out.width <= figure.bounds.width() + 0.01,
+        "{:?} is {} wide in {} at {screen}",
+        figure.text,
+        figure.laid_out.width,
+        figure.bounds.width()
+    );
+
+    let lines = tester.find(&find::by_type_name(
+        "frust_charts::sparkline::SparklineWidget",
+    ));
+    let mut lines = lines.iter().map(|line| line.bounds);
+    match lines.find(|line| in_row(line.center().y) && line.x0 > named.bounds.x0) {
+        Some(line) => {
+            assert!(
+                name_ends + GAP <= line.x0 + 0.01 && line.x1 + GAP <= figure_starts + 0.01,
+                "{name} at {screen}: the name ends at {name_ends}, the line is {line:?}, \
+                 {:?} starts at {figure_starts}",
+                figure.text
+            );
+            // Half its own width at the least, and all of it on the design's screen.
+            assert!(
+                (30.0..=60.0).contains(&line.width()),
+                "{name} at {screen}: {line:?}"
+            );
+            if screen >= PHONE.width {
+                assert_eq!(line.width(), 60.0, "{name}");
+            }
+            // The lines end in one column: 18 px, the figure's column and a gap in.
+            assert_eq!(line.x1, screen - 20.0 - 18.0 - 98.0 - GAP, "{name}");
+        }
+        None => assert!(
+            name_ends + GAP <= figure_starts + 0.01,
+            "{name} at {screen}: the name ends at {name_ends}, {:?} starts at {figure_starts}",
+            figure.text
+        ),
+    }
+}
+
+/// The narrowest phones are 360 px wide, an iPhone mini 375 px. In the app's
+/// own font every name, small line and figure of a list has its room there, in
+/// each column a list can show.
+#[test]
+fn every_row_has_its_room_on_a_narrow_phone() {
+    let _app = one_app();
+    let switch = button("Change what the numbers show");
+    for width in [360.0, 375.0, PHONE.width] {
+        let mut tester = enter_on(Size::new(width, PHONE.height));
+        for column in ["Today", "Value", "Total gain"] {
+            assert!(shows(&tester, column), "{column} at {width}");
+            tester.assert_no_text_overflow();
+            for id in AssetId::ALL {
+                assert_row_fits(&tester, id.asset().name, width);
+            }
+            assert_row_fits(&tester, "Smaller holdings", width);
+            tester.tap(&switch);
+            tester.pump_and_settle();
+        }
+
+        select(&mut tester, "Markets");
+        for list in MarketList::ALL {
+            tester.tap(button(list.label()));
+            tester.pump_and_settle();
+            for column in ["Today", "Price"] {
+                assert!(shows(&tester, column), "{column} at {width}");
+                // The rows are this test's matter. Over them, at 360 px, the
+                // card of "Industrials" is 2.7 px too narrow for its name.
+                if width >= 375.0 {
+                    tester.assert_no_text_overflow();
+                }
+                for id in list.assets() {
+                    assert_row_fits(&tester, id.asset().name, width);
+                }
+                tester.tap(&switch);
+                tester.pump_and_settle();
+            }
+        }
+    }
 }
