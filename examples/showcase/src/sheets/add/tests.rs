@@ -281,6 +281,9 @@ fn the_longest_amount_keeps_its_line() {
 /// and in these tests.
 #[test]
 fn a_long_amount_is_set_smaller_and_a_short_one_is_not() {
+    // A `Tester` shapes in the fonts registered before it was made, so the
+    // test that runs first has to bring the bundled one itself.
+    let _ = theme::font_family();
     let mut tester = Tester::new(
         (),
         |_| text("$999,999.99").style(theme::AMOUNT.style(theme::TEXT)),
