@@ -8,7 +8,7 @@
 
 use frust::{Component, Either, View, component, container, safe_area};
 
-use crate::features::add_transaction::AddSheet;
+use crate::features::add_transaction::AddTransactionView;
 use crate::features::asset_detail::AssetDetailView;
 use crate::routing::{Sheet, SheetScope};
 use crate::theme;
@@ -28,7 +28,7 @@ impl Component for SheetBody {
         let scope = self.scope.clone();
         container(match self.sheet {
             Sheet::Asset(asset) => Either::Left(component(AssetDetailView { asset, scope })),
-            Sheet::Add(asset) => Either::Right(component(AddSheet { asset, scope })),
+            Sheet::Add(asset) => Either::Right(component(AddTransactionView { asset, scope })),
         })
         .fill(theme::GROUND)
         .expand()

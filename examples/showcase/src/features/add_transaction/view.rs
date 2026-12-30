@@ -8,17 +8,18 @@ use frust::kurbo::Point;
 use frust::peniko::Gradient;
 use frust::{
     Align, Alignment, Component, CrossAxisAlignment, EdgeInsets, Either, EitherOf3,
-    GestureDetector, Get, MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, WindowMetrics,
-    colored_box, column, component, container, icon, ignore_pointer, row, scroll_view, semantics,
-    stack, text, use_context,
+    GestureDetector, Get, MainAxisAlignment, Padding, SizedBox, View, WindowMetrics, colored_box,
+    column, component, container, icon, ignore_pointer, row, scroll_view, semantics, stack, text,
+    use_context,
 };
-use frust_native_widgets::{CivilDate, native_date_picker, native_segmented};
+use frust_native_widgets::{native_date_picker, native_segmented};
 
 use super::chooser::Chooser;
-use super::keypad::{Amount, Keypad};
+use super::keypad::Keypad;
+use super::view_model::{AddTransactionViewModel, Screen, Side};
 use super::wheels::Wheels;
-use crate::data::format::{TODAY, date_label};
 use crate::data::models::AssetId;
+use crate::data::repository;
 use crate::routing::SheetScope;
 use crate::theme;
 use crate::theme::TypeToken;
@@ -89,46 +90,45 @@ const KEYPAD_TOP: f64 = 364.0;
 const FOOT_FADE: f64 = 34.0;
 
 /// The page's body.
-pub struct AddSheet {
+pub struct AddTransactionView {
     /// The asset chosen at first, if there is one.
     pub asset: Option<AssetId>,
     /// Closes or replaces the sheet.
     pub scope: SheetScope,
 }
 
-impl Component for AddSheet {
-    type State = Draft;
+impl Component for AddTransactionView {
+    type State = AddTransactionViewModel;
 
-    fn init(&self) -> Draft {
-        let draft = Draft::new(self.asset);
+    fn init(&self) -> AddTransactionViewModel {
+        let vm = AddTransactionViewModel::new(repository(), self.asset);
         #[cfg(test)]
-        tests::DRAFT.set(Some(draft));
-        draft
+        tests::DRAFT.set(Some(vm));
+        vm
     }
 
-    fn build(&self, draft: &mut Draft) -> impl View<Draft> {
-        let draft = *draft;
+    fn build(&self, vm: &mut AddTransactionViewModel) -> impl View<AddTransactionViewModel> {
+        let vm = *vm;
         #[cfg(not(test))]
         let date_control = DateControl::HERE;
         #[cfg(test)]
         let date_control = tests::DATE_CONTROL.get();
 
-        let screen = draft.screen;
-        let shown = screen.get();
+        let shown = vm.screen.get();
         if shown == Screen::Form {
             self.scope.release_back();
         } else {
-            self.scope.hold_back(move || screen.set(Screen::Form));
+            self.scope.hold_back(move || vm.show(Screen::Form));
         }
         match (shown, date_control) {
-            (Screen::Assets, _) => EitherOf3::A(component(Chooser { draft })),
+            (Screen::Assets, _) => EitherOf3::A(component(Chooser { vm })),
             (Screen::Date, DateControl::InPlace(size)) => {
-                EitherOf3::B(component(Wheels { draft, size }))
+                EitherOf3::B(component(Wheels { vm, size }))
             }
             _ => {
                 let scope = self.scope.clone();
                 EitherOf3::C(component(Form {
-                    draft,
+                    vm,
                     date_control,
                     on_close: Rc::new(move || scope.close()),
                 }))
@@ -137,74 +137,9 @@ impl Component for AddSheet {
     }
 }
 
-/// What the page shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Screen {
-    Form,
-    /// The list of assets, in the form's place.
-    Assets,
-    /// The date, in the form's place; only for [`DateControl::InPlace`].
-    Date,
-}
-
-/// Which way the transaction went, in the order of the control's segments.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Side {
-    #[default]
-    Bought,
-    Sold,
-}
-
-impl Side {
-    const ALL: [Side; 2] = [Side::Bought, Side::Sold];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Side::Bought => "Bought",
-            Side::Sold => "Sold",
-        }
-    }
-}
-
-/// The transaction as it is written. Signals of [`AddSheet`]: the form is torn
-/// down while another [`Screen`] shows.
-#[derive(Clone, Copy)]
-pub struct Draft {
-    amount: RwSignal<Amount>,
-    side: RwSignal<Side>,
-    pub(super) asset: RwSignal<Option<AssetId>>,
-    pub(super) date: RwSignal<CivilDate>,
-    pub(super) screen: RwSignal<Screen>,
-}
-
-impl Draft {
-    fn new(asset: Option<AssetId>) -> Self {
-        let (year, month, day) = TODAY;
-        Self {
-            amount: RwSignal::new(Amount::default()),
-            side: RwSignal::new(Side::default()),
-            asset: RwSignal::new(asset),
-            date: RwSignal::new(CivilDate::new(year, month, day).expect("TODAY is a date")),
-            screen: RwSignal::new(Screen::Form),
-        }
-    }
-
-    /// Takes what the OS control asks for: it reports, the app decides.
-    fn choose_side(self, segment: usize) {
-        if let Some(side) = Side::ALL.get(segment) {
-            self.side.set(*side);
-        }
-    }
-
-    /// Whether there is something to add.
-    fn is_ready(self) -> bool {
-        self.asset.get().is_some() && self.amount.get().dollars() > 0.0
-    }
-}
-
 /// The form itself.
 struct Form {
-    draft: Draft,
+    vm: AddTransactionViewModel,
     date_control: DateControl,
     on_close: Rc<dyn Fn()>,
 }
@@ -215,7 +150,7 @@ impl Component for Form {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let draft = self.draft;
+        let vm = self.vm;
         let (width, height) = SIDE_CONTROL;
         let sides = Side::ALL.map(|side| side.label().to_string()).to_vec();
         // The page keeps to the safe area. A new size builds the page again.
@@ -245,10 +180,10 @@ impl Component for Form {
                         on_press: Rc::clone(&self.on_close),
                     }))
                     .child(component(
-                        native_segmented(sides, draft.side.get() as usize)
+                        native_segmented(sides, vm.side.get() as usize)
                             .content_description("Bought or sold")
                             .size(width, height)
-                            .on_select(move |segment| draft.choose_side(segment)),
+                            .on_select(move |segment| vm.choose_side(segment)),
                     ))
                     .child(SizedBox(Some(theme::CONTROL_SIZE), None)),
             ))
@@ -259,7 +194,7 @@ impl Component for Form {
                         column()
                             .cross_axis(CrossAxisAlignment::Stretch)
                             .child(SizedBox(None, Some(40.0)))
-                            .child(component(AmountLines { draft }))
+                            .child(component(AmountLines { vm }))
                             .child(SizedBox(None, Some(34.0)))
                             .child(Padding(
                                 EdgeInsets::symmetric(theme::GUTTER, 0.0),
@@ -270,9 +205,9 @@ impl Component for Form {
                                             EdgeInsets::symmetric(0.0, 2.0),
                                             column()
                                                 .cross_axis(CrossAxisAlignment::Stretch)
-                                                .child(component(AssetField { draft }))
+                                                .child(component(AssetField { vm }))
                                                 .child(component(DateField {
-                                                    draft,
+                                                    vm,
                                                     control: self.date_control,
                                                 })),
                                         ))
@@ -280,10 +215,7 @@ impl Component for Form {
                                         .radius(theme::PANEL_RADIUS),
                                     )
                                     .child(SizedBox(None, Some(26.0)))
-                                    .child(component(Keypad {
-                                        amount: draft.amount,
-                                        room,
-                                    })),
+                                    .child(component(Keypad { vm, room })),
                             )),
                     ))
                     .when(Keypad::outgrows(room), |form| {
@@ -307,7 +239,7 @@ impl Component for Form {
                     }),
             )
             .child(component(Confirm {
-                draft,
+                vm,
                 on_press: Rc::clone(&self.on_close),
             }))
     }
@@ -345,7 +277,7 @@ fn amount_size(label: &str, width: f64) -> f32 {
 /// The amount, and how much of the asset it is. A component of its own, so a
 /// key does not build the OS controls again.
 struct AmountLines {
-    draft: Draft,
+    vm: AddTransactionViewModel,
 }
 
 impl Component for AmountLines {
@@ -354,12 +286,8 @@ impl Component for AmountLines {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let amount = self.draft.amount.get();
-        let units = match self.draft.asset.get() {
-            Some(id) => id.asset().units_line(amount.dollars()),
-            None => "No asset chosen".to_string(),
-        };
-        let label = amount.label();
+        let label = self.vm.amount_label();
+        let units = self.vm.units_line();
         let width = use_context::<WindowMetrics>().map_or(f64::INFINITY, |window| {
             let padding = window.insets.padding();
             window.size.width - padding.left - padding.right - 2.0 * theme::GUTTER
@@ -384,7 +312,7 @@ impl Component for AmountLines {
 
 /// The row that opens the list of assets.
 struct AssetField {
-    draft: Draft,
+    vm: AddTransactionViewModel,
 }
 
 impl Component for AssetField {
@@ -393,19 +321,18 @@ impl Component for AssetField {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let asset = self.draft.asset.get();
         component(OpenRow {
             name: "Asset",
-            value: asset.map_or("Choose", |id| id.asset().name).to_string(),
+            value: self.vm.asset_name().to_string(),
             opens: Screen::Assets,
-            screen: self.draft.screen,
+            vm: self.vm,
         })
     }
 }
 
 /// The row of the date: the OS picker, or what leads to it.
 struct DateField {
-    draft: Draft,
+    vm: AddTransactionViewModel,
     control: DateControl,
 }
 
@@ -415,15 +342,15 @@ impl Component for DateField {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let Draft { date, screen, .. } = self.draft;
-        let shown = date.get();
+        let vm = self.vm;
+        let shown = vm.date.get();
         let picker = match self.control {
             DateControl::InPlace(_) => {
                 return Either::Left(component(OpenRow {
                     name: "Date",
-                    value: written(shown),
+                    value: vm.date_label(),
                     opens: Screen::Date,
-                    screen,
+                    vm,
                 }));
             }
             DateControl::InRow {
@@ -440,11 +367,11 @@ impl Component for DateField {
                     native_date_picker(shown)
                         .content_description(DATE_NAME)
                         .size(width, height)
-                        .on_change(move |asked| date.set(asked)),
+                        .on_change(move |asked| vm.set_date(asked)),
                 ),
             )),
             DateControl::Missing => {
-                Either::Right(text(written(shown)).style(theme::TITLE.style(theme::TEXT)))
+                Either::Right(text(vm.date_label()).style(theme::TITLE.style(theme::TEXT)))
             }
         };
         Either::Right(
@@ -460,17 +387,12 @@ impl Component for DateField {
     }
 }
 
-/// `date` in words.
-pub(super) fn written(date: CivilDate) -> String {
-    date_label(date.year(), date.month(), date.day())
-}
-
 /// A row of the card that opens another [`Screen`] in the form's place.
 struct OpenRow {
     name: &'static str,
     value: String,
     opens: Screen,
-    screen: RwSignal<Screen>,
+    vm: AddTransactionViewModel,
 }
 
 impl Component for OpenRow {
@@ -479,7 +401,7 @@ impl Component for OpenRow {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let (opens, screen) = (self.opens, self.screen);
+        let (opens, vm) = (self.opens, self.vm);
         semantics(
             GestureDetector(
                 SizedBox(None, Some(ROW)).child(Padding(
@@ -492,7 +414,7 @@ impl Component for OpenRow {
                         .child(icon(icons::CHEVRON_DOWN).size(CHEVRON).color(theme::TEXT)),
                 )),
             )
-            .on_tap(move |_: &mut ()| screen.set(opens)),
+            .on_tap(move |_: &mut ()| vm.show(opens)),
         )
         .button()
         .label(self.name)
@@ -504,7 +426,7 @@ impl Component for OpenRow {
 /// and the title in the middle.
 pub(super) struct ScreenHeader {
     pub(super) title: &'static str,
-    pub(super) screen: RwSignal<Screen>,
+    pub(super) vm: AddTransactionViewModel,
 }
 
 impl Component for ScreenHeader {
@@ -513,7 +435,7 @@ impl Component for ScreenHeader {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let screen = self.screen;
+        let vm = self.vm;
         Padding(
             EdgeInsets {
                 left: theme::GUTTER,
@@ -528,7 +450,7 @@ impl Component for ScreenHeader {
                     label: "Back".to_string(),
                     ink: theme::TEXT,
                     icon_size: 24.0,
-                    on_press: Rc::new(move || screen.set(Screen::Form)),
+                    on_press: Rc::new(move || vm.show(Screen::Form)),
                 }))
                 .flex(
                     1,
@@ -547,7 +469,7 @@ impl Component for ScreenHeader {
 /// The button at the foot. Dim, and nothing to press, until there is something
 /// to add. It only closes the page: the app is a sample and records nothing.
 struct Confirm {
-    draft: Draft,
+    vm: AddTransactionViewModel,
     on_press: Rc<dyn Fn()>,
 }
 
@@ -557,7 +479,7 @@ impl Component for Confirm {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let ready = self.draft.is_ready();
+        let ready = self.vm.is_ready();
         let (fill, ink) = if ready {
             (theme::TEXT, theme::ON_LIGHT)
         } else {

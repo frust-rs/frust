@@ -13,21 +13,28 @@ use frust::authoring::{
 use frust::kurbo::{Size, Vec2};
 use frust::peniko::Brush;
 use frust::testing::{Finder, Tester, TesterOptions, find};
-use frust::{GetUntracked, WindowEdgeInsets, WindowInsets, navigator, push_back_press};
+use frust::{GetUntracked, Set, WindowEdgeInsets, WindowInsets, navigator, push_back_press};
+use frust_native_widgets::CivilDate;
 
 use super::*;
 use crate::app::AppState;
-use crate::features::add_transaction::keypad;
+use crate::features::add_transaction::view_model::{Amount, Key};
 use crate::routing::{AppNav, Sheet};
 
 thread_local! {
-    /// The draft of the last [`AddSheet`] of this test.
-    pub(super) static DRAFT: Cell<Option<Draft>> = const { Cell::new(None) };
+    /// The draft of the last [`AddTransactionView`] of this test.
+    pub(super) static DRAFT: Cell<Option<AddTransactionViewModel>> = const { Cell::new(None) };
     /// The control the page takes for this OS's.
     pub(super) static DATE_CONTROL: Cell<DateControl> = const { Cell::new(DateControl::HERE) };
 }
 
-fn page(size: Size, control: DateControl) -> (Tester<AppState, impl View<AppState>>, Draft) {
+fn page(
+    size: Size,
+    control: DateControl,
+) -> (
+    Tester<AppState, impl View<AppState>>,
+    AddTransactionViewModel,
+) {
     let (tester, draft, _) = overheard_page(size, control);
     (tester, draft)
 }
@@ -35,7 +42,11 @@ fn page(size: Size, control: DateControl) -> (Tester<AppState, impl View<AppStat
 fn overheard_page(
     size: Size,
     control: DateControl,
-) -> (Tester<AppState, impl View<AppState>>, Draft, Asked) {
+) -> (
+    Tester<AppState, impl View<AppState>>,
+    AddTransactionViewModel,
+    Asked,
+) {
     DATE_CONTROL.set(control);
     let options = TesterOptions::default().theme(theme::theme());
     let asked = Asked::default();
@@ -67,13 +78,13 @@ fn shows<V: View<AppState>>(tester: &Tester<AppState, V>, text: &str) -> bool {
     tester.texts().iter().any(|shown| shown == text)
 }
 
-fn type_amount(draft: Draft, keys: &str) {
+fn type_amount(draft: AddTransactionViewModel, keys: &str) {
     draft
         .amount
         .set(keys.chars().fold(Amount::default(), |amount, key| {
             amount.press(match key {
-                '.' => keypad::Key::Point,
-                digit => keypad::Key::Digit(digit as u8 - b'0'),
+                '.' => Key::Point,
+                digit => Key::Digit(digit as u8 - b'0'),
             })
         }));
 }

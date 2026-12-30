@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use frust::{
-    Component, CrossAxisAlignment, EdgeInsets, Get, Padding, Set, View, column, component,
-    container, scroll_view,
+    Component, CrossAxisAlignment, EdgeInsets, Padding, View, column, component, container,
+    scroll_view,
 };
 
-use super::view::{Draft, Screen, ScreenHeader};
-use crate::data::models::{AssetId, Tone};
+use super::view::ScreenHeader;
+use super::view_model::AddTransactionViewModel;
+use crate::data::models::Tone;
 use crate::theme;
 use crate::ui::widgets::{AssetRow, LetterDisc};
 
@@ -16,7 +17,7 @@ use crate::ui::widgets::{AssetRow, LetterDisc};
 /// the form; the back button only goes back.
 pub struct Chooser {
     /// The transaction being written.
-    pub draft: Draft,
+    pub vm: AddTransactionViewModel,
 }
 
 impl Component for Chooser {
@@ -25,22 +26,19 @@ impl Component for Chooser {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let Draft { asset, screen, .. } = self.draft;
-        let chosen = asset.get();
-        let rows = AssetId::ALL.into_iter().fold(
+        let vm = self.vm;
+        let rows = vm.choices().into_iter().fold(
             column().cross_axis(CrossAxisAlignment::Stretch),
-            |rows, id| {
-                let figure = if chosen == Some(id) { "Selected" } else { "" };
+            |rows, choice| {
+                let id = choice.asset.id;
+                let figure = if choice.chosen { "Selected" } else { "" };
                 rows.child(component(AssetRow {
-                    disc: LetterDisc::row(id.asset()),
-                    name: id.asset().name,
+                    disc: LetterDisc::row(&choice.asset),
+                    name: choice.asset.name,
                     line: None,
                     figure: figure.to_string(),
                     tone: Tone::Plain,
-                    on_press: Some(Rc::new(move || {
-                        asset.set(Some(id));
-                        screen.set(Screen::Form);
-                    })),
+                    on_press: Some(Rc::new(move || vm.choose_asset(id))),
                 }))
             },
         );
@@ -49,7 +47,7 @@ impl Component for Chooser {
             .cross_axis(CrossAxisAlignment::Stretch)
             .child(component(ScreenHeader {
                 title: "Choose an asset",
-                screen,
+                vm,
             }))
             .flex(
                 1,
