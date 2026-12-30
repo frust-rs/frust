@@ -35,6 +35,10 @@ pub trait PortfolioRepository: Sync {
     /// The allocation, largest slice first, everything else last.
     fn allocation(&self) -> Vec<Slice>;
 
+    /// The dividends paid in each month of the year, January first, in
+    /// dollars.
+    fn dividends(&self) -> Vec<f64>;
+
     /// The findings of the Insights tab, top to bottom.
     fn insights(&self) -> Vec<Insight>;
 

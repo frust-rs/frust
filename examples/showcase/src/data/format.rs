@@ -216,6 +216,11 @@ pub fn signed_percent(percent: f64) -> String {
     format!("{}{:.2}%", sign(percent), percent.abs())
 }
 
+/// A part of a whole, `0.0..=1.0`, in whole percent: `25%`.
+pub fn whole_percent(fraction: f64) -> String {
+    format!("{:.0}%", fraction * 100.0)
+}
+
 /// `1234567` as `1,234,567`.
 pub fn thousands(whole: u64) -> String {
     let digits = whole.to_string();

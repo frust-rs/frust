@@ -47,7 +47,9 @@ impl Component for InsightsView {
                     tone: insight.tone,
                     height: theme::DISCLOSURE_ROW,
                     open,
-                    body: DividendBars,
+                    body: DividendBars {
+                        paid: vm.dividends(),
+                    },
                 })),
                 _ => rows.child(component(DisclosureRow {
                     title: insight.title.to_string(),
@@ -77,7 +79,10 @@ impl Component for InsightsView {
                             column()
                                 .cross_axis(CrossAxisAlignment::Center)
                                 .gap(14.0)
-                                .child(component(Donut { selected: vm.slice }))
+                                .child(component(Donut {
+                                    slices: vm.slices(),
+                                    selected: vm.slice,
+                                }))
                                 .child(pills),
                         ))
                         .fill(theme::PANEL)

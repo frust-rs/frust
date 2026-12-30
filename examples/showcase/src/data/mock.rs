@@ -9,6 +9,7 @@
 
 use frust::Color;
 
+use super::format::whole_percent;
 use super::models::{
     Asset, AssetId, AssetKind, HoldingFigure, Index, Insight, InsightId, MarketList, PricePath,
     Quarter, Range, Rating, Slice, SmallerHoldings, Tone,
@@ -47,6 +48,10 @@ impl PortfolioRepository for MockRepository {
 
     fn allocation(&self) -> Vec<Slice> {
         ALLOCATION.to_vec()
+    }
+
+    fn dividends(&self) -> Vec<f64> {
+        DIVIDENDS.to_vec()
     }
 
     fn insights(&self) -> Vec<Insight> {
@@ -391,7 +396,7 @@ impl Slice {
 
     /// Its part of the portfolio in whole percent: `25%`.
     pub fn share(&self) -> String {
-        format!("{:.0}%", self.fraction() * 100.0)
+        whole_percent(self.fraction())
     }
 }
 
@@ -622,6 +627,7 @@ mod tests {
             assert_eq!(repo.market_list(list), list.assets());
         }
         assert_eq!(repo.search("qlln"), [AssetId::Quillon]);
+        assert_eq!(repo.dividends(), DIVIDENDS);
         let latest = repo.latest_quarter(larkwyn);
         assert_eq!(repo.earnings(larkwyn)[latest], EARNINGS[LATEST_QUARTER]);
         assert_eq!(repo.rating(larkwyn).parts, RATING_PARTS);

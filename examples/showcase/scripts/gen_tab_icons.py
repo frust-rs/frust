@@ -3,7 +3,7 @@
 
 Writes ``assets/icons/{portfolio,insights,markets}.png`` beside this script's
 parent directory. Standard library only: each icon is the same outline as its
-twin in ``src/icons.rs`` (a 24-unit box, stroke 1.8, round caps), sampled 4x4
+twin in ``src/ui/icons.rs`` (a 24-unit box, stroke 1.8, round caps), sampled 4x4
 per pixel, so the output is byte-for-byte reproducible.
 
 The icons are white on transparent. The Android bottom navigation tints an icon

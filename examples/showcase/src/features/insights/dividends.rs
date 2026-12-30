@@ -1,8 +1,4 @@
 //! The twelve dividend bars of the Insights tab.
-//!
-//! The bars take no props and read the year from the sample table themselves:
-//! the one place besides `donut.rs` where a view does not go through its view
-//! model.
 
 use frust::authoring::CornerRadii;
 use frust::{
@@ -11,7 +7,6 @@ use frust::{
 };
 
 use crate::data::format::{MONTH_LETTERS, TODAY};
-use crate::data::mock::DIVIDENDS;
 use crate::theme;
 
 /// A column's height: the bar, the gap and the letter.
@@ -26,13 +21,16 @@ const COLUMN_GAP: f64 = 5.0;
 /// The space between a bar and its letter.
 const LETTER_GAP: f64 = 7.0;
 
-/// [`DIVIDENDS`] as bars over their months' letters, the current month in its
-/// own colour.
+/// A year's dividends as bars over their months' letters, the current month in
+/// its own colour.
 ///
 /// Boxes and not `bar_chart`, which has one colour for all its labels and
 /// starts every bar at zero.
-#[derive(Clone, Copy, Debug)]
-pub struct DividendBars;
+#[derive(Clone, Debug)]
+pub struct DividendBars {
+    /// What each month paid, January first.
+    pub paid: Vec<f64>,
+}
 
 impl Component for DividendBars {
     type State = ();
@@ -40,11 +38,21 @@ impl Component for DividendBars {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let months = (0..DIVIDENDS.len()).fold(
+        let largest = self.paid.iter().copied().fold(0.0, f64::max);
+        let months = self.paid.iter().enumerate().fold(
             row()
                 .gap(COLUMN_GAP)
                 .cross_axis(CrossAxisAlignment::Stretch),
-            |months, month| months.flex(1, component(MonthBar { month })),
+            |months, (month, &paid)| {
+                months.flex(
+                    1,
+                    component(MonthBar {
+                        month,
+                        paid,
+                        largest,
+                    }),
+                )
+            },
         );
         Padding(
             EdgeInsets {
@@ -61,6 +69,9 @@ impl Component for DividendBars {
 /// One month, `0` for January.
 struct MonthBar {
     month: usize,
+    /// What it paid, and what the year's best month paid.
+    paid: f64,
+    largest: f64,
 }
 
 impl Component for MonthBar {
@@ -69,7 +80,6 @@ impl Component for MonthBar {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let largest = DIVIDENDS.into_iter().fold(0.0, f64::max);
         let (bar, letter) = if self.month + 1 == usize::from(TODAY.1) {
             (theme::BAR_NOW, theme::BAR_NOW_TEXT)
         } else {
@@ -80,7 +90,7 @@ impl Component for MonthBar {
             .cross_axis(CrossAxisAlignment::Stretch)
             .gap(LETTER_GAP)
             .child(
-                SizedBox(None, Some(bar_height(DIVIDENDS[self.month], largest))).child(
+                SizedBox(None, Some(bar_height(self.paid, self.largest))).child(
                     colored_box()
                         .fill(bar)
                         .radius(CornerRadii::new(BAR_RADIUS, BAR_RADIUS, 0.0, 0.0))
@@ -111,6 +121,7 @@ mod tests {
     use frust::testing::{Tester, TesterOptions};
 
     use super::*;
+    use crate::data::mock::DIVIDENDS;
 
     #[test]
     fn the_bars_scale_to_the_largest_month_and_leave_room_for_the_letters() {
@@ -131,7 +142,11 @@ mod tests {
     fn only_december_has_the_current_months_colour() {
         let options = TesterOptions::default().theme(theme::theme());
         let mut tester = Tester::new_with(Size::new(390.0, 140.0), &options, || {
-            ((), |_: &mut ()| component(DividendBars))
+            ((), |_: &mut ()| {
+                component(DividendBars {
+                    paid: DIVIDENDS.to_vec(),
+                })
+            })
         });
         tester.pump_and_settle();
         let mut bars: Vec<(f64, Brush)> = tester

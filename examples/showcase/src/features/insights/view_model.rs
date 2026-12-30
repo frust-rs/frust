@@ -42,6 +42,11 @@ impl InsightsViewModel {
         self.repo.allocation()
     }
 
+    /// What each month of the year paid in dividends, January first.
+    pub fn dividends(&self) -> Vec<f64> {
+        self.repo.dividends()
+    }
+
     /// Whether slice `index` is the chosen one.
     pub fn is_selected(&self, index: usize) -> bool {
         self.slice.get() == index

@@ -1,21 +1,17 @@
 //! The allocation ring of the Insights tab.
-//!
-//! The ring takes the selection and nothing else, and reads the slices from
-//! the sample table itself: the one place besides `dividends.rs` where a view
-//! does not go through its view model.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use frust::kurbo::{BezPath, Point, Size};
 use frust::peniko::Brush;
 use frust::{
-    Align, Alignment, Component, CrossAxisAlignment, Get, MainAxisAlignment, RwSignal, Set,
+    Align, Alignment, Color, Component, CrossAxisAlignment, Get, MainAxisAlignment, RwSignal, Set,
     SizedBox, View, canvas, column, component, ignore_pointer, semantics, stack, text,
 };
 use frust_charts::{angle_of, sector_path, sweep_contains};
 
-use crate::data::format::usd;
-use crate::data::mock::ALLOCATION;
+use crate::data::format::{usd, whole_percent};
+use crate::data::models::Slice;
 use crate::theme;
 
 /// The ring's box.
@@ -32,14 +28,16 @@ const END_GAP: f64 = 0.014;
 /// The ring takes taps this wide, more than it is drawn.
 const TOUCH_WIDTH: f64 = 44.0;
 
-/// The five [`ALLOCATION`] slices as a ring, with the selected one's share,
-/// name and value in the middle. A tap on a segment selects it.
+/// The allocation's slices as a ring, with the selected one's share, name and
+/// value in the middle. A tap on a segment selects it.
 ///
 /// Canvas and not `pie_chart`, which gives every section one thickness and
 /// takes no taps. A screen reader selects with the pills under the ring.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Donut {
-    /// The index in [`ALLOCATION`] of the selected slice.
+    /// The slices, clockwise from the top. Together they are the whole ring.
+    pub slices: Vec<Slice>,
+    /// The index in `slices` of the selected slice.
     pub selected: RwSignal<usize>,
 }
 
@@ -49,10 +47,14 @@ impl Component for Donut {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let slice = &ALLOCATION[self.selected.get()];
-        let ring = (0..ALLOCATION.len()).fold(stack(), |ring, index| {
+        let slices = &self.slices;
+        let chosen = self.selected.get();
+        let slice = &slices[chosen];
+        let ring = (0..slices.len()).fold(stack(), |ring, index| {
             ring.child(component(Segment {
                 index,
+                color: slices[index].color,
+                arc: Arc::of(slices, index),
                 selected: self.selected,
             }))
         });
@@ -64,7 +66,10 @@ impl Component for Donut {
                     column()
                         .main_axis(MainAxisAlignment::Center)
                         .cross_axis(CrossAxisAlignment::Center)
-                        .child(text(slice.share()).style(theme::SHARE.style(theme::TEXT)))
+                        .child(
+                            text(whole_percent(fraction(slices, chosen)))
+                                .style(theme::SHARE.style(theme::TEXT)),
+                        )
                         .child(text(slice.name).style(theme::CHANGE.style(theme::TEXT)))
                         .child(
                             text(usd(slice.value)).style(theme::CAPTION.style(theme::TEXT_MUTED)),
@@ -78,6 +83,8 @@ impl Component for Donut {
 /// the ring takes a tap.
 struct Segment {
     index: usize,
+    color: Color,
+    arc: Arc,
     selected: RwSignal<usize>,
 }
 
@@ -88,15 +95,15 @@ impl Component for Segment {
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
         let (index, selected) = (self.index, self.selected);
+        let (color, arc) = (self.color, self.arc);
         let on = selected.get() == index;
-        let arc = Arc::of(index);
         canvas(move |scene, _, _| {
             let (width, alpha) = if on {
                 (SELECTED_WIDTH, 1.0)
             } else {
                 (WIDTH, FADED)
             };
-            let color = ALLOCATION[index].color.with_alpha(alpha);
+            let color = color.with_alpha(alpha);
             scene.fill_path(Point::ZERO, &arc.shape(width), &Brush::Solid(color));
         })
         .size(Size::new(SIDE, SIDE))
@@ -104,6 +111,12 @@ impl Component for Segment {
         .on_hit(move |point, _| arc.takes(point))
         .on_tap(move |_: &mut ()| selected.set(index))
     }
+}
+
+/// Slice `index`'s part of what all the slices are worth, `0.0..=1.0`.
+fn fraction(slices: &[Slice], index: usize) -> f64 {
+    let whole: f64 = slices.iter().map(|slice| slice.value).sum();
+    slices[index].value / whole
 }
 
 /// A slice's part of the full turn, clockwise from the top, in radians.
@@ -114,11 +127,11 @@ struct Arc {
 }
 
 impl Arc {
-    fn of(index: usize) -> Self {
-        let before: f64 = ALLOCATION[..index].iter().map(|s| s.fraction()).sum();
+    fn of(slices: &[Slice], index: usize) -> Self {
+        let before: f64 = (0..index).map(|slice| fraction(slices, slice)).sum();
         Self {
             start: before * TAU - FRAC_PI_2,
-            sweep: ALLOCATION[index].fraction() * TAU,
+            sweep: fraction(slices, index) * TAU,
         }
     }
 
@@ -147,10 +160,13 @@ mod tests {
     use frust_charts::point_on_circle;
 
     use super::*;
+    use crate::data::mock::ALLOCATION;
 
     #[test]
     fn the_segments_sum_to_a_full_turn_from_the_top() {
-        let arcs: Vec<Arc> = (0..ALLOCATION.len()).map(Arc::of).collect();
+        let arcs: Vec<Arc> = (0..ALLOCATION.len())
+            .map(|index| Arc::of(&ALLOCATION, index))
+            .collect();
         assert_eq!(arcs[0].start, -FRAC_PI_2);
         for pair in arcs.windows(2) {
             assert!((pair[0].start + pair[0].sweep - pair[1].start).abs() < 1e-9);
@@ -173,7 +189,10 @@ mod tests {
         let mut tester = Tester::new_with(Size::new(SIDE, SIDE), &options, || {
             let selected = RwSignal::new(0);
             (selected, move |_: &mut RwSignal<usize>| {
-                component(Donut { selected })
+                component(Donut {
+                    slices: ALLOCATION.to_vec(),
+                    selected,
+                })
             })
         });
         for index in [0, 3] {
@@ -206,12 +225,15 @@ mod tests {
         let mut tester = Tester::new_with(Size::new(SIDE, SIDE), &options, || {
             let selected = RwSignal::new(0);
             (selected, move |_: &mut RwSignal<usize>| {
-                component(Donut { selected })
+                component(Donut {
+                    slices: ALLOCATION.to_vec(),
+                    selected,
+                })
             })
         });
         tester.pump_and_settle();
         for index in [3, 0, 4, 1, 2] {
-            let arc = Arc::of(index);
+            let arc = Arc::of(&ALLOCATION, index);
             let middle = arc.start + arc.sweep / 2.0;
             // The outer half of the touch band, past the drawn ring.
             tester.tap(point_on_circle(CENTER, RADIUS + 20.0, middle));
