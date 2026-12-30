@@ -1,0 +1,153 @@
+//! The Markets tab's state, and what the view shows of it.
+
+use frust::{Get, RwSignal, Set, Update};
+
+use crate::data::format::{signed_percent, usd};
+use crate::data::models::{Asset, MarketList, Tone};
+use crate::data::repository::Repository;
+
+/// What the figure column of the result rows shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarketFigure {
+    /// Today's change in percent.
+    #[default]
+    Today,
+    /// The price of one share or coin.
+    Price,
+}
+
+impl MarketFigure {
+    const fn label(self) -> &'static str {
+        match self {
+            MarketFigure::Today => "Today",
+            MarketFigure::Price => "Price",
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            MarketFigure::Today => MarketFigure::Price,
+            MarketFigure::Price => MarketFigure::Today,
+        }
+    }
+}
+
+/// One row of a list or of the search's results.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketRow {
+    /// The asset.
+    pub asset: Asset,
+    /// Its small line, and whether it went up or down today.
+    pub line: (Vec<f64>, Tone),
+    /// What the figure column says of it.
+    pub figure: String,
+    /// The figure's tone.
+    pub tone: Tone,
+}
+
+/// One index card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexQuote {
+    /// The index's name.
+    pub name: &'static str,
+    /// Its small line.
+    pub line: Vec<f64>,
+    /// Today's change in percent, written: `+0.82%`.
+    pub change: String,
+    /// Whether it went up or down today.
+    pub tone: Tone,
+}
+
+/// The Markets tab's view model: signals, so a copy is the same state. The
+/// shell keeps it, and with it the search text, the list and the figure while
+/// another tab shows. The header's search field and the body share it.
+#[derive(Clone, Copy)]
+pub struct MarketsViewModel {
+    repo: Repository,
+    /// The search text.
+    pub query: RwSignal<String>,
+    /// The list that shows while the search text is blank. The list control
+    /// writes it.
+    pub list: RwSignal<MarketList>,
+    /// What the figure column shows.
+    pub figure: RwSignal<MarketFigure>,
+}
+
+impl MarketsViewModel {
+    /// The tab as it first shows: no search, the stocks, today's change.
+    pub fn new(repo: Repository) -> Self {
+        Self {
+            repo,
+            query: RwSignal::new(String::new()),
+            list: RwSignal::new(MarketList::default()),
+            figure: RwSignal::new(MarketFigure::default()),
+        }
+    }
+
+    /// Takes what was typed into the search field.
+    pub fn set_query(&self, text: String) {
+        self.query.set(text);
+    }
+
+    /// Whether there is a search text, so the results show and not a list.
+    pub fn is_searching(&self) -> bool {
+        !self.query.get().trim().is_empty()
+    }
+
+    /// The rows that show: what the search finds, or the chosen list. Empty
+    /// when nothing matches.
+    pub fn rows(&self) -> Vec<MarketRow> {
+        let found = if self.is_searching() {
+            self.repo.search(&self.query.get())
+        } else {
+            self.repo.market_list(self.list.get())
+        };
+        let shown = self.figure.get();
+        found
+            .into_iter()
+            .map(|id| {
+                let asset = self.repo.asset(id);
+                let today = Tone::of(asset.day);
+                let (figure, tone) = match shown {
+                    MarketFigure::Today => (signed_percent(asset.day), today),
+                    MarketFigure::Price => (usd(asset.price), Tone::Plain),
+                };
+                MarketRow {
+                    asset,
+                    line: (self.repo.sparkline(id), today),
+                    figure,
+                    tone,
+                }
+            })
+            .collect()
+    }
+
+    /// The market status line.
+    pub fn status(&self) -> &'static str {
+        self.repo.market_status()
+    }
+
+    /// The index cards, left to right.
+    pub fn indices(&self) -> Vec<IndexQuote> {
+        self.repo
+            .indices()
+            .into_iter()
+            .map(|index| IndexQuote {
+                name: index.name,
+                line: self.repo.index_line(&index),
+                change: signed_percent(index.day),
+                tone: Tone::of(index.day),
+            })
+            .collect()
+    }
+
+    /// The figure column's header.
+    pub fn figure_label(&self) -> &'static str {
+        self.figure.get().label()
+    }
+
+    /// Moves the figure column to its next figure.
+    pub fn show_next_figure(&self) {
+        self.figure.update(|figure| *figure = figure.next());
+    }
+}

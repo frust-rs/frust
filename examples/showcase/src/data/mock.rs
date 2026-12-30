@@ -471,8 +471,6 @@ pub const INSIGHTS: [Insight; 4] = [
 
 /// The market status line.
 pub const MARKET_STATUS: &str = "Opens in 1 hr 19 min";
-/// What the search shows when no asset matches.
-pub const NO_MATCH: &str = "Nothing matches. Try a company, a coin or a ticker like QLLN.";
 
 impl Index {
     /// The card's line, `27` values.

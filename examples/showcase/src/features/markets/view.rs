@@ -4,14 +4,13 @@ use std::rc::Rc;
 
 use frust::{
     Color, Component, CrossAxisAlignment, EdgeInsets, Either, GestureDetector, Get,
-    MainAxisAlignment, Padding, RwSignal, Set, SizedBox, Update, View, colored_box, column,
-    component, container, icon, ignore_pointer, row, safe_area, scroll_view, semantics, stack,
-    text, text_input,
+    MainAxisAlignment, Padding, RwSignal, Set, SizedBox, View, colored_box, column, component,
+    container, icon, ignore_pointer, row, safe_area, scroll_view, semantics, stack, text,
+    text_input,
 };
 
-use crate::data::format::{signed_percent, usd};
-use crate::data::mock::{INDICES, MARKET_STATUS, NO_MATCH, search};
-use crate::data::models::{AssetId, Index, MarketList, Tone};
+use super::view_model::{IndexQuote, MarketRow, MarketsViewModel};
+use crate::data::models::MarketList;
 use crate::routing::{AppNav, Sheet};
 use crate::shell::TabProps;
 use crate::theme;
@@ -31,80 +30,26 @@ const SEARCH_ICON_LEFT: f64 = 14.0;
 const SEARCH_TEXT_LEFT: f64 = 44.0;
 const SEARCH_BORDER: f64 = 1.0;
 
-/// What the figure column of the result rows shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MarketFigure {
-    /// Today's change in percent.
-    #[default]
-    Today,
-    /// The price of one share or coin.
-    Price,
-}
-
-impl MarketFigure {
-    const fn label(self) -> &'static str {
-        match self {
-            MarketFigure::Today => "Today",
-            MarketFigure::Price => "Price",
-        }
-    }
-
-    const fn next(self) -> Self {
-        match self {
-            MarketFigure::Today => MarketFigure::Price,
-            MarketFigure::Price => MarketFigure::Today,
-        }
-    }
-}
-
-/// What the tab keeps while another one shows: signals, so a clone is the same
-/// state. The scroll position needs no place here: the shell restores it.
-#[derive(Clone, Copy)]
-pub struct MarketsState {
-    /// The search text: the header's field writes it, the body reads it.
-    pub query: RwSignal<String>,
-    /// The list that shows while the search text is blank.
-    pub list: RwSignal<MarketList>,
-    /// What the figure column shows.
-    pub figure: RwSignal<MarketFigure>,
-}
-
-impl Default for MarketsState {
-    fn default() -> Self {
-        Self {
-            query: RwSignal::new(String::new()),
-            list: RwSignal::new(MarketList::default()),
-            figure: RwSignal::new(MarketFigure::default()),
-        }
-    }
-}
+/// What the search shows when no asset matches.
+pub const NO_MATCH: &str = "Nothing matches. Try a company, a coin or a ticker like QLLN.";
 
 /// The tab's body, over the teal wash.
-pub struct MarketsTab {
+pub struct MarketsView {
     /// Navigation and the scroll position.
     pub props: TabProps,
     /// The state the shell keeps for it.
-    pub state: MarketsState,
+    pub vm: MarketsViewModel,
 }
 
-impl Component for MarketsTab {
+impl Component for MarketsView {
     type State = ();
 
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let MarketsState {
-            query,
-            list,
-            figure,
-        } = self.state;
-        let query = query.get();
-        let searching = !query.trim().is_empty();
-        let found = if searching {
-            search(&query)
-        } else {
-            list.get().assets().to_vec()
-        };
+        let vm = self.vm;
+        let searching = vm.is_searching();
+        let rows = vm.rows();
 
         scroll_view(
             safe_area(
@@ -112,7 +57,7 @@ impl Component for MarketsTab {
                     .cross_axis(CrossAxisAlignment::Stretch)
                     .child(SizedBox(None, Some(18.0)))
                     .when(!searching, |page| {
-                        page.child(component(Indices)).child(Padding(
+                        page.child(component(Indices { vm })).child(Padding(
                             EdgeInsets {
                                 // Less than the gutter: the first list's name
                                 // stands inside its button.
@@ -124,16 +69,14 @@ impl Component for MarketsTab {
                             row()
                                 .main_axis(MainAxisAlignment::SpaceBetween)
                                 .cross_axis(CrossAxisAlignment::Center)
-                                .child(component(ListControl { selected: list }))
+                                .child(component(ListControl { selected: vm.list }))
                                 .child(component(FigureSwitch {
-                                    shown: figure.get().label(),
-                                    on_press: Rc::new(move || {
-                                        figure.update(|figure| *figure = figure.next())
-                                    }),
+                                    shown: vm.figure_label(),
+                                    on_press: Rc::new(move || vm.show_next_figure()),
                                 })),
                         ))
                     })
-                    .child(if found.is_empty() {
+                    .child(if rows.is_empty() {
                         Either::Left(Padding(
                             EdgeInsets {
                                 left: 24.0,
@@ -145,8 +88,7 @@ impl Component for MarketsTab {
                         ))
                     } else {
                         Either::Right(component(Results {
-                            assets: found,
-                            figure: figure.get(),
+                            rows,
                             nav: self.props.nav.clone(),
                         }))
                     })
@@ -160,7 +102,9 @@ impl Component for MarketsTab {
 }
 
 /// The market's status and the three index cards.
-struct Indices;
+struct Indices {
+    vm: MarketsViewModel,
+}
 
 impl Component for Indices {
     type State = ();
@@ -168,10 +112,12 @@ impl Component for Indices {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let cards = INDICES
+        let cards = self
+            .vm
+            .indices()
             .into_iter()
-            .fold(row().gap(INDEX_GAP), |cards, index| {
-                cards.flex(1, component(IndexCard { index }))
+            .fold(row().gap(INDEX_GAP), |cards, quote| {
+                cards.flex(1, component(IndexCard { quote }))
             });
         Padding(
             EdgeInsets::symmetric(theme::GUTTER, 0.0),
@@ -188,7 +134,9 @@ impl Component for Indices {
                                 .radius(STATUS_DOT / 2.0)
                                 .size(STATUS_DOT, STATUS_DOT),
                         )
-                        .child(text(MARKET_STATUS).style(theme::CAPTION.style(theme::TEXT_MUTED))),
+                        .child(
+                            text(self.vm.status()).style(theme::CAPTION.style(theme::TEXT_MUTED)),
+                        ),
                 )
                 .child(cards),
         )
@@ -196,7 +144,7 @@ impl Component for Indices {
 }
 
 struct IndexCard {
-    index: Index,
+    quote: IndexQuote,
 }
 
 impl Component for IndexCard {
@@ -205,7 +153,7 @@ impl Component for IndexCard {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let tone = Tone::of(self.index.day);
+        let quote = &self.quote;
         container(Padding(
             EdgeInsets {
                 left: 14.0,
@@ -216,17 +164,17 @@ impl Component for IndexCard {
             column()
                 .cross_axis(CrossAxisAlignment::Stretch)
                 .gap(10.0)
-                .child(text(self.index.name).style(theme::CARD_TITLE.style(theme::TEXT)))
+                .child(text(quote.name).style(theme::CARD_TITLE.style(theme::TEXT)))
                 .child(
                     SizedBox(None, Some(INDEX_LINE_HEIGHT)).child(component(SmallLine {
-                        values: self.index.sparkline(),
-                        tone,
+                        values: quote.line.clone(),
+                        tone: quote.tone,
                         stroke: INDEX_LINE_STROKE,
                     })),
                 )
                 .child(
-                    text(signed_percent(self.index.day))
-                        .style(theme::TITLE.style(theme::tone_color(tone))),
+                    text(quote.change.clone())
+                        .style(theme::TITLE.style(theme::tone_color(quote.tone))),
                 ),
         ))
         .fill(theme::PANEL)
@@ -296,8 +244,7 @@ impl Component for ListButton {
 
 /// The card with one row for each asset.
 struct Results {
-    assets: Vec<AssetId>,
-    figure: MarketFigure,
+    rows: Vec<MarketRow>,
     nav: AppNav,
 }
 
@@ -307,22 +254,17 @@ impl Component for Results {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let rows = self.assets.iter().fold(
+        let rows = self.rows.iter().fold(
             column().cross_axis(CrossAxisAlignment::Stretch),
-            |rows, &id| {
-                let asset = id.asset();
+            |rows, market| {
                 let nav = self.nav.clone();
-                let today = Tone::of(asset.day);
-                let (figure, tone) = match self.figure {
-                    MarketFigure::Today => (signed_percent(asset.day), today),
-                    MarketFigure::Price => (usd(asset.price), Tone::Plain),
-                };
+                let id = market.asset.id;
                 rows.child(component(AssetRow {
-                    disc: LetterDisc::row(asset),
-                    name: asset.name,
-                    line: Some((asset.sparkline(), today)),
-                    figure,
-                    tone,
+                    disc: LetterDisc::row(&market.asset),
+                    name: market.asset.name,
+                    line: Some(market.line.clone()),
+                    figure: market.figure.clone(),
+                    tone: market.tone,
                     on_press: Some(Rc::new(move || nav.open(Sheet::Asset(id)))),
                 }))
             },
@@ -340,7 +282,7 @@ impl Component for Results {
 /// button and [`theme::CONTROL_SIZE`] high: the search field's place.
 pub struct MarketsHeader {
     /// The state it shares with the body.
-    pub state: MarketsState,
+    pub vm: MarketsViewModel,
 }
 
 impl Component for MarketsHeader {
@@ -349,12 +291,12 @@ impl Component for MarketsHeader {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let query = self.state.query;
+        let vm = self.vm;
         let pad_y = (theme::CONTROL_SIZE - f64::from(theme::ROW.line)) / 2.0;
         stack()
             .child(
                 // The field is the whole pill, so a tap on the icon types too.
-                text_input(query.get(), move |_: &mut (), text| query.set(text))
+                text_input(vm.query.get(), move |_: &mut (), text| vm.set_query(text))
                     .label("Search")
                     .placeholder("Search")
                     .placeholder_color(theme::TEXT_MUTED)

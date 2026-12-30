@@ -10,8 +10,9 @@ use frust::kurbo::{Size, Vec2};
 use frust::testing::{Finder, Tester, find};
 use frust::{View, WindowEdgeInsets, WindowInsets, WindowMetrics};
 use showcase::data::format::usd;
-use showcase::data::mock::{ALLOCATION, INSIGHTS, MARKET_STATUS, NO_MATCH, portfolio_path};
+use showcase::data::mock::{ALLOCATION, INSIGHTS, MARKET_STATUS, portfolio_path};
 use showcase::data::models::{AssetId, MarketList, Range};
+use showcase::features::markets::NO_MATCH;
 
 /// Each tab and a text of its body.
 const TABS: [(&str, &str); 3] = [
