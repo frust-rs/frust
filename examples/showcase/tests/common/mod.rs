@@ -25,9 +25,22 @@ pub fn one_app() -> MutexGuard<'static, ()> {
     APP.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Makes the bundled face the one these tests shape text in. A test harness has
+/// no shell to hand it the font the app installs; without this it shapes in
+/// whatever the host finds under the family's name, which differs per machine.
+pub fn bundled_font() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        frust::authoring::text::TextContext::new()
+            .register_fonts(include_bytes!("../../assets/fonts/InterVariable.ttf").to_vec())
+            .expect("the bundled font registers");
+    });
+}
+
 /// The app on its launch screen, past its 1.95 s entrance. It does not settle:
 /// the launch background animates for ever.
 pub fn launch() -> Tester<(), impl View<()>> {
+    bundled_font();
     let options = TesterOptions::default().theme(theme::theme());
     let mut tester = Tester::new_with(PHONE, &options, || {
         ((), |_: &mut ()| component(ShowcaseApp))

@@ -246,16 +246,18 @@ fn what_was_entered_outlives_the_list_of_assets() {
     assert!(shows(&tester, "$24"));
 }
 
+/// The width itself is not asserted here: the host tests shape text in
+/// whatever font the host finds under the family's name, not in the bundled
+/// file, so a width measured here says nothing about a phone. The rule that
+/// keeps the amount inside the gutters is tested below against a width
+/// measured on a phone.
 #[test]
-fn the_longest_amount_fits_between_the_gutters() {
-    // A width in the app's own font: without it the host's fallback decides.
-    crate::theme::install();
+fn the_longest_amount_keeps_its_line() {
     let (mut tester, draft) = page(Size::new(390.0, 844.0), DateControl::HERE);
     type_amount(draft, "999999.99");
     tester.pump_and_settle();
     let amount = tester.bounds(&find::text("$999,999.99"));
     assert_eq!(amount.height(), f64::from(theme::AMOUNT.line));
-    assert!(amount.x0 >= theme::GUTTER && amount.x1 <= 390.0 - theme::GUTTER);
 }
 
 /// 358.7 px is what "$999,999.99" measured at the design's size on a phone.

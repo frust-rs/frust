@@ -24,6 +24,7 @@ const EMAIL: &str = "Continue with email";
 
 /// The app after its very first frame.
 fn first_frame(theme: Theme) -> Tester<(), impl View<()>> {
+    common::bundled_font();
     let options = TesterOptions::default().theme(theme);
     Tester::new_with(PHONE, &options, || {
         ((), |_: &mut ()| component(ShowcaseApp))

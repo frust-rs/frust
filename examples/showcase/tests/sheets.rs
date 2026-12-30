@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use common::{PHONE, enter, on_the_tabs, one_app, shows};
-use frust::accesskit::Role;
+use frust::accesskit::{Action, Role};
 use frust::kurbo::{BezPath, Rect, Shape, Vec2};
 use frust::peniko::Brush;
 use frust::testing::{Finder, Tester, find};
@@ -26,9 +26,11 @@ fn press<V: View<()>>(tester: &mut Tester<(), V>, label: &str) {
     tester.pump_and_settle();
 }
 
-/// Opens `asset` from the Portfolio tab.
+/// Opens `asset` from the Portfolio tab. Through the row's own action, not a
+/// tap: the lower rows of the list lie under the tab bar until it is scrolled.
 fn open<V: View<()>>(tester: &mut Tester<(), V>, asset: AssetId) {
-    press(tester, asset.asset().name);
+    tester.perform_action(button(asset.asset().name), Action::Click);
+    tester.pump_and_settle();
 }
 
 /// The price that stands over the chart, for one sample or for the whole range.
@@ -153,7 +155,7 @@ fn a_coin_has_no_earnings_and_no_rating() {
     let _app = one_app();
     let mut tester = enter();
     open(&mut tester, AssetId::Tidemint);
-    assert!(shows(&tester, "−$1,562.80"));
+    assert!(shows(&tester, "−$1,562.80"), "{:?}", tester.texts());
     assert!(shows(&tester, "Market cap"));
     assert!(!shows(&tester, "Earnings") && !shows(&tester, "Rating"));
 }

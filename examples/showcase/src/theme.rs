@@ -241,7 +241,22 @@ pub const TICK: TypeToken = TypeToken::new(12.0, 14.0, REGULAR, 0.0);
 
 /// The bundled face, then the platform's sans-serif for a glyph it lacks.
 pub fn font_family() -> FontFamily {
+    #[cfg(test)]
+    bundled_font_for_host_tests();
     FontFamily::stack_with_generic([FONT_FAMILY], GenericSlot::SansSerif)
+}
+
+/// Makes the bundled face the one the host tests shape text in. A test harness
+/// has no shell to hand it [`install`]'s font; without this it shapes in
+/// whatever the host finds under the family's name, which differs per machine.
+#[cfg(test)]
+fn bundled_font_for_host_tests() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        frust::authoring::text::TextContext::new()
+            .register_fonts(INTER.to_vec())
+            .expect("the bundled font registers");
+    });
 }
 
 // --- Radii and metrics ----------------------------------------------------------
