@@ -29,7 +29,7 @@ line: it turns a model into words, and views and view models both call it.
 A view is one `Component` for a screen, with all of its UI inside
 `Component::build`. No function returns a view; a part of a screen that needs a
 name is a small private component in the same file. A view reads its view model
-and calls its methods, and it never asks the repository for anything.
+and calls its methods. A widget or chart it uses takes its data as props.
 
 From `features/portfolio/view.rs`:
 
@@ -42,13 +42,7 @@ pub struct PortfolioView {
 }
 
 impl Component for PortfolioView {
-    type State = ();
-
-    fn init(&self) {
-        // A scrub ends with the body it began in.
-        self.vm.end_scrub();
-    }
-
+    // ...
     fn build(&self, _state: &mut ()) -> impl View<()> {
         let vm = self.vm;
         let path = vm.path();
@@ -129,7 +123,7 @@ Who keeps a view model decides how long its state lives:
 
 | View model | Kept by | Lives |
 |---|---|---|
-| `PortfolioViewModel`, `InsightsViewModel`, `MarketsViewModel` | `Shell`, in its state | as long as the tabs: a tab's body is built anew each time its tab is chosen, its view model is not |
+| `PortfolioViewModel`, `InsightsViewModel`, `MarketsViewModel` | `Shell`, in its state | as long as the tabs: a tab's view is built anew each time its tab is chosen, its view model is not |
 | `AssetDetailViewModel` | `AssetDetailView`, in its state | as long as the sheet; the detail and the earnings share it |
 | `AddTransactionViewModel` | `AddTransactionView`, as its state | as long as the page; the form, the list of assets and the date wheels share it |
 
@@ -154,7 +148,7 @@ pub trait PortfolioRepository: Sync {
     /// blank query finds nothing.
     fn search(&self, query: &str) -> Vec<AssetId>;
 
-    // ... sixteen methods in all
+    // ... seventeen methods in all
 }
 
 pub type Repository = &'static dyn PortfolioRepository;
@@ -173,14 +167,16 @@ fn init(&self) -> AppState {
 }
 ```
 
-A view model is given the repository when it is made. The component that keeps
-it reads the context in its `init` with `data::repository()` and passes it on:
+A view model takes the repository as the first argument of `new`. The component
+that keeps the view model reads the context in its `init` with
+`data::repository()` and passes it on:
 
 ```rust
 vm: AssetDetailViewModel::new(repository(), self.asset),
 ```
 
-That call is the only thing a view does with the repository.
+That call is the only thing a view does with the repository; it calls none of
+its methods.
 
 - The methods are synchronous and return values, not results: the data is in
   memory. There is no loading state and no error type, because nothing here can
@@ -261,16 +257,9 @@ tests/                   the whole app without a window, one file per part
 - The split of `data/`: `models.rs` says what a thing is (its fields, and the
   arithmetic on them), `format.rs` how it is written, `mock.rs` which things
   the sample has. A method that looks into the sample tables, such as
-  `AssetId::asset()` or `Asset::path()`, is defined in `mock.rs`; the tests
-  use these to say what a screen should show.
-
-### Two exceptions
-
-`features/insights/donut.rs` and `dividends.rs` read the sample tables
-(`mock::ALLOCATION`, `mock::DIVIDENDS`) themselves and not through
-`InsightsViewModel`. `Donut` takes only the selection's signal and
-`DividendBars` takes nothing, and their unit tests mount them that way. With a
-backend they would take the slices and the months as props.
+  `AssetId::asset()` or `Asset::path()`, is defined in `mock.rs`. Outside
+  `data/`, only `app.rs` and test modules name `data::mock`: the tests use it
+  to say what a screen should show.
 
 ## Moving around
 
@@ -283,7 +272,7 @@ ShowcaseApp: native_sheet_host( navigator )
 - `AppNav` is cheap to clone. `LaunchView` has it as `nav`, a tab's view as
   `props.nav`.
 - `nav.open(Sheet::Asset(id))` opens an asset, `nav.open(Sheet::Add(None))` the Add
-  screen with nothing chosen. The header's add button does the latter.
+  screen with nothing chosen.
 - One sheet is up at a time. `open` does nothing while one is, whether that one is
   an OS sheet or a page.
 
@@ -291,36 +280,27 @@ ShowcaseApp: native_sheet_host( navigator )
 
 A sheet's view is a component with a `scope: SheetScope`.
 
-- `scope.close()` closes the sheet.
-- `scope.replace(sheet)` closes it and then opens another: the asset sheet's "Add
-  transaction" button is `scope.replace(Sheet::Add(Some(id)))`.
+- `scope.close()` closes the sheet. `scope.replace(sheet)` closes it and then
+  opens another: the asset sheet's "Add transaction" button is
+  `scope.replace(Sheet::Add(Some(id)))`.
 - `scope.hold_back(action)` is for a view that shows a screen in its own place.
   While it holds, Back on a page runs `action` and the page stays, and the page
   refuses the edge swipe. `scope.release_back()` gives Back to the page again.
   `AssetDetailView` holds it while the earnings show, `AddTransactionView` while
-  the assets or the date's wheels show; the action returns to what was there
-  before.
+  the assets or the date's wheels show.
 - In an OS sheet both calls do nothing. On Android the OS sheet's own Back closes
   the sheet, from the earnings too, and the app cannot change that.
-- The view sits on the black ground that `SheetBody` paints, with cards in
-  `theme::SHEET`. The earnings panel is the exception: `EarningsView` paints
-  `theme::SHEET` as its own ground.
-- The view always offers a way to close: a page has no grabber to pull.
-- The earnings are not a `Sheet`. `AssetDetailView` shows `EarningsView` in its
-  own place, with a way back.
-- The star in the asset sheet's header is a signal of `AssetDetailViewModel`. It
-  does not change the Watchlist on the Markets tab, and it is forgotten with the
-  sheet.
-- An OS sheet's view reaches the app through its view model and `scope`, not
-  through a parent's state.
-- **The asset chooser of the Add screen is a list in the form's own place**, as
-  the earnings take the place of the asset's detail. It is not a system select
-  and not a menu: an OS sheet's body drops both. `AddTransactionViewModel::screen`
-  says which `Screen` shows: the form, the assets or the date. A tap on the Asset
-  row shows the list. A tap on an asset writes the chosen asset and returns to
-  the form; the list's back button only returns. The form is torn down while
-  another screen shows, which is why the amount, Bought or Sold, the date and the
-  asset are in the view model and not in the form.
+- The view sits on the black ground that `SheetBody` paints, and always offers a
+  way to close: a page has no grabber to pull.
+- Only one OS sheet can be up, so a second screen of a sheet stands in the first
+  one's place: `AssetDetailView` shows `EarningsView`, and `AddTransactionView`
+  shows the list of assets or the date's wheels (`AddTransactionViewModel::screen`
+  says which). The first screen is torn down meanwhile, which is why its state is
+  in the view model.
+- A system select or a menu would not do for the list of assets: an OS sheet's
+  body drops both.
+- The star in the asset sheet's header does not change the Watchlist on the
+  Markets tab, and it is forgotten with the sheet.
 - One finger reaches an OS sheet's body, and the sheet takes a vertical drag that
   no scroll view uses.
 
@@ -340,6 +320,9 @@ holds the choice:
 | `OpensAs::OsSheet` | an OS sheet | drawn |
 | `OpensAs::Page` (now) | a page that slides up over the tabs | `native_segmented`, `native_date_picker` |
 
+`features/add_transaction/view.rs` has only the controls of `OpensAs::Page`: with
+the other value they would not show.
+
 **The tab bar and a page.** The navigator keeps the shell mounted under a page, and
 the OS bar is not part of what the page covers. So the shell gives the bar no tabs
 while a page is up (`AppNav::page_is_up`), and all tabs again when the page starts
@@ -347,10 +330,6 @@ to close. This also covers a sheet the OS refused. Reading the plugin, an empty
 list hides the bar on iOS, makes the Android view `GONE`, and removes the drawn
 row; only the drawn one is tested. **How it looks on a phone is unverified**: check
 that the bar goes and comes back without a jump of the page under it.
-
-`features/add_transaction/view.rs` is the body either way, with the same `asset`
-and `scope` props. It has only the controls of `OpensAs::Page`: with the other
-value they would not show.
 
 **The date.** `DateControl::HERE`, in the view, is the one place that says where it
 is chosen:
@@ -361,24 +340,12 @@ is chosen:
 | Android | the row says the date and opens `Wheels`, with `native_date_picker`, in the form's place: in the row it would push the keypad off the screen |
 | others | the row says the date; there is no OS picker |
 
-**Short screens.** A key is 66 px high, as in the design, where the window less its
-insets is at least 710 px high: the keypad starts 364 px down, and the button takes
-82 px at the foot. On anything shorter a key is 50 px, and the form fits from 646 px
-up. Under that it scrolls, and only there it fades out over the button. `Form` reads
-the height from the `WindowMetrics` context; `Keypad` picks its keys by the room it
-is given.
-
 ## A tab's view
 
-- It starts under the header, 104 px down on the design's screen, and runs to the
-  bottom edge. On iOS the tab bar floats over it: keep `safe_area(..).top(false)`
-  inside the scroller, as the three views do. The shell fades the rows out behind
-  the bar; a view draws no fade. On Android the bar stands under the view and the
-  bottom inset is 0, so there is none there.
-- The shell also fades the first 12 px of the view in under the header, on every
-  platform: it draws the wash's own colour there again, solid to clear, over the
-  rows and under no finger. The height is `TOP_FADE` in `shell.rs`; the theme has
-  no token for it.
+- It starts under the header and runs to the bottom edge. On iOS the tab bar
+  floats over it: keep `safe_area(..).top(false)` inside the scroller, as the
+  three views do. The shell fades the rows out behind the bar and in under the
+  header; a view draws no fade.
 - Keep `props.scroll` on its vertical scroller. The shell uses it to put the view
   back where it was when its tab is chosen again, and to scroll to the top on a
   second tap.
@@ -388,33 +355,6 @@ is given.
 - `MarketsHeader` is the middle of the header on the Markets tab, and shares
   `MarketsViewModel` with the body: the field writes the search text, the body
   reads the rows it finds.
-
-## Shared pieces
-
-- `RoundButton { icon, label, ink, icon_size, on_press }`: 44 px. The header's add
-  button, back and the star in the asset sheet, close in Add and the earnings.
-- `PillButton { label, height, fill, ink, on_press }`: as wide as its place. White
-  or black at `theme::LAUNCH_BUTTON` on the launch screen, white at
-  `theme::SHEET_BUTTON` at the foot of a sheet.
-- `RangeControl { selected, ground }`: `theme::PANEL` over a tab's wash,
-  `theme::SHEET` on a black page.
-- `LetterDisc::row(asset)`, `::header(asset)`, `::count(n)`.
-- `DisclosureRow { title, figure, tone, height, open, body }`: `body` is a
-  component. `ValueRow` is the same row without a body, for the asset sheet's
-  Earnings row; `DetailText` is the sentence under an Insights row.
-- `AssetRow { disc, name, line, figure, tone, on_press }`: a row of
-  `theme::HOLDING_ROW` for one asset, on the Portfolio and Markets tabs and in the
-  Add screen's list. `line` is `None` without a small line, `on_press` is `None`
-  for a row that is no button.
-- `FigureSwitch { shown, on_press }`: names the figure column of a list, and a tap
-  asks for the next.
-- `ValueChart { path, height, scrub }`: `scrub` is `None` unless a finger is on the
-  chart. Only the chart writes it.
-- `PricePath::reading(scrubbed)` gives a chart page all its words, for the whole
-  range or for one sample. A `Tone` says whether a figure is a gain or a loss;
-  `theme::tone_color` gives its colour.
-- `format::TODAY`, `days_before_today(days)` and `date_label(year, month, day)`,
-  which gives "Dec 29, 2026". Months count from 1, as in the plugin's `CivilDate`.
 
 ## Tests
 
@@ -430,8 +370,7 @@ Three names the tests rely on must stay:
 
 - `ENTER_LABEL` in `features/launch` is the label of the one control on the launch
   screen's first view that enters the app, "Continue with phone". Every app test
-  goes in through it. The email form's "Continue" calls `enter_app` too, under its
-  own label.
+  goes in through it.
 - The header's add button is "Add transaction"; `tests/common/` knows the tabs by
   it.
 - The Add page has a button "Close"; `tests/shell.rs` leaves the page by it.
