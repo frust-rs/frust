@@ -1,14 +1,14 @@
 //! The Insights tab: the allocation ring, and four findings that unfold.
 
 use frust::{
-    Color, Component, CrossAxisAlignment, EdgeInsets, GestureDetector, Get, MainAxisAlignment,
-    Padding, RwSignal, Set, SizedBox, View, colored_box, column, component, container, row,
-    safe_area, scroll_view, semantics, text,
+    Color, Component, CrossAxisAlignment, EdgeInsets, GestureDetector, MainAxisAlignment, Padding,
+    SizedBox, View, colored_box, column, component, container, row, safe_area, scroll_view,
+    semantics, text,
 };
 
 use super::dividends::DividendBars;
 use super::donut::Donut;
-use crate::data::mock::{ALLOCATION, INSIGHTS};
+use super::view_model::{Finding, InsightsViewModel};
 use crate::data::models::{InsightId, Slice};
 use crate::shell::TabProps;
 use crate::theme;
@@ -19,53 +19,28 @@ const PILL_DOT: f64 = 9.0;
 const PILL_GAP: f64 = 5.0;
 const PILL_INSET: f64 = 8.0;
 
-/// What the tab keeps while another one shows: signals, so a clone is the same
-/// state. The scroll position needs no place here: the shell restores it.
-#[derive(Clone, Copy)]
-pub struct InsightsState {
-    /// The index in [`ALLOCATION`] of the slice the ring names.
-    pub slice: RwSignal<usize>,
-    /// Which of the [`INSIGHTS`] rows are open.
-    pub open: [RwSignal<bool>; 4],
-}
-
-impl Default for InsightsState {
-    fn default() -> Self {
-        Self {
-            slice: RwSignal::new(0),
-            open: INSIGHTS.map(|insight| RwSignal::new(insight.id == InsightId::Dividends)),
-        }
-    }
-}
-
 /// The tab's body, over the plum wash.
-pub struct InsightsTab {
+pub struct InsightsView {
     /// Navigation and the scroll position.
     pub props: TabProps,
     /// The state the shell keeps for it.
-    pub state: InsightsState,
+    pub vm: InsightsViewModel,
 }
 
-impl Component for InsightsTab {
+impl Component for InsightsView {
     type State = ();
 
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let InsightsState { slice, open } = self.state;
-        let pills = ALLOCATION.iter().enumerate().fold(
+        let vm = self.vm;
+        let pills = vm.slices().into_iter().enumerate().fold(
             row().main_axis(MainAxisAlignment::Center),
-            |pills, (index, of)| {
-                pills.child(component(SlicePill {
-                    index,
-                    slice: of,
-                    selected: slice,
-                }))
-            },
+            |pills, (index, slice)| pills.child(component(SlicePill { index, slice, vm })),
         );
-        let findings = INSIGHTS.iter().zip(open).fold(
+        let findings = vm.findings().into_iter().fold(
             column().cross_axis(CrossAxisAlignment::Stretch),
-            |rows, (insight, open)| match insight.id {
+            |rows, Finding { insight, open }| match insight.id {
                 InsightId::Dividends => rows.child(component(DisclosureRow {
                     title: insight.title.to_string(),
                     figure: insight.figure.to_string(),
@@ -102,7 +77,7 @@ impl Component for InsightsTab {
                             column()
                                 .cross_axis(CrossAxisAlignment::Center)
                                 .gap(14.0)
-                                .child(component(Donut { selected: slice }))
+                                .child(component(Donut { selected: vm.slice }))
                                 .child(pills),
                         ))
                         .fill(theme::PANEL)
@@ -125,8 +100,8 @@ impl Component for InsightsTab {
 /// The button under the ring that selects a slice.
 struct SlicePill {
     index: usize,
-    slice: &'static Slice,
-    selected: RwSignal<usize>,
+    slice: Slice,
+    vm: InsightsViewModel,
 }
 
 impl Component for SlicePill {
@@ -135,8 +110,8 @@ impl Component for SlicePill {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        let (index, selected) = (self.index, self.selected);
-        let on = selected.get() == index;
+        let (index, vm) = (self.index, self.vm);
+        let on = vm.is_selected(index);
         let ground = if on {
             theme::SELECTED_PILL
         } else {
@@ -162,7 +137,7 @@ impl Component for SlicePill {
                 .fill(ground)
                 .radius(theme::CONTROL_RADIUS),
             )
-            .on_tap(move |_: &mut ()| selected.set(index)),
+            .on_tap(move |_: &mut ()| vm.select(index)),
         )
         .button()
         .label(self.slice.label);

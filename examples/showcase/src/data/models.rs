@@ -289,6 +289,16 @@ pub enum InsightId {
     BiggestDrop,
 }
 
+impl InsightId {
+    /// Every row, top to bottom.
+    pub const ALL: [InsightId; 4] = [
+        InsightId::Dividends,
+        InsightId::TotalProfit,
+        InsightId::AgainstIndex,
+        InsightId::BiggestDrop,
+    ];
+}
+
 /// One disclosure row of the Insights tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Insight {

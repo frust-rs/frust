@@ -1,4 +1,8 @@
 //! The allocation ring of the Insights tab.
+//!
+//! The ring takes the selection and nothing else, and reads the slices from
+//! the sample table itself: the one place besides `dividends.rs` where a view
+//! does not go through its view model.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 

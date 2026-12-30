@@ -1,4 +1,8 @@
 //! The twelve dividend bars of the Insights tab.
+//!
+//! The bars take no props and read the year from the sample table themselves:
+//! the one place besides `donut.rs` where a view does not go through its view
+//! model.
 
 use frust::authoring::CornerRadii;
 use frust::{

@@ -21,7 +21,7 @@ use frust_native_widgets::{TabIcon, TabItem, native_scaffold};
 
 pub use self::tab::{Tab, TabProps};
 use crate::data::repository;
-use crate::features::insights::{InsightsState, InsightsTab};
+use crate::features::insights::{InsightsView, InsightsViewModel};
 use crate::features::markets::{MarketsHeader, MarketsState, MarketsTab};
 use crate::features::portfolio::{PortfolioView, PortfolioViewModel};
 use crate::routing::{AppNav, Sheet};
@@ -70,7 +70,7 @@ pub struct ShellState {
     shown: Tab,
     scrolls: [ScrollController; 3],
     portfolio: PortfolioViewModel,
-    insights: InsightsState,
+    insights: InsightsViewModel,
     markets: MarketsState,
 }
 
@@ -87,7 +87,7 @@ impl Component for Shell {
             shown: Tab::default(),
             scrolls: std::array::from_fn(|_| ScrollController::new()),
             portfolio: PortfolioViewModel::new(repo),
-            insights: InsightsState::default(),
+            insights: InsightsViewModel::new(repo),
             markets: MarketsState::default(),
         }
     }
@@ -116,9 +116,9 @@ impl Component for Shell {
                 props,
                 vm: state.portfolio,
             })),
-            Tab::Insights => EitherOf3::B(component(InsightsTab {
+            Tab::Insights => EitherOf3::B(component(InsightsView {
                 props,
-                state: state.insights,
+                vm: state.insights,
             })),
             Tab::Markets => EitherOf3::C(component(MarketsTab {
                 props,
