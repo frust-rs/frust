@@ -406,6 +406,27 @@ fn accept_loop(
             Err(_) => thread::sleep(ACCEPT_POLL),
         }
     }
+    close_listener(listener);
+}
+
+/// Stops listening on `listener`, then closes it, so the port can be bound
+/// again as soon as this returns.
+///
+/// Closing alone does not guarantee that. A child process being spawned by any
+/// other thread holds a copy of the descriptor from its creation until its
+/// `exec`, the socket goes on listening through that copy, and a rebind in the
+/// window fails with "address already in use". `shutdown` acts on the socket
+/// itself, whoever else holds a descriptor for it. Linux takes a listening
+/// socket out of the listening state this way; a Unix that refuses the call is
+/// left with the plain close.
+fn close_listener(listener: TcpListener) {
+    #[cfg(unix)]
+    {
+        let socket = TcpStream::from(std::os::fd::OwnedFd::from(listener));
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+    #[cfg(not(unix))]
+    drop(listener);
 }
 
 /// One request, one response, then close — the `Connection: close` contract
@@ -1385,12 +1406,29 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A server on a fixed port below the ephemeral range of Linux, macOS and
+    /// Windows. A port the OS picked can be handed to any other process's
+    /// port-0 bind or outgoing connection the moment it is freed; one down
+    /// here cannot. The process id keeps concurrent test runs apart.
+    fn server_on_a_fixed_port(root: &Path) -> DevServer {
+        let first = 20_000 + (std::process::id() % 10_000) as u16;
+        (first..first + 100)
+            .find_map(|port| {
+                let options = ServeOptions {
+                    port,
+                    ..ServeOptions::default()
+                };
+                serve(root, options, None).ok()
+            })
+            .expect("a free port below the ephemeral range")
+    }
+
     /// Dropping the handle must free the port — a preview loop rebinds the
     /// same one on every restart.
     #[test]
     fn dropping_the_server_releases_the_port() {
         let root = artifact_root("rebind");
-        let server = test_server(&root);
+        let server = server_on_a_fixed_port(&root);
         let addr = server.local_addr();
         drop(server);
         let rebound = serve(
@@ -1405,5 +1443,22 @@ mod tests {
         assert_eq!(rebound.local_addr(), addr);
         rebound.shutdown();
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The port is free even while a second descriptor for the socket is
+    /// open, which is what a child being spawned by another thread holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_the_listener_frees_the_port_while_a_copy_of_it_is_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let copy = listener.try_clone().unwrap();
+        close_listener(listener);
+        // The second round starts from a port bound by number, as a restart does.
+        let listener = TcpListener::bind(addr).expect("free after a port-0 bind");
+        let second_copy = listener.try_clone().unwrap();
+        close_listener(listener);
+        TcpListener::bind(addr).expect("free after a bind by number");
+        drop((copy, second_copy));
     }
 }
