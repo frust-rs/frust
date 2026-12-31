@@ -78,8 +78,8 @@ use crate::cancel::ProgressThrottle;
 use crate::export::{copy_file_with, io_error};
 use crate::folder::write_into;
 use crate::{
-    CallOptions, CancelToken, ExportOutcome, FileDialogError, FileFilter, FileProgress,
-    FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
+    AddedAccess, CallOptions, CancelToken, ExportOutcome, FileDialogError, FileFilter,
+    FileProgress, FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// How long UIKit may take to attach the picker before the call gives up.
@@ -973,6 +973,15 @@ pub(crate) fn release_folder(state: GrantState, _token: &str) {
 pub(crate) fn release_added(state: GrantState, token: &str) {
     release_folder(state, token);
 }
+
+/// Each grant holds its own security scope, so a pick adds nothing that grants share.
+pub(crate) fn grant_added_access(_state: &GrantState) -> AddedAccess {
+    AddedAccess::None
+}
+
+/// There is no persisted write access to give back. The consumed grant's scope is left when
+/// `_state` drops, as for any dropped grant.
+pub(crate) fn release_added_write(_state: GrantState, _token: &str) {}
 
 pub(crate) fn export_file(
     request: Request,

@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    ExportOutcome, FileDialogError, FolderEntry, FolderGrant, ListOptions, Request, WriteOptions,
-    WrittenFile,
+    AddedAccess, ExportOutcome, FileDialogError, FolderEntry, FolderGrant, ListOptions, Request,
+    WriteOptions, WrittenFile,
 };
 
 /// Uninhabited: no grant is ever issued on these targets.
@@ -60,6 +60,12 @@ pub(crate) fn resolve_entry(
 pub(crate) fn release_folder(_state: GrantState, _token: &str) {}
 
 pub(crate) fn release_added(_state: GrantState, _token: &str) {}
+
+pub(crate) fn grant_added_access(state: &GrantState) -> AddedAccess {
+    match *state {}
+}
+
+pub(crate) fn release_added_write(_state: GrantState, _token: &str) {}
 
 pub(crate) fn export_file(
     _request: Request,

@@ -108,7 +108,8 @@
 //! Only [`pick_folder_for_writing`] persists write access. The token is the same
 //! either way: whether a grant is writable is asked of the persisted permission
 //! when it is picked or restored, and kept in [`GrantState`]. So is the access a
-//! pick newly took, which [`release_added`] gives back; the pick's own answer
+//! pick newly took, which [`release_added`] gives back ([`release_added_write`]
+//! only its write bit); the pick's own answer
 //! carries what was held before it, so a later pick cannot replace it. [`write_file`]
 //! creates a document in the tree's root folder and returns the name the provider
 //! reports for it, since providers pick a free name in their own way. The system
@@ -135,10 +136,12 @@ use jni::{Env, EnvUnowned, jni_sig, jni_str};
 
 use crate::cancel::ProgressThrottle;
 use crate::export::io_error;
-use crate::folder::{ACCESS_READ, ACCESS_WRITE, added_access};
+use crate::folder::{
+    ACCESS_READ, ACCESS_WRITE, added_access, added_access_kind, added_write_access,
+};
 use crate::{
-    CallOptions, CancelToken, EntryLocation, ExportOutcome, FileDialogError, FileProgress,
-    FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
+    AddedAccess, CallOptions, CancelToken, EntryLocation, ExportOutcome, FileDialogError,
+    FileProgress, FolderEntry, FolderGrant, Kind, ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// The Kotlin host's fully-qualified class name, in the dotted form
@@ -568,6 +571,19 @@ pub(crate) fn release_folder(_state: GrantState, token: &str) {
 pub(crate) fn release_added(state: GrantState, token: &str) {
     if state.added != 0 {
         release_tree_access(token, state.added);
+    }
+}
+
+/// What this grant's pick newly took.
+pub(crate) fn grant_added_access(state: &GrantState) -> AddedAccess {
+    added_access_kind(state.added)
+}
+
+/// Gives up only the write access this grant's pick newly took. Any thread.
+pub(crate) fn release_added_write(state: GrantState, token: &str) {
+    let access = added_write_access(state.added);
+    if access != 0 {
+        release_tree_access(token, access);
     }
 }
 

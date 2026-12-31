@@ -86,7 +86,9 @@ use std::sync::Arc;
 pub use cancel::CancelToken;
 pub use export::ExportOutcome;
 pub use filter::FileFilter;
-pub use folder::{EntryLocation, FolderEntry, FolderGrant, ListOptions, WriteOptions, WrittenFile};
+pub use folder::{
+    AddedAccess, EntryLocation, FolderEntry, FolderGrant, ListOptions, WriteOptions, WrittenFile,
+};
 
 /// Why a dialog call failed. Never carries paths; the detail goes to the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -322,7 +324,8 @@ impl FileDialog {
     /// [`FolderGrant::token`] while the grant is still honoured. On Android write access is a
     /// permission persisted per folder, so [releasing](FolderGrant::release) any grant on the
     /// folder ends it; see [`FolderGrant::is_writable`]. After a one-off export give the access
-    /// back with [`FolderGrant::release_added`], which leaves an older grant's alone. A platform
+    /// back with [`FolderGrant::release_added`], which leaves an older grant's alone, or only
+    /// the added write access with [`FolderGrant::release_added_write`]. A platform
     /// without writable folder access returns [`FileDialogError::Unsupported`].
     pub fn pick_folder_for_writing(self) -> Result<Option<FolderGrant>, FileDialogError> {
         self.options.check()?;
