@@ -34,6 +34,12 @@ rustflags tables must match, and the template's `[build]` table must be exactly 
 "build/rust"` — the root's config deliberately carries no `[build]` table, since this checkout's own
 `target/` is referenced directly by docs and CI and must not move.
 
+**The iOS app's names.** The scaffold's `Info.plist` sets `CFBundleName`, like
+`CFBundleDisplayName`, to `$(FRUST_DISPLAY_NAME)`, so system prompts that use the bundle name show
+the app's own. The target, scheme and product stay `Runner`. Nothing rewrites an existing app: edit
+`ios/Runner/Info.plist` by hand, setting `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is
+`$(PRODUCT_NAME)`, or to the app's name if `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
+
 **Platform embedding modules ship inside the shell crates, not templated.**
 `crates/frust-shell-android/platform/android/frust-embedding` and
 `crates/frust-shell-ios/platform/ios/FrustEmbedding` (each shell crate packages its embedding, so a

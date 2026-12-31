@@ -261,6 +261,10 @@ mod controls;
 // builder re-exporting what apps need.
 #[cfg(feature = "frust-api")]
 mod chrome;
+// Host-test access to the chrome slot, behind the NON-default `test-support`
+// feature (and compiled for this crate's own tests) — see the module's doc.
+#[cfg(all(feature = "frust-api", any(test, feature = "test-support")))]
+pub mod testing;
 // The typed event vocabulary (`EventPayload`) and the kind/detail codec every
 // interactive control's listener decodes through — platform-agnostic and
 // host-tested for the same reason `controls` is (see that module's `allow`).

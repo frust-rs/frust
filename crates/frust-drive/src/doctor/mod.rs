@@ -5,6 +5,7 @@
 mod android_sdk;
 mod cargo_ndk;
 mod cargo_packager;
+mod frust_version;
 mod mobile_targets;
 mod plugins;
 pub mod report;
@@ -22,6 +23,7 @@ mod xcode;
 pub use android_sdk::AndroidSdkValidator;
 pub use cargo_ndk::CargoNdkValidator;
 pub use cargo_packager::CargoPackagerValidator;
+pub use frust_version::{FrustVersion, check_frust_version};
 pub use mobile_targets::MobileTargetsValidator;
 pub use plugins::{PluginFinding, plugin_findings};
 pub use report::{Area, Component, ComponentStatus, DoctorReport, FixCommand, build_report};

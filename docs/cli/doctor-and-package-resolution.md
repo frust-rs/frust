@@ -30,6 +30,12 @@ or `platform_wiring`.
   plugin's pending edits, the limitation explaining one, and the add command — preceded by the hand
   edits (`PendingContribution::manual_edits`) when the add would refuse — or a note on a check that
   could not be made. Informational: it never moves `doctor`'s exit code.
+- **CLI and app versions** (`frust-drive::doctor::check_frust_version`): the CLI's own version is
+  compared, as an exact string, with the `frust-ui` entry of the `Cargo.lock` at the app's
+  workspace root. No lock file, no entry, or a path or git source give "unknown". Inside a project
+  (a `frust.toml`), `doctor` ends with one row: same, differs, or not compared and why. `frust
+  build` and `frust run` print one `warning:` line before any lane when the versions differ, and
+  nothing otherwise. It never fails a command or moves an exit code.
 
 ## Key Types
 
