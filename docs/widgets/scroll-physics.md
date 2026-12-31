@@ -137,6 +137,15 @@ local position, so it can lag when an ancestor moves without repainting and is i
 scaled ancestor. `on_long_press_cancel` runs on the next state-bearing pass after a system cancel;
 `Tester::long_press_then_drag` drives the sequence.
 
+**Standing down mid-press.** A surface that has not yet taken the drag stands down for a followed
+long press, a drag-and-drop session, a rich-text selection, the navigator's edge swipe, a second
+contact reported by a `pinch_detector` or `pan_zoom`, and a `GestureDetector`'s recognised drag
+across its axis (see [gestures.md](gestures.md)). At pointer `Down` each surface hands down two
+things: the veto cell that the first five write, and a separate counted drag hold
+(`scroll::DragHold`) that only a recognised cross-axis drag raises and lowers. The surface takes
+nothing over while either is raised, so a pinch above a dragging child and a drag that ends cannot
+lower each other.
+
 **Programmatic scroll (`scroll_controller.rs`).** `ScrollController` is a cloneable, reactive-free
 handle that every scroll surface's `.controller` attaches; one surface holds a handle at a time (the
 latest attach wins) and dropping the widget detaches it. With `.scrollbar(..)` and no app handle, a

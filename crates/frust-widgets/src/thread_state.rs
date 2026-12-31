@@ -5,9 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use frust_core::ScrollAxis;
+
 use crate::drag_claim::DragClaim;
 use crate::nav::{PageReach, SwipeClaimEntry};
-use crate::scroll::InnerScrollState;
+use crate::scroll::{DragHold, InnerScrollState};
 use crate::slivers::keep_alive::Requests;
 use crate::viewport::AxisFrame;
 
@@ -135,6 +137,14 @@ pub(crate) struct WidgetLocals {
     /// seam needs.
     pub(crate) multi_contact_veto: RefCell<Vec<Rc<Cell<bool>>>>,
 
+    /// The **drag holds** of the same surfaces, each with the axis its surface
+    /// scrolls along, innermost last: what a recognised axis drag reads to
+    /// hold off only the surfaces across its axis
+    /// (`scroll::ambient_scroll_vetoes_by_axis`). A scroll surface pushes both
+    /// stacks together; the hold is a counter apart from the veto cell, so a
+    /// drag that ends never lowers what another recognizer raised.
+    pub(crate) axis_veto: RefCell<Vec<(DragHold, ScrollAxis)>>,
+
     /// The viewports currently forwarding a primary `Down`, innermost last —
     /// what lets a nested viewport learn its enclosing surface's axis (the
     /// module docs' *Axis*). UI-thread-affine like the claim stack it shadows.
@@ -151,6 +161,7 @@ impl WidgetLocals {
             scroll_claim: RefCell::new(Vec::new()),
             drag_claim: RefCell::new(Vec::new()),
             multi_contact_veto: RefCell::new(Vec::new()),
+            axis_veto: RefCell::new(Vec::new()),
             viewport_frames: RefCell::new(Vec::new()),
         }
     }
@@ -181,7 +192,7 @@ mod tests {
     use super::with;
     use crate::drag_claim::{DragAxes, DragClaim};
     use crate::nav::{PageReach, SwipeClaimEntry};
-    use crate::scroll::InnerScrollState;
+    use crate::scroll::{DragHold, InnerScrollState};
     use crate::viewport::AxisFrame;
 
     #[test]
@@ -205,6 +216,9 @@ mod tests {
                 l.multi_contact_veto
                     .borrow_mut()
                     .push(Rc::new(Cell::new(true)));
+                l.axis_veto
+                    .borrow_mut()
+                    .push((DragHold::default(), ScrollAxis::Vertical));
                 l.viewport_frames.borrow_mut().push(Rc::new(AxisFrame {
                     claim,
                     axis: ScrollAxis::Vertical,

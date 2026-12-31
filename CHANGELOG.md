@@ -30,6 +30,13 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   text, and any other node gets ", <hint>" appended to its content description (the hint alone when
   the node has no label or text). A UI test that matches a content description exactly must match
   the label as a prefix or include the hint. What TalkBack speaks was not heard on a device.
+- `frust-widgets`: once a `GestureDetector`'s vertical or horizontal drag is recognised, enclosing
+  scroll surfaces on the other axis are held off until the press ends. Before, drift past the
+  scroll's slop took the press and cancelled the drag. This affects a press where a child's vertical
+  or horizontal drag was already recognised inside a scroll view on the other axis. Three cases are
+  unchanged: a surface on the drag's own axis, a pan recogniser, and one move that crosses both
+  slops, which the scroll surface still takes. Code that relied on the scroll taking over should use
+  a pan recogniser (`on_pan_update`), which holds nothing off.
 
 ### Added
 

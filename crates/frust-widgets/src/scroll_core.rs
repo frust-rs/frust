@@ -78,9 +78,9 @@ use crate::physics::{
     default_overscroll_effect, default_physics,
 };
 use crate::scroll::{
-    InnerScrollState, METRICS_FALLBACK_DPR, SETTLE_DECAY, SETTLE_STOP_PX, ScrollInfo,
+    DragHold, InnerScrollState, METRICS_FALLBACK_DPR, SETTLE_DECAY, SETTLE_STOP_PX, ScrollInfo,
     ambient_scroll_claim, crossed_refresh_trigger, inner_claim_state, stretch_about_edge,
-    with_scroll_claim, with_scroll_veto,
+    with_axis_scroll_veto, with_scroll_claim,
 };
 use crate::scroll_controller::{
     AnimateTo, ControllerCommand, ItemAlignment, ScrollBinding, ScrollCommand, ScrollController,
@@ -284,11 +284,18 @@ pub struct ScrollSurfaceCore {
     /// The live multi-contact veto a nested recognizer (`pinch_detector`,
     /// [`crate::pan_zoom()`]'s child-owned-press branch) raises for the rest of
     /// this gesture while it tracks more than the claimant's own contact
-    /// (`scroll.rs`'s *Multi-contact veto*). Checked on every `Move` at the
-    /// takeover site. Replaced with a fresh, unset cell on every `Down` (and
-    /// again on `Up`/`Cancel`) so a stale recognizer handle from a previous
-    /// gesture can never veto this one.
+    /// (`scroll.rs`'s *Multi-contact veto*), or a recognizer that owns the
+    /// press with one contact, such as a followed long press, holds until the
+    /// press ends. Checked on every `Move` at the takeover site. Replaced with
+    /// a fresh, unset cell on every `Down` (and again on `Up`/`Cancel`) so a
+    /// stale recognizer handle from a previous gesture can never veto this one.
     pub(crate) live_veto: Rc<Cell<bool>>,
+    /// How many drags recognised across this surface's axis hold it off
+    /// (`scroll.rs`'s *The drag hold*). Checked beside
+    /// [`ScrollSurfaceCore::live_veto`] and replaced with it, so a hold cannot
+    /// outlive its press; a cell of its own, so neither kind of recognizer can
+    /// lower what the other raised.
+    pub(crate) drag_hold: DragHold,
     /// Where this gesture's `Down` landed — the slop is measured from here.
     pub(crate) down_start: Point,
     /// The pointer position the previous drag `Move` was measured to.
@@ -364,6 +371,7 @@ impl Default for ScrollSurfaceCore {
             takes_at_down: None,
             claim_host: None,
             live_veto: Rc::new(Cell::new(false)),
+            drag_hold: DragHold::default(),
             down_start: Point::ZERO,
             last_drag: Point::ZERO,
             tracker: VelocityTracker::new(),
@@ -542,9 +550,9 @@ impl ScrollSurfaceCore {
 
     /// Clear every per-gesture flag a `Down` arms: the drag/armed flags, the
     /// `Down`-time claim snapshot, the sticky defer, yield and no-takeover
-    /// decisions, and a fresh, unset multi-contact veto cell (never the
-    /// previous one, which a since-torn-down recognizer may still hold a
-    /// clone of).
+    /// decisions, and a fresh, unset multi-contact veto cell and drag hold
+    /// (never the previous ones, which a since-torn-down recognizer may still
+    /// hold a clone of).
     fn reset_gesture(&mut self) {
         self.scrolling = false;
         self.down_active = false;
@@ -556,6 +564,7 @@ impl ScrollSurfaceCore {
         self.takes_at_down = None;
         self.claim_host = None;
         self.live_veto = Rc::new(Cell::new(false));
+        self.drag_hold = DragHold::default();
     }
 
     /// End a live drag because a controller command just took the position
@@ -1593,6 +1602,8 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
+        let hold = self.core().drag_hold.clone();
+        let axis = self.core().axis;
         // This surface's own drag-claim cell copies the ambient cell's
         // `host_defers` (a detector above opted into deferring to nested
         // drags), so the opt-in also reaches surfaces nested below this one.
@@ -1600,7 +1611,7 @@ pub(crate) trait ScrollSurface {
         let host_defers = drag_claim.get().host_defers;
         with_drag_claim(&drag_claim, || {
             with_scroll_claim(&claim, || {
-                with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+                with_axis_scroll_veto(axis, &hold, &veto, || self.forward_pointer(ctx, event))
             })
         });
         self.core_mut().inner_at_down = claim.get();
@@ -1678,8 +1689,12 @@ pub(crate) trait ScrollSurface {
             return EventResult::Handled;
         }
         let travel = along - axis_along(core.axis, core.down_start);
-        let armed =
-            !core.deferring && !core.yielding && !core.live_veto.get() && travel.abs() > TOUCH_SLOP;
+        // Two cells keep this surface out live: the veto any recognizer may
+        // write, and the hold that only drags across this axis raise. The hold
+        // adds this one term to the takeover condition and nothing else: a
+        // `Move` across both slops, seen here first, is still this surface's.
+        let held_off = core.live_veto.get() || core.drag_hold.is_held();
+        let armed = !core.deferring && !core.yielding && !held_off && travel.abs() > TOUCH_SLOP;
         let accepts = armed && {
             let metrics = self.metrics();
             self.core().physics.should_accept_user_offset(&metrics)
