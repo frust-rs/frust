@@ -44,7 +44,10 @@
 //! or an overscroll still past the top. When the surface reports that it is back
 //! in range, the pull settles even if a press is down, unless that press has
 //! taken the gesture. A taken gesture whose end never arrived settles at the
-//! next press. Neither one refreshes.
+//! next press. A surface can also return to range without reporting it (a
+//! press that halts its bounce-back, or a `Cancel`), so the end of a press this
+//! container armed, and any `Cancel`, settles a pull that no drag has taken.
+//! None of these refreshes.
 //!
 //! [`PullToRefreshView::disabled`] turns off the pull only. The content still
 //! receives every event, so a disabled list scrolls and its rows can be tapped.
@@ -932,8 +935,19 @@ impl Widget for PullToRefreshWidget {
             }
             PointerPhase::Up | PointerPhase::Cancel => {
                 // Never became a pull: hand the release to the content. A pull
-                // still showing here is the overscroll's to settle.
-                self.gesture = None;
+                // still showing here came from the overscroll route, and the
+                // surface may never report its return: a press that halts the
+                // bounce-back starts no settle, and a Cancel reports nothing.
+                // So the end of a press this container armed, and any Cancel,
+                // settles it. It never refreshes.
+                let armed = self.gesture.take().is_some();
+                if armed || pointer.phase == PointerPhase::Cancel {
+                    let shown = (self.status, self.pull.target());
+                    self.release_pull();
+                    if shown != (self.status, self.pull.target()) {
+                        ctx.request_redraw();
+                    }
+                }
                 route_event_single(&mut self.child, ctx, event)
             }
         }
@@ -2379,6 +2393,99 @@ mod tests {
         send(&mut widget, &mut state, Up, 100.0, 10.0);
         assert_eq!(first.borrow().phases, vec![Down, Up]);
         assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// A tap during the bounce-back halts the surface, which then never
+    /// reports its return to range. The end of that tap settles the pull, and
+    /// a later tap finds nothing left up.
+    #[test]
+    fn a_tap_that_halts_the_bounce_back_settles_the_pull() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let fed = |offset: f64, overscroll: f64| {
+            rows(&first, &second)
+                .scroll_offset(offset)
+                .overscroll(overscroll)
+        };
+        let scrolled = fed(40.0, 0.0);
+        let past_top = fed(0.0, -30.0);
+        let mid_bounce = fed(0.0, -12.0);
+        let mut widget = laid_out(&scrolled);
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        rebuilt(&scrolled, &past_top, &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert!(widget.pull() > 0.0);
+        first.borrow_mut().phases.clear();
+
+        // The tap's Down delivers one more value, still past the top; nothing
+        // after it ever reports 0.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&past_top, &mid_bounce, &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// A Cancel while the page is dragged past its top reports nothing, so the
+    /// Cancel itself settles the pull, armed press or not.
+    #[test]
+    fn a_cancel_while_overscrolled_settles_the_pull() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let fed = |offset: f64, overscroll: f64| {
+            rows(&first, &second)
+                .scroll_offset(offset)
+                .overscroll(overscroll)
+        };
+        let scrolled = fed(40.0, 0.0);
+        let past_top = fed(0.0, -30.0);
+        let mut widget = laid_out(&scrolled);
+        let mut state = Refreshes::default();
+
+        // Scrolled down, so the press arms nothing.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        rebuilt(&scrolled, &past_top, &mut widget);
+        assert!(widget.pull() > 0.0);
+        send(&mut widget, &mut state, Cancel, 100.0, 90.0);
+        assert_released(&widget);
+        first.borrow_mut().phases.clear();
+
+        // The reported overscroll is still the stale value; a tap changes nothing.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// While a refresh runs, the end of an armed press rests the pull at the
+    /// hold distance; it does not clear the indicator.
+    #[test]
+    fn an_armed_release_during_a_refresh_rests_at_the_hold_distance() {
+        use PointerPhase::{Down, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let idle = rows(&first, &second);
+        let busy = rows(&first, &second).refreshing(true);
+        let mut widget = laid_out(&idle);
+        rebuilt(&idle, &busy, &mut widget);
+        let mut state = Refreshes::default();
+        let resting = widget.pull.target();
+        assert!(resting > 0.0);
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(widget.pull.target(), resting);
+        assert_eq!(widget.status(), PullToRefreshStatus::Refreshing);
         assert_eq!(state.count, 0);
     }
 
