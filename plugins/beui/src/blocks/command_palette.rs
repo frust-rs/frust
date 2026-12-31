@@ -37,12 +37,12 @@
 //!
 //! # The keyboard, and why the field does not own it
 //!
-//! The panel widget intercepts `ArrowDown`/`ArrowUp`/`Enter` **before** routing
-//! to the wrapped field, and forwards everything else (characters, Backspace,
-//! within-text arrows). Escape is deliberately neither handled nor forwarded:
+//! The panel widget intercepts `ArrowDown`/`ArrowUp`, `Home`/`End`,
+//! `PageUp`/`PageDown` and `Enter` **before** routing to the wrapped field, and
+//! forwards everything else (characters, Backspace, within-text arrows). Escape is deliberately neither handled nor forwarded:
 //! the baseline field treats it as *blur* and would swallow the very key that
 //! closes the palette, so returning `Ignored` lets the enclosing host dismiss
-//! and play the exit ramp. That is the same three-key interception
+//! and play the exit ramp. That is the interception
 //! `plugins/shadcn/src/components/command.rs` established, and the reason this
 //! block does not reuse [`crate::components::combobox`], whose own module docs
 //! record that a wrapped field leaves it with no keyboard navigation at all.
@@ -95,12 +95,14 @@
 //!   `badge` an arbitrary node; the catalog has no icon vocabulary and no
 //!   arbitrary-child protocol here, so a row is its label plus its `hint`
 //!   ([`CommandPaletteItem::hint`], upstream's trailing `kbd`).
-//! - **A long list clips rather than scrolls.** Upstream's list is
-//!   `overflow-y-auto`; a scrollable panel would have to mount a
-//!   [`frust::scroll_view`] inside a host, which the overlay seam forbids.
-//!   [`PALETTE_MAX_HEIGHT_FRACTION`] caps the panel at upstream's `60vh` and the
-//!   rows beyond it are clipped — the same cap-and-clip
-//!   [`crate::components::combobox`] takes.
+//! - **A long list scrolls inside this widget, with no fling and no
+//!   scrollbar.** Upstream's list is `overflow-y-auto`; a [`frust::scroll_view`]
+//!   cannot be mounted here, because the overlay seam forbids one inside a host.
+//!   [`PALETTE_MAX_HEIGHT_FRACTION`] caps the panel at upstream's `60vh`, and the
+//!   widget keeps its own offset for the rows beyond it: a wheel or trackpad
+//!   over the panel and a drag on the list move it, and the navigation keys
+//!   scroll the highlighted row into view. The query row stays put. A new row
+//!   set and a fresh open both start at the top.
 //! - **No auto-focus on open.** There is no focus-on-appear hook; the host
 //!   claims focus on the first press that lands on it, which is what makes the
 //!   arrows, Enter and Escape reachable. Recorded by
@@ -121,12 +123,13 @@ use std::time::Duration;
 use frust::authoring::{
     Action, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color,
     ErasedArgCallback, ErasedCallback, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx,
-    NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, SemanticsCtx,
-    Size, Vec2, View, Widget, build_child, erase_callback, erase_callback_arg, rebuild_child,
-    route_event_single, teardown_child,
+    NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, ScrollDelta,
+    SemanticsCtx, Size, Vec2, View, Widget, build_child, erase_callback, erase_callback_arg,
+    rebuild_child, route_event_single, teardown_child,
     text::{FontWeight, TextStyle},
     visit_children,
 };
+use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
 use frust::{FrameTime, SpringDescription, Theme, text_input};
 
 use crate::components::popover::{PanelChrome, lerp, paint_panel, resolve_panel};
@@ -614,8 +617,21 @@ struct Row {
     kind: RowKind,
     label: LabelRun,
     hint: Option<LabelRun>,
-    /// The row's box in the panel's own space.
+    /// The row's box in the panel's own space with the list at the top;
+    /// [`CommandPaletteWidget::scrolled`] gives where it is now.
     rect: Rect,
+}
+
+/// A press the list has captured.
+#[derive(Clone, Copy, Debug)]
+struct ListPress {
+    /// The row the press armed; `None` when it began between rows, and once it
+    /// has become a pan.
+    armed: Option<usize>,
+    /// Where the press began.
+    start_y: f64,
+    /// Once the press is a pan, the pointer height the offset has followed to.
+    pan_y: Option<f64>,
 }
 
 /// The retained widget for a command palette's panel.
@@ -630,8 +646,8 @@ pub struct CommandPaletteWidget {
     kbd: LabelRun,
     /// The highlighted row, as an index into [`rows`](Self::rows).
     active: Option<usize>,
-    /// The row a primary `Down` armed.
-    armed: Option<usize>,
+    /// The primary press in flight on the list.
+    press: Option<ListPress>,
     /// The pill's travel between rows, `0.0` at `pill_from`, `1.0` at the active
     /// row.
     pill: Lane,
@@ -645,6 +661,14 @@ pub struct CommandPaletteWidget {
     /// The query row's own bottom edge, so the event pass can tell the field's
     /// band from the list's.
     list_top: f64,
+    /// The height of the list's viewport: the panel below
+    /// [`list_top`](Self::list_top).
+    viewport_height: f64,
+    /// The height of the whole list, its padding included.
+    content_height: f64,
+    /// How far the list is scrolled, from `0.0` to
+    /// [`max_scroll`](Self::max_scroll).
+    scroll: f64,
     on_query_change: ErasedArgCallback<String>,
     on_select: ErasedArgCallback<usize>,
     on_close: ErasedCallback,
@@ -670,9 +694,87 @@ impl CommandPaletteWidget {
         self.rows.len()
     }
 
-    /// One row's box in the panel's own space.
+    /// One row's box in the panel's own space, at the current scroll offset. A
+    /// row scrolled out of view lies outside the list's part of the panel.
     pub fn row_rect(&self, index: usize) -> Option<Rect> {
-        self.rows.get(index).map(|row| row.rect)
+        self.rows.get(index).map(|row| self.scrolled(row.rect))
+    }
+
+    /// The part of a `width`-wide panel the rows show through.
+    fn viewport(&self, width: f64) -> Rect {
+        Rect::new(
+            0.0,
+            self.list_top,
+            width,
+            self.list_top + self.viewport_height,
+        )
+    }
+
+    /// The largest scroll offset; zero when every row fits.
+    fn max_scroll(&self) -> f64 {
+        (self.content_height - self.viewport_height).max(0.0)
+    }
+
+    /// `rect`, laid out with the list at the top, where it is now.
+    fn scrolled(&self, rect: Rect) -> Rect {
+        rect - Vec2::new(0.0, self.scroll)
+    }
+
+    /// Scroll to `offset`, clamped to the list. Returns how far the list moved.
+    fn scroll_to(&mut self, offset: f64) -> f64 {
+        let before = self.scroll;
+        self.scroll = offset.clamp(0.0, self.max_scroll());
+        self.scroll - before
+    }
+
+    /// [`scroll_to`](Self::scroll_to) for a user's scroll: asks for a repaint
+    /// (never a layout) and reports the motion. Returns whether the list moved.
+    fn scroll_by(&mut self, ctx: &mut EventCtx, amount: f64) -> bool {
+        let moved = self.scroll_to(self.scroll + amount);
+        if moved == 0.0 {
+            return false;
+        }
+        ctx.report_scroll_consumed(Vec2::new(0.0, moved));
+        ctx.request_redraw();
+        true
+    }
+
+    /// Scroll the least distance that shows the highlighted row whole. The first
+    /// and last commands bring the list's own end with them: its padding, and
+    /// the heading over the first. Returns whether the list moved.
+    fn reveal_active(&mut self) -> bool {
+        let Some((index, row)) = self.active.and_then(|i| Some((i, self.rows.get(i)?))) else {
+            return false;
+        };
+        let top = row.rect.y0 - self.list_top;
+        let bottom = row.rect.y1 - self.list_top;
+        let with_end = (
+            if self.first_item() == Some(index) {
+                0.0
+            } else {
+                top
+            },
+            if index + 1 == self.rows.len() {
+                self.content_height
+            } else {
+                bottom
+            },
+        );
+        let mut offset = self.scroll;
+        // The row goes last, so it wins in a viewport too short for both.
+        for (top, bottom) in [with_end, (top, bottom)] {
+            if top < offset {
+                offset = top;
+            } else if bottom > offset + self.viewport_height {
+                offset = (bottom - self.viewport_height).min(top);
+            }
+        }
+        self.scroll_to(offset) != 0.0
+    }
+
+    /// How many whole rows fit the list's viewport, at least one.
+    fn page_rows(&self) -> isize {
+        ((self.viewport_height / PALETTE_ROW_HEIGHT).floor() as isize).max(1)
     }
 
     /// The rows the current `items`/`query` pair renders to: a heading opens
@@ -710,11 +812,12 @@ impl CommandPaletteWidget {
 
     /// Adopt a freshly-built row set, returning the flags it costs.
     ///
-    /// The highlight returns to the first row, which is where upstream's
+    /// The list returns to its top and the highlight to the first row, which is where upstream's
     /// query-stamped cursor also lands once it is dropped.
     fn adopt_rows(&mut self, rows: Vec<Row>) -> ChangeFlags {
         self.rows = rows;
-        self.armed = None;
+        self.press = None;
+        self.scroll = 0.0;
         let first = self.first_item();
         self.active = first;
         self.pill = Lane::at_rest(Ramp::spring(PALETTE_PILL_SPRING), 1.0);
@@ -757,8 +860,8 @@ impl CommandPaletteWidget {
         true
     }
 
-    /// The pill's rect right now — its resting row's box once the travel has
-    /// settled.
+    /// The pill's rect right now, in the space of [`Row::rect`] — its resting
+    /// row's box once the travel has settled.
     fn pill_rect(&self) -> Rect {
         if self.pill_from.is_zero_area() && self.pill_to.is_zero_area() {
             return self
@@ -797,11 +900,16 @@ impl CommandPaletteWidget {
         Some(items[at.saturating_add(step).clamp(0, last) as usize])
     }
 
-    /// The selectable row `position` (in the panel's own space) lands on.
-    fn row_at(&self, position: Point) -> Option<usize> {
+    /// The selectable row `position` (in the panel's own space) lands on, in a
+    /// `width`-wide panel. A row's clipped part is not there to be hit.
+    fn row_at(&self, position: Point, width: f64) -> Option<usize> {
+        if !self.viewport(width).contains(position) {
+            return None;
+        }
+        let content = position + Vec2::new(0.0, self.scroll);
         self.rows
             .iter()
-            .position(|row| matches!(row.kind, RowKind::Item(_)) && row.rect.contains(position))
+            .position(|row| matches!(row.kind, RowKind::Item(_)) && row.rect.contains(content))
     }
 
     /// The stagger the rows arrive on.
@@ -886,7 +994,7 @@ impl<State: 'static> View<State> for PalettePanelView<State> {
             config,
             kbd: LabelRun::new(PALETTE_KBD_LABEL),
             active: first,
-            armed: None,
+            press: None,
             pill: Lane::at_rest(Ramp::spring(PALETTE_PILL_SPRING), 1.0),
             pill_from: Rect::ZERO,
             pill_to: Rect::ZERO,
@@ -896,6 +1004,9 @@ impl<State: 'static> View<State> for PalettePanelView<State> {
             ),
             entered_at: None,
             list_top: PALETTE_INPUT_HEIGHT,
+            viewport_height: 0.0,
+            content_height: 0.0,
+            scroll: 0.0,
             on_query_change: erase_callback_arg(&self.on_query_change),
             on_select: erase_callback_arg(&self.on_select),
             on_close: erase_callback(&self.close_callback()),
@@ -927,11 +1038,16 @@ impl<State: 'static> View<State> for PalettePanelView<State> {
         }
         if reopened {
             // A fresh open episode: the stagger is timed from the frame the
-            // panel next paints, and the highlight returns to the first row.
+            // panel next paints, the list returns to its top, and the highlight
+            // returns to the first row with the pill already seated on it.
             element.entered_at = None;
-            element.armed = None;
+            element.press = None;
+            element.scroll = 0.0;
             let first = element.first_item();
             element.active = first;
+            element.pill = Lane::at_rest(Ramp::spring(PALETTE_PILL_SPRING), 1.0);
+            element.pill_from = Rect::ZERO;
+            element.pill_to = Rect::ZERO;
             flags |= ChangeFlags::PAINT;
         }
         // Closures are not comparable; reinstalling the adapters is cheap.
@@ -1045,7 +1161,12 @@ impl Widget for CommandPaletteWidget {
             self.pill_from = seat;
             self.pill_to = seat;
         }
-        bc.constrain(Size::new(width, y + PALETTE_LIST_PADDING))
+        let end = y + PALETTE_LIST_PADDING;
+        let size = bc.constrain(Size::new(width, end));
+        self.content_height = end - self.list_top;
+        self.viewport_height = (size.height - self.list_top).max(0.0);
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        size
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -1134,6 +1255,7 @@ impl Widget for CommandPaletteWidget {
         }
         match event {
             InputEvent::Pointer(p) => self.handle_pointer(ctx, event, p),
+            InputEvent::Scroll { position, delta } => self.handle_scroll(ctx, *position, *delta),
             _ => EventResult::Ignored,
         }
     }
@@ -1145,6 +1267,8 @@ impl Widget for CommandPaletteWidget {
         // The field contributes its own `TextInput` node.
         self.field.semantics_child(ctx);
         let active = self.active;
+        let origin = ctx.origin().to_vec2();
+        let viewport = self.viewport(ctx.size().width);
         ctx.push_container(
             Role::ListBox,
             |_| {},
@@ -1153,11 +1277,25 @@ impl Widget for CommandPaletteWidget {
                     if !matches!(row.kind, RowKind::Item(_)) {
                         continue;
                     }
-                    ctx.push_node(Role::ListBoxOption, |node| {
-                        node.set_label(row.label.content());
-                        node.set_selected(active == Some(index));
-                        node.add_action(Action::Click);
-                    });
+                    let shown = self.scrolled(row.rect).intersect(viewport);
+                    let reachable = !shown.is_zero_area();
+                    let publish = |ctx: &mut SemanticsCtx| {
+                        ctx.push_node(Role::ListBoxOption, |node| {
+                            node.set_label(row.label.content());
+                            node.set_selected(active == Some(index));
+                            node.set_bounds(access_rect(shown + origin));
+                            if reachable {
+                                node.add_action(Action::Click);
+                            }
+                        });
+                    };
+                    if reachable {
+                        publish(ctx);
+                    } else {
+                        // A tap synthesized at a row out of view would land on
+                        // whatever lies there instead.
+                        ctx.without_tap_fallback(publish);
+                    }
                 }
             },
         );
@@ -1173,9 +1311,79 @@ impl Widget for CommandPaletteWidget {
     }
 }
 
+/// A window-space `rect` as an accessibility node's bounds.
+fn access_rect(rect: Rect) -> frust::accesskit::Rect {
+    frust::accesskit::Rect {
+        x0: rect.x0,
+        y0: rect.y0,
+        x1: rect.x1,
+        y1: rect.y1,
+    }
+}
+
 impl CommandPaletteWidget {
-    /// The `Widget::event` key arm: three intercepted keys, Escape left for the
-    /// host, everything else the field's — see the [module docs](self).
+    /// Move the highlight to `next` for a navigation key, scrolling it into
+    /// view. Answered even at an end, so the key never reaches the field.
+    fn navigate(&mut self, ctx: &mut EventCtx, next: Option<usize>) -> EventResult {
+        let highlighted = self.set_active(next);
+        let scrolled = self.reveal_active();
+        if highlighted || scrolled {
+            ctx.request_redraw();
+        }
+        EventResult::Handled
+    }
+
+    /// The `Widget::event` scroll arm: a wheel or trackpad anywhere over the
+    /// panel moves the list, and is handled only while the list moves.
+    fn handle_scroll(
+        &mut self,
+        ctx: &mut EventCtx,
+        position: Point,
+        delta: ScrollDelta,
+    ) -> EventResult {
+        if !inside(position, ctx.size()) {
+            return EventResult::Ignored;
+        }
+        let dy = match delta {
+            ScrollDelta::Lines(_, y) => y * WHEEL_LINE_PX,
+            ScrollDelta::Pixels(_, y) => y,
+        };
+        if self.scroll_by(ctx, dy) {
+            EventResult::Handled
+        } else {
+            EventResult::Ignored
+        }
+    }
+
+    /// Follow a `Move` of the captured `press` at height `y`: past
+    /// [`TOUCH_SLOP`] it disarms its row and pans the list, by the travel beyond
+    /// the slop. Returns whether the press is a pan. A list that fits has
+    /// nothing to pan, so its press stays a press.
+    fn track_pan(&mut self, ctx: &mut EventCtx, press: ListPress, y: f64) -> bool {
+        let from = match press.pan_y {
+            Some(from) => from,
+            None => {
+                let travel = y - press.start_y;
+                if self.max_scroll() <= 0.0 || travel.abs() <= TOUCH_SLOP {
+                    return false;
+                }
+                press.start_y + TOUCH_SLOP.copysign(travel)
+            }
+        };
+        self.press = Some(ListPress {
+            armed: None,
+            pan_y: Some(y),
+            ..press
+        });
+        // The content follows the pointer, so a finger moving up reveals later
+        // rows.
+        self.scroll_by(ctx, from - y);
+        true
+    }
+
+    /// The `Widget::event` key arm: the navigation keys and Enter intercepted,
+    /// Escape left for the host, everything else the field's — see the
+    /// [module docs](self).
     fn handle_key(
         &mut self,
         ctx: &mut EventCtx,
@@ -1186,18 +1394,14 @@ impl CommandPaletteWidget {
             // Neither handled nor forwarded: the field reads Escape as a blur,
             // and the host must see it to dismiss.
             Key::Named(NamedKey::Escape) => EventResult::Ignored,
-            Key::Named(NamedKey::ArrowDown) => {
-                if self.set_active(self.step_active(1)) {
-                    ctx.request_redraw();
-                }
-                EventResult::Handled
+            Key::Named(NamedKey::ArrowDown) => self.navigate(ctx, self.step_active(1)),
+            Key::Named(NamedKey::ArrowUp) => self.navigate(ctx, self.step_active(-1)),
+            Key::Named(NamedKey::Home) => self.navigate(ctx, self.step_active(isize::MIN)),
+            Key::Named(NamedKey::End) => self.navigate(ctx, self.step_active(isize::MAX)),
+            Key::Named(NamedKey::PageDown) => {
+                self.navigate(ctx, self.step_active(self.page_rows()))
             }
-            Key::Named(NamedKey::ArrowUp) => {
-                if self.set_active(self.step_active(-1)) {
-                    ctx.request_redraw();
-                }
-                EventResult::Handled
-            }
+            Key::Named(NamedKey::PageUp) => self.navigate(ctx, self.step_active(-self.page_rows())),
             Key::Named(NamedKey::Enter) => {
                 let Some(row) = self.active else {
                     return EventResult::Ignored;
@@ -1223,15 +1427,23 @@ impl CommandPaletteWidget {
         if !presses(p) && p.phase != PointerPhase::Move {
             return EventResult::Ignored;
         }
-        if p.position.y < self.list_top || self.field.is_active() {
-            return route_event_single(&mut self.field, ctx, event);
+        // A press the list captured stays the list's wherever it travels.
+        if self.press.is_none() {
+            if p.position.y < self.list_top || self.field.is_active() {
+                return route_event_single(&mut self.field, ctx, event);
+            }
+            if !inside(p.position, ctx.size()) {
+                return EventResult::Ignored;
+            }
         }
-        if !inside(p.position, ctx.size()) {
-            return EventResult::Ignored;
-        }
-        let row = self.row_at(p.position);
+        let row = self.row_at(p.position, ctx.size().width);
         match p.phase {
             PointerPhase::Move => {
+                if let Some(press) = self.press
+                    && self.track_pan(ctx, press, p.position.y)
+                {
+                    return EventResult::Handled;
+                }
                 // Claimed after the field routing above (the claim-ordering
                 // rule).
                 if row.is_some() {
@@ -1244,30 +1456,37 @@ impl CommandPaletteWidget {
                 EventResult::Ignored
             }
             PointerPhase::Down => {
-                let Some(row) = row else {
+                // A press between rows can still pan a list that scrolls.
+                if row.is_none() && self.max_scroll() <= 0.0 {
                     return EventResult::Ignored;
-                };
+                }
                 // Focus is what routes the arrows and Enter here afterwards.
                 ctx.request_focus();
                 ctx.capture_pointer();
-                self.armed = Some(row);
-                if self.set_active(Some(row)) {
+                self.press = Some(ListPress {
+                    armed: row,
+                    start_y: p.position.y,
+                    pan_y: None,
+                });
+                if row.is_some() && self.set_active(row) {
                     ctx.request_redraw();
                 }
                 EventResult::Handled
             }
             PointerPhase::Up => {
-                let Some(armed) = self.armed.take() else {
+                let Some(press) = self.press.take() else {
                     return EventResult::Ignored;
                 };
-                if row == Some(armed) {
+                if let Some(armed) = press.armed
+                    && row == Some(armed)
+                {
                     self.select(ctx, armed);
                 }
                 EventResult::Handled
             }
-            // A `Cancel` arm never reaches app state — it only drops the arm.
+            // A `Cancel` arm never reaches app state — it only drops the press.
             PointerPhase::Cancel => {
-                if self.armed.take().is_none() {
+                if self.press.take().is_none() {
                     return EventResult::Ignored;
                 }
                 EventResult::Handled
@@ -1275,7 +1494,8 @@ impl CommandPaletteWidget {
         }
     }
 
-    /// Paint the active pill and every row, each on its own stagger slot.
+    /// Paint the active pill and every row in view, each on its own stagger
+    /// slot, clipped to the list's viewport and shifted by its scroll offset.
     fn paint_rows(
         &mut self,
         ctx: &mut PaintCtx,
@@ -1300,6 +1520,10 @@ impl CommandPaletteWidget {
             ctx.request_frame();
         }
 
+        let viewport = self.viewport(ctx.size().width);
+        scene.push_clip(origin + viewport.origin().to_vec2(), viewport.size());
+        let origin = origin - Vec2::new(0.0, self.scroll);
+
         // The shared active pill, under the rows — one `layoutId` rect.
         let alpha = self.pill_alpha.value().clamp(0.0, 1.0) as f32;
         if alpha > 0.0 {
@@ -1320,6 +1544,10 @@ impl CommandPaletteWidget {
                 continue;
             }
             let lift = Vec2::new(0.0, (1.0 - revealed) * PALETTE_ROW_LIFT);
+            let shown = self.scrolled(row.rect) + lift;
+            if shown.y1 <= viewport.y0 || shown.y0 >= viewport.y1 {
+                continue;
+            }
             let layered = revealed < 1.0;
             if layered {
                 scene.push_layer(
@@ -1333,6 +1561,7 @@ impl CommandPaletteWidget {
                 scene.pop_layer();
             }
         }
+        scene.pop_clip();
     }
 }
 
@@ -1425,6 +1654,7 @@ mod tests {
         state: App,
         tcx: TextContext,
         controller: CommandPaletteController,
+        items: fn() -> Vec<CommandPaletteItem>,
         clock: f64,
     }
 
@@ -1439,6 +1669,7 @@ mod tests {
                 state: App::default(),
                 tcx: TextContext::new(),
                 controller: CommandPaletteController::new(),
+                items,
                 clock: 0.0,
             };
             h.root.set_theme(Box::new(theme));
@@ -1451,6 +1682,7 @@ mod tests {
         fn step(&mut self, ms: f64) {
             self.clock += ms;
             let controller = self.controller.clone();
+            let items = self.items;
             let mut logic = move |s: &mut App| {
                 frust::stack().child(
                     command_palette(
@@ -1840,6 +2072,445 @@ mod tests {
             (h.pill().y0 - (row_top + PALETTE_ROW_HEIGHT)).abs() < 0.001,
             "the pill followed the pointer"
         );
+    }
+
+    // ---- Scrolling ---------------------------------------------------------
+
+    /// How many commands [`many_items`] has: far more than the panel can show.
+    const MANY: usize = 30;
+
+    /// The list's own height below the query row's rule, for one heading over
+    /// `rows` commands.
+    fn content_height(rows: usize) -> f64 {
+        expected_height(1, rows) - PALETTE_INPUT_HEIGHT - style::BORDER_WIDTH
+    }
+
+    fn numbered(count: usize) -> Vec<CommandPaletteItem> {
+        (0..count)
+            .map(|n| command_palette_item(format!("Command {n:02}")))
+            .collect()
+    }
+
+    fn many_items() -> Vec<CommandPaletteItem> {
+        numbered(MANY)
+    }
+
+    fn three_items() -> Vec<CommandPaletteItem> {
+        numbered(3)
+    }
+
+    /// Whether two window coordinates are the same place.
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[track_caller]
+    fn assert_offset(h: &mut Harness, expected: f64) {
+        let offset = h.offset();
+        assert!(near(offset, expected), "scrolled {offset}, not {expected}");
+    }
+
+    /// One command as the accessibility tree describes it.
+    struct Described {
+        bounds: Rect,
+        selected: bool,
+        clickable: bool,
+    }
+
+    impl Harness {
+        fn opened_with(items: fn() -> Vec<CommandPaletteItem>) -> Self {
+            let mut h = Self::new();
+            h.items = items;
+            h.settle();
+            h.open();
+            h
+        }
+
+        /// Dispatch `event`, returning what the root made of it.
+        fn send(&mut self, event: InputEvent) -> frust::authoring::EventOutcome {
+            self.root.event(&mut self.state, &event)
+        }
+
+        /// The list's viewport in window space.
+        fn list(&mut self) -> Rect {
+            let panel = self.panel();
+            Rect::new(
+                panel.x0,
+                panel.y0 + PALETTE_INPUT_HEIGHT + style::BORDER_WIDTH,
+                panel.x1,
+                panel.y1,
+            )
+        }
+
+        fn described(&self) -> Vec<Described> {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::ListBoxOption)
+                .map(|(_, node)| {
+                    let b = node.bounds().expect("a row's bounds");
+                    Described {
+                        bounds: Rect::new(b.x0, b.y0, b.x1, b.y1),
+                        selected: node.is_selected() == Some(true),
+                        clickable: node.supports_action(Action::Click),
+                    }
+                })
+                .collect()
+        }
+
+        /// The index of the highlighted command.
+        fn highlighted(&self) -> usize {
+            self.described()
+                .iter()
+                .position(|row| row.selected)
+                .expect("a highlighted command")
+        }
+
+        /// The scroll offset, read off the highlight's painted place.
+        fn offset(&mut self) -> f64 {
+            let index = self.highlighted() as f64;
+            self.first_row_top() + index * PALETTE_ROW_HEIGHT - self.pill().y0
+        }
+
+        /// The largest offset the list allows.
+        fn max_offset(&mut self) -> f64 {
+            content_height((self.items)().len()) - self.list().height()
+        }
+
+        fn wheel(&mut self, dy: f64) -> frust::authoring::EventOutcome {
+            let position = self.list().center();
+            self.send(InputEvent::Scroll {
+                position,
+                delta: ScrollDelta::Pixels(0.0, dy),
+            })
+        }
+
+        /// Assert that command `index` is highlighted and painted whole inside
+        /// the list's viewport.
+        #[track_caller]
+        fn assert_highlight_in_view(&mut self, index: usize) {
+            assert_eq!(self.highlighted(), index);
+            let (list, pill) = (self.list(), self.pill());
+            assert!(
+                pill.y0 >= list.y0 - 1e-6 && pill.y1 <= list.y1 + 1e-6,
+                "command {index} at {pill:?} is outside {list:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_list_starts_at_its_top_and_is_clipped_to_the_part_below_the_query() {
+        let mut h = Harness::opened_with(many_items);
+        let list = h.list();
+        assert!(content_height(MANY) > list.height());
+        assert_offset(&mut h, 0.0);
+        let clips = h.read().clips;
+        assert!(
+            clips
+                .iter()
+                .any(|(at, size, _)| near(at.y, list.y0) && near(at.y + size.height, list.y1)),
+            "the rows are clipped below the query row: {clips:?}"
+        );
+    }
+
+    #[test]
+    fn a_wheel_scrolls_the_list_clamps_and_is_handled_only_while_it_moves() {
+        let mut h = Harness::opened_with(many_items);
+        assert!(!h.wheel(-50.0).handled, "already at the top");
+
+        let outcome = h.wheel(50.0);
+        assert!(outcome.handled && outcome.needs_redraw);
+        assert_eq!(outcome.scroll_consumed, Vec2::new(0.0, 50.0));
+        assert_offset(&mut h, 50.0);
+
+        // A wheel line is the shared line step, and the whole panel takes it.
+        let over_query = h.panel().origin() + Vec2::new(200.0, PALETTE_INPUT_HEIGHT / 2.0);
+        let line = InputEvent::Scroll {
+            position: over_query,
+            delta: ScrollDelta::Lines(0.0, 1.0),
+        };
+        assert!(h.send(line).handled);
+        assert_offset(&mut h, 50.0 + WHEEL_LINE_PX);
+
+        assert!(h.wheel(10_000.0).handled);
+        let max = h.max_offset();
+        assert!(near(h.offset(), max), "clamped at the end");
+        assert!(!h.wheel(50.0).handled, "nothing left to scroll");
+        assert_eq!(h.highlighted(), 0, "a wheel leaves the highlight alone");
+    }
+
+    /// Read off the widget's own context: the root counts every handled event as
+    /// layout dirt, whatever the widget asked for.
+    #[test]
+    fn a_change_of_offset_asks_for_a_repaint_and_no_layout() {
+        let panel = PalettePanelView::<App> {
+            items: many_items(),
+            query: String::new(),
+            config: Rc::new(RefCell::new(PaletteConfig {
+                open: true,
+                placeholder: String::new(),
+                empty: String::new(),
+            })),
+            controller: Rc::new(RefCell::new(None)),
+            on_query_change: Rc::new(|_, _| {}),
+            on_select: Rc::new(|_, _| {}),
+            on_open_change: Rc::new(RefCell::new(None)),
+        };
+        let mut counter = 0u64;
+        let mut widget = View::<App>::build(&panel, &mut BuildCtx::new(&mut counter));
+        let size = Size::new(500.0, 400.0);
+        let mut tcx = TextContext::new();
+        let mut layout = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        widget.layout(&mut layout, &BoxConstraints::tight(size));
+        assert!(widget.max_scroll() > 0.0);
+
+        let at = Point::new(250.0, 200.0);
+        let wheel = InputEvent::Scroll {
+            position: at,
+            delta: ScrollDelta::Pixels(0.0, 40.0),
+        };
+        let end = InputEvent::Key(KeyEvent {
+            key: Key::Named(NamedKey::End),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        let up = Point::new(at.x, at.y - TOUCH_SLOP - 10.0);
+        let mut state = App::default();
+        for (event, moves) in [
+            (wheel, true),
+            (pointer(PointerPhase::Down, at.x, at.y), false),
+            (pointer(PointerPhase::Move, up.x, up.y), true),
+            (pointer(PointerPhase::Up, up.x, up.y), false),
+            (end, true),
+        ] {
+            let before = widget.scroll;
+            let mut ctx = EventCtx::new(&mut state, Point::ORIGIN, size);
+            widget.event(&mut ctx, &event);
+            assert!(!ctx.needs_layout(), "{event:?}");
+            assert_eq!(widget.scroll != before, moves, "{event:?}");
+            assert!(ctx.needs_redraw() || !moves, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn the_arrows_keep_the_highlight_in_view_over_the_whole_list() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        for index in 1..MANY {
+            h.key(NamedKey::ArrowDown);
+            h.assert_highlight_in_view(index);
+        }
+        let max = h.max_offset();
+        assert!(
+            near(h.offset(), max),
+            "the last command brings the list's bottom padding with it"
+        );
+        for index in (0..MANY - 1).rev() {
+            h.key(NamedKey::ArrowUp);
+            h.assert_highlight_in_view(index);
+        }
+        assert_offset(&mut h, 0.0);
+        assert_eq!(h.state.query, "", "no arrow reached the field");
+    }
+
+    #[test]
+    fn an_arrow_at_the_end_brings_a_highlight_scrolled_away_back_into_view() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        h.wheel(10_000.0);
+        assert!(h.offset() > 0.0);
+        h.key(NamedKey::ArrowUp);
+        h.assert_highlight_in_view(0);
+    }
+
+    #[test]
+    fn home_end_and_the_page_keys_move_the_highlight_and_show_it() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        h.key(NamedKey::End);
+        h.assert_highlight_in_view(MANY - 1);
+        h.key(NamedKey::Home);
+        h.assert_highlight_in_view(0);
+        assert_offset(&mut h, 0.0);
+
+        let page = (h.list().height() / PALETTE_ROW_HEIGHT).floor() as usize;
+        assert!(page > 1 && page * 2 < MANY);
+        h.key(NamedKey::PageDown);
+        h.assert_highlight_in_view(page);
+        h.key(NamedKey::PageDown);
+        h.assert_highlight_in_view(page * 2);
+        h.key(NamedKey::PageUp);
+        h.assert_highlight_in_view(page);
+        h.key(NamedKey::PageUp);
+        h.assert_highlight_in_view(0);
+        h.key(NamedKey::PageUp);
+        h.assert_highlight_in_view(0);
+    }
+
+    #[test]
+    fn home_and_end_do_not_move_the_fields_caret() {
+        let mut h = Harness::opened_with(many_items);
+        h.type_query("o");
+        h.focus_query();
+        h.key(NamedKey::End);
+        h.key(NamedKey::Home);
+        h.event(InputEvent::EditCommand(EditCommand::Paste("m".to_string())));
+        h.settle();
+        assert_eq!(h.state.query, "om", "the caret stayed after the \"o\"");
+    }
+
+    #[test]
+    fn a_click_activates_the_row_the_scroll_put_under_the_pointer() {
+        // Command 2 at rest; a scroll of twenty rows puts command 22 there.
+        for (scrolled, expected) in [(0, 2), (20, 22)] {
+            let mut h = Harness::opened_with(many_items);
+            let at = Point::new(
+                h.panel().center().x,
+                h.first_row_top() + 2.5 * PALETTE_ROW_HEIGHT,
+            );
+            if scrolled > 0 {
+                h.wheel(scrolled as f64 * PALETTE_ROW_HEIGHT);
+                h.settle();
+            }
+            h.event(pointer(PointerPhase::Down, at.x, at.y));
+            h.event(pointer(PointerPhase::Up, at.x, at.y));
+            assert_eq!(h.state.selected, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn a_row_scrolled_under_the_query_row_is_not_hit_there() {
+        let mut h = Harness::opened_with(many_items);
+        h.wheel(5.0 * PALETTE_ROW_HEIGHT);
+        h.settle();
+        let query = h.panel().origin() + Vec2::new(200.0, PALETTE_INPUT_HEIGHT / 2.0);
+        h.event(pointer(PointerPhase::Down, query.x, query.y));
+        h.event(pointer(PointerPhase::Up, query.x, query.y));
+        assert!(h.state.selected.is_empty());
+        assert!(h.controller.is_open());
+    }
+
+    #[test]
+    fn a_drag_past_the_slop_pans_the_list_and_activates_nothing() {
+        let mut h = Harness::opened_with(many_items);
+        let start = h.list().center();
+        h.event(pointer(PointerPhase::Down, start.x, start.y));
+        // One move over the slop scrolls by what lies beyond it.
+        let y = start.y - TOUCH_SLOP - 30.0;
+        assert!(h.send(pointer(PointerPhase::Move, start.x, y)).handled);
+        assert_offset(&mut h, 30.0);
+        // The pan goes on past the panel's edge, and back.
+        let above = h.panel().y0 - 40.0;
+        h.event(pointer(PointerPhase::Move, start.x, above));
+        assert_offset(&mut h, 30.0 + y - above);
+        h.event(pointer(PointerPhase::Move, start.x, start.y));
+        assert_offset(&mut h, 0.0);
+        // Released on the row it began on: still a pan, not a press.
+        h.event(pointer(PointerPhase::Up, start.x, start.y));
+        h.settle();
+        assert!(h.state.selected.is_empty());
+        assert!(h.controller.is_open());
+
+        // The gesture is over: a move no longer scrolls.
+        h.event(pointer(PointerPhase::Move, start.x, start.y - 60.0));
+        assert_offset(&mut h, 0.0);
+    }
+
+    #[test]
+    fn a_drag_that_starts_on_a_heading_pans_too() {
+        let mut h = Harness::opened_with(many_items);
+        let x = h.panel().center().x;
+        let y = h.first_row_top() - PALETTE_HEADING_HEIGHT / 2.0;
+        h.event(pointer(PointerPhase::Down, x, y));
+        h.event(pointer(PointerPhase::Move, x, y - TOUCH_SLOP - 25.0));
+        h.event(pointer(PointerPhase::Up, x, y - TOUCH_SLOP - 25.0));
+        assert_offset(&mut h, 25.0);
+        assert!(h.state.selected.is_empty());
+        assert!(h.controller.is_open());
+    }
+
+    #[test]
+    fn a_press_that_stays_within_the_slop_activates_its_row() {
+        let mut h = Harness::opened_with(many_items);
+        let x = h.panel().center().x;
+        let y = h.first_row_top() + PALETTE_ROW_HEIGHT + 4.0;
+        h.event(pointer(PointerPhase::Down, x, y));
+        h.event(pointer(PointerPhase::Move, x, y + TOUCH_SLOP - 1.0));
+        h.event(pointer(PointerPhase::Up, x, y + TOUCH_SLOP - 1.0));
+        assert_eq!(h.state.selected, vec![1]);
+    }
+
+    #[test]
+    fn a_new_filter_result_returns_the_list_to_its_top() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        h.key(NamedKey::End);
+        assert!(h.offset() > 0.0);
+        // Every command matches, so the new rows are as many as the old.
+        h.type_query("command");
+        h.assert_highlight_in_view(0);
+        assert_offset(&mut h, 0.0);
+    }
+
+    #[test]
+    fn a_reopened_palette_starts_at_its_top_with_the_pill_on_the_first_row() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        h.key(NamedKey::End);
+        assert!(h.offset() > 0.0);
+        h.controller.close();
+        h.settle();
+        h.settle();
+        h.open();
+        assert_eq!(h.highlighted(), 0);
+        assert!((h.pill().y0 - h.first_row_top()).abs() < 1e-6);
+        assert_offset(&mut h, 0.0);
+        assert!(!h.wheel(-50.0).handled, "the offset itself is zero");
+    }
+
+    #[test]
+    fn a_row_is_described_where_it_shows_and_offers_no_click_out_of_view() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        h.key(NamedKey::End);
+        let (list, pill) = (h.list(), h.pill());
+        let rows = h.described();
+        assert_eq!(rows.len(), MANY, "a row out of view keeps its node");
+        assert_eq!(rows[MANY - 1].bounds, pill);
+        assert!(rows[MANY - 1].clickable);
+        assert!(!rows[0].clickable);
+        for row in &rows {
+            assert_eq!(row.clickable, row.bounds.height() > 0.0);
+            if row.clickable {
+                assert!(row.bounds.y0 >= list.y0 && row.bounds.y1 <= list.y1);
+            }
+        }
+        assert!(
+            rows.iter()
+                .any(|r| r.clickable && r.bounds.height() < PALETTE_ROW_HEIGHT),
+            "a row cut by the edge is described by the part that shows"
+        );
+    }
+
+    #[test]
+    fn a_list_that_fits_does_not_scroll_and_a_long_press_travel_still_activates() {
+        let mut h = Harness::opened_with(three_items);
+        assert_eq!(h.panel().height(), expected_height(1, 3));
+        assert!(!h.wheel(50.0).handled);
+        h.focus_query();
+        h.key(NamedKey::End);
+        h.assert_highlight_in_view(2);
+        assert_offset(&mut h, 0.0);
+        assert!(h.described().iter().all(|row| row.clickable));
+
+        // Past the slop but still on its row, which is a press here as ever.
+        let x = h.panel().center().x;
+        let y = h.first_row_top() + PALETTE_ROW_HEIGHT + 2.0;
+        h.event(pointer(PointerPhase::Down, x, y));
+        h.event(pointer(PointerPhase::Move, x, y + TOUCH_SLOP + 10.0));
+        h.event(pointer(PointerPhase::Up, x, y + TOUCH_SLOP + 10.0));
+        assert_eq!(h.state.selected, vec![1]);
     }
 
     // ---- The controller ---------------------------------------------------
