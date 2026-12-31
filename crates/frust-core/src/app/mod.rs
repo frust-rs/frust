@@ -88,7 +88,7 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     tree: WidgetTree,
     root_id: Option<WidgetId>,
     prev_view: Option<V>,
-    /// Set once the view panicked, for good ([`RenderRoot::rebuild`]).
+    /// Set once the build closure or a view panicked, for good ([`RenderRoot::rebuild`]).
     poison: Option<Poison<V>>,
     /// Widget-id counter lent to each `BuildCtx`.
     next_id: u64,

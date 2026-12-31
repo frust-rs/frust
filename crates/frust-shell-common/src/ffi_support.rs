@@ -396,12 +396,12 @@ const MAX_PAYLOAD_BYTES: usize = 1024;
 const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
 
 /// A caught panic's payload as one line of text: `&str` and `String` verbatim,
-/// anything else a placeholder, newlines turned into a literal `\n`, cut at
-/// [`MAX_PAYLOAD_BYTES`].
+/// anything else a placeholder, newlines and carriage returns turned into a
+/// literal `\n` and `\r`, cut at [`MAX_PAYLOAD_BYTES`].
 ///
-/// The twin is `payload_text` in `frust-shell-android`'s `panic_hook.rs`,
-/// duplicated because this crate cannot depend on a platform shell; change both
-/// together.
+/// The twin is `payload_text` in `frust-shell-android`'s `panic_hook.rs`, which
+/// compiles on the host, where that shell does not depend on this crate; change
+/// both together.
 fn payload_text(payload: &(dyn Any + Send)) -> String {
     let raw = payload
         .downcast_ref::<&str>()
@@ -410,15 +410,19 @@ fn payload_text(payload: &(dyn Any + Send)) -> String {
         .unwrap_or(NON_STRING_PAYLOAD);
     let mut out = String::with_capacity(raw.len().min(MAX_PAYLOAD_BYTES) + 16);
     for ch in raw.chars() {
-        let add = if ch == '\n' { 2 } else { ch.len_utf8() };
+        let escape = match ch {
+            '\n' => Some("\\n"),
+            '\r' => Some("\\r"),
+            _ => None,
+        };
+        let add = escape.map_or(ch.len_utf8(), str::len);
         if out.len() + add > MAX_PAYLOAD_BYTES {
             out.push_str("...");
             break;
         }
-        if ch == '\n' {
-            out.push_str("\\n");
-        } else {
-            out.push(ch);
+        match escape {
+            Some(escape) => out.push_str(escape),
+            None => out.push(ch),
         }
     }
     out
@@ -1348,6 +1352,11 @@ mod tests {
     #[test]
     fn payload_text_keeps_newlines_on_one_line() {
         assert_eq!(payload_text(&"left\nright"), "left\\nright");
+    }
+
+    #[test]
+    fn payload_text_keeps_carriage_returns_on_one_line() {
+        assert_eq!(payload_text(&"a\rb\r\nc"), "a\\rb\\r\\nc");
     }
 
     #[test]

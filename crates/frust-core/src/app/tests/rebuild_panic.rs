@@ -1,5 +1,6 @@
-//! A root whose view panicked: poisoned, torn down once and replaced by the notice. `caught`
-//! stands in for a shell's guard; the expected panics still print through the default hook.
+//! A root whose build closure or view panicked: poisoned, torn down once and
+//! replaced by the notice. `caught` stands in for a shell's guard; the expected panics still print
+//! through the default hook.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::sync::{Mutex, MutexGuard};
@@ -655,4 +656,134 @@ fn a_destructor_that_panics_in_the_clean_up_is_contained() {
         assert_eq!(drops.get(), 5, "{spot:?}: everything was dropped");
         assert_eq!(root.rebuild(&mut build, &mut ()), ChangeFlags::NONE);
     }
+}
+
+/// Leaves every key to the platform.
+struct KeyLeaver;
+
+impl Widget for KeyLeaver {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.max()
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
+            ctx.leave_key_to_platform();
+        }
+        EventResult::Ignored
+    }
+}
+
+struct KeyLeaverView;
+
+impl View<()> for KeyLeaverView {
+    type Element = KeyLeaver;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> KeyLeaver {
+        KeyLeaver
+    }
+    fn rebuild(&self, _prev: &Self, _el: &mut KeyLeaver, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        panic!("the rebuild broke")
+    }
+}
+
+#[test]
+fn a_key_sent_to_a_half_rebuilt_tree_is_not_read_as_left_to_the_platform() {
+    let _slot = NoticeSlot::empty();
+    let key = InputEvent::Key(crate::event::KeyEvent {
+        key: Key::Named(NamedKey::Enter),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    let mut root: RenderRoot<(), KeyLeaverView> = RenderRoot::new();
+    root.rebuild(&mut |_| KeyLeaverView, &mut ());
+    root.event(&mut (), &key);
+    assert!(root.key_left_to_platform());
+    catch_unwind(AssertUnwindSafe(|| {
+        root.rebuild(&mut |_| KeyLeaverView, &mut ())
+    }))
+    .expect_err("the rebuild panics");
+
+    assert_eq!(root.event(&mut (), &key), EventOutcome::default());
+    assert!(!root.key_left_to_platform());
+}
+
+/// A final the notice builder queued, whose destructor panics when the unrun finals are dropped.
+fn notice_with_a_bomb_final(_failure: &RebuildFailure, ctx: &mut BuildCtx<'_>) -> Box<dyn Widget> {
+    let bomb = Bomb {
+        armed: true,
+        drops: Rc::default(),
+    };
+    ctx.defer_final::<()>(move |_| drop(bomb));
+    Box::new(Notice("shown".to_string()))
+}
+
+#[test]
+fn a_panic_dropping_the_notices_unrun_finals_keeps_the_notice() {
+    let _slot = NoticeSlot::empty();
+    set_rebuild_failure_notice(notice_with_a_bomb_final);
+    assert_eq!(painted_after_panic(&mut State::new(Fault::None)), ["shown"]);
+}
+
+/// The first root type under [`AnyView`]; its teardown panics if it ever runs a second time.
+struct Swapped {
+    teardowns: Rc<Cell<u32>>,
+}
+
+impl View<bool> for Swapped {
+    type Element = Notice;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> Notice {
+        Notice("first".to_string())
+    }
+    fn rebuild(&self, _prev: &Self, _el: &mut Notice, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+    fn teardown(&self, _el: &mut Notice, _ctx: &mut BuildCtx<'_>) {
+        self.teardowns.set(self.teardowns.get() + 1);
+        assert!(self.teardowns.get() == 1, "torn down twice");
+    }
+}
+
+/// The type swapped in, which never gets built.
+struct BrokenSwap;
+
+impl View<bool> for BrokenSwap {
+    type Element = Notice;
+    fn build(&self, _ctx: &mut BuildCtx<'_>) -> Notice {
+        panic!("the new page broke")
+    }
+    fn rebuild(&self, _prev: &Self, _el: &mut Notice, _ctx: &mut BuildCtx<'_>) -> ChangeFlags {
+        ChangeFlags::NONE
+    }
+}
+
+#[test]
+fn a_type_swap_that_panics_still_ends_with_the_notice() {
+    let _slot = NoticeSlot::empty();
+    set_rebuild_failure_notice(notice);
+    let teardowns = Rc::new(Cell::new(0));
+    let mut build = |swap: &mut bool| {
+        if *swap {
+            crate::view::any(BrokenSwap)
+        } else {
+            crate::view::any(Swapped {
+                teardowns: Rc::clone(&teardowns),
+            })
+        }
+    };
+    let mut root = RenderRoot::new();
+    let mut swap = false;
+    root.rebuild(&mut build, &mut swap);
+    swap = true;
+    catch_unwind(AssertUnwindSafe(|| root.rebuild(&mut build, &mut swap)))
+        .expect_err("the new build panics");
+    assert_eq!(teardowns.get(), 1, "the swap tore the old widget down");
+
+    let cleaned = catch_unwind(AssertUnwindSafe(|| root.rebuild(&mut build, &mut swap)));
+    assert_eq!(cleaned.ok(), Some(repaint_flags()), "nothing escapes");
+    assert_eq!(root.tree().roots(), vec![root.root_id().unwrap()]);
+    root.layout(WINDOW);
+    let mut scene = RecordingScene::default();
+    root.paint(&mut scene, FrameTime::ZERO);
+    assert_eq!(scene.texts.len(), 1);
+    assert_eq!(scene.texts[0].1, "rebuild: the new page broke");
 }

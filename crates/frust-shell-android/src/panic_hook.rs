@@ -33,8 +33,9 @@ const UNNAMED_THREAD: &str = "<unnamed>";
 /// The location text when the panic carries none.
 const UNKNOWN_LOCATION: &str = "<unknown location>";
 
-/// The payload as text: `&str` and `String` verbatim, anything else the placeholder. Newlines
-/// become a literal `\n` so the report stays one logcat line, and the result is truncated.
+/// The payload as text: `&str` and `String` verbatim, anything else the placeholder. Newlines and
+/// carriage returns become a literal `\n` and `\r` so the report stays one logcat line, and the
+/// result is truncated.
 fn payload_text(payload: &(dyn Any + Send)) -> String {
     let raw = payload
         .downcast_ref::<&str>()
@@ -43,15 +44,19 @@ fn payload_text(payload: &(dyn Any + Send)) -> String {
         .unwrap_or(NON_STRING_PAYLOAD);
     let mut out = String::with_capacity(raw.len().min(MAX_PAYLOAD_BYTES) + 16);
     for ch in raw.chars() {
-        let add = if ch == '\n' { 2 } else { ch.len_utf8() };
+        let escape = match ch {
+            '\n' => Some("\\n"),
+            '\r' => Some("\\r"),
+            _ => None,
+        };
+        let add = escape.map_or(ch.len_utf8(), str::len);
         if out.len() + add > MAX_PAYLOAD_BYTES {
             out.push_str("...");
             break;
         }
-        if ch == '\n' {
-            out.push_str("\\n");
-        } else {
-            out.push(ch);
+        match escape {
+            Some(escape) => out.push_str(escape),
+            None => out.push(ch),
         }
     }
     out
@@ -135,6 +140,13 @@ mod tests {
         let line = format_panic(None, Some("t"), &"a\nb");
         assert!(!line.contains('\n'));
         assert!(line.ends_with("a\\nb"));
+    }
+
+    #[test]
+    fn carriage_returns_stay_on_one_line() {
+        let line = format_panic(None, Some("t"), &"a\rb\r\nc");
+        assert!(!line.contains(['\r', '\n']), "{line:?}");
+        assert!(line.ends_with("a\\rb\\r\\nc"), "{line:?}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! The facade's notice for a root whose view panicked, read from the retained tree of a root that
-//! was poisoned on purpose. The expected panics still print through the default hook.
+//! The facade's notice for a root whose build closure or view panicked, read from the retained
+//! tree of a root that was poisoned on purpose. The expected panics still print through the
+//! default hook.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -21,7 +22,8 @@ const GROUND: Color = Color::from_rgb8(0x5A, 0x14, 0x14);
 
 const WHILE_BUILDING: &str = "The UI panicked while building";
 const WHILE_REBUILDING: &str = "The UI panicked while rebuilding";
-const CLOSING: &str =
+const CLOSING_BUILD: &str = "Nothing was built. The log has the file and line. Restart the app.";
+const CLOSING_REBUILD: &str =
     "The previous tree was torn down. The log has the file and line. Restart the app.";
 
 /// The app state: what the next diff panics with, if anything.
@@ -170,12 +172,12 @@ fn the_notice_fills_the_offered_size() {
 
 #[test]
 fn both_stages_show_the_heading_the_message_and_the_closing_text() {
-    for (stage, heading) in [
-        (RebuildStage::Build, WHILE_BUILDING),
-        (RebuildStage::Rebuild, WHILE_REBUILDING),
+    for (stage, heading, closing) in [
+        (RebuildStage::Build, WHILE_BUILDING, CLOSING_BUILD),
+        (RebuildStage::Rebuild, WHILE_REBUILDING, CLOSING_REBUILD),
     ] {
         let shown = Poisoned::new(stage, "the page broke", PHONE, Default::default());
-        assert_eq!(shown.strings(), [heading, "the page broke", CLOSING]);
+        assert_eq!(shown.strings(), [heading, "the page broke", closing]);
     }
 }
 
@@ -298,5 +300,8 @@ fn a_root_component_that_panics_on_its_first_build_shows_the_notice() {
             _ => None,
         })
         .collect();
-    assert_eq!(shown, [WHILE_BUILDING, "the root component broke", CLOSING]);
+    assert_eq!(
+        shown,
+        [WHILE_BUILDING, "the root component broke", CLOSING_BUILD]
+    );
 }
