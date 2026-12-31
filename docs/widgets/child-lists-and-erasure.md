@@ -17,9 +17,8 @@ keep` marker.
   held press and focus, a mixed list's unkeyed children follow the next bullet's rule, counted
   among themselves; a keyed child that does not swap keeps its own. A repeated key is caught by a
   `debug_assert!` and falls back to positional matching in release (never panics live). A matched
-  reorder relocates the existing widget rather than rebuilding it. When the matched children of a
-  mixed list only change order, the reconciler reports `LAYOUT | PAINT`; for the same change in an
-  all-keyed list it reports only what the children report.
+  reorder relocates the existing widget rather than rebuilding it. When matched children change
+  order, in an all-keyed or a mixed list, the reconciler reports `LAYOUT | PAINT`.
 
 - **Unkeyed children, alone or in a mixed list, lose a held press or focus only where identity may
   have moved.** An `Either`/`EitherOfN` arm swap in a list that kept its length clears just that

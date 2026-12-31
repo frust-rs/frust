@@ -212,8 +212,7 @@ pub(super) fn placeholder<State: 'static>(
 /// The sized, slot-clipped [`RefusalBanner`] itself, with caller-chosen
 /// wording — [`placeholder`]'s body, shared with the compile-time
 /// no-platform-arm fallback ([`NativeSegmentedView`] on Linux/Windows/web, see
-/// [`SEGMENTED_ARM`]) and the scaffold's repeated-id banner, which each say a
-/// different thing. Logging is the caller's.
+/// [`SEGMENTED_ARM`]), which says a different thing. Logging is the caller's.
 // erasure: keep result is a child of mixed-type if/else arms and AnyView-returning builders
 pub(super) fn banner_placeholder<State: 'static>(
     size: Option<(f64, f64)>,

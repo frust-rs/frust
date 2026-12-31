@@ -245,10 +245,10 @@ fn torn_down() -> Vec<u32> {
     TORN_DOWN.take()
 }
 
-// --- Unmixed lists: unchanged behaviour ----------------------------------
+// --- Unmixed lists ---------------------------------------------------------
 
 #[test]
-fn all_keyed_reorder_keeps_instances_and_reports_the_children_flags_only() {
+fn all_keyed_reorder_keeps_instances_and_reports_layout_and_paint() {
     let mut live = Live::build(
         column()
             .keyed(1, probe(1))
@@ -263,8 +263,28 @@ fn all_keyed_reorder_keeps_instances_and_reports_the_children_flags_only() {
             .keyed(1, probe(1))
             .keyed(2, probe(2)),
     );
-    assert_eq!(flags, ChangeFlags::NONE);
+    assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
     assert_eq!(live.serials(), [s[2], s[0], s[1]]);
+
+    let flags = live.rebuild(
+        column()
+            .keyed(3, probe(3))
+            .keyed(1, probe(1))
+            .keyed(2, probe(2)),
+    );
+    assert_eq!(
+        flags,
+        ChangeFlags::NONE,
+        "the same order again moves nothing"
+    );
+
+    let flags = live.rebuild(
+        column()
+            .keyed(1, probe(1))
+            .keyed(2, probe(2))
+            .keyed(3, probe(3)),
+    );
+    assert_eq!(flags, ChangeFlags::LAYOUT | ChangeFlags::PAINT);
 
     let flags = live.rebuild(
         column()

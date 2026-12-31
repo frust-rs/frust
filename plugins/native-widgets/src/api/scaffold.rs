@@ -92,7 +92,7 @@ use frust_core::{
 use kurbo::{Point, Size};
 use peniko::{Brush, Color, Gradient};
 
-use super::builders::{TabId, TabItem, banner_placeholder, strip_banner};
+use super::builders::{TabId, TabItem, strip_banner};
 use super::signals::{ChromeHandlers, on_chrome};
 use super::theme;
 use crate::chrome::fallback::{
@@ -548,11 +548,9 @@ impl Banner {
     fn view<Outer: 'static>(self, refusal: &str) -> AnyView<Outer> {
         match self {
             Self::Refused => strip_banner(REFUSAL_LABEL.to_string(), refusal.to_string()),
-            Self::Repeated => banner_placeholder(
-                None,
-                REPEAT_LABEL.to_string(),
-                REPEAT_DESCRIPTION.to_string(),
-            ),
+            Self::Repeated => {
+                strip_banner(REPEAT_LABEL.to_string(), REPEAT_DESCRIPTION.to_string())
+            }
         }
     }
 }
@@ -1187,20 +1185,28 @@ impl ScaffoldWidget {
         }
     }
 
-    /// Whether the refusal strip is up.
-    fn refused(&self) -> bool {
-        matches!(self.banner, Some((Banner::Refused, _)))
+    /// Whether the banner stands below the top inset, which the body then no
+    /// longer pads for: the refusal strip always, the repeated-id strip when no
+    /// fallback bar is laid out (a native arm holds the bars, so a strip at the
+    /// origin would sit behind them).
+    fn banner_below_inset(&self) -> bool {
+        match self.banner {
+            Some((Banner::Refused, _)) => true,
+            Some((Banner::Repeated, _)) => !self.has_bars(),
+            None => false,
+        }
     }
 
     /// The insets the body sees: the edges the fallback bars took, consumed,
-    /// as is the top the refusal strip stands below;
+    /// as is the top a banner strip stands below;
     /// when shrunk by the keyboard, no IME inset and no bottom padding the
     /// keyboard already covers; a large title's collapsing top padding held.
     fn body_insets(&self, insets: WindowInsets) -> WindowInsets {
         let below = self.bottom.is_some() || self.toolbar.is_some();
-        let above = self.top.is_some() || self.refused();
+        let strip_above = self.banner_below_inset();
+        let above = self.top.is_some() || strip_above;
         let mut body = insets.consuming(false, above, false, below);
-        if self.holds_top() {
+        if self.holds_top() && !strip_above {
             body.view_padding.top = body.view_padding.top.max(self.held_top);
         }
         let ime = self.keyboard(insets);
@@ -1268,10 +1274,18 @@ fn route_pods(
 impl Widget for ScaffoldWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         let window = ctx.window_insets();
-        // The refusal strip stands below the status bar; the repeated-id
-        // banner stays at the origin.
-        let banner_top = if self.refused() {
-            window.view_padding.top.max(0.0)
+        let width = if bc.max().width.is_finite() {
+            bc.max().width
+        } else {
+            bc.min().width
+        };
+        self.hold_top(window.view_padding.top, width);
+        // A strip below the inset clears the status bar and a native top bar,
+        // a held large title included; above fallback bars it stays at the
+        // origin.
+        let below_inset = self.banner_below_inset();
+        let banner_top = if below_inset {
+            window.view_padding.top.max(self.held_top).max(0.0)
         } else {
             0.0
         };
@@ -1288,12 +1302,6 @@ impl Widget for ScaffoldWidget {
             None => Size::ZERO,
         };
         let banner_height = banner.height;
-        let width = if bc.max().width.is_finite() {
-            bc.max().width
-        } else {
-            bc.min().width
-        };
-        self.hold_top(window.view_padding.top, width);
         let ime = self.keyboard(window);
         self.bottom_hidden = ime > 0.0 && self.bottom.is_some();
         if !self.has_bars() {
@@ -1304,13 +1312,12 @@ impl Widget for ScaffoldWidget {
                 Size::new(bc.max().width, (bc.max().height - cut).max(0.0)),
             );
             let insets = self.body_insets(window);
-            let refused = self.refused();
             let body_pod = &mut self.body;
             let body = ctx.with_window_insets(insets, |ctx| body_pod.layout_child(ctx, &body_bc));
             self.body.set_origin(Point::new(0.0, above));
             // The strip is as wide as the offer: a narrower body must not
             // leave it outside the scaffold's bounds.
-            let width = if refused {
+            let width = if below_inset {
                 body.width.max(banner.width)
             } else {
                 body.width
@@ -2288,6 +2295,67 @@ mod tests {
         let (kind, pod) = element.banner.as_ref().expect("a banner");
         assert_eq!(*kind, Banner::Refused);
         (pod.origin(), pod.size())
+    }
+
+    /// A scaffold whose toolbar repeats an action id.
+    fn repeating() -> NativeScaffoldView<frust::TextView> {
+        scaffold().toolbar(
+            ToolbarSpec::new()
+                .item(ActionItem::new("add", "Add again"))
+                .primary(ActionItem::new("add", "Add")),
+        )
+    }
+
+    #[test]
+    fn the_repeated_id_banner_is_a_strip_under_the_status_bar_over_a_usable_body() {
+        let _guard = chrome::slot_test_guard();
+        let _arm = chrome::ArmOverride::new(true);
+        let view = repeating();
+        let (mut element, outcome) = build(&view);
+        assert!(matches!(outcome, PublishOutcome::Installed(_)));
+        assert_eq!(element.banner.as_ref().map(|b| b.0), Some(Banner::Repeated));
+        assert!(element.native && !element.has_bars(), "a native arm");
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        element.body = ChildPod::new(Box::new(ProbeBody(seen.clone())));
+        let size = lay_out_under_status_bar(&mut element);
+
+        let (_, pod) = element.banner.as_ref().expect("a banner");
+        let strip = pod.size();
+        assert_eq!(pod.origin(), Point::new(0.0, 47.0));
+        assert_eq!(strip.width, 400.0);
+        assert!(strip.height > 0.0 && strip.height < 200.0, "{strip:?}");
+        assert_eq!(element.body.origin().y, 47.0 + strip.height);
+        assert_eq!(seen.borrow().max.height, 800.0 - 47.0 - strip.height);
+        assert_eq!(
+            seen.borrow().insets.view_padding.top,
+            0.0,
+            "the body does not pad for the status bar a second time"
+        );
+        assert_eq!(size, Size::new(400.0, 800.0));
+        teardown(&view, &mut element);
+    }
+
+    #[test]
+    fn the_repeated_id_banner_is_a_strip_above_the_fallback_bars() {
+        let _guard = chrome::slot_test_guard();
+        let view = repeating();
+        let (mut element, _) = build(&view);
+        assert_eq!(element.banner.as_ref().map(|b| b.0), Some(Banner::Repeated));
+        assert!(element.has_bars(), "the fallback toolbar is laid out");
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        element.body = ChildPod::new(Box::new(ProbeBody(seen.clone())));
+        lay_out_under_status_bar(&mut element);
+
+        let (_, pod) = element.banner.as_ref().expect("a banner");
+        let strip = pod.size();
+        assert_eq!(pod.origin(), Point::ZERO);
+        assert!(strip.height > 0.0 && strip.height < 200.0, "{strip:?}");
+        assert!(
+            seen.borrow().max.height > 400.0,
+            "the body keeps most of the height: {:?}",
+            seen.borrow().max
+        );
+        teardown(&view, &mut element);
     }
 
     #[test]
