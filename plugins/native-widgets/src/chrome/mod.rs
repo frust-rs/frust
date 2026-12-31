@@ -1124,6 +1124,10 @@ pub(crate) struct ChromeSlot<H> {
     /// process-wide `log` sink belongs to another test module).
     #[cfg(test)]
     refusal_lines: Vec<String>,
+    /// What the last [`publish`] to the process-wide slot did, for
+    /// `crate::testing`.
+    #[cfg(any(test, feature = "test-support"))]
+    last_outcome: Option<PublishOutcome>,
 }
 
 impl<H: ChromeHost> ChromeSlot<H> {
@@ -1134,6 +1138,8 @@ impl<H: ChromeHost> ChromeSlot<H> {
             last_generation: 0,
             #[cfg(test)]
             refusal_lines: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            last_outcome: None,
         }
     }
 
@@ -1294,7 +1300,7 @@ impl<H: ChromeHost> ChromeSlot<H> {
     }
 
     /// Test-only: drop whatever is live, disposing an installed host.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn clear(&mut self) {
         if let Some(live) = self.live.as_mut() {
             absorb_failure(&mut self.host, live);
@@ -1379,23 +1385,23 @@ impl<H: ChromeHost> ChromeSlot<H> {
     }
 
     /// The live generation, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn generation(&self) -> Option<ChromeGeneration> {
         self.live.as_ref().map(|live| live.generation)
     }
 
     /// The retained spec of the live generation, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn spec(&self) -> Option<&ChromeSpec> {
         self.live.as_ref().map(|live| &live.spec)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn host(&self) -> &H {
         &self.host
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
@@ -1438,19 +1444,86 @@ type PlatformChromeHost = RecordingChromeHost;
 #[cfg(not(any(test, target_os = "ios", target_os = "android")))]
 type PlatformChromeHost = host::NullChromeHost;
 
-static SLOT: Mutex<ChromeSlot<PlatformChromeHost>> =
-    Mutex::new(ChromeSlot::new(PlatformChromeHost::new()));
+/// What the process-wide slot drives: the target's host, which a
+/// `test-support` build can stand aside for the length of a test.
+#[cfg(any(test, not(feature = "test-support")))]
+type SlotHost = PlatformChromeHost;
+#[cfg(all(feature = "test-support", not(test)))]
+type SlotHost = SwappableChromeHost;
+
+/// The target's host, or — while [`Self::stand_in`] is set — a host that
+/// accepts every install and calls no platform. What was published is read
+/// from the slot's retained spec, so the stand-in keeps no log of its own.
+#[cfg(all(feature = "test-support", not(test)))]
+struct SwappableChromeHost {
+    platform: PlatformChromeHost,
+    /// Set and cleared only with the slot empty, so no generation is split
+    /// across the two hosts.
+    stand_in: bool,
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+impl SwappableChromeHost {
+    const fn new() -> Self {
+        Self {
+            platform: PlatformChromeHost::new(),
+            stand_in: false,
+        }
+    }
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+impl ChromeHost for SwappableChromeHost {
+    fn install(
+        &mut self,
+        generation: ChromeGeneration,
+        spec: &ChromeSpec,
+    ) -> Result<(), ChromeError> {
+        if self.stand_in {
+            return Ok(());
+        }
+        self.platform.install(generation, spec)
+    }
+
+    fn apply(&mut self, diff: &ChromeDiff<'_>) {
+        if !self.stand_in {
+            self.platform.apply(diff);
+        }
+    }
+
+    fn dispose(&mut self) {
+        if !self.stand_in {
+            self.platform.dispose();
+        }
+    }
+
+    fn take_failure(&mut self, generation: ChromeGeneration) -> Option<ChromeError> {
+        if self.stand_in {
+            return None;
+        }
+        self.platform.take_failure(generation)
+    }
+
+    fn abandon(&mut self, generation: ChromeGeneration) {
+        if !self.stand_in {
+            self.platform.abandon(generation);
+        }
+    }
+}
+
+static SLOT: Mutex<ChromeSlot<SlotHost>> = Mutex::new(ChromeSlot::new(SlotHost::new()));
 
 /// Lock [`SLOT`], recovering from poisoning: a panicking caller must not turn
 /// every later chrome call into a panic.
-fn lock_slot() -> MutexGuard<'static, ChromeSlot<PlatformChromeHost>> {
+fn lock_slot() -> MutexGuard<'static, ChromeSlot<SlotHost>> {
     SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Serialises every test that touches the process-wide slot and hands it
-/// over clean, so a test that panicked while holding it cannot leave a
-/// generation live for the next. Poisoning is ignored for the same reason.
-#[cfg(test)]
+/// over clean, with a host that calls no platform, so a test that panicked
+/// while holding it cannot leave a generation live for the next. Poisoning is
+/// ignored for the same reason.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn slot_test_guard() -> MutexGuard<'static, ()> {
     static GUARD: Mutex<()> = Mutex::new(());
     let guard = GUARD
@@ -1458,8 +1531,50 @@ pub(crate) fn slot_test_guard() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut slot = lock_slot();
     slot.clear();
-    *slot.host_mut() = RecordingChromeHost::new();
+    slot.last_outcome = None;
+    #[cfg(test)]
+    {
+        *slot.host_mut() = RecordingChromeHost::new();
+    }
+    #[cfg(not(test))]
+    {
+        slot.host_mut().stand_in = true;
+    }
     guard
+}
+
+/// Empty the process-wide slot and give it back its previous host; called
+/// while [`slot_test_guard`]'s lock is still held.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn restore_slot_host() {
+    let mut slot = lock_slot();
+    slot.clear();
+    slot.last_outcome = None;
+    #[cfg(not(test))]
+    {
+        slot.host_mut().stand_in = false;
+    }
+}
+
+/// Whether the process-wide slot is off the platform's host. Always so in this
+/// crate's own unit tests, whose host is the recorder.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn slot_host_is_stand_in() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        lock_slot().host().stand_in
+    }
+}
+
+/// What the last [`publish`] did since [`slot_test_guard`] handed the slot
+/// over, if any.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn last_publish_outcome() -> Option<PublishOutcome> {
+    lock_slot().last_outcome.clone()
 }
 
 /// Test-only: run `f` on the process-wide slot's recording host.
@@ -1469,20 +1584,26 @@ pub(crate) fn with_test_host<R>(f: impl FnOnce(&mut RecordingChromeHost) -> R) -
 }
 
 /// Test-only: the process-wide slot's live generation, if any.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn live_generation() -> Option<ChromeGeneration> {
     lock_slot().generation()
 }
 
 /// Test-only: the process-wide slot's retained spec, if a generation is live.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn live_spec() -> Option<ChromeSpec> {
     lock_slot().spec().cloned()
 }
 
 /// Publish `spec` to the process-wide slot — see [`ChromeSlot::publish`].
 pub(crate) fn publish(publisher: Option<ChromeGeneration>, spec: ChromeSpec) -> PublishOutcome {
-    lock_slot().publish(publisher, spec)
+    let mut slot = lock_slot();
+    let outcome = slot.publish(publisher, spec);
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        slot.last_outcome = Some(outcome.clone());
+    }
+    outcome
 }
 
 /// Who holds the process-wide slot now — see [`ChromeSlot::holder`].
