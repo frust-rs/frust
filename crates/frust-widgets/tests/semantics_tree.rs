@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use frust_core::accesskit::{Role, Toggled};
+use frust_core::accesskit::{Node, Role, Toggled};
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, Curve, EventCtx, EventResult, FrameTime,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
@@ -27,8 +27,9 @@ use frust_core::{
 };
 use frust_text::TextContext;
 use frust_widgets::{
-    EdgeInsets, NavigatorController, NavigatorView, Padding, PaddingView, PageTransition,
-    PushOptions, Timing, TransitionSpec, button, checkbox, column, navigator, text,
+    EdgeInsets, Live, NavigatorController, NavigatorView, Padding, PaddingView, PageTransition,
+    PushOptions, SemanticsView, Timing, TransitionSpec, button, checkbox, column, navigator,
+    semantics, text,
 };
 use kurbo::{Point, Size};
 
@@ -576,4 +577,106 @@ fn mid_transition_forwards_the_destination_page_and_input_is_globally_suppressed
         "the transition settled by 1300ms"
     );
     assert_input_parity(&mut root, &mut state, &pages, &["to-page"]);
+}
+
+// --- Live regions (`SemanticsView::live`) ---
+
+#[derive(Clone, Copy)]
+struct Status {
+    text: &'static str,
+    live: Option<Live>,
+}
+
+fn polite(text: &'static str) -> Status {
+    Status {
+        text,
+        live: Some(Live::Polite),
+    }
+}
+
+fn status_line(status: &mut Status) -> SemanticsView<Status> {
+    let view = semantics(text(status.text))
+        .label(status.text)
+        .hint("progress")
+        .merged(true);
+    match status.live {
+        Some(level) => view.live(level),
+        None => view,
+    }
+}
+
+/// Publish `first`, rebuild the same root with `second`, and return the first
+/// tree with what a shell would pull afterwards (`None`: nothing changed).
+fn publish_twice(first: Status, second: Status) -> (SemanticsUpdate, Option<SemanticsUpdate>) {
+    let mut root: RenderRoot<Status, SemanticsView<Status>> = RenderRoot::new();
+    let mut tcx = TextContext::new();
+    let window = Size::new(200.0, 200.0);
+    let mut state = first;
+    root.rebuild(&mut status_line, &mut state);
+    root.layout_with_text(window, &mut tcx as &mut dyn std::any::Any);
+    let before = root.semantics();
+    let seen = root.semantics_generation();
+    state = second;
+    root.rebuild(&mut status_line, &mut state);
+    root.layout_with_text(window, &mut tcx as &mut dyn std::any::Any);
+    (before, root.semantics_if_changed(seen))
+}
+
+fn status_node(update: &SemanticsUpdate) -> &Node {
+    let (_, node) = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Group)
+        .expect("the wrapper's node");
+    node
+}
+
+#[test]
+fn a_live_wrapper_publishes_its_level_beside_its_other_properties() {
+    for level in [Live::Polite, Live::Assertive] {
+        let status = Status {
+            text: "Done",
+            live: Some(level),
+        };
+        let (update, _) = publish_twice(status, status);
+        let node = status_node(&update);
+        assert_eq!(node.live(), Some(level));
+        assert_eq!(node.label(), Some("Done"));
+        assert_eq!(node.description(), Some("progress"));
+        // One leaf: no child node repeats the text under the live region.
+        assert_eq!(update.nodes.len(), 2);
+    }
+}
+
+#[test]
+fn a_wrapper_without_live_publishes_no_live_setting() {
+    let status = Status {
+        text: "Done",
+        live: None,
+    };
+    let (update, _) = publish_twice(status, status);
+    assert!(update.nodes.iter().all(|(_, n)| n.live().is_none()));
+}
+
+#[test]
+fn a_changed_live_label_is_republished() {
+    let (_, update) = publish_twice(polite("Step 1"), polite("Step 2"));
+    let update = update.expect("the new text is published");
+    let node = status_node(&update);
+    assert_eq!(node.label(), Some("Step 2"));
+    assert_eq!(node.live(), Some(Live::Polite));
+}
+
+#[test]
+fn a_change_of_level_alone_is_republished() {
+    let assertive = Status {
+        text: "Done",
+        live: Some(Live::Assertive),
+    };
+    let (_, update) = publish_twice(polite("Done"), assertive);
+    let update = update.expect("the new level is published");
+    assert_eq!(status_node(&update).live(), Some(Live::Assertive));
+
+    let (_, unchanged) = publish_twice(polite("Done"), polite("Done"));
+    assert!(unchanged.is_none());
 }
