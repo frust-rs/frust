@@ -81,7 +81,8 @@ two causes: a second `native_scaffold` is mounted, or an earlier tree was not to
 after a panic during a rebuild). The age is fixed when the wording is built (at refusal, or when
 another generation takes the chrome) and does not count up; the web shows none. The warn line, once
 per holding generation, names the same. The strip goes on the first rebuild that finds the chrome
-free. The repeated-action-id banner of an accepted scaffold is not a strip: it fills the height.
+free. The repeated-action-id banner of an accepted scaffold is a strip too: under the top padding
+when a native arm holds the bars, and above the fallback bars otherwise.
 
 ## Test Support
 
