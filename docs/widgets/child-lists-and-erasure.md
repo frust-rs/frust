@@ -9,10 +9,15 @@ keep` marker.
 
 ## Child Lists
 
-- **Keyed lists are all-or-nothing, and keys must be unique.** `keyed(key, view)` marks a `Flex`
-  child list for identity-based reconciliation; a mixed or duplicate key set `debug_assert!`s and
-  falls back to positional matching in release (never panics live). A matched reorder relocates the
-  existing widget rather than rebuilding it.
+- **Keys must be unique within a list; keyed and unkeyed children may share it.** `keyed(key, view)`
+  builds a keyed `Flex` child; `column()`, `row()`, `grid()` and `wrap()` take `.keyed(..)`. A keyed
+  child is matched by key, an unkeyed one by its order among the unkeyed children of its list,
+  whatever keyed children sit between them. Inserting or removing an unkeyed child therefore shifts
+  the later unkeyed ones onto each other's widgets, so key a child whose state must not move. A
+  repeated key is caught by a `debug_assert!` and falls back to positional matching in release
+  (never panics live). A matched reorder relocates the existing widget rather than rebuilding it.
+  When the matched children of a mixed list only change order, the reconciler reports `LAYOUT |
+  PAINT`; for the same change in an all-keyed list it reports only what the children report.
 
 - **The positional (unkeyed) reconciler clears a held press or focus only where identity may have
   moved.** An `Either`/`EitherOfN` arm swap in a list that kept its length clears just that slot, so

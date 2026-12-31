@@ -45,6 +45,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   colour is used as given, so choose its alpha. A disabled field dims both. Unset, the colours are
   unchanged.
 
+### Changed
+
+- `frust-widgets`: a child list in `column`, `row`, `grid` or `wrap` may mix keyed and unkeyed
+  children. Before, a mixed list asserted on its first rebuild in debug builds, and in release
+  builds matched every child by position, ignoring its keys. Now keyed children are matched by key
+  and unkeyed children by their order among themselves. An app with such a list sees its keys take
+  effect.
+
 ### Fixed
 
 - `frust-embedding` (Android): a native control on a page that slides in, or in a list that

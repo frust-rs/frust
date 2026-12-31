@@ -141,9 +141,9 @@ after lab 2 and before lab 3.
    removal that moved the later children up). A swap of either kind plus a length change clears from
    the first swap on; a pure length change clears nothing; use `keyed` for identity. That is
    Flutter's focus-retention invariant.
-   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs`) are all-or-nothing per list:
-   a mixed list falls back to positional in `rebuild_children`. They *move* whole pods, flags
-   included. A container exposes its pods with one `visit_children!(fields…)` line over `VisitPods`
+   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs`) may mix in unkeyed children:
+   `rebuild_children` matches keyed ones by key, unkeyed ones by their order among themselves. They
+   *move* whole pods, flags included. A container exposes its pods with one `visit_children!(fields…)` line over `VisitPods`
    (`ChildPod`/`Option<T>`/`Vec<T>`/`[T]`); a container that skips that line reads as a leaf.
    **Components:** `Component` has exactly `type State`, `init` (once, under its own `Owner`), and
    `build` (every rebuild, returns `impl View<Self::State>`, which the hosting `ComponentWidget` erases with `AnyView::new`). It has no teardown. Teardown is
