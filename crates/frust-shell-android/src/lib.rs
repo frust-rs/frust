@@ -216,6 +216,103 @@ mod editor_rect {
     }
 }
 
+// Each published node's description (a semantics hint), by AccessKit node id: the
+// accessibility delegate reads it because accesskit_android publishes none.
+// Host-tested; only the (Android-only) accessibility module fills it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod node_descriptions {
+    use std::collections::BTreeMap;
+
+    /// The non-empty descriptions of the last published tree.
+    #[derive(Debug, Default)]
+    pub(crate) struct NodeDescriptions(BTreeMap<u64, String>);
+
+    impl NodeDescriptions {
+        /// Take `nodes`, the whole tree as `(node id, description)`, in place
+        /// of everything held. Every publish is a full tree, so a removed node
+        /// or a cleared description leaves nothing behind.
+        pub(crate) fn replace_all<'a>(
+            &mut self,
+            nodes: impl IntoIterator<Item = (u64, Option<&'a str>)>,
+        ) {
+            self.0 = nodes
+                .into_iter()
+                .filter_map(|(id, description)| {
+                    let description = description.filter(|text| !text.is_empty())?;
+                    Some((id, description.to_owned()))
+                })
+                .collect();
+        }
+
+        pub(crate) fn get(&self, id: u64) -> Option<&str> {
+            self.0.get(&id).map(String::as_str)
+        }
+
+        /// Whether no node has a description: nothing is worth a probe then.
+        pub(crate) fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::NodeDescriptions;
+
+        fn published(nodes: &[(u64, Option<&str>)]) -> NodeDescriptions {
+            let mut store = NodeDescriptions::default();
+            store.replace_all(nodes.iter().copied());
+            store
+        }
+
+        #[test]
+        fn a_published_description_is_held_by_node_id() {
+            let store = published(&[(1, None), (5, Some("Sign in first"))]);
+            assert_eq!(store.get(5), Some("Sign in first"));
+            assert_eq!(store.get(1), None);
+            assert!(!store.is_empty());
+        }
+
+        #[test]
+        fn a_later_tree_inserts_and_updates() {
+            let mut store = published(&[(5, Some("Sign in first"))]);
+            store.replace_all([(5, Some("No network")), (6, Some("Opens a menu"))]);
+            assert_eq!(store.get(5), Some("No network"));
+            assert_eq!(store.get(6), Some("Opens a menu"));
+        }
+
+        #[test]
+        fn a_cleared_or_empty_description_is_dropped() {
+            let mut store = published(&[(5, Some("Sign in first")), (6, Some("Opens a menu"))]);
+            store.replace_all([(5, None), (6, Some(""))]);
+            assert_eq!(store.get(5), None);
+            assert_eq!(store.get(6), None);
+            assert!(store.is_empty());
+        }
+
+        #[test]
+        fn a_removed_node_is_dropped() {
+            let mut store = published(&[(5, Some("Sign in first")), (6, Some("Opens a menu"))]);
+            store.replace_all([(6, Some("Opens a menu"))]);
+            assert_eq!(store.get(5), None);
+            assert_eq!(store.get(6), Some("Opens a menu"));
+        }
+
+        #[test]
+        fn a_replaced_tree_keeps_nothing_of_the_old_one() {
+            let mut store = published(&[(5, Some("Sign in first"))]);
+            store.replace_all([(u64::MAX, None)]);
+            assert_eq!(store.get(5), None);
+            assert!(store.is_empty());
+        }
+
+        #[test]
+        fn an_unknown_id_has_none() {
+            assert_eq!(published(&[(5, Some("Sign in first"))]).get(9), None);
+            assert_eq!(NodeDescriptions::default().get(5), None);
+        }
+    }
+}
+
 // The logger level: the `debug.frust.log` property, else the build's default — the parser is
 // host-tested; the property read inside it is Android-only.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -310,7 +407,10 @@ pub mod __jni {
 /// gate-only. Three more carry accessibility custom actions, which the
 /// pinned accesskit_android does not list: `nativeA11yArmCustomActions`,
 /// `nativeA11yTakeCustomActions` and `nativeA11yPerformCustomAction`, called by
-/// the vendored `Delegate.java` through `FrustSurfaceView`. `nativeInit` also
+/// the vendored `Delegate.java` through `FrustSurfaceView`. The same delegate
+/// calls two natives of its own, `armDescriptionProbe` and `takeDescription`
+/// (in [`jni_glue`], not stamped out here), to expose a node's description.
+/// `nativeInit` also
 /// initializes the process-wide [`frust_reactive::ReactiveRuntime`] (see
 /// [`jni_glue::native_init`]) before the state factory runs, so a `State`'s own
 /// construction may already create signals/controllers.
