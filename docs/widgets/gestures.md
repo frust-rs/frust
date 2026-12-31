@@ -22,10 +22,11 @@ section). The scroll rule, its limits and the detector's horizontal exemption ar
 ## Drags Inside Scroll Views
 
 Once a `GestureDetector`'s vertical or horizontal drag is recognised, the scroll surfaces around it
-that scroll across that axis stand down for the rest of the press. A same-axis scroll still wins as
-before, and a pan recogniser holds nothing off. If one `Move` crosses both the scroll's slop and the
-child's, the scroll takes it. So in a row of swipe-up chips in a horizontal `custom_scroll_view`, a
-started swipe survives sideways drift, and a sideways drag still scrolls the row. See
+that scroll across that axis stand down for the rest of the press. A started drag of a built-in
+slider does the same. A same-axis scroll still wins as before, and a pan recogniser holds nothing
+off. If one `Move` crosses both the scroll's slop and the child's, the scroll takes it. So in a row
+of swipe-up chips in a horizontal `custom_scroll_view`, a started swipe survives sideways drift,
+and a sideways drag still scrolls the row. See
 [scroll-physics.md](scroll-physics.md) (*Standing down mid-press*).
 
 ## Detectors Around Draggable Content

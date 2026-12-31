@@ -787,8 +787,8 @@ mod tests {
     #[test]
     fn traversal_follows_the_arena_not_the_order_index() {
         // The order index is ordering only: the arena decides membership. Both
-        // divergence directions are covered, since `WidgetTree` exposes no
-        // removal today and a future one must not be able to leak a stale id.
+        // divergence directions are covered, so an index that disagrees with the
+        // arena (after `remove_root`, say) cannot leak a stale id.
         let mut tree = WidgetTree::new();
         let root = tree.insert_root(pod(1));
         let kept = tree.insert_child(root, pod(2)).unwrap();

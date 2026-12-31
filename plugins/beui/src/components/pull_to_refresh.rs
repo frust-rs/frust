@@ -959,12 +959,9 @@ impl Widget for PullToRefreshWidget {
         // counterpart for.
         ctx.push_container(
             Role::Group,
-            |node| {
-                node.set_label(self.label(self.status).content());
-                if self.disabled {
-                    node.set_disabled();
-                }
-            },
+            // Never marked disabled: `disabled` turns off the pull, and the
+            // content under this group stays operable.
+            |node| node.set_label(self.label(self.status).content()),
             |ctx| self.child.semantics_child(ctx),
         );
     }
@@ -1650,24 +1647,54 @@ mod tests {
         assert_eq!(widget.status(), PullToRefreshStatus::Idle);
     }
 
-    /// A disabled container takes nothing, and being disabled mid-pull abandons
-    /// it rather than leaving armed state behind.
+    /// Being disabled mid-pull abandons the pull, and the disabled container
+    /// then passes the next press to its content and never pulls.
     #[test]
-    fn a_disabled_container_is_inert() {
-        let live = view();
+    fn a_disabled_container_passes_events_to_its_content_and_never_pulls() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let live = rows(&first, &second);
         let mut widget = laid_out(&live);
         let mut state = Refreshes::default();
-        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
-        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 300.0);
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 300.0);
         assert_eq!(widget.status(), PullToRefreshStatus::Ready);
 
-        rebuilt(&live, &view().disabled(true), &mut widget);
+        rebuilt(&live, &rows(&first, &second).disabled(true), &mut widget);
         assert_eq!(widget.status(), PullToRefreshStatus::Idle);
-        assert_eq!(
-            send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0),
-            EventResult::Ignored
-        );
+
+        first.borrow_mut().phases.clear();
+        for (phase, y) in [(Down, 10.0), (Move, 300.0), (Up, 300.0)] {
+            assert_eq!(
+                send(&mut widget, &mut state, phase, 100.0, y),
+                EventResult::Handled,
+                "{phase:?}"
+            );
+        }
+        assert_eq!(first.borrow().phases, vec![Down, Move, Up]);
+        assert_eq!(widget.pull.target(), 0.0);
         assert_eq!(state.count, 0);
+    }
+
+    /// `disabled` is the pull's alone, so the group that holds the content is
+    /// not published as disabled.
+    #[test]
+    fn a_disabled_container_is_not_published_as_a_disabled_group() {
+        let mut root = frust_core::RenderRoot::new();
+        let mut state = Refreshes::default();
+        let mut tcx = TextContext::new();
+        let mut logic = |_: &mut Refreshes| view().disabled(true);
+        root.rebuild(&mut logic, &mut state);
+        root.layout_with_text(BOX, &mut tcx as &mut dyn Any);
+
+        let update = root.semantics();
+        let groups: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Group)
+            .collect();
+        assert_eq!(groups.len(), 1);
+        assert!(!groups[0].1.is_disabled());
     }
 
     /// The indicator appears only once the pull has begun, fades in on

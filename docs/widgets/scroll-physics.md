@@ -140,7 +140,8 @@ scaled ancestor. `on_long_press_cancel` runs on the next state-bearing pass afte
 **Standing down mid-press.** A surface that has not yet taken the drag stands down for a followed
 long press, a drag-and-drop session, a rich-text selection, the navigator's edge swipe, a second
 contact reported by a `pinch_detector` or `pan_zoom`, and a `GestureDetector`'s recognised drag
-across its axis (see [gestures.md](gestures.md)). At pointer `Down` each surface hands down two
+or a slider's started drag across its axis (see [gestures.md](gestures.md); a custom widget does
+the same with `frust::authoring::DragHoldTrack`). At pointer `Down` each surface hands down two
 things: the veto cell that the first five write, and a separate counted drag hold
 (`scroll::DragHold`) that only a recognised cross-axis drag raises and lowers. The surface takes
 nothing over while either is raised, so a pinch above a dragging child and a drag that ends cannot

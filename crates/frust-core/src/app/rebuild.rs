@@ -76,7 +76,7 @@ impl Widget for BlankNotice {
     fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
 }
 
-/// What a root keeps once its view panicked; never cleared.
+/// What a root keeps once its build closure or a view panicked; never cleared.
 pub(super) struct Poison<V> {
     failure: RebuildFailure,
     /// The view the old tree was last diffed against, kept for its `teardown`.
@@ -400,8 +400,8 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     ) -> ! {
         let message = panic_message(&*payload);
         log::error!(
-            "frust: a view panicked during {during}: {}; the tree will be torn down and \
-             replaced by a notice",
+            "frust: the root build or a view panicked during {during}: {}; the tree will be \
+             torn down and replaced by a notice",
             log_text(&message)
         );
         self.poison = Some(Poison {
@@ -423,6 +423,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             ChangeFlags::NONE
         };
         // No broadcast will ever answer the mark, and left standing it keeps a frame gate running.
+        // The mark is per thread, not per root, so this assumes one root per thread.
         let _ = crate::event::take_pending_result_flush();
         flags
     }
@@ -469,6 +470,12 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
 
     /// Run the kept view's `teardown` on the old root, then drop the pod whatever that did. Finals
     /// the teardown queued are dropped unrun: the app's state is no longer driven.
+    ///
+    /// The failed diff may have torn part of this tree down already (an [`AnyView`] type swap tears
+    /// the old widget down before building the new one), and the root cannot tell, so a widget can
+    /// see a second `teardown`; a panic from it is contained like any other.
+    ///
+    /// [`AnyView`]: crate::view::AnyView
     fn drop_old_tree(&mut self, prev_view: Option<V>) {
         let Some(root_id) = self.root_id.take() else {
             return;

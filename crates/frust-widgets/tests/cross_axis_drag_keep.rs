@@ -598,11 +598,11 @@ fn a_followed_long_press_then_a_drag_holds_the_surface_off_until_up() {
     h.assert_next_press_scrolls(LEFT, "after Up");
 }
 
-/// Two detectors and a pinch share the surface's one veto. A second finger
+/// Two detectors and a pinch share one surface. A second finger
 /// ends the long press and its lift clears the pinch's veto, both while the
 /// drag still needs the surface to stay out.
 #[test]
-fn a_long_press_or_pinch_that_ends_first_leaves_the_drags_veto_up() {
+fn a_long_press_or_pinch_that_ends_first_leaves_the_drags_hold_up() {
     let mut h = Harness::new(Scene::DragOverLongPressOverPinch);
     h.down(ON_CHILD);
     h.hold();

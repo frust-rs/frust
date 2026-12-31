@@ -310,12 +310,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
     /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
+        // Ahead of every early return: the readback never describes an earlier key.
+        if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
+            self.key_left_to_platform = false;
+        }
         // A half-rebuilt tree gets no input (`RenderRoot::rebuild`).
         if self.awaits_teardown() {
             return EventOutcome::default();
-        }
-        if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
-            self.key_left_to_platform = false;
         }
         self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);

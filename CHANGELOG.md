@@ -40,6 +40,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Added
 
+- `frust-widgets` and the facade: `authoring::DragHoldTrack` lets a custom widget hold off the
+  scroll surfaces across its drag once the drag has passed the touch slop, as `GestureDetector` and
+  the sliders do.
+- CLI: `frust doctor` has an iOS bundle name row. It warns when an app's `CFBundleName` is still
+  `$(PRODUCT_NAME)`, which system prompts show as "Runner".
 - `frust-glyph`: `AppBarView::fill` replaces the app bar's base fill.
 - `frust-glyph`: `TabChipStyle` and `TabChipsView::style`; `TabChipStyle::Detached` draws separate,
   bordered chips. The default is unchanged.
@@ -92,6 +97,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 
 ### Changed
 
+- CLI: the version warning of `frust build` and `frust run` is stronger when the CLI and the
+  app's `frust-ui` are from different `major.minor` series. A lock version that is not a semantic
+  version is reported as unknown and never printed into the suggested install command. A
+  workspace path listed in both `members` and `exclude` counts as a member, as in cargo.
+- CLI: `frust run` given a project directory uses it on every lane, including watch, the desktop
+  fallback and the device prompt. The desktop `cargo run` is started in that directory.
 - `frust-widgets`: a child list in `column`, `row`, `grid` or `wrap` may mix keyed and unkeyed
   children. Before, a mixed list asserted on its first rebuild in debug builds, and in release
   builds matched every child by position, ignoring its keys. Now keyed children are matched by key
@@ -129,6 +140,22 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-widgets`: a list whose children all carry keys was not laid out again when the children
   only changed order, so they stayed where they were on screen until something else caused a
   layout. A reorder now reports `LAYOUT | PAINT`.
+- Sliders (core, Material, shadcn, beUI): a horizontal slider in a vertical scroll surface lost its
+  drag once the finger drifted up or down past the touch slop. A started slider drag now holds
+  the surface off until the press ends.
+- `frust-beui`: a disabled `pull_to_refresh` was reported to assistive technology as a disabled
+  group, though its content still takes every event.
+- `frust-beui`: in the command palette, Home or End with a modifier held moved the row highlight.
+  They select or move the caret in the query field again. A list press whose release was lost no
+  longer takes the next press on the query row.
+- Android and iOS, debug builds: the failure notice of a first build said a previous tree was torn
+  down. It now says nothing was built. Panic log lines from the shells escape carriage returns.
+- `frust-core`: after a rebuild panic, a key sent before the clean-up no longer leaves
+  `key_left_to_platform()` reading the previous key's answer.
+- CLI: the web dev server's port could still be bound for a moment after the server was dropped,
+  when another thread was starting a process. The listening socket is shut down before it closes.
+- `frust-device-info` (Android): one null or unreadable `Build` field discarded the whole
+  `DeviceModel`. Each field is now read on its own.
 - iOS: a new app's bundle name was "Runner" in system prompts. New apps set `CFBundleName` to
   `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
   `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if

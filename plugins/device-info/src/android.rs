@@ -103,12 +103,13 @@ pub(crate) fn device_model() -> Option<DeviceModel> {
             .and_then(|v| v.i()),
             "SDK_INT",
         )?;
-        let manufacturer = android_build_string(build_field(env, jni_str!("MANUFACTURER"))?);
-        let model = android_build_string(build_field(env, jni_str!("MODEL"))?);
+        let manufacturer =
+            build_field(env, jni_str!("MANUFACTURER")).and_then(android_build_string);
+        let model = build_field(env, jni_str!("MODEL")).and_then(android_build_string);
         let (soc_manufacturer, soc_model) = if sdk >= API_SOC_FIELDS {
             (
-                android_build_string(build_field(env, jni_str!("SOC_MANUFACTURER"))?),
-                android_build_string(build_field(env, jni_str!("SOC_MODEL"))?),
+                build_field(env, jni_str!("SOC_MANUFACTURER")).and_then(android_build_string),
+                build_field(env, jni_str!("SOC_MODEL")).and_then(android_build_string),
             )
         } else {
             (None, None)
@@ -168,7 +169,18 @@ fn system_service<'local>(
 }
 
 /// Reads one static `String` field of `android.os.Build`; `None` on failure or a null value.
+/// A Java exception the read raised is cleared, so one field that cannot be read leaves the
+/// others readable.
 fn build_field(env: &mut Env, name: &JNIStr) -> Option<String> {
+    let value = build_field_inner(env, name);
+    if value.is_none() && env.exception_check() {
+        log::debug!("frust-device-info android: Java exception reading a Build field, cleared");
+        env.exception_clear();
+    }
+    value
+}
+
+fn build_field_inner(env: &mut Env, name: &JNIStr) -> Option<String> {
     let value = step(
         env.get_static_field(
             jni_str!("android/os/Build"),

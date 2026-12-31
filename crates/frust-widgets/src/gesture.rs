@@ -429,8 +429,7 @@ use crate::authoring::{
 };
 use crate::drag_claim::{DragAxes, DragClaim, claim_drag_up, with_drag_claim};
 use crate::scroll::{
-    DragHold, InnerScrollState, ambient_scroll_claim, ambient_scroll_vetoes_by_axis,
-    with_scroll_claim,
+    DragHold, InnerScrollState, ambient_drag_holds_by_axis, ambient_scroll_claim, with_scroll_claim,
 };
 
 pub(crate) use frust_core::input::{DOUBLE_TAP_MS, DOUBLE_TAP_SLOP, LONG_PRESS_MS, PAN_SLOP};
@@ -1263,21 +1262,77 @@ struct LongPressTrack {
     raised: bool,
 }
 
-/// The enclosing scroll surfaces a recognised drag holds off: captured on the
-/// `Down`, raised when the vertical or horizontal recognizer wins, lowered
-/// when the press ends.
+/// The scroll surfaces one press's drag holds off: what a
+/// [`GestureDetector`](crate::GestureDetector)'s vertical or horizontal drag
+/// uses, and what a widget with drag handling of its own (a slider) uses to
+/// keep a drag it has started from a scroll surface that scrolls across it.
+///
+/// Keep one in the retained widget and call:
+///
+/// - [`press`](Self::press) while handling the primary `Down` that may start
+///   the drag;
+/// - [`drag_to`](Self::drag_to) on each `Move` of that press;
+/// - [`end`](Self::end) on `Up`, on `Cancel`, from the view's `teardown`, and
+///   wherever else the widget gives the press up (disabled mid-drag).
+///
+/// Nothing is held until the drag has travelled past
+/// [`TOUCH_SLOP`](frust_core::TOUCH_SLOP) along its axis, so a surface whose
+/// own slop the finger crosses first still takes the press. Once held, the
+/// surfaces across the drag's axis stay out until [`end`](Self::end); surfaces
+/// along it are never held.
 #[derive(Default)]
-struct DragVetoTrack {
-    /// Each enclosing surface's drag hold and scroll axis. Empty unless a
-    /// vertical or horizontal drag was wired at the `Down`.
+pub struct DragHoldTrack {
+    /// Where the press landed, in the widget's coordinates.
+    origin: Point,
+    /// Each enclosing surface's drag hold and scroll axis, captured on the
+    /// `Down`.
     surfaces: Vec<(DragHold, ScrollAxis)>,
-    /// The scroll axis whose captured holds this detector has raised, once
-    /// each, and not lowered yet; `None` while it has raised none, and then
-    /// ending the press lowers none. Only [`DragVetoTrack::raise`] sets it.
+    /// The scroll axis whose captured holds this track has raised, once each,
+    /// and not lowered yet; `None` while it has raised none, and then ending
+    /// the press lowers none. Only [`DragHoldTrack::raise`] sets it.
     raised: Option<ScrollAxis>,
 }
 
-impl DragVetoTrack {
+impl DragHoldTrack {
+    /// Start tracking a press at `at`: take the holds of the scroll surfaces
+    /// forwarding this `Down`, lowering anything an earlier press left raised.
+    ///
+    /// Call it while handling the `Down` itself; in any other pass there is no
+    /// surface to take.
+    pub fn press(&mut self, at: Point) {
+        self.capture();
+        self.origin = at;
+    }
+
+    /// The press's drag, running along `axis`, is now at `to` (in the
+    /// coordinates [`press`](Self::press) was given): once it has travelled
+    /// past the touch slop along `axis`, hold off the captured surfaces that
+    /// scroll across it. Later calls change nothing.
+    pub fn drag_to(&mut self, to: Point, axis: ScrollAxis) {
+        let travel = to - self.origin;
+        let (along, across) = match axis {
+            ScrollAxis::Vertical => (travel.y, ScrollAxis::Horizontal),
+            ScrollAxis::Horizontal => (travel.x, ScrollAxis::Vertical),
+        };
+        if along.abs() > TOUCH_SLOP {
+            self.raise(across);
+        }
+    }
+
+    /// The press is over: lower what this track raised, and drop the captured
+    /// holds. Safe to call when nothing was pressed or raised.
+    pub fn end(&mut self) {
+        self.held().for_each(DragHold::lower);
+        *self = Self::default();
+    }
+
+    /// The `Down` half of [`Self::press`], for a recognizer that decides for
+    /// itself when its drag has started and then calls [`Self::raise`].
+    fn capture(&mut self) {
+        self.end();
+        self.surfaces = ambient_drag_holds_by_axis();
+    }
+
     /// Hold off the captured surfaces that scroll along `axis`. A no-op while
     /// a raise is outstanding, so every hold owes exactly one lowering.
     fn raise(&mut self, axis: ScrollAxis) {
@@ -1287,13 +1342,7 @@ impl DragVetoTrack {
         }
     }
 
-    /// Lower what this detector raised, and drop the captured holds.
-    fn end(&mut self) {
-        self.held().for_each(DragHold::lower);
-        *self = Self::default();
-    }
-
-    /// The captured holds this detector has raised.
+    /// The captured holds this track has raised.
     fn held(&self) -> impl Iterator<Item = &DragHold> {
         self.surfaces
             .iter()
@@ -1314,7 +1363,7 @@ pub struct GestureDetectorWidget {
     /// The fired long-press being tracked, and what it owes.
     long_press: LongPressTrack,
     /// The scroll surfaces a recognised drag holds off.
-    drag_veto: DragVetoTrack,
+    drag_hold: DragHoldTrack,
     /// The detector's origin in window space, recorded at paint, the base of
     /// the `global_position` of the long-press follow-up details.
     window_origin: Point,
@@ -1590,10 +1639,10 @@ impl GestureDetectorWidget {
 
     /// The recognizer of `axis` just won the press: hold off the enclosing
     /// scroll surfaces that scroll across it. A pan holds off none.
-    fn begin_drag_veto(&mut self, axis: DragAxis) {
+    fn begin_drag_hold(&mut self, axis: DragAxis) {
         match axis {
-            DragAxis::Vertical => self.drag_veto.raise(ScrollAxis::Horizontal),
-            DragAxis::Horizontal => self.drag_veto.raise(ScrollAxis::Vertical),
+            DragAxis::Vertical => self.drag_hold.raise(ScrollAxis::Horizontal),
+            DragAxis::Horizontal => self.drag_hold.raise(ScrollAxis::Vertical),
             DragAxis::Pan => {}
         }
     }
@@ -1603,7 +1652,7 @@ impl GestureDetectorWidget {
     /// captured cells are dropped.
     fn end_press_vetoes(&mut self) {
         self.end_long_press_tracking();
-        self.drag_veto.end();
+        self.drag_hold.end();
     }
 
     /// The state-free half of a `Cancel`: record every callback the cancel
@@ -1868,7 +1917,7 @@ impl<State: 'static> View<State> for GestureDetectorView<State> {
             on_long_press_end: self.on_long_press_end.as_ref().map(erase_callback_arg),
             on_long_press_cancel: self.on_long_press_cancel.as_ref().map(erase_callback),
             long_press: LongPressTrack::default(),
-            drag_veto: DragVetoTrack::default(),
+            drag_hold: DragHoldTrack::default(),
             window_origin: Point::ZERO,
             press_last_pos: Point::ZERO,
             on_hold_progress: self.on_hold_progress.as_ref().map(erase_callback_arg),
@@ -2116,7 +2165,7 @@ impl Widget for GestureDetectorWidget {
                         self.long_press.vetoes = crate::scroll::ambient_scroll_vetoes();
                     }
                     if self.vertical_drag.is_wired() || self.horizontal_drag.is_wired() {
-                        self.drag_veto.surfaces = ambient_scroll_vetoes_by_axis();
+                        self.drag_hold.capture();
                     }
                     self.press_last_pos = p.position;
                     self.hold.cancel();
@@ -2263,7 +2312,7 @@ impl Widget for GestureDetectorWidget {
                                     last_pos: p.position,
                                 };
                                 self.child.event_child(ctx, event);
-                                self.begin_drag_veto(axis);
+                                self.begin_drag_hold(axis);
                                 let from_down = self.drag_start_behavior == DragStartBehavior::Down;
                                 let start_pointer = if from_down {
                                     self.down_pointer
@@ -5751,7 +5800,7 @@ mod tests {
     /// vertical one, those surfaces' drag holds, and the veto cell both share.
     /// The cells outlive the press, unlike a real surface's, which every
     /// `Down` replaces: only here does a cell left raised show.
-    struct DragUnderVetoes {
+    struct DragUnderHolds {
         w: GestureDetectorWidget,
         view: RmView,
         state: Rm,
@@ -5760,7 +5809,7 @@ mod tests {
         live_veto: Rc<Cell<bool>>,
     }
 
-    impl DragUnderVetoes {
+    impl DragUnderHolds {
         fn pressed(view: RmView) -> Self {
             let mut it = Self {
                 w: rm_widget(&view),
@@ -5800,13 +5849,13 @@ mod tests {
     }
 
     #[test]
-    fn a_recognised_drag_raises_only_the_vetoes_across_its_axis() {
+    fn a_recognised_drag_raises_only_the_holds_across_its_axis() {
         for (axis, to, expected) in [
             ("v", (50.0, 80.0), (true, false)),
             ("h", (80.0, 50.0), (false, true)),
             ("pan", (90.0, 90.0), (false, false)),
         ] {
-            let mut it = DragUnderVetoes::pressed(rm_drag(axis));
+            let mut it = DragUnderHolds::pressed(rm_drag(axis));
             assert_eq!(it.raised(), (false, false), "{axis}: nothing at the Down");
             it.send(PointerPhase::Move, to.0, to.1);
             assert!(matches!(it.w.state, Recognizer::Dragging { .. }), "{axis}");
@@ -5815,13 +5864,13 @@ mod tests {
     }
 
     #[test]
-    fn every_end_of_a_drag_lowers_its_vetoes_and_drops_the_cells() {
-        type End = fn(&mut DragUnderVetoes);
+    fn every_end_of_a_drag_lowers_its_holds_and_drops_them() {
+        type End = fn(&mut DragUnderHolds);
         let ends: [(&str, End, usize); 5] = [
             ("up", |it| it.send(PointerPhase::Up, 50.0, 80.0), 0),
             ("cancel", |it| it.send(PointerPhase::Cancel, 50.0, 80.0), 0),
             // The new press captures the surfaces afresh.
-            ("a second down", DragUnderVetoes::press, 2),
+            ("a second down", DragUnderHolds::press, 2),
             (
                 "a secondary release",
                 |it| {
@@ -5843,20 +5892,20 @@ mod tests {
             ),
         ];
         for (name, end, captured) in ends {
-            let mut it = DragUnderVetoes::pressed(rm_drag("v"));
+            let mut it = DragUnderHolds::pressed(rm_drag("v"));
             it.send(PointerPhase::Move, 50.0, 80.0);
             assert_eq!(it.raised(), (true, false), "{name}");
             end(&mut it);
-            assert_eq!(it.raised(), (false, false), "{name} lowers the veto");
-            assert_eq!(it.w.drag_veto.surfaces.len(), captured, "{name}");
-            assert_eq!(it.w.drag_veto.raised, None, "{name}");
+            assert_eq!(it.raised(), (false, false), "{name} lowers the hold");
+            assert_eq!(it.w.drag_hold.surfaces.len(), captured, "{name}");
+            assert_eq!(it.w.drag_hold.raised, None, "{name}");
         }
     }
 
     #[test]
     fn a_drags_hold_and_another_recognizers_veto_are_independent() {
         for left_by_the_other in [false, true] {
-            let mut it = DragUnderVetoes::pressed(rm_drag("v"));
+            let mut it = DragUnderHolds::pressed(rm_drag("v"));
             it.live_veto.set(true);
             it.send(PointerPhase::Move, 50.0, 80.0);
             it.live_veto.set(false);
@@ -5872,7 +5921,7 @@ mod tests {
 
     #[test]
     fn a_detector_lowers_only_the_hold_it_raised() {
-        let mut it = DragUnderVetoes::pressed(rm_drag("v"));
+        let mut it = DragUnderHolds::pressed(rm_drag("v"));
         // Another drag's hold on each surface.
         it.across_vertical.raise();
         it.across_horizontal.raise();
@@ -5887,30 +5936,30 @@ mod tests {
     }
 
     #[test]
-    fn a_press_without_a_recognised_drag_writes_no_drag_veto() {
+    fn a_press_without_a_recognised_drag_writes_no_drag_hold() {
         for view in [rm_drag("v"), rm_press()] {
-            let mut it = DragUnderVetoes::pressed(view);
+            let mut it = DragUnderHolds::pressed(view);
             it.across_vertical.raise();
             it.send(PointerPhase::Move, 55.0, 50.0);
             it.send(PointerPhase::Up, 55.0, 50.0);
-            assert_eq!(it.raised(), (true, false), "another's veto is left alone");
+            assert_eq!(it.raised(), (true, false), "another's hold is left alone");
         }
-        let tap_only = DragUnderVetoes::pressed(rm_press());
-        assert!(tap_only.w.drag_veto.surfaces.is_empty());
+        let tap_only = DragUnderHolds::pressed(rm_press());
+        assert!(tap_only.w.drag_hold.surfaces.is_empty());
     }
 
     #[test]
-    fn an_unwinding_forward_leaves_no_axis_veto_behind() {
+    fn an_unwinding_forward_leaves_no_drag_hold_listed() {
         let (hold, veto) = (DragHold::default(), Rc::default());
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::scroll::with_axis_scroll_veto(ScrollAxis::Horizontal, &hold, &veto, || {
-                assert_eq!(ambient_scroll_vetoes_by_axis().len(), 1);
+                assert_eq!(ambient_drag_holds_by_axis().len(), 1);
                 assert_eq!(crate::scroll::ambient_scroll_vetoes().len(), 1);
                 std::panic::resume_unwind(Box::new(()))
             })
         }));
         assert!(unwound.is_err());
-        assert!(ambient_scroll_vetoes_by_axis().is_empty());
+        assert!(ambient_drag_holds_by_axis().is_empty());
         assert!(crate::scroll::ambient_scroll_vetoes().is_empty());
     }
 

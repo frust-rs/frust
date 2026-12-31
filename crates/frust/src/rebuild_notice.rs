@@ -1,7 +1,8 @@
-//! The notice a root shows once its view panicked (`RenderRoot::rebuild`), built from baseline
-//! widgets with fixed colours so it reads with or without a theme. It appears on Android and iOS
-//! only, in unwinding builds: their shells catch the panic and rebuild the same root on the next
-//! frame. A desktop app exits at the panic, and the browser traps before the root records it.
+//! The notice a root shows once its root build closure or a view panicked (`RenderRoot::rebuild`),
+//! built from baseline widgets with fixed colours so it reads with or without a theme. It appears on
+//! Android and iOS only, in unwinding builds: their shells catch the panic and rebuild the same root
+//! on the next frame. A desktop app exits at the panic, and the browser traps before the root
+//! records it.
 
 use std::sync::Once;
 
@@ -19,7 +20,10 @@ const PADDING: f64 = 16.0;
 /// Space between two paragraphs.
 const GAP: f64 = 12.0;
 
-const CLOSING: &str =
+/// The last paragraph after a first build, which had no tree yet.
+const CLOSING_BUILD: &str = "Nothing was built. The log has the file and line. Restart the app.";
+/// The last paragraph after a later rebuild.
+const CLOSING_REBUILD: &str =
     "The previous tree was torn down. The log has the file and line. Restart the app.";
 
 /// Claimed by the first of [`install`] and [`set_rebuild_failure_notice`].
@@ -53,9 +57,9 @@ pub fn set_rebuild_failure_notice(
 }
 
 fn notice(failure: &RebuildFailure, ctx: &mut BuildCtx<'_>) -> Box<dyn Widget> {
-    let heading = match failure.during {
-        RebuildStage::Build => "The UI panicked while building",
-        _ => "The UI panicked while rebuilding",
+    let (heading, closing) = match failure.during {
+        RebuildStage::Build => ("The UI panicked while building", CLOSING_BUILD),
+        _ => ("The UI panicked while rebuilding", CLOSING_REBUILD),
     };
     let monospace =
         FontFamily::stack_with_generic(std::iter::empty::<String>(), GenericSlot::Monospace);
@@ -69,7 +73,7 @@ fn notice(failure: &RebuildFailure, ctx: &mut BuildCtx<'_>) -> Box<dyn Widget> {
                 // Paths and type names are long unbroken tokens.
                 .overflow_wrap(OverflowWrap::Anywhere),
         )
-        .child(text(CLOSING).color(INK));
+        .child(text(closing).color(INK));
     let scrolling = scroll_view(Padding(EdgeInsets::all(PADDING), paragraphs));
     let ground = container(safe_area(scrolling)).fill(GROUND);
     AnyView::<()>::new(ground).build(ctx)
