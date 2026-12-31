@@ -44,6 +44,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   field's caret and selection highlight, for example on a light field in a dark theme. The selection
   colour is used as given, so choose its alpha. A disabled field dims both. Unset, the colours are
   unchanged.
+- `frust-native-widgets`: the feature `test-support`, for tests only (it also turns on the facade's
+  `test-support`). Its `testing` module lets a host test mount a `native_scaffold` and read what it
+  published, or that it was refused (`install_test_chrome`, `TestChrome`, `ChromeSnapshot`,
+  `ScaffoldPublish`, `is_test_chrome_installed`).
+- `frust` CLI: a warning on `frust doctor`, `frust build` and `frust run` when the app's `Cargo.lock`
+  resolves another `frust-ui` version than the CLI's. It never fails a command.
+- `frust-beui`: the command palette takes Home, End, PageUp and PageDown to move through its list.
+  These keys, like the up and down arrows, no longer reach the query field, so Home and End, with or
+  without Shift, do not move the caret or select there.
 
 ### Changed
 
@@ -62,6 +71,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-native-widgets` (Android): controls of a dark theme are built on the framework's night
   theme. They were built on its light theme, so the date picker, which has no colour setter, drew
   dark text in a dark app.
+- `frust-beui`: a `pull_to_refresh` direct drag left the pressed row pressed. The content now gets
+  one `Cancel` when the drag takes the gesture, and the drag waits for the touch slop first, so the
+  pull begins 18 px later.
+- `frust-beui`: the content of a disabled `pull_to_refresh` could not be pressed. `disabled` now
+  turns off the pull only.
+- `frust-beui`: command palette rows beyond the panel could not be reached. The list now scrolls by
+  wheel, drag and keys.
+- `frust-beui`: a reopened command palette left its highlight pill on the previous row.
+- `frust-native-widgets`: a refused `native_scaffold` covered the page with its banner. It now shows
+  a strip under the top padding, with the body usable beneath, naming the holder of the chrome.
+- iOS: a new app's bundle name was "Runner" in system prompts. New apps set `CFBundleName` to
+  `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
+  `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
+  `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
 
 ## 0.6.11 — 2026-12-29
 

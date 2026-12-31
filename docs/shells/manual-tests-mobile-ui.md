@@ -149,6 +149,25 @@ Unverified on hardware, Android:
 Also not run when this was written: an iOS-simulator clippy, any Swift build, and the iOS-gated and
 Android-gated unit tests of each shell's `app/input.rs` (type-checked only).
 
+## Pull to refresh, refused scaffold and bundle name
+
+The iPhone results come from an iPhone 13 mini on iOS 27.2 with temporary scratch edits.
+
+- [x] **beUI pull, direct drag (that iPhone):** a slow pull starting on a row fired the refresh and
+  no row tap, and no row stayed pressed; taps on rows fired; press-and-move of 3, 6 and 12 points
+  still tapped.
+- [ ] UNCHECKED. beUI pull, the overscroll route.
+- [ ] UNCHECKED. beUI pull, the feel by hand.
+- [ ] UNCHECKED. beUI pull on Android.
+- [x] **Second `native_scaffold` (that iPhone):** a strip about 54 points tall showed under the
+  navigation bar with the refusal wording, and the page under it stayed usable (a tap pushed a
+  detail page, which scrolled under the strip).
+- [ ] UNCHECKED. The refusal strip on Android.
+- [ ] UNCHECKED. The refusal strip when the holder is left over from an earlier tree.
+- [x] **iOS bundle name (simulator build):** a freshly created app's built `Info.plist` read
+  `CFBundleName` "My App" and `CFBundleExecutable` "Runner". The app was not launched.
+- [ ] UNCHECKED. The name in the system sign-in prompt on a device.
+
 ## Accessibility wrapper spoken pass (Android + iOS)
 
 A person-driven check of what a screen reader speaks for `semantics(child)`, `TextView::heading`
