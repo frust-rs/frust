@@ -124,6 +124,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-beui`: a reopened command palette left its highlight pill on the previous row.
 - `frust-native-widgets`: a refused `native_scaffold` covered the page with its banner. It now shows
   a strip under the top padding, with the body usable beneath, naming the holder of the chrome.
+- `frust-native-widgets`: the banner of a `native_scaffold` whose toolbar repeats an action id
+  covered the page too. It is now a strip, with the body usable beneath.
+- `frust-widgets`: a list whose children all carry keys was not laid out again when the children
+  only changed order, so they stayed where they were on screen until something else caused a
+  layout. A reorder now reports `LAYOUT | PAINT`.
 - iOS: a new app's bundle name was "Runner" in system prompts. New apps set `CFBundleName` to
   `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
   `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
