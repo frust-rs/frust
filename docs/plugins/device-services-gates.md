@@ -4,8 +4,8 @@ Manual device gates for the IAP, device-info, permissions and background-task pl
 
 Owning crates: `frust-iap`, `frust-device-info`, `frust-permissions`, `frust-background-task`
 
-Read when: verifying purchases, memory figures, a permission flow or a background-task guard on a
-device.
+Read when: verifying purchases, memory figures, thermal state, low-power mode, the device model, a
+permission flow or a background-task guard on a device.
 
 ## IAP manual test (Android + iOS)
 
@@ -30,6 +30,19 @@ platform:
 - **Android re-query:** `adb shell am send-trim-memory <pkg> RUNNING_CRITICAL` produces a
   `pressure=Critical` line followed by a fresh query line.
 - **Record:** the gate table in `examples/playground/README.md`.
+
+By-hand checks for `thermal_state()`, `low_power_mode()` and `device_model()`. The playground's
+Memory section does not show these reads; the iPhone results came from temporary scratch readouts in
+the playground, on an iPhone 13 mini (iOS 27.2).
+
+- [x] **iPhone, thermal state:** read `Nominal`, and later `Serious`.
+- [x] **iPhone, low-power mode:** read `false`, and `true` after the mode was switched on.
+- [x] **iPhone, model:** read `"iPhone14,4"`.
+- [ ] **Android, thermal state:** follows the status-to-state mapping on a phone.
+- [ ] **Android, battery saver:** `low_power_mode()` follows the system switch.
+- [ ] **Android, model:** manufacturer and model match the phone; the SoC fields are filled on API
+  31 and later and `None` below.
+- [ ] **macOS, by hand:** thermal state, Low Power Mode on and off, and the model identifier.
 
 ## Permissions manual test (Android + iOS + macOS)
 

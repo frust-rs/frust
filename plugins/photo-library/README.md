@@ -431,6 +431,48 @@ impl Newest {
 frust::app!(Newest);
 ```
 
+## Read depth and matte planes
+
+`PhotoLibrary::auxiliary_images(&AssetId, &MetadataOptions)` and
+`PhotoLibrary::auxiliary_images_in_file(&Path, &MetadataOptions)` return the auxiliary images a photo
+file carries, as a `Vec<AuxiliaryImage>`: disparity, depth, the portrait effects matte and the
+semantic mattes. An empty `Vec` means the file has none. Both block: run them in `spawn_blocking`.
+
+```rust,ignore
+use frust_photo_library::{AuxiliaryKind, MetadataOptions, PhotoLibrary};
+
+// Blocking: call off the UI thread. `path` is a picked copy or an export.
+let planes = PhotoLibrary::auxiliary_images_in_file(&path, &MetadataOptions::new())?;
+let disparity = planes.iter().find(|p| p.kind == AuxiliaryKind::Disparity);
+```
+
+| `AuxiliaryImage` field | Meaning |
+|---|---|
+| `kind` | `AuxiliaryKind`: `Disparity`, `Depth`, `PortraitMatte` or `SemanticMatte(SemanticMatteKind)` (`Hair`, `Skin`, `Teeth`, `Glasses`, `Sky`) |
+| `width`, `height` | the plane's stored size, in samples |
+| `bytes_per_row` | bytes from one row to the next, which may include row padding |
+| `format` | `AuxiliaryFormat`: `Uint8`, `Float16` or `Float32`, one channel, little-endian |
+| `data` | `bytes_per_row * height` bytes, rows from the top of the stored image |
+| `orientation` | the main image's EXIF orientation, `1..=8`; apply it to the plane as to the photo |
+| `metadata_xmp` | the plane's metadata as XMP text, such as calibration, when there is any |
+
+- A plane comes at its stored size and in the main image's unrotated orientation. Nothing is
+  rendered, upsampled, rotated, converted or estimated. A plane in an unknown sample layout is logged
+  and left out.
+- `auxiliary_images` is iOS only and needs the `library` feature and photo access. It reads the
+  original, never the edited rendition, with the errors, network option and limits of
+  `asset_metadata`. Android, desktop and web return `PhotoError::Unsupported`.
+- `auxiliary_images_in_file` works on iOS and macOS with no feature and no photo access. Of
+  `MetadataOptions` only the cancel token applies. iOS returns `PhotoError::UiThread` on its UI
+  thread, and a file over 256 MiB is `PhotoError::InvalidRequest`. Android, Linux, Windows and web
+  return `PhotoError::Unsupported`. On iOS it reads through `ImageIO`, which the registry's
+  `library` and `decode` options link; the base plugin entry does not.
+- On Android the original file `export_original` returns carries depth data (Dynamic Depth,
+  `GDepth`) as XMP plus appended images, which the app reads itself.
+- What has been read on a device is one iPhone only
+  (`photo-library-auxiliary-images-apple-only` in
+  [LIMITATIONS.md](https://github.com/frust-rs/frust/blob/main/docs/LIMITATIONS.md)).
+
 ## Add the dependency
 
 ```toml
@@ -525,6 +567,7 @@ frust::app!(Gallery);
 | iPhone 13 mini, iOS 27.2.1 | passed: RAW discovery and export (JPEG, HEIC, a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; exports byte-identical) |
 | Pixel 5, Android 14 | passed: RAW discovery and export (a JPEG, two DNGs and a JPEG plus DNG pair as two rows; the photo picker offers DNGs) |
 | OnePlus 9, Android 15; Pixel 4, Android 13 (2026-12-24) | passed: a JPEG with trailing bytes and an uncompressed TIFF export byte for byte after a save; a 200 MB save cancelled during the copy returns `Cancelled` and leaves no item; a cancel after publishing returns the save's own result |
+| iPhone 13 mini, iOS 27.2 | auxiliary images: Portrait captures returned a disparity plane (640x480 or 768x576, 16-bit float) and, with a person in front of the front camera, a portrait matte and hair, skin, teeth and glasses mattes (1544x1158, 8-bit, row padded), orientation 6; ordinary photos returned none. Not checked: an edited Portrait photo, a depth plane from a real capture, the values in a plane, any other iPhone |
 | macOS | passed through the file dialog; `decode` has a host test that encoded and decoded a HEIC through ImageIO |
 | `with_details`, the new `Asset` fields, `asset_metadata` and `thumbnail_shared` (including a thumbnail cancel) | not device-tested; covered by host tests and the Android contract test only |
 | `decode` on iOS and Android devices, Android 10/11 fallback picker, Linux, Windows | not device-tested (the API 29/30 leg is owed; so are API 29 paging and a second API 31+ device for browsing) |

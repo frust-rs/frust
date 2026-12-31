@@ -35,13 +35,19 @@ Read when: adding or touching `unsafe` in a plugin crate, or changing `backgroun
   one `NewDirectByteBuffer` over a Rust `Vec`; `apple_changes`: the PhotoKit persistent-change
   fetch and enumeration, keyed archiving, the `define_class!` change observer with its
   `Send`/`Sync` impls, the cloud-identifier mapping; `apple_library`'s fetch-result `Snapshot`
-  wrapper (`Send`/`Sync`, read-only use).
+  wrapper (`Send`/`Sync`, read-only use); `apple_auxiliary` (iOS and macOS): the hand-declared
+  CoreFoundation data `extern` block (`CFGetTypeID`, `CFDataGetTypeID`, `CFDataGetLength`,
+  `CFDataGetBytePtr`) and ImageIO one (the auxiliary-data copy, the metadata type id and XMP
+  serialiser, the constant keys), the `CFRetained::from_raw` takes of Copy/Create-rule results and
+  one `slice::from_raw_parts` copy of a `CFData`'s bytes after its type and length checks.
 - `frust-file-dialogs`' `ios`/`ios_bookmark` backends — the `define_class!` picker delegate,
   `msg_send!` calls, `new_unchecked()` and the security-scoped bookmark resolve; its `android`
   holds JNI `#[unsafe(no_mangle)]` exports. `frust-connectivity`'s `apple` backend — the
   `nw_path_monitor_*` `extern` block and path reads (`SAFETY`-noted), and JNI exports on
-  Android. `frust-device-info`'s `apple` (`sysctl`, `os_proc_available_memory`) and `windows`
-  (`GlobalMemoryStatusEx`) reads.
+  Android. `frust-device-info`'s `apple` (`sysctl`, `os_proc_available_memory`; the hand-declared
+  Objective-C runtime externs `objc_getClass`, `sel_registerName` and `objc_msgSend`, the empty
+  `extern` block that links Foundation, and the `objc_msgSend` transmutes and sends to
+  `NSProcessInfo`) and `windows` (`GlobalMemoryStatusEx`) reads.
 - `frust-url-launcher`'s `apple` backend (`new_unchecked()`, one `openURL:` call; `desktop`:
   `ShellExecuteW`) and `frust-haptics`'s (`new_unchecked()`).
 - `frust-models`' `apple` module — one `SAFETY`-noted `setResourceValue_forKey_error` (backup

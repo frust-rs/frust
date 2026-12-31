@@ -80,6 +80,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   during a build or rebuild, with `RebuildFailure` and `RebuildStage` describing the panic. Also
   `RenderRoot::rebuild_failure` and `WidgetTree::remove_root` (`frust-core`),
   `AppTree::rebuild_failure` and `contain_first_rebuild` (`frust-shell-common`).
+- `frust-device-info`: `thermal_state` and `ThermalState` (`Nominal`, `Fair`, `Serious`, `Critical`),
+  `low_power_mode`, and `device_model` with `DeviceModel` (manufacturer, model and, on Android 12
+  and later, SoC manufacturer and model). Each is a reading taken when called, with no event and no
+  permission; Linux, Windows and web answer `None`.
+- `frust-photo-library`: `PhotoLibrary::auxiliary_images` (iOS, `library` feature) and
+  `PhotoLibrary::auxiliary_images_in_file` (iOS and macOS) read the depth, disparity, portrait
+  matte and semantic matte planes a photo file carries, as stored, with the new `AuxiliaryImage`,
+  `AuxiliaryKind`, `SemanticMatteKind` and `AuxiliaryFormat`. Other platforms answer
+  `PhotoError::Unsupported`.
 
 ### Changed
 
