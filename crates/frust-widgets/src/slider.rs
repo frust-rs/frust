@@ -30,6 +30,12 @@
 //! opted-in vertical parent, so a finger that lands on a horizontal slider inside
 //! a vertical sheet scrolls the sheet.
 //!
+//! Inside a scroll surface that scrolls vertically, the surface and the slider
+//! arbitrate by which slop the finger crosses first. Once the slider's drag has
+//! travelled past the touch slop sideways it holds the surface off
+//! ([`DragHoldTrack`]) until the press ends, however far the finger then drifts
+//! up or down.
+//!
 //! # Design-language branch
 //!
 //! `paint` reads [`Theme::design_language`] and re-skins the knob only when it
@@ -60,13 +66,14 @@ use std::rc::Rc;
 use frust_core::accesskit::{Action, Role};
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, Key, KeyEvent,
-    LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene, PointerPhase, SemanticsCtx, View, Widget,
+    LayoutCtx, Modifiers, NamedKey, PaintCtx, PaintScene, PointerPhase, ScrollAxis, SemanticsCtx,
+    View, Widget,
 };
 use frust_theme::{DesignLanguage, GlassMaterial, GlassScale, Theme};
 use kurbo::{Point, Size};
 use peniko::{Brush, Color, Gradient};
 
-use crate::authoring::presses;
+use crate::authoring::{DragHoldTrack, presses};
 use crate::shortcuts::press_claims_focus;
 use crate::{DragAxes, claim_drag};
 
@@ -238,6 +245,8 @@ pub struct SliderWidget {
     /// Gates `Move` so a hover `Move` (no prior press) never fires `on_change`;
     /// a `Down` still jumps to and reports the tapped value regardless.
     captured: bool,
+    /// The scroll surfaces this press's drag holds off.
+    drag_hold: DragHoldTrack,
     on_change: crate::authoring::ErasedArgCallback<f64>,
     label: Option<String>,
     value_text: Option<String>,
@@ -279,6 +288,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             value: self.value,
             reported: self.value,
             captured: false,
+            drag_hold: DragHoldTrack::default(),
             on_change: crate::authoring::erase_callback_arg(&self.on_change),
             label: self.label.clone(),
             value_text: self.value_text.clone(),
@@ -310,6 +320,10 @@ impl<State: 'static> View<State> for SliderView<State> {
             flags = ChangeFlags::PAINT;
         }
         flags
+    }
+
+    fn teardown(&self, element: &mut SliderWidget, _ctx: &mut BuildCtx<'_>) {
+        element.drag_hold.end();
     }
 }
 
@@ -456,6 +470,7 @@ impl Widget for SliderWidget {
                     ctx.request_focus();
                 }
                 self.captured = true;
+                self.drag_hold.press(p.position);
                 ctx.capture_pointer();
                 let v = value_from_x(p.position.x, ctx.size().width);
                 self.report(ctx, v);
@@ -467,6 +482,7 @@ impl Widget for SliderWidget {
                 if !self.captured {
                     return EventResult::Ignored;
                 }
+                self.drag_hold.drag_to(p.position, ScrollAxis::Horizontal);
                 let v = value_from_x(p.position.x, ctx.size().width);
                 self.report(ctx, v);
                 ctx.request_redraw();
@@ -477,6 +493,7 @@ impl Widget for SliderWidget {
                     return EventResult::Ignored;
                 }
                 self.captured = false;
+                self.drag_hold.end();
                 ctx.request_redraw();
                 EventResult::Handled
             }

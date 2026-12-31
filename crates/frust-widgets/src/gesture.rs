@@ -1262,21 +1262,77 @@ struct LongPressTrack {
     raised: bool,
 }
 
-/// The enclosing scroll surfaces a recognised drag holds off: captured on the
-/// `Down`, raised when the vertical or horizontal recognizer wins, lowered
-/// when the press ends.
+/// The scroll surfaces one press's drag holds off: what a
+/// [`GestureDetector`](crate::GestureDetector)'s vertical or horizontal drag
+/// uses, and what a widget with drag handling of its own (a slider) uses to
+/// keep a drag it has started from a scroll surface that scrolls across it.
+///
+/// Keep one in the retained widget and call:
+///
+/// - [`press`](Self::press) while handling the primary `Down` that may start
+///   the drag;
+/// - [`drag_to`](Self::drag_to) on each `Move` of that press;
+/// - [`end`](Self::end) on `Up`, on `Cancel`, from the view's `teardown`, and
+///   wherever else the widget gives the press up (disabled mid-drag).
+///
+/// Nothing is held until the drag has travelled past
+/// [`TOUCH_SLOP`](frust_core::TOUCH_SLOP) along its axis, so a surface whose
+/// own slop the finger crosses first still takes the press. Once held, the
+/// surfaces across the drag's axis stay out until [`end`](Self::end); surfaces
+/// along it are never held.
 #[derive(Default)]
-struct DragHoldTrack {
-    /// Each enclosing surface's drag hold and scroll axis. Empty unless a
-    /// vertical or horizontal drag was wired at the `Down`.
+pub struct DragHoldTrack {
+    /// Where the press landed, in the widget's coordinates.
+    origin: Point,
+    /// Each enclosing surface's drag hold and scroll axis, captured on the
+    /// `Down`.
     surfaces: Vec<(DragHold, ScrollAxis)>,
-    /// The scroll axis whose captured holds this detector has raised, once
-    /// each, and not lowered yet; `None` while it has raised none, and then
-    /// ending the press lowers none. Only [`DragHoldTrack::raise`] sets it.
+    /// The scroll axis whose captured holds this track has raised, once each,
+    /// and not lowered yet; `None` while it has raised none, and then ending
+    /// the press lowers none. Only [`DragHoldTrack::raise`] sets it.
     raised: Option<ScrollAxis>,
 }
 
 impl DragHoldTrack {
+    /// Start tracking a press at `at`: take the holds of the scroll surfaces
+    /// forwarding this `Down`, lowering anything an earlier press left raised.
+    ///
+    /// Call it while handling the `Down` itself; in any other pass there is no
+    /// surface to take.
+    pub fn press(&mut self, at: Point) {
+        self.capture();
+        self.origin = at;
+    }
+
+    /// The press's drag, running along `axis`, is now at `to` (in the
+    /// coordinates [`press`](Self::press) was given): once it has travelled
+    /// past the touch slop along `axis`, hold off the captured surfaces that
+    /// scroll across it. Later calls change nothing.
+    pub fn drag_to(&mut self, to: Point, axis: ScrollAxis) {
+        let travel = to - self.origin;
+        let (along, across) = match axis {
+            ScrollAxis::Vertical => (travel.y, ScrollAxis::Horizontal),
+            ScrollAxis::Horizontal => (travel.x, ScrollAxis::Vertical),
+        };
+        if along.abs() > TOUCH_SLOP {
+            self.raise(across);
+        }
+    }
+
+    /// The press is over: lower what this track raised, and drop the captured
+    /// holds. Safe to call when nothing was pressed or raised.
+    pub fn end(&mut self) {
+        self.held().for_each(DragHold::lower);
+        *self = Self::default();
+    }
+
+    /// The `Down` half of [`Self::press`], for a recognizer that decides for
+    /// itself when its drag has started and then calls [`Self::raise`].
+    fn capture(&mut self) {
+        self.end();
+        self.surfaces = ambient_drag_holds_by_axis();
+    }
+
     /// Hold off the captured surfaces that scroll along `axis`. A no-op while
     /// a raise is outstanding, so every hold owes exactly one lowering.
     fn raise(&mut self, axis: ScrollAxis) {
@@ -1286,13 +1342,7 @@ impl DragHoldTrack {
         }
     }
 
-    /// Lower what this detector raised, and drop the captured holds.
-    fn end(&mut self) {
-        self.held().for_each(DragHold::lower);
-        *self = Self::default();
-    }
-
-    /// The captured holds this detector has raised.
+    /// The captured holds this track has raised.
     fn held(&self) -> impl Iterator<Item = &DragHold> {
         self.surfaces
             .iter()
@@ -2115,7 +2165,7 @@ impl Widget for GestureDetectorWidget {
                         self.long_press.vetoes = crate::scroll::ambient_scroll_vetoes();
                     }
                     if self.vertical_drag.is_wired() || self.horizontal_drag.is_wired() {
-                        self.drag_hold.surfaces = ambient_drag_holds_by_axis();
+                        self.drag_hold.capture();
                     }
                     self.press_last_pos = p.position;
                     self.hold.cancel();

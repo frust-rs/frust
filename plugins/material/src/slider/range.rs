@@ -52,9 +52,9 @@ use std::rc::Rc;
 
 use frust::Theme;
 use frust::authoring::{
-    Action, BoxConstraints, BuildCtx, ChangeFlags, DragAxes, EventCtx, EventResult, InputEvent,
-    LayoutCtx, Node, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx, View,
-    Widget, claim_drag,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, DragAxes, DragHoldTrack, EventCtx, EventResult,
+    InputEvent, LayoutCtx, Node, PaintCtx, PaintScene, PointerPhase, Role, ScrollAxis,
+    SemanticsAction, SemanticsCtx, View, Widget, claim_drag,
 };
 use kurbo::Size;
 
@@ -378,6 +378,8 @@ pub struct RangeSliderWidget {
     /// machines see every phase so a disarm is never missed; only the active
     /// one resolves a value.
     drag: Drag,
+    /// The scroll surfaces this press's drag holds off.
+    drag_hold: DragHoldTrack,
     active: Option<Thumb>,
     interaction: InteractionState,
     /// The last pair reported this drag — what a change deduplicates and
@@ -426,6 +428,7 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             overrides: self.overrides,
             haptic: self.haptic,
             drag: Drag::default(),
+            drag_hold: DragHoldTrack::default(),
             active: None,
             interaction: InteractionState::new(),
             last_reported: None,
@@ -502,6 +505,7 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
                 // Disabling mid-drag disarms the machine, so a still-captured
                 // pointer cannot keep reporting values.
                 element.drag = Drag::default();
+                element.drag_hold.end();
                 element.active = None;
                 element.interaction.set_pressed(false);
                 element.interaction.set_dragged(false);
@@ -522,6 +526,10 @@ impl<State: 'static> View<State> for RangeSliderView<State> {
             flags |= ChangeFlags::LAYOUT;
         }
         flags
+    }
+
+    fn teardown(&self, element: &mut RangeSliderWidget, _ctx: &mut BuildCtx<'_>) {
+        element.drag_hold.end();
     }
 }
 
@@ -804,6 +812,7 @@ impl Widget for RangeSliderWidget {
                 let out = self.drag.down(primary, &self.drag_ctx(extent));
                 debug_assert!(out.capture, "a press always opens a capture");
                 claim_drag(DragAxes::HORIZONTAL);
+                self.drag_hold.press(p.position);
                 ctx.capture_pointer();
                 self.update(primary, extent, ctx);
                 self.settle(ctx, false)
@@ -812,10 +821,12 @@ impl Widget for RangeSliderWidget {
                 if !self.drag.moved(primary, &self.drag_ctx(extent)).handled {
                     return EventResult::Ignored;
                 }
+                self.drag_hold.drag_to(p.position, ScrollAxis::Horizontal);
                 self.update(primary, extent, ctx);
                 self.settle(ctx, false)
             }
             PointerPhase::Up => {
+                self.drag_hold.end();
                 if !self.drag.up().handled {
                     return EventResult::Ignored;
                 }
@@ -824,6 +835,7 @@ impl Widget for RangeSliderWidget {
             }
             PointerPhase::Cancel => {
                 // No callback, no state reach: see `core::Drag::cancel`.
+                self.drag_hold.end();
                 if !self.drag.cancel().handled {
                     return EventResult::Ignored;
                 }
@@ -1650,5 +1662,74 @@ mod nested_drag_tests {
         let log = drag(true, false);
         assert_eq!(log.outer_starts, 1);
         assert!(log.changes.is_empty());
+    }
+
+    /// A range slider inside a vertical surface keeps a drag it has started
+    /// however far the finger drifts up.
+    #[test]
+    fn a_started_drag_holds_off_a_vertical_surface() {
+        use frust::ScrollAxis;
+        use frust::authoring::{AnyView, any};
+        use frust_core::RenderRoot;
+        use frust_widgets::{Clamping, ScrollController, SizedBox, custom_scroll_view};
+
+        struct App {
+            value: SliderRange,
+            changes: u32,
+        }
+
+        let scroll = ScrollController::new();
+        let surface = scroll.clone();
+        let mut logic = move |app: &mut App| -> AnyView<App> {
+            let control = range_slider(app.value.clone(), |app: &mut App, value| {
+                app.value = value;
+                app.changes += 1;
+            });
+            any(custom_scroll_view((
+                SizedBox::<App>(Some(400.0), Some(150.0)),
+                control,
+                SizedBox::<App>(Some(400.0), Some(2000.0)),
+            ))
+            .axis(ScrollAxis::Vertical)
+            .physics(Clamping::new())
+            .controller(surface.clone()))
+        };
+        let mut app = App {
+            value: SliderRange::new(0.2, 0.9),
+            changes: 0,
+        };
+        let mut root: RenderRoot<App, AnyView<App>> = RenderRoot::new();
+        let mut text = frust::authoring::text::TextContext::new();
+        let window = frust::authoring::Size::new(400.0, 400.0);
+        root.rebuild(&mut logic, &mut app);
+        root.layout_with_text(window, &mut text as &mut dyn std::any::Any);
+        assert!(scroll.max_offset() > 0.0, "the surface can scroll");
+
+        let mut at = frust::authoring::Point::new(200.0, 162.0);
+        let mut send = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App, phase, at| {
+            root.event(
+                app,
+                &InputEvent::Pointer(frust::authoring::PointerEvent {
+                    phase,
+                    position: at,
+                    button: frust::authoring::PointerButton::Primary,
+                }),
+            );
+            root.rebuild(&mut logic, app);
+            root.layout_with_text(window, &mut text as &mut dyn std::any::Any);
+        };
+        send(&mut root, &mut app, PointerPhase::Down, at);
+        for _ in 0..4 {
+            at += frust::authoring::Vec2::new(10.0, 0.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+        }
+        let changes = app.changes;
+        for _ in 0..8 {
+            at += frust::authoring::Vec2::new(10.0, -15.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+        }
+        assert_eq!(app.changes, changes + 8, "every Move reaches the slider");
+        send(&mut root, &mut app, PointerPhase::Up, at);
+        assert_eq!(scroll.offset(), 0.0);
     }
 }

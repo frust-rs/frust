@@ -223,6 +223,9 @@ use kurbo::Point;
 
 use crate::ChildKey;
 
+/// The scroll surfaces a press's drag holds off, for a widget that handles a
+/// drag itself: see the type's docs for the calls it owes.
+pub use crate::gesture::DragHoldTrack;
 pub use crate::image::ImageSource;
 pub use crate::text::{ThemeTextColor, ThemeTextType};
 

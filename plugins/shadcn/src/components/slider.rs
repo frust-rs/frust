@@ -51,10 +51,10 @@ use std::rc::Rc;
 
 use frust::Theme;
 use frust::authoring::{
-    Action, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, CursorIcon, DragAxes, EventCtx,
-    EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx, PaintScene, Point, PointerPhase,
-    Rect, Role, RoundedRect, SemanticsCtx, Shape, Size, View, Widget, claim_drag,
-    erase_callback_arg,
+    Action, BoxConstraints, Brush, BuildCtx, ChangeFlags, Color, CursorIcon, DragAxes,
+    DragHoldTrack, EventCtx, EventResult, InputEvent, Key, LayoutCtx, NamedKey, PaintCtx,
+    PaintScene, Point, PointerPhase, Rect, Role, RoundedRect, ScrollAxis, SemanticsCtx, Shape,
+    Size, View, Widget, claim_drag, erase_callback_arg,
 };
 
 use crate::hit::{inside, presses};
@@ -194,6 +194,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             focused_thumb: 0,
             hovered: None,
             captured: None,
+            drag_hold: DragHoldTrack::default(),
             on_value_change: erase_callback_arg(&self.on_value_change),
         }
     }
@@ -224,6 +225,7 @@ impl<State: 'static> View<State> for SliderView<State> {
             element.disabled = self.disabled;
             if self.disabled {
                 element.captured = None;
+                element.drag_hold.end();
                 element.hovered = None;
             }
             flags |= ChangeFlags::PAINT;
@@ -236,6 +238,10 @@ impl<State: 'static> View<State> for SliderView<State> {
             .focused_thumb
             .min(element.values.len().saturating_sub(1));
         flags
+    }
+
+    fn teardown(&self, element: &mut SliderWidget, _ctx: &mut BuildCtx<'_>) {
+        element.drag_hold.end();
     }
 }
 
@@ -264,6 +270,8 @@ pub struct SliderWidget {
     hovered: Option<usize>,
     /// The thumb a `Down` armed, cleared on `Up`/`Cancel`.
     captured: Option<usize>,
+    /// The scroll surfaces this press's drag holds off.
+    drag_hold: DragHoldTrack,
     on_value_change: frust::authoring::ErasedArgCallback<Vec<f64>>,
 }
 
@@ -627,6 +635,7 @@ impl Widget for SliderWidget {
                     self.captured = Some(index);
                     self.focused_thumb = index;
                     claim_drag(DragAxes::HORIZONTAL);
+                    self.drag_hold.press(p.position);
                     ctx.capture_pointer();
                     ctx.request_focus();
                     // The thumb's ring appears on focus even if the value did not
@@ -657,10 +666,12 @@ impl Widget for SliderWidget {
                     // `Grabbing` alive while the pointer is dragged outside the
                     // widget's bounds.
                     ctx.set_cursor(CursorIcon::Grabbing);
+                    self.drag_hold.drag_to(p.position, ScrollAxis::Horizontal);
                     self.drag_to(ctx, index, p.position.x);
                     EventResult::Handled
                 }
                 PointerPhase::Up => {
+                    self.drag_hold.end();
                     let Some(index) = self.captured.take() else {
                         return EventResult::Ignored;
                     };
@@ -671,6 +682,7 @@ impl Widget for SliderWidget {
                     EventResult::Handled
                 }
                 PointerPhase::Cancel => {
+                    self.drag_hold.end();
                     if self.captured.take().is_none() {
                         return EventResult::Ignored;
                     }
@@ -1760,5 +1772,73 @@ mod tests {
         root.event(&mut state, &pointer(PointerPhase::Up, x, 8.0));
         let (ids, focus) = thumbs(&root);
         assert_eq!(focus, Some(ids[1]));
+    }
+
+    /// A slider inside a vertical surface keeps a drag it has started however far
+    /// the finger drifts up.
+    #[test]
+    fn a_started_drag_holds_off_a_vertical_surface() {
+        use frust::ScrollAxis;
+        use frust::authoring::{AnyView, any};
+        use frust_core::RenderRoot;
+        use frust_widgets::{Clamping, ScrollController, SizedBox, custom_scroll_view};
+
+        struct App {
+            value: Vec<f64>,
+            changes: u32,
+        }
+
+        let scroll = ScrollController::new();
+        let surface = scroll.clone();
+        let mut logic = move |app: &mut App| -> AnyView<App> {
+            let control = slider(app.value.clone(), |app: &mut App, value| {
+                app.value = value;
+                app.changes += 1;
+            });
+            any(custom_scroll_view((
+                SizedBox::<App>(Some(400.0), Some(150.0)),
+                control,
+                SizedBox::<App>(Some(400.0), Some(2000.0)),
+            ))
+            .axis(ScrollAxis::Vertical)
+            .physics(Clamping::new())
+            .controller(surface.clone()))
+        };
+        let mut app = App {
+            value: vec![25.0],
+            changes: 0,
+        };
+        let mut root: RenderRoot<App, AnyView<App>> = RenderRoot::new();
+        let window = frust::authoring::Size::new(400.0, 400.0);
+        root.rebuild(&mut logic, &mut app);
+        root.layout(window);
+        assert!(scroll.max_offset() > 0.0, "the surface can scroll");
+
+        let mut at = frust::authoring::Point::new(100.0, 158.0);
+        let mut send = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App, phase, at| {
+            root.event(
+                app,
+                &InputEvent::Pointer(frust::authoring::PointerEvent {
+                    phase,
+                    position: at,
+                    button: frust::authoring::PointerButton::Primary,
+                }),
+            );
+            root.rebuild(&mut logic, app);
+            root.layout(window);
+        };
+        send(&mut root, &mut app, PointerPhase::Down, at);
+        for _ in 0..4 {
+            at += frust::authoring::Vec2::new(10.0, 0.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+        }
+        let changes = app.changes;
+        for _ in 0..8 {
+            at += frust::authoring::Vec2::new(10.0, -15.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+        }
+        assert_eq!(app.changes, changes + 8, "every Move reaches the slider");
+        send(&mut root, &mut app, PointerPhase::Up, at);
+        assert_eq!(scroll.offset(), 0.0);
     }
 }
