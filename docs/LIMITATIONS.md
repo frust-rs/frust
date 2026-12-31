@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 472
+Entries: 473
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -42,7 +42,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 15 | Rich text links and selection, the Glyph chat components, and the Glyph table. |
-| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 20 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
+| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 21 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
 | [limitations/shader-effects.md](limitations/shader-effects.md) | 3 | Fragment shaders (`shader_view`, `draw_shader`): a program shared by several draws, headless rendering and the first-frame warning. |

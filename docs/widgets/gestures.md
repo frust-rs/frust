@@ -4,8 +4,8 @@ The drag-and-drop session model, the pinch recognizer and the pan-zoom view.
 
 Owning crates: `frust-widgets`
 
-Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, `pan_zoom` or
-`edge_pan`.
+Read when: changing `draggable`, `drag_target`, `reorderable_list`, `pinch_detector`, `pan_zoom`,
+`edge_pan` or a detector's drags.
 
 Custom raw-pointer widgets take their thresholds from `frust::input` and count multi-taps with
 `TapCounter`; `GestureDetector` keeps its own recogniser.
@@ -18,6 +18,15 @@ and a direction the surface yields (resting at its edge, or nothing to scroll) s
 detector's drag as usual. Otherwise both act, as before, unless the detector opts in (next
 section). The scroll rule, its limits and the detector's horizontal exemption are in
 [scroll-physics.md](scroll-physics.md) (*Yielding at an edge*).
+
+## Drags Inside Scroll Views
+
+Once a `GestureDetector`'s vertical or horizontal drag is recognised, the scroll surfaces around it
+that scroll across that axis stand down for the rest of the press. A same-axis scroll still wins as
+before, and a pan recogniser holds nothing off. If one `Move` crosses both the scroll's slop and the
+child's, the scroll takes it. So in a row of swipe-up chips in a horizontal `custom_scroll_view`, a
+started swipe survives sideways drift, and a sideways drag still scrolls the row. See
+[scroll-physics.md](scroll-physics.md) (*Standing down mid-press*).
 
 ## Detectors Around Draggable Content
 
