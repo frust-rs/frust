@@ -28,6 +28,21 @@ resolves those crates. `frust-drive`'s `packages::locate` finds the directory an
 `local.properties`, the iOS `ios/FrustEmbedding` symlink, and for web a build-time lookup by
 `web_build` (see [CLI_ARCHITECTURE.md](../CLI_ARCHITECTURE.md)).
 
+## Panics at the Boundary
+
+`guard` (`ffi_support`) catches a panic at an FFI entry point and logs
+`frust-shell: panic caught at FFI boundary in {what}: {message}`: the payload when it is a `&str`
+or `String`, else a placeholder, with newlines as a literal `\n`, cut at 1024 bytes. User data in a
+panic message therefore reaches the log. `run_guarded_thread` ends its line with the same text.
+
+The Android and iOS create paths run the first rebuild through `contain_first_rebuild`. If that
+rebuild panics and `AppTree::rebuild_failure` shows a poisoned root, it logs `panic caught in the
+first rebuild` and keeps the app handle, so the first frame's rebuild shows the notice; otherwise
+it resumes the panic for the outer `guard`. After a later rebuild panic caught by `guard`, the
+frame loop continues and the next rebuild installs the notice. The root's side is in
+[view-and-component.md](../core/view-and-component.md). The desktop shell has no unwind boundary
+around rebuild, a web panic traps, and release profiles abort, so no notice appears there.
+
 ## Key Types
 
 | Type | Purpose |

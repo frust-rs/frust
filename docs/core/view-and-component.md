@@ -74,6 +74,32 @@ rebuild pass.
   a context the root or a `Component` drains: a pod dropped without teardown, a hot-patch witness
   mismatch or a build context made elsewhere delivers nothing.
 
+## When a Build or Rebuild Panics
+
+In an unwinding build, a panic in the app's build closure (where the root `Component::build` runs)
+or in a view's build or rebuild poisons the root. `RenderRoot::rebuild` (`app/rebuild.rs`) records
+a `RebuildFailure` (the message, cut at 1024 bytes with its line breaks kept, and a `RebuildStage`:
+`Build` while no tree exists, else `Rebuild`), logs it on one line, leaves a repaint pending and
+resumes the unwind, so the panic still reaches the caller. `RenderRoot::rebuild_failure` reads the
+record.
+
+The next `rebuild` cleans up, once: it runs the previous view's teardown, takes the old root out
+with `WidgetTree::remove_root` and drops it, ends focus, IME, hover, pointer capture and held keys,
+and installs the notice widget as the root. Finals the teardown queues are dropped unrun. A panic
+in the teardown, a drop or the notice builder is contained and logged, so it does not stop the
+notice. Until the clean-up, events reach no widget. Later rebuilds return no change, and the app's
+build closure is never run again: only a new process recovers.
+
+`set_rebuild_failure_notice` sets the process-wide builder of that widget; with none installed the
+poisoned root is blank. The widget must be static, since it outlives the app's view. The facade
+installs its own (`crates/frust/src/rebuild_notice.rs`) from the `app!` Android and iOS closures,
+and from the desktop and web start paths, where a panic ends the app first. An app replaces it with
+`frust::set_rebuild_failure_notice`, before or after start.
+
+Release profiles set `panic = "abort"`: the process ends at the panic and none of this runs. Which
+shells reach the notice is in [shell-common.md](../shells/shell-common.md); what is not covered is
+`rebuild-panic-notice-scope` in [LIMITATIONS.md](../LIMITATIONS.md).
+
 ## Key Types
 
 | Type | Purpose |

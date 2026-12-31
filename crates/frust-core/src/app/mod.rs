@@ -45,6 +45,8 @@ pub use metrics::{
     WIDTH_CLASS_EXPANDED_MIN, WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN,
     WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass, WindowMetrics, WindowSizeClass,
 };
+use rebuild::Poison;
+pub use rebuild::{RebuildFailure, RebuildStage, set_rebuild_failure_notice};
 pub use semantics::FocusInfo;
 
 /// Rebuild flush passes per frame: a result that navigates once, plus that page's own result.
@@ -86,6 +88,8 @@ pub struct RenderRoot<State: 'static, V: View<State>> {
     tree: WidgetTree,
     root_id: Option<WidgetId>,
     prev_view: Option<V>,
+    /// Set once the view panicked, for good ([`RenderRoot::rebuild`]).
+    poison: Option<Poison<V>>,
     /// Widget-id counter lent to each `BuildCtx`.
     next_id: u64,
     window_size: Size,
@@ -232,6 +236,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
             tree: WidgetTree::new(),
             root_id: None,
             prev_view: None,
+            poison: None,
             next_id: 0,
             window_size: Size::ZERO,
             capture_claimant: None,
