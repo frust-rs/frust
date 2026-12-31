@@ -4,6 +4,7 @@
 //! on the host (`cargo test --workspace`), even though the code that calls them
 //! (a shell's FFI boundary and per-frame driver) is platform-gated.
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use frust_core::WindowMetrics;
@@ -387,8 +388,49 @@ impl WindowMetricsPublisher {
     }
 }
 
+/// The longest panic message logged; a longer one is cut on a char boundary and
+/// marked with `...`.
+const MAX_PAYLOAD_BYTES: usize = 1024;
+
+/// Stands in for a payload that is neither `&str` nor `String`.
+const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
+
+/// A caught panic's payload as one line of text: `&str` and `String` verbatim,
+/// anything else a placeholder, newlines turned into a literal `\n`, cut at
+/// [`MAX_PAYLOAD_BYTES`].
+///
+/// The twin is `payload_text` in `frust-shell-android`'s `panic_hook.rs`,
+/// duplicated because this crate cannot depend on a platform shell; change both
+/// together.
+fn payload_text(payload: &(dyn Any + Send)) -> String {
+    let raw = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or(NON_STRING_PAYLOAD);
+    let mut out = String::with_capacity(raw.len().min(MAX_PAYLOAD_BYTES) + 16);
+    for ch in raw.chars() {
+        let add = if ch == '\n' { 2 } else { ch.len_utf8() };
+        if out.len() + add > MAX_PAYLOAD_BYTES {
+            out.push_str("...");
+            break;
+        }
+        if ch == '\n' {
+            out.push_str("\\n");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Run `f`, catching any panic so it can never unwind across the FFI boundary
 /// (undefined behaviour); on panic, log at `error` and return `default`.
+///
+/// The logged line is `frust-shell: panic caught at FFI boundary in {what}:
+/// {message}`, where the message is the panic payload when it is a `&str` or
+/// `String` (else a placeholder), kept to one line and cut at 1024 bytes. A
+/// panic message that embeds user data therefore reaches the log.
 ///
 /// Every `extern` entry point a platform shell defines routes its body through
 /// this — a panic in a platform callback must be turned into a benign default,
@@ -396,8 +438,10 @@ impl WindowMetricsPublisher {
 pub fn guard<T>(what: &str, default: T, f: impl FnOnce() -> T) -> T {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
-        Err(_) => {
-            log::error!("frust-shell: panic caught at FFI boundary in {what}");
+        Err(payload) => {
+            // `&*`: a `&payload` would coerce the `Box` itself to `dyn Any`.
+            let message = payload_text(&*payload);
+            log::error!("frust-shell: panic caught at FFI boundary in {what}: {message}");
             default
         }
     }
@@ -407,6 +451,9 @@ pub fn guard<T>(what: &str, default: T, f: impl FnOnce() -> T) -> T {
 /// **exits cleanly** instead of unwinding out of the thread closure — following
 /// the same `catch_unwind` + `AssertUnwindSafe` + `error`-log convention as
 /// [`guard`], but for a whole-thread closure rather than an FFI entry point.
+///
+/// The logged line starts `frust-shell: panic caught in render thread {what};`
+/// and ends with `: {message}`, the panic payload as text by [`guard`]'s rule.
 ///
 /// A dev-build render-thread panic logs here and returns, which runs the
 /// closure's owned `RenderReceiver`'s [`Drop`] — the receiver-liveness drain
@@ -424,10 +471,11 @@ pub fn guard<T>(what: &str, default: T, f: impl FnOnce() -> T) -> T {
 /// those non-abort builds (plus clean early-returns and hung threads, which this
 /// wrapper does not touch — the drain covers those).
 pub fn run_guarded_thread(what: &str, f: impl FnOnce()) {
-    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+        let message = payload_text(&*payload);
         log::error!(
             "frust-shell: panic caught in render thread {what}; thread exiting cleanly \
-             (surface teardown + ack drain run via RenderReceiver drop)"
+             (surface teardown + ack drain run via RenderReceiver drop): {message}"
         );
     }
 }
@@ -1065,5 +1113,96 @@ mod tests {
         // A render-thread panic must not unwind out of the wrapper (which would
         // unwind the thread closure); it is caught and logged, and control returns.
         run_guarded_thread("boom", || panic!("simulated render-thread panic"));
+    }
+
+    thread_local! {
+        static LOGGED: std::cell::RefCell<Vec<(log::Level, String)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Keeps each record on the thread that logged it, so parallel tests do not
+    /// see each other's lines.
+    struct CaptureLogger;
+
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            let line = (record.level(), record.args().to_string());
+            LOGGED.with_borrow_mut(|lines| lines.push(line));
+        }
+        fn flush(&self) {}
+    }
+
+    /// The records `f` logs on this thread.
+    fn logged_by(f: impl FnOnce()) -> Vec<(log::Level, String)> {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            log::set_logger(&CaptureLogger).expect("no other logger in this test binary");
+            log::set_max_level(log::LevelFilter::Error);
+        });
+        LOGGED.with_borrow_mut(Vec::clear);
+        f();
+        LOGGED.take()
+    }
+
+    #[test]
+    fn guard_logs_a_str_payload_after_the_boundary_line() {
+        let lines = logged_by(|| guard("on_frame", (), || panic!("no surface")));
+        assert_eq!(
+            lines,
+            [(
+                log::Level::Error,
+                "frust-shell: panic caught at FFI boundary in on_frame: no surface".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn guard_logs_a_string_payload() {
+        let id = 7;
+        let lines = logged_by(|| guard("on_touch", (), || panic!("bad pointer {id}")));
+        assert_eq!(
+            lines[0].1,
+            "frust-shell: panic caught at FFI boundary in on_touch: bad pointer 7"
+        );
+    }
+
+    #[test]
+    fn run_guarded_thread_logs_the_payload_at_the_end_of_its_line() {
+        let lines = logged_by(|| run_guarded_thread("gpu", || panic!("device lost")));
+        assert_eq!(
+            lines,
+            [(
+                log::Level::Error,
+                "frust-shell: panic caught in render thread gpu; thread exiting cleanly \
+                 (surface teardown + ack drain run via RenderReceiver drop): device lost"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn payload_text_replaces_a_non_string_payload() {
+        assert_eq!(payload_text(&42_u32), NON_STRING_PAYLOAD);
+    }
+
+    #[test]
+    fn payload_text_keeps_newlines_on_one_line() {
+        assert_eq!(payload_text(&"left\nright"), "left\\nright");
+    }
+
+    #[test]
+    fn payload_text_cuts_a_long_payload_on_a_char_boundary() {
+        let fits = "a".repeat(MAX_PAYLOAD_BYTES);
+        assert_eq!(payload_text(&fits.clone()), fits);
+
+        // The two-byte char would straddle the limit, so it is dropped whole.
+        let head = "a".repeat(MAX_PAYLOAD_BYTES - 1);
+        assert_eq!(
+            payload_text(&format!("{head}\u{e9}tail")),
+            format!("{head}...")
+        );
     }
 }
