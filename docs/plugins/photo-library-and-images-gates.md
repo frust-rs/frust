@@ -4,8 +4,8 @@ Manual device gates for the photo picker, browsing, export, save, decode and the
 
 Owning crates: `frust-photo-library`, `frust-network-image`
 
-Read when: verifying a pick, a browse page, an export, a decode or the image cache behaviour on a
-device.
+Read when: verifying a pick, a browse page, an export, a decode, an auxiliary-image read or the
+image cache behaviour on a device.
 
 ## Network-image manual test (desktop + Android + iOS)
 
@@ -134,5 +134,16 @@ Originals panels below.
     Expect `Cancelled` for abandoned cells, no stall on iOS (the cancel wakes the waiter), and no
     cached entry for a cancelled load. Keep one `ImageSource` per asset; a second hit on the same
     asset must return the same `Arc`.
+- **Auxiliary images** (`auxiliary_images`, `auxiliary_images_in_file`; no playground panel): the
+  iPhone results came from temporary scratch readouts in the playground, on an iPhone 13 mini (iOS
+  27.2). Planes reported `orientation` 6.
+  - [x] **Portrait capture:** returned a `Disparity` plane (640x480 or 768x576, 16-bit float).
+  - [x] **Front-camera Portrait with a person:** also returned a `PortraitMatte` and `Hair`, `Skin`,
+    `Teeth` and `Glasses` mattes (1544x1158, 8-bit, row padded).
+  - [x] **Ordinary photo:** returned none.
+  - [ ] An edited Portrait photo.
+  - [ ] A `Depth` plane from a real capture.
+  - [ ] The values in a plane.
+  - [ ] Any other iPhone.
 - **Open:** the API 29/30 emulator leg (the `ACTION_OPEN_DOCUMENT` fallback picker) has not been
   run.

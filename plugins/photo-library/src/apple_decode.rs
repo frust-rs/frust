@@ -1,11 +1,11 @@
 //! iOS and macOS: the ImageIO property reader, and full-resolution decode through ImageIO for
 //! [`PhotoLibrary::decode_file`](crate::PhotoLibrary::decode_file).
 //!
-//! The property reader ([`first_image_properties`] and the EXIF read) compiles with either the
-//! `decode` or the `library` feature; the pixel decode needs `decode`. Two callers share it: the
-//! decoder below, and [`exif_from_data`], which `asset_metadata` (`library`, iOS) uses on the
-//! in-memory bytes of a library asset's original. On macOS [`exif_from_data`] has no caller
-//! outside this module's tests, because desktop has no photo library.
+//! The property reader ([`first_image_properties`] and the EXIF read) compiles on every Apple
+//! target; the pixel decode needs `decode`. Its callers: the decoder below, [`exif_from_data`],
+//! which `asset_metadata` (`library`, iOS) uses on the in-memory bytes of a library asset's
+//! original, and `apple_auxiliary`, which needs no feature. On macOS [`exif_from_data`] has no
+//! caller outside this module's tests, because desktop has no photo library.
 //!
 //! 1. The file URL becomes an image source with `kCGImageSourceShouldCache` off, so ImageIO keeps
 //!    no full-size copy of the pixels around.
@@ -75,7 +75,7 @@ use crate::pixels;
 use crate::types::{ExifData, PhotoError};
 
 /// A property dictionary as ImageIO returns it: string keys, values of any CF type.
-type Properties = CFDictionary<CFString, CFType>;
+pub(crate) type Properties = CFDictionary<CFString, CFType>;
 
 /// `CGImageSourceStatus.kCGImageStatusComplete`.
 const STATUS_COMPLETE: i32 = 0;
@@ -138,8 +138,6 @@ unsafe extern "C" {
     static kCGImagePropertyPixelWidth: &'static CFString;
     #[cfg(feature = "decode")]
     static kCGImagePropertyPixelHeight: &'static CFString;
-    // The tests write it into their fixtures.
-    #[cfg(any(feature = "decode", test))]
     static kCGImagePropertyOrientation: &'static CFString;
     static kCGImagePropertyExifDictionary: &'static CFString;
     static kCGImagePropertyTIFFDictionary: &'static CFString;
@@ -171,11 +169,21 @@ unsafe extern "C" {
 /// under it.
 #[cfg_attr(not(all(target_os = "ios", feature = "library")), allow(dead_code))]
 pub(crate) fn exif_from_data(bytes: Vec<u8>) -> Result<ExifData, PhotoError> {
+    with_borrowed_data(bytes, |data| autoreleasepool(|_| exif_of(data)))
+}
+
+/// Runs `read` over a `CFData` of `bytes` that copies nothing, with the release guard
+/// [`exif_from_data`] describes. `read` must make every object from the data inside an
+/// autorelease pool of its own and return none of them.
+pub(crate) fn with_borrowed_data<T>(
+    bytes: Vec<u8>,
+    read: impl FnOnce(&CFType) -> Result<T, PhotoError>,
+) -> Result<T, PhotoError> {
     // SAFETY: `data` is dropped below, before `bytes` (or `bytes` is leaked); see `borrowed_data`.
     let data = unsafe { borrowed_data(&bytes) }?;
-    let exif = autoreleasepool(|_| exif_of(&data));
-    // The pool has drained, so every image source and dictionary made from `data` is released;
-    // only this reference should remain.
+    let result = read(&data);
+    // `read`'s pool has drained, so every image source and dictionary made from `data` is
+    // released; only this reference should remain.
     // SAFETY: `data` is a live CF object.
     if unsafe { CFGetRetainCount(&data) } != 1 {
         log::warn!(
@@ -184,7 +192,7 @@ pub(crate) fn exif_from_data(bytes: Vec<u8>) -> Result<ExifData, PhotoError> {
         std::mem::forget(bytes);
     }
     drop(data);
-    exif
+    result
 }
 
 /// A `CFData` over `bytes` that neither copies nor frees them.
@@ -214,20 +222,37 @@ unsafe fn borrowed_data(bytes: &[u8]) -> Result<CFRetained<CFType>, PhotoError> 
 fn exif_of(data: &CFType) -> Result<ExifData, PhotoError> {
     let no_cache = no_cache_options();
     let no_cache_off = no_cache.as_opaque();
-    // SAFETY: `data` and the options dictionary are live CF objects for the call. The result
-    // follows the Create rule, so it is owned (+1) and `CFRetained` releases it on every path.
-    let source = unsafe { CGImageSourceCreateWithData(data, Some(no_cache_off)) }
-        // SAFETY: a non-null Create-rule result is owned by the caller.
-        .map(|ptr| unsafe { CFRetained::from_raw(ptr) })
-        .ok_or_else(undecodable)?;
+    let source = image_source(data, no_cache_off)?;
     let properties = first_image_properties(&source, no_cache_off)?;
     Ok(read_exif(&properties).unwrap_or_default())
+}
+
+/// An image source over `data`, or [`undecodable`].
+pub(crate) fn image_source(
+    data: &CFType,
+    options: &CFDictionary,
+) -> Result<CFRetained<CFType>, PhotoError> {
+    // SAFETY: `data` and the options dictionary are live CF objects for the call. The result
+    // follows the Create rule, so it is owned (+1) and `CFRetained` releases it on every path.
+    unsafe { CGImageSourceCreateWithData(data, Some(options)) }
+        // SAFETY: a non-null Create-rule result is owned by the caller.
+        .map(|ptr| unsafe { CFRetained::from_raw(ptr) })
+        .ok_or_else(undecodable)
+}
+
+/// The EXIF orientation in `properties`, `1..=8`; `1` when absent.
+pub(crate) fn orientation(properties: &Properties) -> u8 {
+    // SAFETY: an ImageIO constant key, valid for the life of the process.
+    let key = unsafe { kCGImagePropertyOrientation };
+    number(properties, key)
+        .filter(|v| (1.0..=8.0).contains(v))
+        .map_or(1, |v| v as u8)
 }
 
 /// The property dictionary of `source`'s first image: the reader both [`exif_from_data`] and the
 /// decoder go through. A source with no image, or one ImageIO could not parse completely, is
 /// [`undecodable`].
-fn first_image_properties(
+pub(crate) fn first_image_properties(
     source: &CFType,
     options: &CFDictionary,
 ) -> Result<CFRetained<Properties>, PhotoError> {
@@ -250,7 +275,7 @@ fn first_image_properties(
 }
 
 /// `{ kCGImageSourceShouldCache: false }`, so ImageIO keeps no decoded copy of the image.
-fn no_cache_options() -> CFRetained<CFDictionary<CFString, CFBoolean>> {
+pub(crate) fn no_cache_options() -> CFRetained<CFDictionary<CFString, CFBoolean>> {
     flag_options(&[
         // SAFETY: reading an ImageIO constant key, valid for the life of the process.
         unsafe { kCGImageSourceShouldCache },
@@ -451,25 +476,17 @@ impl SourceInfo {
     fn read(properties: &Properties) -> Self {
         // SAFETY (all `unsafe` reads below): ImageIO constant keys, valid for the life of the
         // process.
-        let (width_key, height_key, orientation_key) = unsafe {
-            (
-                kCGImagePropertyPixelWidth,
-                kCGImagePropertyPixelHeight,
-                kCGImagePropertyOrientation,
-            )
-        };
+        let (width_key, height_key) =
+            unsafe { (kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight) };
         let dimension = |key| {
             number(properties, key)
                 .filter(|v| *v >= 1.0 && *v <= f64::from(u32::MAX))
                 .map(|v| v as u32)
         };
-        let orientation = number(properties, orientation_key)
-            .filter(|v| (1.0..=8.0).contains(v))
-            .map_or(1, |v| v as u32);
         Self {
             width: dimension(width_key),
             height: dimension(height_key),
-            orientation,
+            orientation: u32::from(orientation(properties)),
             exif: read_exif(properties),
         }
     }
@@ -560,7 +577,7 @@ fn read_exif(properties: &Properties) -> Option<ExifData> {
 }
 
 /// A finite number stored under `key`.
-fn number(dict: &Properties, key: &CFString) -> Option<f64> {
+pub(crate) fn number(dict: &Properties, key: &CFString) -> Option<f64> {
     let value = dict.get(key)?;
     value
         .downcast_ref::<CFNumber>()?
@@ -591,7 +608,7 @@ fn first_number(dict: &Properties, key: &CFString) -> Option<f64> {
 }
 
 /// The dictionary stored under `key`, when it is one.
-fn sub_dictionary(dict: &Properties, key: &CFString) -> Option<CFRetained<Properties>> {
+pub(crate) fn sub_dictionary(dict: &Properties, key: &CFString) -> Option<CFRetained<Properties>> {
     let value = dict.get(key)?;
     value.downcast_ref::<CFDictionary>()?;
     // SAFETY: just checked that the value is a dictionary; ImageIO's metadata dictionaries are

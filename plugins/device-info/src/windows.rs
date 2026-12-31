@@ -1,6 +1,6 @@
 //! Windows backend: `GlobalMemoryStatusEx`. Called on every call; nothing is cached.
 
-use crate::DeviceMemory;
+use crate::{DeviceMemory, DeviceModel, ThermalState};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 pub(crate) fn query() -> Option<DeviceMemory> {
@@ -21,4 +21,19 @@ pub(crate) fn query() -> Option<DeviceMemory> {
         process_headroom_bytes: None,
         system_low: None,
     })
+}
+
+/// No thermal rating is read on this platform.
+pub(crate) fn thermal_state() -> Option<ThermalState> {
+    None
+}
+
+/// No low-power mode is read on this platform.
+pub(crate) fn low_power_mode() -> Option<bool> {
+    None
+}
+
+/// No device model is read on this platform.
+pub(crate) fn device_model() -> Option<DeviceModel> {
+    None
 }

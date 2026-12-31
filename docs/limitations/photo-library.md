@@ -267,3 +267,17 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 **Trigger for removal**: the plugin pairing a RAW row with its JPEG on Android and covering more RAW formats.
 
 **Evidence**: (2026-12-13) `plugins/photo-library/src/media_types.rs` (`RAW_MIMES`); `plugins/photo-library/src/android_library.rs` (`raw_resource`); `plugins/photo-library/src/android_originals.rs` (`ensure_raw_row`); `plugins/photo-library/src/apple_originals.rs` (RAW resource choice). iOS: an iPhone 13 mini (iOS 27.2.1) ran a DNG on its own, an Apple ProRAW DNG and a RAW+JPEG pair; each was one grid item and every exported file was byte-identical to its source. Android: a Pixel 5 (Android 14) ran two DNGs and a JPEG plus DNG pair pushed with `adb push`; MediaStore gave the DNGs `image/x-adobe-dng`, the pair listed as two assets with `raw` only on the DNG row, and `ExportResource::Raw` on the JPEG row answered `NoRawResource`. Detection by file extension and formats other than DNG are from the code only.
+
+### `photo-library-auxiliary-images-apple-only` — depth, disparity and matte planes are read on Apple platforms only
+
+**Observed**: `PhotoLibrary::auxiliary_images` answers on iOS only and `auxiliary_images_in_file` on iOS and macOS; Android, Linux, Windows and web return `PhotoError::Unsupported`. What has been read on a device is one iPhone only, an iPhone 13 mini (iOS 27.2): Portrait captures returned a `Disparity` plane (640x480 or 768x576, 16-bit float); with a person in front of the front camera, a `PortraitMatte` and `Hair`, `Skin`, `Teeth` and `Glasses` mattes (1544x1158, 8-bit, row padded); ordinary photos returned none; planes reported `orientation` 6. Not checked: an edited Portrait photo, a `Depth` plane from a real capture, the values in a plane, and any other iPhone.
+
+**Applies to**: apps that read depth, disparity or mattes from photos.
+
+**Workaround**: on Android, export the original (`export_original`) and read the Dynamic Depth or `GDepth` data from its XMP and appended images in the app. Treat an empty `Vec` or a missing kind as normal.
+
+**Why accepted**: ImageIO reads these planes on Apple platforms; the plugin has no reader for the Android formats, and it renders and estimates nothing.
+
+**Trigger for removal**: an Android reader in the plugin, and device checks of the cases listed as not checked.
+
+**Evidence**: `plugins/photo-library/src/apple_auxiliary.rs`; `plugins/photo-library/src/android.rs`, `desktop.rs` and `unsupported.rs` (`auxiliary_images_in_file`); iPhone 13 mini (iOS 27.2) readout through temporary scratch code in the playground.

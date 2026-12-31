@@ -98,7 +98,7 @@ pub(crate) use apple_library::{
     albums, assets, assets_after, assets_by_id, manage_limited_selection, thumbnail,
 };
 #[cfg(feature = "library")]
-pub(crate) use apple_metadata::asset_metadata;
+pub(crate) use apple_metadata::{asset_metadata, auxiliary_images};
 #[cfg(feature = "library")]
 pub(crate) use apple_originals::export_original;
 #[cfg(feature = "save")]
@@ -512,6 +512,17 @@ pub(crate) fn decode_file(
         return Err(PhotoError::UiThread);
     }
     crate::apple_decode::decode_file(path, options)
+}
+
+/// The crate root's `auxiliary_images_in_file` arm: refuses the main thread, then reads.
+pub(crate) fn auxiliary_images_in_file(
+    path: &std::path::Path,
+    options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    if MainThreadMarker::new().is_some() {
+        return Err(PhotoError::UiThread);
+    }
+    crate::apple_auxiliary::images_in_file(path, options)
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ The small OS-capability plugins and the background-task backend seam.
 Owning crates: `frust-clipboard`, `frust-haptics`, `frust-connectivity`, `frust-device-info`,
 `frust-permissions`, `frust-background-task`
 
-Read when: touching one of these plugins, the permission model, the connectivity monitor or the
-background-task guard.
+Read when: touching one of these plugins, the permission model, the connectivity monitor, the
+device-info reads or the background-task guard.
 
 ## Overview
 
@@ -46,9 +46,54 @@ UI thread, in `spawn_blocking` or `spawn` (`time-no-firing-while-backgrounded` i
 | `plugins/clipboard` | Synchronous plain-text clipboard over Android `ClipboardManager` (10+ returns nothing to an unfocused reader), iOS `UIPasteboard` (14+ shows a one-time paste banner), or desktop `arboard` (X11 clipboard content dies with the owning process unless a clipboard manager adopts it) |
 | `plugins/haptics` | Fire-and-forget haptic effects over Android `Vibrator`/`VibrationEffect` or iOS `UI*FeedbackGenerator`; desktop is unavailable by design (no first-class API to route to) |
 | `plugins/connectivity` | Network reachability events (`Available`/`Lost`, a current-path query) over a process-wide monitor: Android `ConnectivityManager.registerDefaultNetworkCallback` (a network counts only with `INTERNET`+`VALIDATED`; Kotlin `FrustConnectivityHost` plus JNI) or Network.framework `nw_path_monitor` called from Rust (`src/apple.rs`); Linux, Windows and web are no-ops |
-| `plugins/device-info` | Device-memory query (`DeviceMemory::query()`: total RAM, Android low-RAM flag, system-available memory on Android/Linux/Windows, iOS per-process headroom) over `ActivityManager.getMemoryInfo`/`isLowRamDevice` (plain JNI, no Gradle module), `sysctl hw.memsize` + `os_proc_available_memory` (Apple), `/proc/meminfo`, `GlobalMemoryStatusEx`; web reports nothing |
+| `plugins/device-info` | Device-memory query (`DeviceMemory::query()`: total RAM, Android low-RAM flag, system-available memory on Android/Linux/Windows, iOS per-process headroom) over `ActivityManager.getMemoryInfo`/`isLowRamDevice` (plain JNI, no Gradle module), `sysctl hw.memsize` + `os_proc_available_memory` (Apple), `/proc/meminfo`, `GlobalMemoryStatusEx`; web reports nothing. Also `thermal_state()`, `low_power_mode()` and `device_model()` (see *Device-info reads* below): `src/lib.rs` holds the public items and the pure mappers, `src/apple.rs` the Objective-C runtime and `sysctl` reads, `src/android.rs` the JNI reads; `linux.rs`, `windows.rs` and `noop.rs` return `None` for all three |
 | `plugins/permissions` | Runtime-permission API (`status` / `request` / `open_settings` over `Permission::{Photos(ReadWrite\|AddOnly), Camera, Microphone, MediaLocation, Notifications}` and `PermissionStatus::{NotDetermined, Granted, Limited, Denied, Blocked, Restricted}`; each permission an opt-in cargo feature, `FeatureDisabled` when off). Android: a Kotlin `FrustPermissionsHost` in the plugin's own Gradle module (no `uses-permission` in the module manifest) launches the prompt through the resumed `ComponentActivity`'s `activityResultRegistry` and answers a request-id keyed relay (one request at a time, 120 s timeout, then re-reads status); Apple: `AVCaptureDevice` for camera/microphone, `PHPhotoLibrary` through `msg_send!` for Photos (no extra crate) and, on iOS, `UNUserNotificationCenter` through `objc2-user-notifications` for notifications (see *Notification permission* below). On Android 13+ Photos read-write checks and requests the subset of `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` the app manifest declares (`NotDeclared` only when neither is), which the `photos-images` / `photos-videos` registry options write. `MediaLocation` is the location already stored in photos, never device position: Android grants it only alongside full photo access (else `Denied`); iOS mirrors Photos read access. `frust-camera`'s own permission flow and `frust-permissions` are independent today; convergence is a later step |
 | `plugins/background-task` | Backend for `frust::BackgroundTask` (`install()` -> bool; opt-in via the TUI's Add Plugin dialog): a UIKit background-task assertion per guard on iOS (`end` marshalled to the main queue), one Android `shortService` foreground service through a Kotlin `FrustBackgroundTaskService` in the plugin's own Gradle module (low-priority notification, 150 s watchdog, refused start degrades to the no-op guard), and `false` with no backend on desktop and web. Also backs `frust::LongTask`: a `BGContinuedProcessingTask` on iOS 26+ (else the short assertion), and with the `long-task` feature a `mediaProcessing` (Android 15+) or `dataSync` foreground service with a progress notification and Cancel |
+
+## Device-info reads
+
+`thermal_state()`, `low_power_mode()` and `device_model()` are readings taken when called: nothing
+is cached and no event is delivered on a change, so an app calls them before it starts heavy work.
+None of them needs a permission.
+
+`thermal_state()` returns `Option<ThermalState>`, ordered coolest first, so
+`state >= ThermalState::Serious` works.
+
+| `ThermalState` | iOS, macOS (`NSProcessInfo.thermalState`) | Android (`PowerManager.getCurrentThermalStatus()`) |
+|---|---|---|
+| `Nominal` | nominal | `THERMAL_STATUS_NONE` |
+| `Fair` | fair | `THERMAL_STATUS_LIGHT` |
+| `Serious` | serious | `THERMAL_STATUS_MODERATE`, `THERMAL_STATUS_SEVERE` |
+| `Critical` | critical | `THERMAL_STATUS_CRITICAL`, `THERMAL_STATUS_EMERGENCY`, `THERMAL_STATUS_SHUTDOWN` |
+
+Linux, Windows, web and other targets return `None`.
+
+`low_power_mode()` returns `Option<bool>`: `NSProcessInfo.lowPowerModeEnabled` on iOS and on macOS
+12 and later, `PowerManager.isPowerSaveMode()` (battery saver) on Android, `None` elsewhere.
+
+`device_model()` returns `Option<DeviceModel>`, `None` on Linux, Windows, web and other targets.
+The strings are the platform's own, not marketing names; a capability table keyed on them needs a
+fallback. The example values show the form of each string.
+
+| `DeviceModel` field | iOS | macOS | Android |
+|---|---|---|---|
+| `manufacturer` | `"Apple"` | `"Apple"` | `Build.MANUFACTURER`, e.g. `"Google"` |
+| `model` | `hw.machine`, e.g. `"iPhone14,4"` | `hw.model`, e.g. `"Mac14,2"` | `Build.MODEL`, e.g. `"Pixel 5"` |
+| `soc_manufacturer` | `None` | `None` | `Build.SOC_MANUFACTURER` (API 31+), e.g. `"Qualcomm"` |
+| `soc_model` | `None` | `None` | `Build.SOC_MODEL` (API 31+), e.g. `"SM7250"` |
+
+On the iOS Simulator `model` is the simulated model identifier. On Android an empty or `"unknown"`
+`Build` value is `None`.
+
+`None` means the platform has no such notion or the read failed; on Android that includes a call
+made before the shell has installed the platform handles. It is not a reading: `None` from
+`thermal_state()` does not mean the device is cool.
+
+The GPU adapter name is not part of this plugin. An app with the facade's `gpu` feature reads it
+with `frust::gpu::with_context(|handle| handle.caps.adapter_name.clone())`, which answers `None`
+until a surface exists (the desktop, Android and iOS shells publish their device; the web shell
+does not). The text is the driver's and can change between OS versions, so a table keyed on it
+needs a fallback.
 
 ## Layer Dependencies
 
@@ -89,3 +134,5 @@ is no Info.plist usage string).
 | `Clipboard` / `ClipboardError` | Synchronous plain-text clipboard entry point and its error enum |
 | `Haptics` / `HapticEffect` / `HapticsError` | Haptic-feedback entry point, its closed effect vocabulary, and its error enum |
 | `DeviceMemory` | The device-memory snapshot (`total_bytes`, `low_ram_device`, `system_available_bytes`, `process_headroom_bytes`, `system_low`, `#[non_exhaustive]`) returned by `DeviceMemory::query()`; None where the platform cannot report |
+| `ThermalState` | How hot the platform rates the device (`Nominal`, `Fair`, `Serious`, `Critical`; ordered, `#[non_exhaustive]`), from `thermal_state()` |
+| `DeviceModel` | `manufacturer`, `model`, `soc_manufacturer`, `soc_model`, each `Option<String>` (`#[non_exhaustive]`), from `device_model()` |

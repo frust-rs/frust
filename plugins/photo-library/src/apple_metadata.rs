@@ -75,7 +75,7 @@ use objc2_photos::{
 
 use super::lock;
 use crate::metadata::transfer::{Event, Received, Timing, wait_for_completion};
-use crate::{AssetId, ExifData, MetadataOptions, PhotoError};
+use crate::{AssetId, AuxiliaryImage, ExifData, MetadataOptions, PhotoError};
 
 /// How often a blocked read looks for a cancel.
 const POLL: Duration = Duration::from_millis(100);
@@ -105,26 +105,7 @@ pub(crate) fn asset_metadata(
         return Err(PhotoError::UiThread);
     }
     autoreleasepool(|_| {
-        // The bindings panic on a missing class, so the call starts by confirming Photos is
-        // linked.
-        AnyClass::get(c"PHPhotoLibrary").ok_or_else(|| {
-            PhotoError::Platform("Photos is not loaded; link Photos.framework".into())
-        })?;
-        // SAFETY: a class method taking a declared `PHAccessLevel` value and returning the
-        // status; it reads state and never prompts.
-        let status =
-            unsafe { PHPhotoLibrary::authorizationStatusForAccessLevel(PHAccessLevel::ReadWrite) };
-        if !is_granted(status) {
-            return Err(PhotoError::PermissionDenied);
-        }
-        let ids = NSArray::from_retained_slice(&[NSString::from_str(id.as_str())]);
-        // SAFETY: the fetch takes an `NSArray<NSString>` of identifiers and null options;
-        // `firstObject` reads the immutable result.
-        let asset = unsafe {
-            PHAsset::fetchAssetsWithLocalIdentifiers_options(&ids, None)
-                .firstObject()
-                .ok_or(PhotoError::NotFound)?
-        };
+        let asset = fetch_asset(id)?;
         // SAFETY: read-only getter of a live `PHAsset`.
         if unsafe { asset.mediaType() } != PHAssetMediaType::Image {
             return Ok(ExifData::default());
@@ -135,6 +116,51 @@ pub(crate) fn asset_metadata(
     })
 }
 
+/// The auxiliary images of the asset's original, for
+/// [`PhotoLibrary::auxiliary_images`](crate::PhotoLibrary::auxiliary_images): the same read as
+/// [`asset_metadata`], but never of the `FullSizePhoto` resource, which is the edited rendition.
+pub(crate) fn auxiliary_images(
+    id: &AssetId,
+    options: &MetadataOptions,
+) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+    if MainThreadMarker::new().is_some() {
+        return Err(PhotoError::UiThread);
+    }
+    autoreleasepool(|_| {
+        let asset = fetch_asset(id)?;
+        // SAFETY: read-only getter of a live `PHAsset`.
+        if unsafe { asset.mediaType() } != PHAssetMediaType::Image {
+            return Ok(Vec::new());
+        }
+        let resource = resource_of(&asset, choose_original)?;
+        let bytes = read_resource(&resource, options)?;
+        crate::apple_auxiliary::images_from_data(bytes, &|| options.is_cancelled())
+    })
+}
+
+/// The asset `id` names, once the app may read it.
+fn fetch_asset(id: &AssetId) -> Result<Retained<PHAsset>, PhotoError> {
+    // The bindings panic on a missing class, so the call starts by confirming Photos is linked.
+    AnyClass::get(c"PHPhotoLibrary").ok_or_else(|| {
+        PhotoError::Platform("Photos is not loaded; link Photos.framework".into())
+    })?;
+    // SAFETY: a class method taking a declared `PHAccessLevel` value and returning the status;
+    // it reads state and never prompts.
+    let status =
+        unsafe { PHPhotoLibrary::authorizationStatusForAccessLevel(PHAccessLevel::ReadWrite) };
+    if !is_granted(status) {
+        return Err(PhotoError::PermissionDenied);
+    }
+    let ids = NSArray::from_retained_slice(&[NSString::from_str(id.as_str())]);
+    // SAFETY: the fetch takes an `NSArray<NSString>` of identifiers and null options;
+    // `firstObject` reads the immutable result.
+    unsafe {
+        PHAsset::fetchAssetsWithLocalIdentifiers_options(&ids, None)
+            .firstObject()
+            .ok_or(PhotoError::NotFound)
+    }
+}
+
 /// Whether a status lets the app read the library.
 fn is_granted(status: PHAuthorizationStatus) -> bool {
     status == PHAuthorizationStatus::Authorized || status == PHAuthorizationStatus::Limited
@@ -142,6 +168,14 @@ fn is_granted(status: PHAuthorizationStatus) -> bool {
 
 /// The asset's original photo resource.
 fn photo_resource(asset: &PHAsset) -> Result<Retained<PHAssetResource>, PhotoError> {
+    resource_of(asset, choose_photo)
+}
+
+/// The asset's resource that `choose` picks by the resources' types.
+fn resource_of(
+    asset: &PHAsset,
+    choose: fn(&[PHAssetResourceType]) -> Option<usize>,
+) -> Result<Retained<PHAssetResource>, PhotoError> {
     // SAFETY: the class method takes a live `PHAsset`, and `type` is a read-only getter of each
     // live resource.
     let (resources, types) = unsafe {
@@ -149,7 +183,7 @@ fn photo_resource(asset: &PHAsset) -> Result<Retained<PHAssetResource>, PhotoErr
         let types: Vec<PHAssetResourceType> = resources.iter().map(|r| r.r#type()).collect();
         (resources, types)
     };
-    choose_photo(&types)
+    choose(&types)
         .map(|index| resources.objectAtIndex(index))
         .ok_or_else(|| PhotoError::Platform("the asset has no photo resource".to_owned()))
 }
@@ -160,6 +194,11 @@ fn choose_photo(types: &[PHAssetResourceType]) -> Option<usize> {
     [T::Photo, T::AlternatePhoto, T::FullSizePhoto]
         .iter()
         .find_map(|wanted| types.iter().position(|t| t == wanted))
+}
+
+/// [`choose_photo`] without `FullSizePhoto`, the edited rendition.
+fn choose_original(types: &[PHAssetResourceType]) -> Option<usize> {
+    choose_photo(types).filter(|&index| types[index] != PHAssetResourceType::FullSizePhoto)
 }
 
 /// The typed error for a failed transfer.
@@ -298,6 +337,16 @@ mod tests {
         assert_eq!(choose_photo(&[T::PairedVideo, T::Photo]), Some(1));
         assert_eq!(choose_photo(&[T::AlternatePhoto]), Some(0));
         assert_eq!(choose_photo(&[T::Video, T::PairedVideo]), None);
+    }
+
+    #[test]
+    fn auxiliary_images_never_come_from_the_edited_rendition() {
+        assert_eq!(choose_original(&[T::FullSizePhoto, T::Photo]), Some(1));
+        assert_eq!(choose_original(&[T::AlternatePhoto]), Some(0));
+        assert_eq!(
+            choose_original(&[T::AdjustmentData, T::FullSizePhoto]),
+            None
+        );
     }
 
     #[test]

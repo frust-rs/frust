@@ -5,17 +5,19 @@ use std::fmt;
 
 use crate::cancel::CancelToken;
 
-/// Options for [`PhotoLibrary::asset_metadata`](crate::PhotoLibrary::asset_metadata).
+/// Options for [`PhotoLibrary::asset_metadata`](crate::PhotoLibrary::asset_metadata) and
+/// [`PhotoLibrary::auxiliary_images`](crate::PhotoLibrary::auxiliary_images), which both read an
+/// asset's original, and for
+/// [`PhotoLibrary::auxiliary_images_in_file`](crate::PhotoLibrary::auxiliary_images_in_file),
+/// which uses only the cancel token.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct MetadataOptions {
     /// Whether an original that is only in iCloud may be downloaded to read its metadata
     /// (default `false`). When `false` such an asset fails with
     /// [`PhotoError::NetworkRequired`](crate::PhotoError::NetworkRequired). Android makes no
-    /// network distinction, so this has no effect there.
+    /// network distinction, so this has no effect there; nor has it on a file read.
     pub allow_network: bool,
-    // Read only by the metadata paths, which the `library` feature compiles.
-    #[cfg_attr(not(feature = "library"), allow(dead_code))]
     pub(crate) cancel: Option<CancelToken>,
 }
 
@@ -38,7 +40,6 @@ impl MetadataOptions {
     }
 
     /// Whether the caller's token, if any, has been cancelled.
-    #[cfg(feature = "library")]
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
     }

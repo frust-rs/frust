@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 473
+Entries: 474
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -39,7 +39,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/network-image-models.md](limitations/network-image-models.md) | 19 | The network image view and cache, the ONNX runtime plugin and the model store. |
 | [limitations/notifications.md](limitations/notifications.md) | 20 | Local notifications, actions, the headless handler, push tokens, and remote-notification forwarding and launch hooks on iOS. |
 | [limitations/overlays-drag-selection.md](limitations/overlays-drag-selection.md) | 13 | Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar, and Glyph docked-panel, palette and tooltip limits. |
-| [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
+| [limitations/photo-library.md](limitations/photo-library.md) | 20 | Photo library behavior common to platforms or specific to iOS and desktop. |
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 15 | Rich text links and selection, the Glyph chat components, and the Glyph table. |
 | [limitations/scroll-physics.md](limitations/scroll-physics.md) | 21 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |

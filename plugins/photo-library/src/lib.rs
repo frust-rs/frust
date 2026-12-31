@@ -61,16 +61,18 @@
 //! Enable the feature from `[dev-dependencies]` only. Cargo feature unification would otherwise
 //! turn it on in the shipped app, where these test constructors have no place.
 
-// The ImageIO property reader serves `asset_metadata` (`library`) as well as the decoder.
-#[cfg(all(
-    any(feature = "decode", feature = "library"),
-    any(target_os = "ios", target_os = "macos")
-))]
+// The auxiliary-image reader needs no feature. It shares the ImageIO property reader, which
+// serves `asset_metadata` (`library`) as well as the decoder.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod apple_auxiliary;
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg_attr(not(any(feature = "decode", feature = "library")), allow(dead_code))]
 mod apple_decode;
 // The iOS change feed's pure half (the sentinel, the batch merge, the error mapping) has no Photos
 // dependency, so the host compiles it for its tests; on iOS `apple` declares the whole module.
 #[cfg(all(test, feature = "library", not(target_os = "ios")))]
 mod apple_changes;
+mod auxiliary;
 mod cancel;
 #[cfg_attr(not(feature = "library"), allow(dead_code))]
 mod changes;
@@ -104,6 +106,7 @@ mod pixels;
 #[cfg_attr(not(feature = "library"), allow(dead_code))]
 mod thumb_cache;
 
+pub use auxiliary::{AuxiliaryFormat, AuxiliaryImage, AuxiliaryKind, SemanticMatteKind};
 pub use cancel::CancelToken;
 pub use changes::{ChangeSubscription, ChangeToken, LibraryChanges};
 pub use decode::{DecodeOptions, DecodedImage, ImageColorSpace};
@@ -637,6 +640,72 @@ impl PhotoLibrary {
             let _ = (id, options);
             Err(library_disabled())
         }
+    }
+
+    /// The auxiliary images stored in one library asset's **original** file (never its edited
+    /// rendition): depth or disparity, the portrait effects matte and the semantic mattes.
+    /// Blocks; needs the `library` feature and photo access. iOS only: Android, desktop and web
+    /// return [`PhotoError::Unsupported`].
+    ///
+    /// An empty `Vec` means the original carries none, a video included; that is not an error.
+    /// Nothing is rendered, upsampled or estimated when a plane is absent. Each plane is returned
+    /// as stored: smaller than the photo, unrotated (see [`AuxiliaryImage`]), and in the file's
+    /// own sample layout. A disparity plane holds one over distance, in the units its metadata
+    /// gives. Which iPhone captures carry which planes is Apple's behaviour and not promised
+    /// here. A plane in a sample layout this crate does not know is logged and left out.
+    ///
+    /// The errors, the UI-thread refusal, the cancel, the network option, the deadline, the
+    /// size ceiling and the memory cost of the read are those of
+    /// [`asset_metadata`](Self::asset_metadata), whose [`MetadataOptions`] it takes: the whole
+    /// original is read into memory. An asset with no original photo resource is
+    /// [`PhotoError::Platform`].
+    ///
+    /// On Android the file [`export_original`](Self::export_original) returns carries depth as
+    /// XMP plus images appended to it (Dynamic Depth, `GDepth`), which an app reads itself.
+    pub fn auxiliary_images(
+        id: &AssetId,
+        options: &MetadataOptions,
+    ) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+        #[cfg(feature = "library")]
+        {
+            if options.is_cancelled() {
+                return Err(PhotoError::Cancelled);
+            }
+            platform::auxiliary_images(id, options)
+        }
+        #[cfg(not(feature = "library"))]
+        {
+            let _ = (id, options);
+            Err(library_disabled())
+        }
+    }
+
+    /// The auxiliary images stored in a file the app already holds, such as a picked copy or an
+    /// export. Blocks; needs no feature and no photo access. What is returned follows
+    /// [`auxiliary_images`](Self::auxiliary_images), and an empty `Vec` means the file carries
+    /// none.
+    ///
+    /// iOS and macOS read it with ImageIO; every other platform returns
+    /// [`PhotoError::Unsupported`] (on Android an app reads the XMP and appended images of a
+    /// Dynamic Depth or `GDepth` file itself). iOS returns [`PhotoError::UiThread`] on its UI
+    /// thread; macOS reads on the calling thread, as [`decode_file`](Self::decode_file) does.
+    /// A missing file is [`PhotoError::NotFound`], a file with no readable image is
+    /// [`PhotoError::Platform`], and a file over 256 MiB is [`PhotoError::InvalidRequest`]. The
+    /// whole file is read into memory.
+    ///
+    /// Of [`MetadataOptions`] only the [`CancelToken`] applies: the call reads a local file, so
+    /// the network permission ([`MetadataOptions::allow_network`]) has no effect. A token
+    /// cancelled before the call returns [`PhotoError::Cancelled`] on every platform, before the
+    /// file is touched, as for [`decode_file`](Self::decode_file). A later cancel is noticed
+    /// between planes; the file read and ImageIO's read of one plane are not interrupted.
+    pub fn auxiliary_images_in_file(
+        path: &std::path::Path,
+        options: &MetadataOptions,
+    ) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+        if options.is_cancelled() {
+            return Err(PhotoError::Cancelled);
+        }
+        platform::auxiliary_images_in_file(path, options)
     }
 
     /// Decodes an image file at its full resolution, downscaled so neither side exceeds

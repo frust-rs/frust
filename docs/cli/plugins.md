@@ -53,11 +53,13 @@ pending-edit reporting.
   `beui` (`CargoDep`-only, like the other design systems), then `background-task` (the Cargo
   dependency plus the plugin's own Gradle module carrying the short foreground service; the iOS
   assertion needs only the already-linked UIKit), then `photo-library` (the plugin's own Gradle
-  module for the Photo Picker host and the `PhotosUI` framework link; no permission and no plist
-  entry in the base, since the system pickers need neither; its optional `library` feature adds the
-  Cargo feature, the Android `READ_MEDIA_*` permissions, `NSPhotoLibraryUsageDescription` and the
-  `Photos` and `ImageIO` links (the latter for `asset_metadata`, the same value `decode` writes, so
-  both features link it once); `library-images` and `library-videos` do the same for one media
+  module for the Photo Picker host and the `PhotosUI` and `ImageIO` framework links; no permission
+  and no plist entry in the base, since the system pickers need neither; an existing project
+  re-applies the plugin (`frust plugin add photo-library`) to get the `ImageIO` link; its optional
+  `library` feature adds the Cargo feature, the Android `READ_MEDIA_*` permissions,
+  `NSPhotoLibraryUsageDescription` and the `Photos` and `ImageIO` links (the latter for
+  `asset_metadata`, the same value the base and `decode` write, so it is linked once);
+  `library-images` and `library-videos` do the same for one media
   kind (the image or the video read permission, with `READ_MEDIA_VISUAL_USER_SELECTED` and
   `READ_EXTERNAL_STORAGE`); its optional `save` feature adds the Cargo feature,
   `NSPhotoLibraryAddUsageDescription` and the `Photos` link, repeating `permissions`' `photos-add`

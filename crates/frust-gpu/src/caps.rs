@@ -87,7 +87,9 @@ pub(crate) fn env_flag_enabled(compile_time: Option<&str>, runtime: Option<Strin
 pub struct TierCaps {
     /// The adapter's `wgpu::DownlevelCapabilities::flags`.
     pub downlevel_flags: wgpu::DownlevelFlags,
-    /// The adapter's `wgpu::AdapterInfo::name`, used only for diagnostics.
+    /// The adapter's `wgpu::AdapterInfo::name`, for diagnostics. An app may also read it
+    /// through the facade for coarse capability tables. The text comes from the driver and can
+    /// change between OS versions, so such a table needs a fallback.
     pub adapter_name: String,
     /// The adapter's `wgpu::AdapterInfo::backend`.
     pub backend: wgpu::Backend,

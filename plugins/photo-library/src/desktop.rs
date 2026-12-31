@@ -180,6 +180,31 @@ pub(crate) fn asset_metadata(
     Err(PhotoError::Unsupported)
 }
 
+// Auxiliary images: none from a library, which desktop lacks; macOS reads a file with ImageIO.
+#[cfg(feature = "library")]
+pub(crate) fn auxiliary_images(
+    _id: &crate::AssetId,
+    _options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn auxiliary_images_in_file(
+    path: &std::path::Path,
+    options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    crate::apple_auxiliary::images_in_file(path, options)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn auxiliary_images_in_file(
+    _path: &std::path::Path,
+    _options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
 #[cfg(feature = "save")]
 pub(crate) fn save(
     _request: &crate::SaveRequest,

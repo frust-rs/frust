@@ -1364,8 +1364,8 @@ const PERMISSIONS: PluginSpec = PluginSpec {
 /// `photos` feature to request access at run time. The ImageIO link is the
 /// one line `permissions` does not write: `asset_metadata` reads an asset's
 /// properties through ImageIO on iOS without the `decode` feature. It is the
-/// same value [`PHOTO_LIBRARY_DECODE`] writes, so a project that enables both
-/// features links ImageIO once.
+/// same value the [`PHOTO_LIBRARY`] base and [`PHOTO_LIBRARY_DECODE`] write,
+/// so a project links ImageIO once.
 const PHOTO_LIBRARY_LIBRARY: &[Contribution] = &[
     Contribution::CargoFeature {
         name: Cow::Borrowed("frust-photo-library"),
@@ -1505,7 +1505,8 @@ const PHOTO_LIBRARY_SAVE: &[Contribution] = &[
 /// ImageIO framework link are its only lines: the decode runs in the app's
 /// own process, so it needs no Android module, no permission and no plist
 /// entry. An iOS app that enables it links ImageIO in Xcode, which the
-/// `frust_drive` applier writes into `OTHER_LDFLAGS`.
+/// `frust_drive` applier writes into `OTHER_LDFLAGS`; the [`PHOTO_LIBRARY`]
+/// base writes the same link, so it is listed once.
 const PHOTO_LIBRARY_DECODE: &[Contribution] = &[
     Contribution::CargoFeature {
         name: Cow::Borrowed("frust-photo-library"),
@@ -1584,10 +1585,13 @@ const PHOTO_LIBRARY_FEATURES: &[FeatureSpec] = &[
 ];
 
 /// `photo-library`'s base: the Cargo dependency, the plugin's own Android
-/// library module (the Photo Picker host) and the `PhotosUI` framework for
-/// `PHPickerViewController`. No permission and no plist entry: the system
-/// pickers run out of process and need no photo-library access or usage
-/// string. Its two optional features, `library` and `save`, are described at
+/// library module (the Photo Picker host), the `PhotosUI` framework for
+/// `PHPickerViewController` and the ImageIO framework. The base links ImageIO
+/// because the auxiliary-image reader (`auxiliary_images_in_file`) and the
+/// property reader it shares compile on iOS without a Cargo feature, and an
+/// iOS app's frameworks come from this registry. No permission and no plist
+/// entry: the system pickers run out of process and need no photo-library
+/// access or usage string. The optional features are described at
 /// [`PHOTO_LIBRARY_FEATURES`].
 const PHOTO_LIBRARY: PluginSpec = PluginSpec {
     id: Cow::Borrowed("photo-library"),
@@ -1607,6 +1611,9 @@ const PHOTO_LIBRARY: PluginSpec = PluginSpec {
         },
         Contribution::IosFramework {
             name: Cow::Borrowed("PhotosUI"),
+        },
+        Contribution::IosFramework {
+            name: Cow::Borrowed("ImageIO"),
         },
     ]),
     optional_features: Cow::Borrowed(PHOTO_LIBRARY_FEATURES),
@@ -2492,8 +2499,8 @@ mod tests {
     }
 
     /// The `photo-library` entry's base contributions: Cargo dependency,
-    /// Android library module, `PhotosUI` framework; no permission or plist
-    /// entry in the base. Its optional features are `library`,
+    /// Android library module, `PhotosUI` and ImageIO frameworks; no
+    /// permission or plist entry in the base. Its optional features are `library`,
     /// `library-images`, `library-videos`, `save` and `decode`.
     #[test]
     fn photo_library_base_contributions_match_the_final_accounting() {
@@ -2511,7 +2518,7 @@ mod tests {
             ]
         );
         assert_eq!(spec.requires_sibling, None);
-        assert_eq!(spec.base.len(), 3);
+        assert_eq!(spec.base.len(), 4);
         assert!(matches!(&spec.base[0], Contribution::CargoDep {
                 name
             } if name == "frust-photo-library"));
@@ -2520,6 +2527,7 @@ mod tests {
                 rel_path,
             } if gradle_name == ":frust-photo-library" && rel_path == "plugins/photo-library/platform/android"));
         assert!(matches!(&spec.base[2], Contribution::IosFramework { name } if name == "PhotosUI"));
+        assert!(matches!(&spec.base[3], Contribution::IosFramework { name } if name == "ImageIO"));
         assert!(
             !spec.base.iter().any(|c| matches!(
                 c,
@@ -2530,8 +2538,8 @@ mod tests {
     }
 
     /// `photo-library` applied twice: the Cargo dependency, Gradle wiring and
-    /// the `PhotosUI` link flag land in every build configuration, and a
-    /// re-apply leaves a byte-identical tree.
+    /// the `PhotosUI` and ImageIO link flags land in every build
+    /// configuration, and a re-apply leaves a byte-identical tree.
     #[test]
     fn photo_library_add_plugin_applies_every_contribution_and_reapply_is_idempotent() {
         let root = scaffold_project("photo-library-idempotence");
@@ -2539,7 +2547,7 @@ mod tests {
 
         let first = add_plugin(&root, "photo-library", &[]).unwrap();
         assert_eq!(first.plugin_id, "photo-library");
-        assert_eq!(first.items.len(), 3, "{first:?}");
+        assert_eq!(first.items.len(), 4, "{first:?}");
         assert!(
             first.items.iter().all(|i| i.outcome == AddOutcome::Applied),
             "{first:?}"
@@ -2568,13 +2576,20 @@ mod tests {
             lists,
             "{pbxproj}"
         );
+        assert_eq!(
+            pbxproj
+                .matches("\"-framework\",\n\t\t\t\t\tImageIO,\n")
+                .count(),
+            lists,
+            "{pbxproj}"
+        );
         assert_pbxproj_well_formed(&pbxproj);
         let plist = fs::read_to_string(root.join("ios/Runner/Info.plist")).unwrap();
         assert_eq!(plist, pre_plist, "photo-library must add no Info.plist key");
 
         let after_first = snapshot_tree(&root);
         let second = add_plugin(&root, "photo-library", &[]).unwrap();
-        assert_eq!(second.items.len(), 3);
+        assert_eq!(second.items.len(), 4);
         assert!(
             second
                 .items
@@ -2751,7 +2766,7 @@ mod tests {
     /// link is one that `permissions`' `photos` feature also makes, byte for
     /// byte (compared by `Debug` output), so applying both in one project
     /// repeats no line. The ImageIO link is instead the same value the
-    /// `decode` feature makes.
+    /// base and the `decode` feature make.
     #[test]
     fn photo_library_library_feature_repeats_only_the_permissions_photos_values() {
         let library = find_plugin("photo-library")
@@ -2807,21 +2822,21 @@ mod tests {
 
     /// `photo-library` with `library` and `permissions` with `photos` in one
     /// project: the four Android permissions, the usage string, the Photos
-    /// link and the ImageIO link each land once, the six repeats report
-    /// `AlreadyPresent`, and a second apply leaves a byte-identical tree.
+    /// link and the ImageIO link each land once, the six repeats and the
+    /// base's ImageIO link report `AlreadyPresent`, and a second apply leaves a byte-identical tree.
     #[test]
     fn photo_library_library_and_permissions_photos_compose_without_duplicates() {
         let root = scaffold_project("photo-library-library-compose");
         add_plugin(&root, "permissions", &["photos"]).unwrap();
 
         let first = add_plugin(&root, "photo-library", &["library"]).unwrap();
-        assert_eq!(first.items.len(), 3 + 8, "{first:?}");
+        assert_eq!(first.items.len(), 4 + 8, "{first:?}");
         let repeats = first
             .items
             .iter()
             .filter(|i| i.outcome == AddOutcome::AlreadyPresent)
             .count();
-        assert_eq!(repeats, 6, "{first:?}");
+        assert_eq!(repeats, 6 + 1, "{first:?}");
 
         let manifest =
             fs::read_to_string(root.join("android/app/src/main/AndroidManifest.xml")).unwrap();
@@ -2972,21 +2987,21 @@ mod tests {
     }
 
     /// `photo-library` with `decode` applied twice: the Cargo feature and the
-    /// ImageIO link land once each, the second apply reports every line as
+    /// ImageIO link land once each (the feature's own link is already there
+    /// from the base), the second apply reports every line as
     /// `AlreadyPresent`, and a re-apply leaves a byte-identical tree.
     #[test]
     fn photo_library_decode_feature_adds_imageio_once_and_is_idempotent() {
         let root = scaffold_project("photo-library-decode-idempotence");
 
         let first = add_plugin(&root, "photo-library", &["decode"]).unwrap();
-        assert_eq!(first.items.len(), 3 + 2, "{first:?}");
-        assert!(
-            first
-                .items
-                .iter()
-                .all(|i| i.outcome != AddOutcome::AlreadyPresent),
-            "{first:?}"
-        );
+        assert_eq!(first.items.len(), 4 + 2, "{first:?}");
+        let repeats = first
+            .items
+            .iter()
+            .filter(|i| i.outcome == AddOutcome::AlreadyPresent)
+            .count();
+        assert_eq!(repeats, 1, "{first:?}");
 
         let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert_eq!(cargo.matches("\"decode\"").count(), 1, "{cargo}");
@@ -3066,8 +3081,45 @@ mod tests {
                 .iter()
                 .filter(|i| i.outcome == AddOutcome::AlreadyPresent)
                 .count();
-            // The base's three lines and the ImageIO link were already there.
-            assert_eq!(already, 3 + 1, "{tag}: {second:?}");
+            // The base's four lines and the feature's own ImageIO link were
+            // already there.
+            assert_eq!(already, 4 + 1, "{tag}: {second:?}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// The base links ImageIO, with the value the `decode` feature
+    /// contributes, so a feature applied on top of the base leaves one
+    /// `-framework ImageIO` per `OTHER_LDFLAGS` list of the project file.
+    #[test]
+    fn photo_library_base_links_imageio_once_with_the_features() {
+        let spec = find_plugin("photo-library").unwrap();
+        let decode = spec
+            .optional_features
+            .iter()
+            .find(|f| f.id == "decode")
+            .unwrap();
+        let image_io = |c: &&Contribution| matches!(c, Contribution::IosFramework { name } if name == "ImageIO");
+        let from_base = spec.base.iter().find(image_io).expect("base ImageIO link");
+        let from_decode = decode
+            .contributions
+            .iter()
+            .find(image_io)
+            .expect("decode ImageIO link");
+        assert_eq!(format!("{from_base:?}"), format!("{from_decode:?}"));
+
+        let flag = "\"-framework\",\n\t\t\t\t\tImageIO,\n";
+        for feature in ["decode", "library"] {
+            let root = scaffold_project(&format!("photo-library-base-then-{feature}"));
+            let path = root.join("ios/Runner.xcodeproj/project.pbxproj");
+            for features in [&[][..], &[feature][..]] {
+                add_plugin(&root, "photo-library", features).unwrap();
+                let pbxproj = fs::read_to_string(&path).unwrap();
+                let lists = pbxproj.matches("OTHER_LDFLAGS = (").count();
+                assert!(lists >= 1, "{pbxproj}");
+                assert_eq!(pbxproj.matches(flag).count(), lists, "{pbxproj}");
+                assert_pbxproj_well_formed(&pbxproj);
+            }
             let _ = fs::remove_dir_all(&root);
         }
     }
@@ -3082,7 +3134,7 @@ mod tests {
         add_plugin(&root, "permissions", &["photos-add"]).unwrap();
 
         let first = add_plugin(&root, "photo-library", &["save"]).unwrap();
-        assert_eq!(first.items.len(), 3 + 3, "{first:?}");
+        assert_eq!(first.items.len(), 4 + 3, "{first:?}");
         let repeats = first
             .items
             .iter()

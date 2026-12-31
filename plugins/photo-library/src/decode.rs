@@ -232,10 +232,13 @@ pub(crate) fn require_file(path: &std::path::Path) -> Result<(), PhotoError> {
 
 /// An EXIF measurement (ISO, exposure time, aperture, focal length) that means something: a
 /// zero, negative or non-finite value is absent on every arm.
-#[cfg(all(
-    any(feature = "decode", feature = "library"),
-    any(target_os = "android", target_os = "ios", target_os = "macos")
+// The Apple property reader compiles with no feature (`apple_auxiliary` shares it).
+#[cfg(any(
+    target_os = "ios",
+    target_os = "macos",
+    all(any(feature = "decode", feature = "library"), target_os = "android")
 ))]
+#[cfg_attr(not(any(feature = "decode", feature = "library")), allow(dead_code))]
 pub(crate) fn positive_measure(value: f64) -> Option<f64> {
     (value.is_finite() && value > 0.0).then_some(value)
 }
@@ -245,10 +248,12 @@ pub(crate) fn positive_measure(value: f64) -> Option<f64> {
 /// a platform that redacts a location zeroes the values rather than removing them. Anything
 /// else is `None` for both, so one coordinate never stands alone. A single coordinate at 0.0
 /// (the equator or the prime meridian) is a real position and is kept.
-#[cfg(all(
-    any(feature = "decode", feature = "library"),
-    any(target_os = "android", target_os = "ios", target_os = "macos")
+#[cfg(any(
+    target_os = "ios",
+    target_os = "macos",
+    all(any(feature = "decode", feature = "library"), target_os = "android")
 ))]
+#[cfg_attr(not(any(feature = "decode", feature = "library")), allow(dead_code))]
 pub(crate) fn usable_position(
     latitude: Option<f64>,
     longitude: Option<f64>,
