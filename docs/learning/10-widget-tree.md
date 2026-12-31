@@ -129,27 +129,30 @@ after lab 2 and before lab 3.
    `rebuild_children` adds `LAYOUT | PAINT` on any length change.
 
 5. **Reconciliation keeps identity; components add a state boundary.** `rebuild_child` wraps
-   `rebuild_child_tracked`, which rebuilds under `with_focus_link(pod flag)` and detects a swap by comparing
-   the widget's `TypeId` before and after (an `Either` arm swap reports through
-   `BuildCtx::mark_element_replaced`). On a swap it drops `active`/`focused` and calls `mark_orphan_if_live`. That sets
-   the `focus_orphaned` `Cell<bool>` of the per-thread `CoreLocals` behind `frust_core::mark_focus_orphaned`, but **only if** the link
-   was focused *and* the chain above it was live. `teardown_child` first sends a synthetic `Cancel`
-   to a captured pod. The positional reconciler classifies each in-place swap (`SlotSwap`) and
-   `cancel_active_children` clears by rule. An `Either`/`EitherOfN` arm swap in a list that
-   kept its length clears only that slot, so a press held on a later sibling survives. An `AnyView`
-   slot whose concrete type changed clears every surviving child from that slot on (it may be a
-   removal that moved the later children up). A swap of either kind plus a length change clears from
-   the first swap on; a pure length change clears nothing; use `keyed` for identity. That is
-   Flutter's focus-retention invariant.
-   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs`) are all-or-nothing per list:
-   a mixed list falls back to positional in `rebuild_children`. They *move* whole pods, flags
-   included. A container exposes its pods with one `visit_children!(fields…)` line over `VisitPods`
-   (`ChildPod`/`Option<T>`/`Vec<T>`/`[T]`); a container that skips that line reads as a leaf.
+   `rebuild_child_tracked`, which rebuilds under `with_focus_link(pod flag)` and detects a swap by
+   comparing the widget's `TypeId` before and after (an `Either` arm swap reports through
+   `BuildCtx::mark_element_replaced`). On a swap it drops `active`/`focused` and calls
+   `mark_orphan_if_live`. That sets the `focus_orphaned` `Cell<bool>` of the per-thread `CoreLocals`
+   behind `frust_core::mark_focus_orphaned`, but **only if** the link was focused *and* the chain
+   above it was live. `teardown_child` first sends a synthetic `Cancel` to a captured pod. The
+   positional reconciler classifies each in-place swap (`SlotSwap`) and `cancel_active_children`
+   clears by rule. An `Either`/`EitherOfN` arm swap in a list that kept its length clears only that
+   slot, so a press held on a later sibling survives. An `AnyView` slot whose concrete type changed
+   clears every surviving child from that slot on (it may be a removal that moved the later children
+   up). A swap of either kind plus a length change clears from the first swap on; a pure length
+   change clears nothing; use `keyed` for identity. That is Flutter's focus-retention invariant.
+   Keyed lists (`ChildKey`, `crates/frust-widgets/src/lib.rs`) may mix in unkeyed children:
+   `rebuild_children` matches keyed ones by key, unkeyed ones by their order among themselves.
+   Key-matched children *move* whole pods, flags included; unkeyed ones follow the positional rule
+   above for press and focus, counted among themselves. A container exposes its pods with one
+   `visit_children!(fields…)` line over `VisitPods` (`ChildPod`/`Option<T>`/`Vec<T>`/`[T]`); a
+   container that skips that line reads as a leaf.
    **Components:** `Component` has exactly `type State`, `init` (once, under its own `Owner`), and
-   `build` (every rebuild, returns `impl View<Self::State>`, which the hosting `ComponentWidget` erases with `AnyView::new`). It has no teardown. Teardown is
-   `View<Outer>::teardown` on `ComponentView`, which disposes the owner. `ComponentWidget`
-   holds `state`, `prev`, `child: ChildPod`, `owner`, `next_id`, `effects` and `disposed`, and its
-   rebuild takes the double-box hop from idea 2.
+   `build` (every rebuild, returns `impl View<Self::State>`, which the hosting `ComponentWidget`
+   erases with `AnyView::new`). It has no teardown. Teardown is `View<Outer>::teardown` on
+   `ComponentView`, which disposes the owner. `ComponentWidget` holds `state`, `prev`, `child:
+   ChildPod`, `owner`, `next_id`, `effects` and `disposed`, and its rebuild takes the double-box hop
+   from idea 2.
 
 **Case study — the overlay portal (`overlay.rs` module doc).** It is **owner-hosted**: the owner
 builds a plain `ChildPod` and lays it out loosely against `LayoutCtx::window_size`. It is

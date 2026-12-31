@@ -7,6 +7,13 @@
 //! [`TabChipsView::selection_tone`] takes the accent out of the selection marks
 //! and [`TabChipsView::min_chip_width`] floors a chip's width.
 //!
+//! That is the default [`TabChipStyle::Attached`] row.
+//! [`TabChipStyle::Detached`], set through [`TabChipsView::style`], draws
+//! separate chips instead: each has a 1px `outline_variant` border and the
+//! theme's small corner radius, an 8px gap replaces the hairline, and the
+//! selected chip is marked by a raised `surface_container_high` fill with no
+//! top line. The gap belongs to no chip.
+//!
 //! Controlled: `on_select(index)` and `on_close(index)` only report; the app
 //! feeds `selected` and the tab list back. A press on a chip's close target (a
 //! 28px square inside the chip) fires `on_close` only, never `on_select`.
@@ -48,8 +55,8 @@ use frust::authoring::{
     SemanticsAction, SemanticsCtx, View, Widget,
 };
 use frust::input::{TOUCH_SLOP, WHEEL_LINE_PX};
-use frust::{SecondaryTapDetails, Theme};
-use kurbo::{Point, Rect, Shape, Size, Vec2};
+use frust::{SecondaryTapDetails, ShapeScale, Theme};
+use kurbo::{BezPath, Point, Rect, RoundedRect, Shape, Size, Vec2};
 use peniko::{Brush, Color};
 
 use crate::SelectionTone;
@@ -74,6 +81,14 @@ const ACCENT_H: f64 = 2.0;
 /// The hairline between adjacent chips, and its inset from top and bottom.
 const DIVIDER_W: f64 = 1.0;
 const DIVIDER_INSET_Y: f64 = 10.0;
+/// The space between adjacent chips under [`TabChipStyle::Detached`].
+const DETACHED_GAP: f64 = 8.0;
+/// A detached chip's border stroke width.
+const CHIP_BORDER_W: f64 = 1.0;
+/// A detached chip's corner radius without a theme (Glyph `shape.small`).
+const CHIP_RADIUS_FALLBACK: f64 = 6.0;
+/// Flattening tolerance of the stroked chip outlines.
+const PATH_TOLERANCE: f64 = 0.1;
 /// Width the close mark takes in a chip's row; its hit target is larger.
 const CLOSE_SLOT: f64 = 12.0;
 /// Edge of the close mark's cross, and its stroke width.
@@ -97,14 +112,16 @@ const LABEL_FG: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // on_surface
 const MUTED_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // on_surface_variant
 const DIVIDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33); // outline_variant
 const NEUTRAL_RING: Color = Color::from_rgb8(0x3e, 0x3f, 0x44); // outline
+const RAISED_FILL: Color = Color::from_rgb8(0x1e, 0x23, 0x30); // surface_container_high
 
-/// The resolved colours: `surface_dim` fill, `on_surface` selected label and
-/// wash base, `on_surface_variant` labels, index and close mark,
-/// `outline_variant` hairline. The selected chip's top line and the focus ring
+/// The resolved colours: `surface_dim` fill (`surface_container_high` for a
+/// detached chip), `on_surface` selected label and wash base, `on_surface_variant` labels, index and close mark,
+/// `outline_variant` hairline and detached border. The selected chip's top line and the focus ring
 /// follow the [`SelectionTone`]: both `primary` under `Accent`; `on_surface`
 /// and `outline` under `Neutral`.
 struct Palette {
     fill: Color,
+    raised: Color,
     line: Color,
     ring: Color,
     label: Color,
@@ -119,6 +136,7 @@ fn palette(theme: Option<&Theme>, tone: SelectionTone) -> Palette {
             let s = theme.scheme();
             Palette {
                 fill: s.surface_dim,
+                raised: s.surface_container_high,
                 line: if neutral { s.on_surface } else { s.primary },
                 ring: if neutral { s.outline } else { s.primary },
                 label: s.on_surface,
@@ -128,6 +146,7 @@ fn palette(theme: Option<&Theme>, tone: SelectionTone) -> Palette {
         }
         None => Palette {
             fill: SELECTED_FILL,
+            raised: RAISED_FILL,
             line: if neutral { LABEL_FG } else { ACCENT },
             ring: if neutral { NEUTRAL_RING } else { ACCENT },
             label: LABEL_FG,
@@ -147,6 +166,53 @@ fn text_style(theme: Option<&Theme>, color: Color, weight: FontWeight) -> TextSt
     TextStyle::new(LABEL_SIZE, color)
         .with_family(theme.map_or_else(ui_face, |t| t.type_scale.title_small.family.clone()))
         .with_weight(weight)
+}
+
+/// A detached chip's corner radius: the theme's small shape `token` (`None`
+/// without a theme) resolved against the chip's own box.
+fn chip_radius(token: Option<f64>, size: Size) -> f64 {
+    token.map_or(CHIP_RADIUS_FALLBACK, |t| {
+        ShapeScale::resolve(t, size.width, size.height)
+    })
+}
+
+/// The centre line of a `line_w` stroke lying just inside a detached chip's
+/// rounded shape, in chip-local coordinates.
+fn chip_outline(size: Size, radius: f64, line_w: f64) -> BezPath {
+    let inset = line_w / 2.0;
+    RoundedRect::new(
+        inset,
+        inset,
+        size.width - inset,
+        size.height - inset,
+        (radius - inset).max(0.0),
+    )
+    .to_path(PATH_TOLERANCE)
+}
+
+/// How a [`TabChipsView`] draws and spaces its chips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabChipStyle {
+    /// One strip: square chips side by side with a 1px hairline between
+    /// neighbours; the selected one has a `surface_dim` fill and a 2px top
+    /// line.
+    #[default]
+    Attached,
+    /// Separate chips: each has a 1px `outline_variant` border and the theme's
+    /// small corner radius, neighbours are 8px apart, and the selected one has
+    /// a raised `surface_container_high` fill and no top line.
+    Detached,
+}
+
+impl TabChipStyle {
+    /// The width between one chip's right edge and the next one's left edge.
+    fn gap(self) -> f64 {
+        match self {
+            TabChipStyle::Attached => DIVIDER_W,
+            TabChipStyle::Detached => DETACHED_GAP,
+        }
+    }
 }
 
 /// A view-held, typed index callback (erased on build and rebuild).
@@ -223,6 +289,7 @@ pub struct TabChipsView<State: 'static> {
     chip_padding_x: f64,
     min_chip_width: f64,
     selection_tone: SelectionTone,
+    style: TabChipStyle,
 }
 
 /// Create a chip tab strip over `tabs`, nothing selected. Chain
@@ -244,6 +311,7 @@ pub fn tab_chips<State: 'static>(tabs: Vec<TabChip<State>>) -> TabChipsView<Stat
         chip_padding_x: DEFAULT_PAD_X,
         min_chip_width: 0.0,
         selection_tone: SelectionTone::Accent,
+        style: TabChipStyle::Attached,
     }
 }
 
@@ -344,9 +412,18 @@ impl<State: 'static> TabChipsView<State> {
     /// [`SelectionTone::Accent`]: the selected chip's top line and the focus
     /// ring are `primary`). Under [`SelectionTone::Neutral`] the top line is
     /// `on_surface` and the focus ring `outline`. The selected label is
-    /// `on_surface` and the fills are the same under either tone.
+    /// `on_surface` and the fills are the same under either tone. A
+    /// [`TabChipStyle::Detached`] chip has no top line, so there the tone
+    /// colours the focus ring only.
     pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
         self.selection_tone = tone;
+        self
+    }
+
+    /// How the chips are drawn and spaced (default
+    /// [`TabChipStyle::Attached`]).
+    pub fn style(mut self, style: TabChipStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -459,6 +536,7 @@ pub struct TabChipsWidget {
     pad_x: f64,
     min_chip_width: f64,
     selection_tone: SelectionTone,
+    style: TabChipStyle,
     /// The size from the last layout.
     size: Size,
     /// The chips' viewport: left edge (the leading action's width) and width.
@@ -521,6 +599,7 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             pad_x: self.chip_padding_x,
             min_chip_width: self.min_chip_width,
             selection_tone: self.selection_tone,
+            style: self.style,
             size: Size::ZERO,
             view_x: 0.0,
             view_w: 0.0,
@@ -622,6 +701,10 @@ impl<State: 'static> View<State> for TabChipsView<State> {
             element.max_chip_width = self.max_chip_width;
             element.pad_x = self.chip_padding_x;
             element.min_chip_width = self.min_chip_width;
+            flags |= RELAYOUT;
+        }
+        if prev.style != self.style {
+            element.style = self.style;
             flags |= RELAYOUT;
         }
         if prev.selection_tone != self.selection_tone {
@@ -1116,6 +1199,7 @@ impl Widget for TabChipsWidget {
         let can_close = self.on_close.is_some();
         // The maximum wins over a larger floor.
         let floor = self.min_chip_width.min(self.max_chip_width);
+        let gap = self.style.gap();
         let mut x = 0.0;
         for (i, chip) in self.chips.iter_mut().enumerate() {
             let index_w = self.show_index.then(|| {
@@ -1174,13 +1258,9 @@ impl Widget for TabChipsWidget {
             chip.x = x;
             // A widened chip is exactly the floor, free of summing error.
             chip.width = if inset > 0.0 { floor } else { cx - x };
-            x += chip.width + DIVIDER_W;
+            x += chip.width + gap;
         }
-        self.content_w = if self.chips.is_empty() {
-            0.0
-        } else {
-            x - DIVIDER_W
-        };
+        self.content_w = if self.chips.is_empty() { 0.0 } else { x - gap };
 
         let natural_w = lead_w + self.content_w + trail_w;
         let strip_w = if max_w.is_finite() { max_w } else { natural_w };
@@ -1230,6 +1310,7 @@ impl Widget for TabChipsWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = Theme::from_paint_ctx(ctx);
         let pal = palette(theme, self.selection_tone);
+        let corner = theme.map(|t| t.shape.small);
         // Time a held press; a fired one is only queued here, never run.
         self.long_press.advance(ctx);
         // The hover link is authoritative: the pointer may have left unseen.
@@ -1249,14 +1330,20 @@ impl Widget for TabChipsWidget {
             .map(|g| g.target);
         let shift = self.shift();
         let n = self.chips.len();
+        let detached = self.style == TabChipStyle::Detached;
 
         scene.push_clip(o + Vec2::new(self.view_x, 0.0), Size::new(self.view_w, h));
         for (i, chip) in self.chips.iter_mut().enumerate() {
             let chip_o = Point::new(o.x + shift + chip.x, o.y);
             let chip_s = Size::new(chip.width, h);
             let selected = self.selected == Some(i);
+            // A detached chip's fills and outlines all follow this radius.
+            let radius = detached.then(|| chip_radius(corner, chip_s));
             if selected {
-                scene.fill_rect(chip_o, chip_s, pal.fill);
+                match radius {
+                    Some(r) => scene.fill_rounded_rect(chip_o, chip_s, r, pal.raised),
+                    None => scene.fill_rect(chip_o, chip_s, pal.fill),
+                }
             }
             let wash = match (pressed, self.hover) {
                 (Some(Target::Chip(j) | Target::Close(j)), _) if j == i => Some(PRESS_WASH_ALPHA),
@@ -1264,9 +1351,17 @@ impl Widget for TabChipsWidget {
                 _ => None,
             };
             if let Some(alpha) = wash {
-                scene.fill_rect(chip_o, chip_s, with_alpha(pal.label, alpha));
+                let color = with_alpha(pal.label, alpha);
+                match radius {
+                    Some(r) => scene.fill_rounded_rect(chip_o, chip_s, r, color),
+                    None => scene.fill_rect(chip_o, chip_s, color),
+                }
             }
-            if selected {
+            if let Some(r) = radius {
+                let path = chip_outline(chip_s, r, CHIP_BORDER_W);
+                let border = Brush::Solid(pal.divider);
+                scene.stroke_path(chip_o, &path, CHIP_BORDER_W, &border);
+            } else if selected {
                 scene.fill_rect(chip_o, Size::new(chip.width, ACCENT_H), pal.line);
             }
             if self.show_index {
@@ -1289,7 +1384,7 @@ impl Widget for TabChipsWidget {
                     Point::new(o.x + shift + chip.close_x + CLOSE_SLOT / 2.0, o.y + h / 2.0);
                 paint_close(scene, centre, if lit { pal.label } else { pal.muted });
             }
-            if i + 1 < n {
+            if !detached && i + 1 < n {
                 scene.fill_rect(
                     Point::new(chip_o.x + chip.width, o.y + DIVIDER_INSET_Y),
                     Size::new(DIVIDER_W, (h - 2.0 * DIVIDER_INSET_Y).max(0.0)),
@@ -1297,8 +1392,14 @@ impl Widget for TabChipsWidget {
                 );
             }
             if ring == Some(i) {
-                let inset = FOCUS_RING_W / 2.0;
-                let path = Rect::new(inset, inset, chip.width - inset, h - inset).to_path(0.1);
+                let path = match radius {
+                    Some(r) => chip_outline(chip_s, r, FOCUS_RING_W),
+                    None => {
+                        let inset = FOCUS_RING_W / 2.0;
+                        Rect::new(inset, inset, chip.width - inset, h - inset)
+                            .to_path(PATH_TOLERANCE)
+                    }
+                };
                 scene.stroke_path(chip_o, &path, FOCUS_RING_W, &Brush::Solid(pal.ring));
             }
         }
@@ -2796,5 +2897,278 @@ mod tests {
         assert!(w.gesture.is_none());
         dispatch(&mut w, &mut log, &[ptr(PointerPhase::Up, p)]);
         assert!(log.selected.is_empty());
+    }
+
+    // ---- Detached style -------------------------------------------------
+
+    /// Records the shapes a detached strip paints, which [`Recorder`] drops.
+    #[derive(Default)]
+    struct Shapes {
+        rects: Vec<(Point, Size, Color)>,
+        rounded: Vec<(Point, Size, f64, Color)>,
+        strokes: Vec<(Point, BezPath, f64, Color)>,
+    }
+
+    impl PaintScene for Shapes {
+        fn fill_rect(&mut self, o: Point, s: Size, c: Color) {
+            self.rects.push((o, s, c));
+        }
+        fn draw_text(&mut self, _o: Point, _t: &str) {}
+        fn fill_rounded_rect(&mut self, o: Point, s: Size, radius: f64, c: Color) {
+            self.rounded.push((o, s, radius, c));
+        }
+        fn stroke_path(&mut self, o: Point, p: &BezPath, width: f64, b: &Brush) {
+            if let Brush::Solid(c) = b {
+                self.strokes.push((o, p.clone(), width, *c));
+            }
+        }
+    }
+
+    fn shapes(w: &mut TabChipsWidget, theme: Option<&Theme>) -> Shapes {
+        let mut rec = Shapes::default();
+        let mut ctx = match theme {
+            Some(t) => PaintCtx::new(Point::ZERO, w.size).with_theme(t),
+            None => PaintCtx::new(Point::ZERO, w.size),
+        };
+        w.paint(&mut ctx, &mut rec);
+        rec
+    }
+
+    fn detached(n: usize) -> TabChipsView<Log> {
+        strip(n).style(TabChipStyle::Detached)
+    }
+
+    /// The border every detached chip should stroke, in chip order.
+    fn borders(w: &TabChipsWidget, radius: f64, color: Color) -> Vec<(Point, BezPath, f64, Color)> {
+        (0..w.chips.len())
+            .map(|i| {
+                let r = w.chip_rect(i);
+                let path =
+                    RoundedRect::new(0.5, 0.5, r.width() - 0.5, r.height() - 0.5, radius - 0.5)
+                        .to_path(PATH_TOLERANCE);
+                (r.origin(), path, 1.0, color)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn detached_chips_are_a_gap_apart_with_no_divider() {
+        let mut w = build(&detached(3));
+        layout_w(&mut w, None, 800.0);
+        for pair in w.chips.windows(2) {
+            assert_eq!(pair[1].x, pair[0].x + pair[0].width + DETACHED_GAP);
+        }
+        let widths: f64 = w.chips.iter().map(|c| c.width).sum();
+        assert!((w.content_w - (widths + 2.0 * DETACHED_GAP)).abs() < 1e-9);
+        assert!(shapes(&mut w, None).rects.is_empty(), "no divider rect");
+    }
+
+    #[test]
+    fn a_detached_chip_is_bordered_and_the_selected_one_raised_with_no_top_line() {
+        for tone in [SelectionTone::Accent, SelectionTone::Neutral] {
+            let mut w = build(&detached(3).selected(Some(1)).selection_tone(tone));
+            layout_w(&mut w, None, 800.0);
+            let rec = shapes(&mut w, None);
+            assert_eq!(rec.strokes, borders(&w, CHIP_RADIUS_FALLBACK, DIVIDER));
+            let r = w.chip_rect(1);
+            assert_eq!(
+                rec.rounded,
+                vec![(r.origin(), r.size(), CHIP_RADIUS_FALLBACK, RAISED_FILL)],
+                "only the selected chip is filled: {tone:?}"
+            );
+            assert!(rec.rects.is_empty(), "no top line: {tone:?}");
+        }
+    }
+
+    #[test]
+    fn a_themed_detached_strip_takes_its_fill_border_and_radius_from_the_theme() {
+        let fill = Color::from_rgb8(0x65, 0x43, 0x21);
+        let border = Color::from_rgb8(0x12, 0x34, 0x56);
+        let mut theme = crate::baseline();
+        for scheme in [&mut theme.light, &mut theme.dark] {
+            scheme.surface_container_high = fill;
+            scheme.outline_variant = border;
+        }
+        theme.shape.small = 9.0;
+        let mut w = build(&detached(2).selected(Some(0)));
+        layout_w(&mut w, Some(&theme), 800.0);
+        let rec = shapes(&mut w, Some(&theme));
+        let r = w.chip_rect(0);
+        assert_eq!(rec.rounded, vec![(r.origin(), r.size(), 9.0, fill)]);
+        assert_eq!(rec.strokes, borders(&w, 9.0, border));
+    }
+
+    #[test]
+    fn detached_washes_and_focus_ring_follow_the_rounded_shape() {
+        let mut w = build(&detached(3));
+        layout_w(&mut w, None, 600.0);
+        let p = on_label(&w, 1);
+        dispatch(&mut w, &mut Log::default(), &[ptr(PointerPhase::Down, p)]);
+        let rec = shapes(&mut w, None);
+        let r = w.chip_rect(1);
+        let wash = with_alpha(LABEL_FG, PRESS_WASH_ALPHA);
+        assert_eq!(
+            rec.rounded,
+            vec![(r.origin(), r.size(), CHIP_RADIUS_FALLBACK, wash)]
+        );
+        assert!(rec.rects.is_empty(), "no square wash");
+
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            detached(3)
+        }
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        root.paint(&mut DiscardScene, FrameTime::ZERO);
+        root.event(&mut state, &ptr(PointerPhase::Move, p));
+        root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+        let mut rec = Shapes::default();
+        root.paint(&mut rec, FrameTime::ZERO);
+        let hover = with_alpha(LABEL_FG, HOVER_WASH_ALPHA);
+        assert_eq!(rec.rounded.len(), 1);
+        assert_eq!(
+            (rec.rounded[0].2, rec.rounded[0].3),
+            (CHIP_RADIUS_FALLBACK, hover)
+        );
+        assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+        let ring = rec.strokes.iter().find(|s| s.3 == ACCENT).expect("a ring");
+        let border = rec
+            .strokes
+            .iter()
+            .find(|s| s.0 == ring.0)
+            .expect("a border");
+        assert_eq!(ring.1, border.1, "drawn along the rounded border");
+    }
+
+    #[test]
+    fn a_press_in_a_detached_gap_selects_nothing_and_each_chip_selects() {
+        let mut w = build(&detached(3));
+        layout_w(&mut w, None, 800.0);
+        let mut log = Log::default();
+        for i in 0..2 {
+            let right = w.chip_rect(i).x1;
+            for x in [
+                right,
+                right + DETACHED_GAP / 2.0,
+                right + DETACHED_GAP - 0.5,
+            ] {
+                assert_eq!(w.target_at(Point::new(x, 20.0)), None, "{x}");
+                tap(&mut w, &mut log, Point::new(x, 20.0));
+            }
+        }
+        assert!(log.selected.is_empty() && log.closed.is_empty());
+        for i in 0..3 {
+            let p = on_label(&w, i);
+            tap(&mut w, &mut log, p);
+        }
+        assert_eq!(log.selected, vec![0, 1, 2]);
+        let close = on_close(&w, 2);
+        assert!(w.chip_rect(2).contains(w.close_rect(2).origin()));
+        tap(&mut w, &mut log, close);
+        assert_eq!(log.closed, vec![2]);
+        assert_eq!(
+            log.selected,
+            vec![0, 1, 2],
+            "the close press selects nothing"
+        );
+    }
+
+    #[test]
+    fn a_detached_floor_widens_chips_and_keeps_the_gap() {
+        let view = tab_chips(vec![tab_chip::<Log>("a"), tab_chip("b")])
+            .style(TabChipStyle::Detached)
+            .min_chip_width(44.0);
+        let mut w = build(&view);
+        layout_w(&mut w, None, 800.0);
+        assert!(w.chips.iter().all(|c| c.width >= 44.0));
+        assert_eq!(w.chips[1].x, 44.0 + DETACHED_GAP);
+        assert_eq!(w.content_w, 88.0 + DETACHED_GAP);
+        assert_eq!(w.chip_rect(1).x0, 44.0 + DETACHED_GAP);
+    }
+
+    #[test]
+    fn detached_semantics_rects_follow_the_chips() {
+        fn logic(_: &mut Log) -> TabChipsView<Log> {
+            detached(3)
+        }
+        let mut probe = build(&detached(3));
+        layout_w(&mut probe, None, 600.0);
+        let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+        let mut state = Log::default();
+        root.rebuild(&mut logic, &mut state);
+        let mut tcx = TextContext::new();
+        root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+        let nodes = root.semantics().nodes;
+        for i in 0..3 {
+            let label = format!("file{i}.rs");
+            let (_, node) = nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Tab && n.label() == Some(label.as_str()))
+                .expect("a tab node");
+            let bounds = node.bounds().expect("bounds");
+            let r = probe.chip_rect(i);
+            assert_eq!((bounds.x0, bounds.x1), (r.x0, r.x1), "chip {i}");
+        }
+    }
+
+    #[test]
+    fn a_detached_strip_scrolls_the_selected_chip_into_view() {
+        let prev = detached(10);
+        let mut w = build(&prev);
+        layout_w(&mut w, None, 300.0);
+        let next = detached(10).selected(Some(9));
+        assert!(rebuild(&next, &prev, &mut w).contains(ChangeFlags::LAYOUT));
+        layout_w(&mut w, None, 300.0);
+        let c = &w.chips[9];
+        assert!((c.x + c.width - (w.scroll_x + w.view_w)).abs() < 1e-9);
+        let mut fresh = build(&detached(10).selected(Some(9)));
+        layout_w(&mut fresh, None, 300.0);
+        assert_eq!(fresh.scroll_x, fresh.overflow);
+    }
+
+    #[test]
+    fn a_style_change_relayouts_and_repaints() {
+        let attached = strip(3).selected(Some(0));
+        let mut w = build(&attached);
+        layout_w(&mut w, None, 800.0);
+        let before = chip_rects(&w);
+
+        let next = detached(3).selected(Some(0));
+        let flags = rebuild(&next, &attached, &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT) && flags.contains(ChangeFlags::PAINT));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(w.chips[1].x, w.chips[0].width + DETACHED_GAP);
+        assert_eq!(shapes(&mut w, None).strokes.len(), 3);
+
+        let flags = rebuild(&attached, &next, &mut w);
+        assert!(flags.contains(ChangeFlags::LAYOUT) && flags.contains(ChangeFlags::PAINT));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(chip_rects(&w), before);
+        assert!(shapes(&mut w, None).strokes.is_empty());
+    }
+
+    #[test]
+    fn an_explicit_attached_style_lays_out_like_the_default() {
+        let view = |n| strip(n).min_chip_width(44.0);
+        let mut plain = build(&view(3));
+        layout_w(&mut plain, None, 800.0);
+        let mut w = build(&view(3).style(TabChipStyle::Attached));
+        layout_w(&mut w, None, 800.0);
+        assert_eq!(chip_rects(&w), chip_rects(&plain));
+        assert_eq!(w.content_w, plain.content_w);
+    }
+
+    #[test]
+    fn an_explicit_attached_style_paints_like_the_default() {
+        let mut plain = build(&strip(3).selected(Some(1)));
+        layout_w(&mut plain, None, 800.0);
+        let mut w = build(&strip(3).selected(Some(1)).style(TabChipStyle::Attached));
+        layout_w(&mut w, None, 800.0);
+        let (a, b) = (shapes(&mut w, None), shapes(&mut plain, None));
+        assert_eq!(a.rects, b.rects);
+        assert_eq!(a.rects.len(), 4, "fill, top line, two dividers");
+        assert!(a.rounded.is_empty() && a.strokes.is_empty());
     }
 }

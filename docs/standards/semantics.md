@@ -47,8 +47,13 @@ Conventions for `Widget::semantics` (see `docs/CORE_ARCHITECTURE.md`'s `semantic
   there, since an action offered and then ignored is worse than none. A custom action has a per-node
   stable id, is answered at the slot that published it, and re-checks its enabled state when it
   arrives. A handler MUST return Ignored for actions it does not recognise. A multi-node widget maps
-  `semantics_slot()` to its parts by push order and binds the two with a test. Live-region
-  announcements and adapter wiring live in a shell.
+  `semantics_slot()` to its parts by push order and binds the two with a test.
+- **A live region is marked with `SemanticsView::live(Live::Polite | Live::Assertive)`.** The spoken
+  text is the node's label. The documented form of a status line is
+  `semantics(child).label(text).merged(true).live(..)`, with `merged(true)` because descendants
+  inherit the live setting. An announcement happens when the node appears or its text changes.
+  Adapter wiring lives in a shell; how label, value and `hint` reach each platform is in
+  [core/accessibility-and-introspection.md](../core/accessibility-and-introspection.md).
 - **A disclosure publishes whether it is expanded** (`Node::set_expanded`). A widget that owns a
   disclosure publishes that state itself. App code that builds one from a row or button uses
   `semantics(..).expanded(..)`: `true` is expanded, `false` collapsed, and `None` (the default)

@@ -429,8 +429,8 @@ fn rebuild_child_tracked<State: 'static, V: View<State>>(
     (flags, swap != SlotSwap::None)
 }
 
-/// What a rebuild did to the widget in one slot, for the positional
-/// reconciler's sibling rule (see `rebuild_children_positional`).
+/// What a rebuild did to the widget in one slot, for the sibling rule of
+/// children matched by order (see `rebuild_children_positional`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SlotSwap {
     /// The same live widget, rebuilt in place.
@@ -607,14 +607,16 @@ pub(crate) fn cancel_pod(pod: &mut ChildPod) {
 /// structural change.
 ///
 /// Called by [`rebuild_children_positional`] with the pods whose identity may
-/// have changed. When the list kept its length that is exactly the **swapped
-/// slots**: an in-place swap shifts nothing, so every other pod keeps the same
-/// live widget and its recorded paths stay valid (Flutter's focus/IME retention
-/// invariant). When the length changed as well, it is every surviving pod **from
-/// the first swap on**: an insert or removal at or before that index may have
-/// shifted later same-typed pods onto other content. The keyed reconciler does
-/// not call this at all: a key-matched pod relocates with its flags intact, and
-/// only a torn-down or type-swapped pod (identity broken) is cleared inline there.
+/// have changed. An enum arm swap in a list that kept its length shifts nothing,
+/// so it hands in only its **own slot**, and every other pod keeps the same live
+/// widget and its valid recorded paths (Flutter's focus/IME retention invariant).
+/// A concrete-type change, or any swap when the length changed as well, hands in
+/// every surviving pod **from that swap on**: an insert or removal at or before
+/// that index may have shifted later same-typed pods onto other content. The
+/// keyed reconciler calls this for the unkeyed children of a mixed list, by the
+/// same rule. A key-matched pod never comes here: it relocates with its flags
+/// intact, and only a torn-down or swapped one (identity broken) is cleared,
+/// inline there.
 ///
 /// For each pod handed in, any surviving armed widget is unwound via [`cancel_pod`]
 /// and its `active` flag dropped, and any focused child has its `focused` flag
@@ -694,26 +696,35 @@ fn cancel_active_children(pods: &mut [ChildPod], ctx: &BuildCtx<'_>) {
 /// for Flex) — the one shared reconciler for every multi-child container.
 ///
 /// **Positional vs. keyed.** With *no* child carrying a key this is a positional
-/// diff (see `rebuild_children_positional`); with keys present it matches
-/// old↔new by key so reorders/inserts preserve widget identity and state (see
-/// `rebuild_children_keyed`). Keys are all-or-nothing per list: a list that
-/// mixes keyed and unkeyed children, or repeats a key, trips a `debug_assert`
+/// diff (see `rebuild_children_positional`); with a key on any child, old or new,
+/// it matches old↔new by identity so reorders/inserts preserve widget state (see
+/// `rebuild_children_keyed`). In such a list a keyed child matches the old child
+/// with the same key, and an unkeyed child matches the old unkeyed child with the
+/// same ordinal among the unkeyed children of its list (first with first, second
+/// with second), whatever keyed children sit between them. Inserting or removing
+/// an unkeyed child therefore shifts the unkeyed children after it onto each
+/// other's widgets. Recorded capture and focus follow the positional rule below,
+/// applied to the unkeyed children alone: a shift that shows as a swap drops them
+/// from the swapped child on, and never touches a keyed child. Give a child a key
+/// when its state must not move. A list that repeats a key trips a `debug_assert`
 /// and falls back to the positional path (correct, just identity-blind).
 ///
 /// **A structural change preserves focus/capture for unchanged siblings
 /// (Flutter's invariant).** A structural edit among siblings only cancels the
 /// recorded capture/focus paths of children whose own identity may have changed.
-/// The positional path cancels only the type-swapped slots when the length is
-/// unchanged (an in-place swap shifts nothing), and every surviving pod from the
-/// first swap on when a swap comes with a length change (later pods may have
-/// shifted onto other content); the keyed path relocates a key-matched child's
-/// paths intact and cancels only a torn-down or type-swapped child. A
-/// structural-change-free rebuild leaves every recorded path untouched, so an
-/// ordinary every-frame rebuild never breaks a captured drag or dismisses the
-/// keyboard for an unchanged child. A "type swap" here is whatever
-/// `rebuild_child_tracked` reports: an [`AnyView`] concrete-type change, or an
-/// [`Either`](crate::Either) / `EitherOfN` arm swap inside the child (reported
-/// through [`BuildCtx::mark_element_replaced`]) — both replace the widget.
+/// The positional path cancels every surviving pod from the first swap on when a
+/// swap comes with a length change, and from the first concrete-type change on
+/// when the length is unchanged (later pods may have shifted onto other content);
+/// an enum arm swap before that point cancels only its own slot. The keyed path
+/// relocates a key-matched child's paths intact and cancels only a torn-down or
+/// type-swapped one; the unkeyed children of a mixed list follow the positional
+/// rule among themselves. A structural-change-free rebuild leaves every recorded
+/// path untouched, so an ordinary every-frame rebuild never breaks a captured
+/// drag or dismisses the keyboard for an unchanged child. A "swap" here is
+/// whatever `rebuild_child_tracked` reports: an [`AnyView`] concrete-type change,
+/// or an [`Either`](crate::Either) / `EitherOfN` arm swap inside the child
+/// (reported through [`BuildCtx::mark_element_replaced`]) — both replace the
+/// widget.
 ///
 /// **A child that loses a LIVE focus path takes the root's session with it.**
 /// Every route that severs a recorded focus path here — a torn-down child
@@ -738,19 +749,34 @@ pub fn rebuild_children<State: 'static, C>(
     if !any_keyed {
         return rebuild_children_positional(prev, next, pods, ctx, view_of);
     }
-    // v1 keys are all-or-nothing per list: a mixed list has no well-defined
-    // match for its unkeyed members, so fall back to positional (identity-blind
-    // but correct) rather than guess. A debug build flags the misuse loudly.
-    let all_keyed = prev.iter().chain(next.iter()).all(|c| key_of(c).is_some());
-    if !all_keyed {
-        debug_assert!(
-            false,
-            "keyed child list mixes keyed and unkeyed children; \
-             falling back to positional reconciliation"
-        );
-        return rebuild_children_positional(prev, next, pods, ctx, view_of);
-    }
-    rebuild_children_keyed(prev, next, pods, ctx, view_of, key_of)
+    let prev_keys = slot_keys(prev, &key_of);
+    let next_keys = slot_keys(next, &key_of);
+    rebuild_children_keyed(prev, next, &prev_keys, &next_keys, pods, ctx, view_of)
+}
+
+/// A child's identity within a list that has at least one keyed child. The two
+/// kinds are separate variants, so an ordinal can never equal a hashed user key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SlotKey {
+    /// The key the application gave the child.
+    User(ChildKey),
+    /// An unkeyed child's index among the unkeyed children of its own list.
+    Ordinal(usize),
+}
+
+/// The [`SlotKey`] of every child in `children`, in order.
+fn slot_keys<C>(children: &[C], key_of: impl Fn(&C) -> Option<ChildKey>) -> Vec<SlotKey> {
+    let mut unkeyed = 0;
+    children
+        .iter()
+        .map(|child| match key_of(child) {
+            Some(key) => SlotKey::User(key),
+            None => {
+                unkeyed += 1;
+                SlotKey::Ordinal(unkeyed - 1)
+            }
+        })
+        .collect()
 }
 
 /// The positional reconciler: common indices rebuild in place, a grown tail is
@@ -841,15 +867,21 @@ fn rebuild_children_positional<State: 'static, C>(
     flags
 }
 
-/// The keyed reconciler: match old↔new children by [`ChildKey`] so reorders and
-/// inserts preserve each surviving child's live widget (and thus its internal
-/// state) instead of rebuilding whatever happens to sit at the same index.
+/// The keyed reconciler: match old↔new children by [`SlotKey`] (`prev_keys` and
+/// `next_keys` run parallel to `prev` and `next`) so reorders and inserts preserve
+/// each surviving child's live widget (and thus its internal state) instead of
+/// rebuilding whatever happens to sit at the same index.
 ///
 /// Matched children are *relocated* into the new order — their `ChildPod` (boxed
 /// widget + geometry) is moved, then rebuilt in place against its own previous
 /// view. Unmatched new keys are built fresh; unmatched old keys are torn down
 /// (with [`teardown_child`]'s cancel-if-active). A duplicate key (old or new)
-/// trips a `debug_assert` and falls back to the positional path.
+/// trips a `debug_assert` and falls back to the positional path; only a user key
+/// can repeat, since ordinals are unique by construction.
+///
+/// A matched child of a mixed list that changes order reports `LAYOUT | PAINT`,
+/// because its pod needs a new origin. An all-keyed list reports only what its
+/// children report.
 ///
 /// **A key-matched child keeps its focus/capture across a move (Flutter's
 /// invariant).** A reorder or insert relocates a matched child's whole
@@ -861,29 +893,35 @@ fn rebuild_children_positional<State: 'static, C>(
 /// actually breaks loses its path: a torn-down (removed) key is cancelled in
 /// [`teardown_child`], and a key reused for a different concrete type (or whose
 /// enum child switched arms) is a swap (the old widget died inside the child's
-/// `rebuild`) whose stale `active`/`focused` flags are dropped inline below. A same-keys, same-order rebuild is likewise a
-/// content-only rebuild that leaves every path untouched.
+/// `rebuild`) whose stale `active`/`focused` flags are dropped inline below. A
+/// same-keys, same-order rebuild is likewise a content-only rebuild that leaves
+/// every path untouched.
+///
+/// **The unkeyed children of a mixed list follow the positional rule** of
+/// [`rebuild_children_positional`], counted over the unkeyed children alone. When
+/// their number changed, every one from the first swap on is cancelled; otherwise
+/// every one from the first type change on. An earlier arm swap clears only its
+/// own slot, and a changed number with no swap cancels nothing.
 fn rebuild_children_keyed<State: 'static, C>(
     prev: &[C],
     next: &[C],
+    prev_keys: &[SlotKey],
+    next_keys: &[SlotKey],
     pods: &mut Vec<ChildPod>,
     ctx: &mut BuildCtx<'_>,
     view_of: impl Fn(&C) -> &AnyView<State>,
-    key_of: impl Fn(&C) -> Option<ChildKey>,
 ) -> ChangeFlags {
     // Old key -> old index, flagging any duplicate.
-    let mut old_by_key: HashMap<ChildKey, usize> = HashMap::with_capacity(prev.len());
+    let mut old_by_key: HashMap<SlotKey, usize> = HashMap::with_capacity(prev.len());
     let mut duplicate = false;
-    for (i, child) in prev.iter().enumerate() {
-        let key = key_of(child).expect("all-keyed list checked by caller");
+    for (i, &key) in prev_keys.iter().enumerate() {
         if old_by_key.insert(key, i).is_some() {
             duplicate = true;
         }
     }
     // Duplicate new keys are equally ambiguous (two children claim one identity).
-    let mut seen_new: HashSet<ChildKey> = HashSet::with_capacity(next.len());
-    for child in next {
-        let key = key_of(child).expect("all-keyed list checked by caller");
+    let mut seen_new: HashSet<SlotKey> = HashSet::with_capacity(next.len());
+    for &key in next_keys {
         if !seen_new.insert(key) {
             duplicate = true;
         }
@@ -900,17 +938,37 @@ fn rebuild_children_keyed<State: 'static, C>(
     let mut old_pods: Vec<Option<ChildPod>> = pods.drain(..).map(Some).collect();
     let mut new_pods: Vec<ChildPod> = Vec::with_capacity(next.len());
     let mut flags = ChangeFlags::NONE;
+    let mixed = prev_keys
+        .iter()
+        .chain(next_keys)
+        .any(|key| matches!(key, SlotKey::Ordinal(_)));
+    // The highest old index matched so far: a later match below it has moved.
+    let mut furthest = 0;
+    // The first ordinal-matched child (as an index into `next`) that swapped, and
+    // the first whose widget *type* changed. Ordinals ascend along `next`, so
+    // "from this index on" and "from this ordinal on" pick the same pods.
+    let mut first_swap: Option<usize> = None;
+    let mut first_type_change: Option<usize> = None;
 
-    for child in next {
-        let key = key_of(child).expect("all-keyed list checked by caller");
-        if let Some(&old_index) = old_by_key.get(&key) {
+    for (index, (child, key)) in next.iter().zip(next_keys).enumerate() {
+        if let Some(&old_index) = old_by_key.get(key) {
+            if mixed && old_index < furthest {
+                flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+            }
+            furthest = furthest.max(old_index);
             let mut pod = old_pods[old_index]
                 .take()
                 .expect("each old key matches at most one new child (no duplicates)");
-            let (child_flags, child_swapped) =
-                rebuild_child_tracked(view_of(&prev[old_index]), view_of(child), &mut pod, ctx);
+            let (child_flags, swap) =
+                rebuild_child_swap(view_of(&prev[old_index]), view_of(child), &mut pod, ctx);
             flags |= child_flags;
-            if child_swapped {
+            if swap != SlotSwap::None {
+                if matches!(key, SlotKey::Ordinal(_)) {
+                    first_swap.get_or_insert(index);
+                    if swap == SlotSwap::Type {
+                        first_type_change.get_or_insert(index);
+                    }
+                }
                 // A key reused for a different concrete type (or an enum arm
                 // swap): the old widget was torn down inside the child's
                 // rebuild, so its identity broke — drop
@@ -943,6 +1001,28 @@ fn rebuild_children_keyed<State: 'static, C>(
         if let Some(mut pod) = slot.take() {
             teardown_child(view_of(&prev[old_index]), &mut pod, ctx);
             flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        }
+    }
+
+    // The positional rule over the unkeyed children (see
+    // `rebuild_children_positional`): from `shifted_from` on, one may hold other
+    // content than before. A swapped pod was cleared above, so its fresh widget
+    // sees no `Cancel`; a keyed pod in between kept its identity and is skipped.
+    let unkeyed = |keys: &[SlotKey]| {
+        keys.iter()
+            .filter(|key| matches!(key, SlotKey::Ordinal(_)))
+            .count()
+    };
+    let shifted_from = if unkeyed(prev_keys) != unkeyed(next_keys) {
+        first_swap
+    } else {
+        first_type_change
+    };
+    if let Some(from) = shifted_from {
+        for (pod, key) in new_pods.iter_mut().zip(next_keys).skip(from) {
+            if matches!(key, SlotKey::Ordinal(_)) {
+                cancel_active_children(std::slice::from_mut(pod), ctx);
+            }
         }
     }
 

@@ -3,9 +3,9 @@
 // the LICENSE-APACHE file) or the MIT license (found in
 // the LICENSE-MIT file), at your option.
 //
-// Vendored from accesskit_android 0.9.1's `java/` directory with three frust
-// patches, `labelAsText`, `valueAsState` and `CustomActionHost` below (marked
-// "frust patch"); the rest is verbatim. The
+// Vendored from accesskit_android 0.9.1's `java/` directory with four frust
+// patches, `labelAsText`, `valueAsState`, `descriptionAsHint` and
+// `CustomActionHost` below (marked "frust patch"); the rest is verbatim. The
 // `frust-shell-android` crate's `InjectingAdapter` locates this
 // class at runtime via `env.find_class("dev/accesskit/android/Delegate")` and
 // registers its native methods dynamically, so the package and class name
@@ -100,8 +100,67 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         return info;
     }
 
-    private static AccessibilityNodeInfo patch(AccessibilityNodeInfo info) {
-        return valueAsState(labelAsText(info));
+    // frust patch (not upstream). The adapter publishes no node description (a
+    // semantics hint), so a screen reader is never told it. Expose it as
+    // Flutter's Android bridge does: a text field gets it as its hint text, and
+    // any other node gets it at the end of its content description, after ", ".
+    // A text field's content description already carries its label, so the hint
+    // text is the description alone. This step runs last: `labelAsText` acts
+    // only on a node whose text is null and moves its content description, and
+    // `valueAsState` moves a value to the state description, so only after both
+    // is it settled which of the two names the node.
+    private static AccessibilityNodeInfo descriptionAsHint(
+            AccessibilityNodeInfo info, String description) {
+        if (info == null || description == null || description.isEmpty()) {
+            return info;
+        }
+        if (info.isEditable()) {
+            info.setHintText(description);
+        } else {
+            info.setContentDescription(
+                    describedName(info.getContentDescription(), info.getText(), description));
+        }
+        return info;
+    }
+
+    // A content description replaces the text for a screen reader, so a node
+    // named by its text alone keeps that name in front.
+    static String describedName(CharSequence label, CharSequence text, String description) {
+        CharSequence name = label != null && label.length() > 0 ? label : text;
+        if (name == null || name.length() == 0) {
+            return description;
+        }
+        return name + ", " + description;
+    }
+
+    private static AccessibilityNodeInfo patch(AccessibilityNodeInfo info, String description) {
+        return descriptionAsHint(valueAsState(labelAsText(info)), description);
+    }
+
+    // The description of the node behind a virtual view id, or null. Only the
+    // adapter maps that id to a node, so `armDescriptionProbe` arms the Rust
+    // side, the adapter is sent ACTION_FOCUS for the id as a probe (the node it
+    // names is recorded instead of focused), and `takeDescription` answers for
+    // that node. False from the first means no node has a description.
+    private static native boolean armDescriptionProbe(View host);
+
+    private static native String takeDescription(View host);
+
+    private String nodeDescription(View host, int virtualViewId, AccessibilityNodeInfo info) {
+        if (info == null
+                || virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID
+                || !armDescriptionProbe(host)) {
+            return null;
+        }
+        String description;
+        try {
+            Delegate.performAction(
+                    adapterHandle, host, virtualViewId, AccessibilityNodeInfo.ACTION_FOCUS, null);
+        } finally {
+            // Taking is what disarms the probe, so it must run even if the probe throws.
+            description = takeDescription(host);
+        }
+        return description;
     }
 
     // frust patch (not upstream). The adapter lists no custom actions, so the
@@ -162,17 +221,19 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         return new AccessibilityNodeProvider() {
             @Override
             public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
-                return patch(
+                AccessibilityNodeInfo info =
                         addCustomActions(
                                 host,
                                 virtualViewId,
                                 Delegate.createAccessibilityNodeInfo(
-                                        adapterHandle, host, virtualViewId)));
+                                        adapterHandle, host, virtualViewId));
+                return patch(info, nodeDescription(host, virtualViewId, info));
             }
 
             @Override
             public AccessibilityNodeInfo findFocus(int focusType) {
-                return patch(Delegate.findFocus(adapterHandle, host, focusType));
+                // No description: the found node's virtual view id is not known here.
+                return patch(Delegate.findFocus(adapterHandle, host, focusType), null);
             }
 
             @Override

@@ -320,7 +320,9 @@ or reverted to a stock theme) gets the frust fallback bars instead, with the
 fix logged once, and `frust doctor` names it. The same requirement covers the
 Android sheet, segmented control and toolbar buttons.
 A second live scaffold
-publishes nothing and shows a one-line refusal above its body — one
+publishes nothing and draws no bars: it shows a strip under the top padding,
+naming the generation that holds the chrome, how long it has held it (not on the
+web) and the two likely causes, and its body stays usable beneath — one
 `native_scaffold` per app.
 
 **Toolbar:** `.toolbar(ToolbarSpec::new().items(..).primary(..))` adds a bottom
@@ -329,7 +331,7 @@ prominent), Android floating action buttons (the primary a FAB 16dp above the
 bottom navigation, the items stacked above it), a frust-drawn row above the
 fallback tab row. Its taps report through `.on_action`/`.on_menu` like the top
 bar's, so action ids must be unique across both: a toolbar entry repeating an
-earlier id is dropped and a one-line banner says so. On iOS the tab bar hides
+earlier id is dropped and a banner filling the scaffold's height says so. On iOS the tab bar hides
 while a toolbar is shown (the toolbar takes the bottom spot, as in the GitHub
 app), animated only for a push/pop inside a tab, and returns with the toolbar.
 `.style(ToolbarStyle::Floating)` gathers the items into one floating pill with

@@ -36,10 +36,15 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   rebuild between requests. On macOS only, the desktop shell clears the string value of a node with
   Increment or Decrement and a numeric value: published as `AXValue`, that string leaves VoiceOver
   sending no decrement, so VoiceOver speaks such a control as a percent of its range. On Android the
-  vendored accesskit delegate (three frust patches) bridges custom actions, which accesskit_android
+  vendored accesskit delegate (four frust patches: `labelAsText`, `valueAsState`,
+  `descriptionAsHint`, `CustomActionHost`) bridges custom actions, which accesskit_android
   lists none of: the host view arms it, a Focus probe on the node records which node it names, and
   the host returns the actions TalkBack lists; picking one reaches
-  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`.
+  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`. It bridges descriptions
+  too: the shell keeps each published node's description by node id, replaced on every publish, and
+  the delegate finds the node with the same Focus probe (natives `armDescriptionProbe` and
+  `takeDescription`). A text field gets the description as hint text, and any other node gets it
+  appended to its content description after ", ".
   The pinned Android, macOS, Windows and AT-SPI adapters derive a radio's checked state only from
   `toggled`, so the Android and desktop tree builds
   (`frust_shell_common::publish_radio_selection_as_checked`) set `toggled` from `selected` on a

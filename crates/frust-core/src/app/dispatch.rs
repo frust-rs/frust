@@ -310,6 +310,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// `Key` is held (`held_keys`) until its `KeyUp`, delivered with the release of the shortcut
     /// that answered it; a `KeyUp` for a key not held, or a native menu chord's `Key`, is dropped.
     pub fn event(&mut self, state: &mut State, event: &InputEvent) -> EventOutcome {
+        // A half-rebuilt tree gets no input (`RenderRoot::rebuild`).
+        if self.awaits_teardown() {
+            return EventOutcome::default();
+        }
         if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
             self.key_left_to_platform = false;
         }
@@ -367,7 +371,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         if matches!(event, InputEvent::Key(_) | InputEvent::KeyUp(_)) {
             self.key_left_to_platform = false;
         }
-        let Some(root_id) = self.root_id else {
+        let Some(root_id) = self.root_id.filter(|_| !self.awaits_teardown()) else {
             return (EventOutcome::default(), false);
         };
         self.trap_modal_focus();

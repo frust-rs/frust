@@ -279,3 +279,11 @@ frust-api = ["dep:frust", "dep:frust-core", "dep:frust-theme", "dep:kurbo", "dep
 # not product surface. Adds no dependency — it enables `frust-api`, so it never
 # reaches the `--no-default-features` tree and the charter line holds.
 demo-components = ["frust-api"]
+# Test-only: `frust_native_widgets::testing`, plus the facade's `test-support`
+# for its test driver. Enable it from a `[dev-dependencies]` entry only; it adds
+# no dependency and stays off the `--no-default-features` tree.
+test-support = ["frust-api", "frust/test-support"]
+
+[[test]]
+name = "test_support"
+required-features = ["test-support"]

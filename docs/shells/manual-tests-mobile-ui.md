@@ -6,7 +6,8 @@ multi-contact pinch and pan-zoom.
 Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-desktop`
 
 Read when: changing insets, keyboard avoidance, back routing, touch contact routing, pen input, the
-desktop scale-gesture mapping, the iOS IME reconcile or the accessibility wrapper.
+desktop scale-gesture mapping, the iOS IME reconcile, the accessibility wrapper or the rebuild-panic
+notice.
 
 ## Safe-area / keyboard / back manual test (Android + iOS)
 
@@ -149,6 +150,43 @@ Unverified on hardware, Android:
 Also not run when this was written: an iOS-simulator clippy, any Swift build, and the iOS-gated and
 Android-gated unit tests of each shell's `app/input.rs` (type-checked only).
 
+## Pull to refresh, refused scaffold and bundle name
+
+The iPhone results come from an iPhone 13 mini on iOS 27.2 with temporary scratch edits.
+
+- [x] **beUI pull, direct drag (that iPhone):** a slow pull starting on a row fired the refresh and
+  no row tap, and no row stayed pressed; taps on rows fired; press-and-move of 3, 6 and 12 points
+  still tapped.
+- [ ] UNCHECKED. beUI pull, the overscroll route.
+- [ ] UNCHECKED. beUI pull, the feel by hand.
+- [ ] UNCHECKED. beUI pull on Android.
+- [x] **Second `native_scaffold` (that iPhone):** a strip about 54 points tall showed under the
+  navigation bar with the refusal wording, and the page under it stayed usable (a tap pushed a
+  detail page, which scrolled under the strip).
+- [ ] UNCHECKED. The refusal strip on Android.
+- [ ] UNCHECKED. The refusal strip when the holder is left over from an earlier tree.
+- [x] **iOS bundle name (simulator build):** a freshly created app's built `Info.plist` read
+  `CFBundleName` "My App" and `CFBundleExecutable` "Runner". The app was not launched.
+- [ ] UNCHECKED. The name in the system sign-in prompt on a device.
+
+## Rebuild-panic notice (Android and iOS)
+
+A device check of what a debug build shows after a panic during a build or rebuild, provoked with a
+temporary scratch line. The iPhone results come from an iPhone 13 mini on iOS 27.2.
+
+- [x] **A page's build panics during a rebuild (that iPhone):** the page was replaced by the
+  full-screen notice below the status bar, with the heading, the message and the closing line. The
+  accessibility dump held only the notice's three texts, so the old tree was gone. The console
+  showed the panic line, core's line and the shell's FFI-boundary line with the message. The app
+  kept running and ignored a tap and a swipe.
+- [x] **The root component's first build panics (that iPhone):** the notice showed on launch, on two
+  launches, with the "while building" heading, and the console showed the shell's
+  `panic caught in the first rebuild` line.
+- [ ] UNCHECKED. A notice longer than the screen scrolls.
+- [ ] UNCHECKED. An app with a `native_scaffold` at the root.
+- [ ] UNCHECKED. The root component's build panics after start.
+- [ ] UNCHECKED. All of the above on Android.
+
 ## Accessibility wrapper spoken pass (Android + iOS)
 
 A person-driven check of what a screen reader speaks for `semantics(child)`, `TextView::heading`
@@ -166,6 +204,11 @@ neither tool reports what is spoken. Not run, with TalkBack and with VoiceOver:
   its handler.
 - **Adjustable wrapper:** stepping one (`on_increment` and its siblings) changes the value and
   announces it.
+
+- [ ] **Live region (VoiceOver, iOS):** UNCHECKED. A `semantics(..)` status line marked `live(..)`
+  is spoken when it appears and when its label changes, wherever focus is; `Assertive` interrupts
+  and `Polite` waits; the same text twice is silent. The TalkBack checks are in
+  [manual-tests-android.md](manual-tests-android.md).
 
 ## iOS IME reconcile legs owed (iOS)
 

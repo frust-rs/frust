@@ -24,6 +24,11 @@ Shape and size options: `glyph_card` takes `radius`; `segmented_control` takes `
 takes `list_footer`, `row_fill`, `row_corner_radius` and `row_selected_style`. A filter field with a
 custom height and radius is `glyph_search_field(..).height(..).corner_radius(..)`.
 
+`app_bar` takes `fill(Color)` for a bar that blends with a page on another surface role; the
+selection wash and the elevated shadow composite over it, and the banner strip below the bar is not
+filled. `tab_chips` takes `style(TabChipStyle::Detached)` for separate chips with a border, a corner
+radius, a gap between them, a raised selected fill and no top line. The default is unchanged.
+
 It is built on the `frust` facade's public `authoring` surface only. Applications
 depend on `frust-glyph` directly, next to `frust`; the facade does not re-export it.
 
