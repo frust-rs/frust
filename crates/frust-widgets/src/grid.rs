@@ -80,7 +80,8 @@ impl<State: 'static> GridView<State> {
     }
 
     /// Append a child tagged with a stable [`ChildKey`], so its state survives a
-    /// reorder. The all-or-nothing rule of [`crate::keyed`] applies.
+    /// reorder. It may sit beside unkeyed children, which are matched by their
+    /// order among themselves (see [`crate::keyed`]).
     pub fn keyed<V: View<State>>(mut self, key: impl Into<ChildKey>, view: V) -> Self {
         self.children.push(GridChild {
             view: any(view),
