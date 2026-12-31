@@ -71,7 +71,7 @@ Add Plugin `library` option) the crate also lists the user's photos: `PhotoLibra
   A token is single-use, so give each cell's load its own. Build one `ImageSource` per asset and keep it with
   the cell's state: each `ImageSource` made from pixels is a new engine image.
 - `PhotoLibrary::asset_metadata(&AssetId, &MetadataOptions)` reads one asset's `ExifData` with only the
-  `library` feature (it links `ImageIO` on iOS, which the TUI's `library` option adds). An asset without EXIF,
+  `library` feature (it links `ImageIO` on iOS, which the registry's `photo-library` entry adds). An asset without EXIF,
   a video included, gives an empty `ExifData`. On iOS Photos has no header-only read, so the call reads the
   whole local original into one in-memory buffer that ImageIO reads in place (`photo-library-ios-metadata-reads-original`); a read with no data for 30 s times out, an original over 256 MiB is `InvalidRequest`, and an iCloud-only original
   is `NetworkRequired` unless `MetadataOptions::allow_network(true)`. On Android GPS fields need
@@ -466,7 +466,7 @@ let disparity = planes.iter().find(|p| p.kind == AuxiliaryKind::Disparity);
   `MetadataOptions` only the cancel token applies. iOS returns `PhotoError::UiThread` on its UI
   thread, and a file over 256 MiB is `PhotoError::InvalidRequest`. Android, Linux, Windows and web
   return `PhotoError::Unsupported`. On iOS it reads through `ImageIO`, which the registry's
-  `library` and `decode` options link; the base plugin entry does not.
+  base plugin entry links, as do the `library` and `decode` options.
 - On Android the original file `export_original` returns carries depth data (Dynamic Depth,
   `GDepth`) as XMP plus appended images, which the app reads itself.
 - What has been read on a device is one iPhone only
@@ -481,7 +481,8 @@ frust-photo-library = "0.6"
 ```
 
 On Android the plugin ships its own Gradle module; the frust TUI's **Add Plugin** dialog
-(`photo-library`) adds it and links `PhotosUI` on iOS.
+(`photo-library`) adds it and links `PhotosUI` and `ImageIO` on iOS. An existing project re-applies
+the plugin (`frust plugin add photo-library`) to get the `ImageIO` link.
 
 ## Use
 

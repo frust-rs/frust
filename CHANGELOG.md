@@ -101,6 +101,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   the app shows a notice with the panic message instead of continuing with a second tree. The
   app's build function does not run again, so restart the app. The shell's log line for a caught
   panic now includes the message. Release builds still abort at the panic.
+- iOS: `frust plugin add photo-library` now links ImageIO for the base plugin, which the
+  auxiliary-image reader needs without a Cargo feature. An existing iOS project that uses the
+  plugin without its `library` or `decode` feature should re-apply it.
 
 ### Fixed
 

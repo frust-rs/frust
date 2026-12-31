@@ -56,8 +56,9 @@ calls are in `src/lib.rs`, with one arm per platform.
 - **File call:** iOS and macOS, with no feature and no photo access; of `MetadataOptions` only the
   cancel token applies. iOS refuses the main thread (`UiThread`), macOS reads on the calling thread,
   and a file over 256 MiB is `InvalidRequest`. Android, Linux, Windows and web return `Unsupported`.
-  The registry's `library` and `decode` options link `ImageIO` on iOS; the base plugin entry does
-  not.
+  The registry's base plugin entry links `ImageIO` on iOS, and the `library` and `decode` options
+  write the same link; an existing project re-applies the plugin (`frust plugin add photo-library`)
+  to get it.
 - **Android:** the original file `export_original` writes carries depth data as XMP plus appended
   images (Dynamic Depth, `GDepth`), which the app reads itself.
 
