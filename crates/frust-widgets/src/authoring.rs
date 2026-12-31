@@ -879,9 +879,8 @@ fn rebuild_children_positional<State: 'static, C>(
 /// trips a `debug_assert` and falls back to the positional path; only a user key
 /// can repeat, since ordinals are unique by construction.
 ///
-/// A matched child of a mixed list that changes order reports `LAYOUT | PAINT`,
-/// because its pod needs a new origin. An all-keyed list reports only what its
-/// children report.
+/// A matched child that changes order reports `LAYOUT | PAINT`, because its pod
+/// needs a new origin. This holds for an all-keyed list as well as a mixed one.
 ///
 /// **A key-matched child keeps its focus/capture across a move (Flutter's
 /// invariant).** A reorder or insert relocates a matched child's whole
@@ -938,10 +937,6 @@ fn rebuild_children_keyed<State: 'static, C>(
     let mut old_pods: Vec<Option<ChildPod>> = pods.drain(..).map(Some).collect();
     let mut new_pods: Vec<ChildPod> = Vec::with_capacity(next.len());
     let mut flags = ChangeFlags::NONE;
-    let mixed = prev_keys
-        .iter()
-        .chain(next_keys)
-        .any(|key| matches!(key, SlotKey::Ordinal(_)));
     // The highest old index matched so far: a later match below it has moved.
     let mut furthest = 0;
     // The first ordinal-matched child (as an index into `next`) that swapped, and
@@ -952,7 +947,7 @@ fn rebuild_children_keyed<State: 'static, C>(
 
     for (index, (child, key)) in next.iter().zip(next_keys).enumerate() {
         if let Some(&old_index) = old_by_key.get(key) {
-            if mixed && old_index < furthest {
+            if old_index < furthest {
                 flags |= ChangeFlags::LAYOUT | ChangeFlags::PAINT;
             }
             furthest = furthest.max(old_index);
