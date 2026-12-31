@@ -159,10 +159,21 @@
 //! finger was down takes over immediately once the veto lifts.
 //!
 //! A recognizer that owns its gesture once begun raises the same cell with a
-//! single contact down, and holds it until the press ends: a drag session or
-//! a followed long press on every enclosing surface, a `GestureDetector`'s
-//! recognised vertical or horizontal drag only on the surfaces that scroll
-//! across its axis ([`ambient_scroll_vetoes_by_axis`]).
+//! single contact down, on every enclosing surface, and holds it until the
+//! press ends: a drag session or a followed long press.
+//!
+//! ### The drag hold
+//!
+//! A `GestureDetector`'s recognised vertical or horizontal drag holds off only
+//! the surfaces that scroll across its axis
+//! ([`ambient_scroll_vetoes_by_axis`]), and through a second cell, the
+//! surface's [`DragHold`]. The veto cell is one flag whose last writer wins,
+//! so a drag that ended there would lower it under a pinch or a long press
+//! that still needs it, the pinch that just cancelled the drag included. The
+//! hold belongs to drags alone, and counts them, because nested detectors can
+//! drag at once: each raises it once and lowers it once. The surface takes
+//! nothing over while its veto is set **or** its hold is raised, and replaces
+//! both cells together on every `Down`, `Up` and `Cancel`.
 //!
 //! ## Yielding at an edge
 //!
@@ -649,14 +660,38 @@ impl Drop for AxisVetoGuard {
     }
 }
 
-/// [`with_scroll_veto`] for a surface scrolling along `axis`: `veto` is also
-/// listed with that axis, for [`ambient_scroll_vetoes_by_axis`].
+/// How many recognised drags hold one scroll surface off (the module docs'
+/// *The drag hold*). A clone is a handle on the same count.
+#[derive(Clone, Default)]
+pub(crate) struct DragHold(Rc<Cell<u32>>);
+
+impl DragHold {
+    /// Add one holder, who owes exactly one [`DragHold::lower`].
+    pub(crate) fn raise(&self) {
+        self.0.set(self.0.get() + 1);
+    }
+
+    /// Take one holder away. Only for a caller that raised it.
+    pub(crate) fn lower(&self) {
+        debug_assert!(self.0.get() > 0, "lowered a drag hold nobody raised");
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+
+    /// Whether any drag holds the surface off.
+    pub(crate) fn is_held(&self) -> bool {
+        self.0.get() != 0
+    }
+}
+
+/// [`with_scroll_veto`] for a surface scrolling along `axis`, whose drag hold
+/// is listed with that axis for [`ambient_scroll_vetoes_by_axis`].
 pub(crate) fn with_axis_scroll_veto<R>(
     axis: ScrollAxis,
+    hold: &DragHold,
     veto: &Rc<Cell<bool>>,
     f: impl FnOnce() -> R,
 ) -> R {
-    thread_state::with(|locals| locals.axis_veto.borrow_mut().push((Rc::clone(veto), axis)));
+    thread_state::with(|locals| locals.axis_veto.borrow_mut().push((hold.clone(), axis)));
     let _guard = AxisVetoGuard;
     with_scroll_veto(veto, f)
 }
@@ -691,10 +726,10 @@ pub(crate) fn ambient_scroll_vetoes() -> Vec<Rc<Cell<bool>>> {
 }
 
 /// Every scroll surface currently forwarding this `Down`, nearest first: its
-/// veto cell and the axis it scrolls along. For a recognizer that owns its
+/// drag hold and the axis it scrolls along. For a recognizer that owns its
 /// gesture against the surfaces of one axis only (a `GestureDetector`'s
 /// vertical or horizontal drag).
-pub(crate) fn ambient_scroll_vetoes_by_axis() -> Vec<(Rc<Cell<bool>>, ScrollAxis)> {
+pub(crate) fn ambient_scroll_vetoes_by_axis() -> Vec<(DragHold, ScrollAxis)> {
     thread_state::with(|locals| locals.axis_veto.borrow().iter().rev().cloned().collect())
 }
 
@@ -5392,6 +5427,47 @@ mod controller_tests {
         send(w, &pointer(PointerPhase::Move, 75.0), 16.0);
         send(w, &pointer(PointerPhase::Move, 50.0), 32.0);
         assert!(w.scrolling && w.down_active, "the drag is live");
+    }
+
+    #[test]
+    fn a_drag_hold_counts_its_holders() {
+        let hold = DragHold::default();
+        let other = hold.clone();
+        assert!(!hold.is_held());
+        hold.raise();
+        other.raise();
+        hold.lower();
+        assert!(hold.is_held(), "one of two holders left");
+        other.lower();
+        assert!(!hold.is_held(), "both left");
+    }
+
+    #[test]
+    fn a_surface_stands_down_while_its_drag_hold_is_raised() {
+        let (mut w, _) = logged(&ScrollController::new(), Rc::new(RubberBand::new()));
+        send(&mut w, &pointer(PointerPhase::Down, 100.0), 0.0);
+        w.drag_hold.raise();
+        send(&mut w, &pointer(PointerPhase::Move, 50.0), 16.0);
+        assert!(!w.scrolling, "held off past the slop");
+        w.drag_hold.lower();
+        send(&mut w, &pointer(PointerPhase::Move, 45.0), 32.0);
+        assert!(w.scrolling, "the press is the surface's again");
+    }
+
+    #[test]
+    fn every_down_up_and_cancel_replaces_a_raised_drag_hold() {
+        use PointerPhase::{Cancel, Down, Up};
+        let (mut w, _) = logged(&ScrollController::new(), Rc::new(RubberBand::new()));
+        send(&mut w, &pointer(Down, 100.0), 0.0);
+        for phase in [Down, Up, Down, Cancel] {
+            let stale = w.drag_hold.clone();
+            stale.raise();
+            send(&mut w, &pointer(phase, 100.0), 16.0);
+            assert!(!w.drag_hold.is_held(), "{phase:?} starts at zero");
+            // The holder of the replaced cell may still lower it.
+            stale.lower();
+            assert!(!w.drag_hold.is_held(), "{phase:?}");
+        }
     }
 
     /// How many of the three post-release motions are live at once — the

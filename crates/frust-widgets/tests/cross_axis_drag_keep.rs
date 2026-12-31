@@ -18,7 +18,7 @@ use frust_core::{
 };
 use frust_widgets::{
     Clamping, GestureDetector, GestureDetectorView, ScrollController, column, custom_scroll_view,
-    list_view, pinch_detector, scroll_view,
+    list_view, pan_zoom, pinch_detector, scroll_view,
 };
 use kurbo::{Point, Size, Vec2};
 
@@ -42,6 +42,16 @@ enum Scene {
     LongPressAndDragInHorizontal,
     /// A vertical-drag detector around a followed long press around a pinch.
     DragOverLongPressOverPinch,
+    /// A pinch around a vertical-drag child in a horizontal surface.
+    PinchOverVertical,
+    /// The same with a pan-zoom in the pinch's place.
+    PanZoomOverVertical,
+    /// A pinch around a horizontal-drag child in a vertical `ScrollView`.
+    PinchOverHorizontal,
+    /// A followed long press around a vertical-drag detector.
+    LongPressOverDrag,
+    /// A vertical-drag detector around another.
+    DragOverDrag,
     HorizontalInScrollView,
     HorizontalInListView,
     VerticalInScrollView,
@@ -60,6 +70,8 @@ struct Log {
     dragged: Vec2,
     long: Vec<&'static str>,
     long_moves: u32,
+    /// What the pinch or the pan-zoom around the child reported.
+    scales: u32,
     child_shown: bool,
 }
 
@@ -71,6 +83,7 @@ impl Default for Log {
             dragged: Vec2::ZERO,
             long: Vec::new(),
             long_moves: 0,
+            scales: 0,
             child_shown: true,
         }
     }
@@ -149,9 +162,15 @@ fn child(scene: Scene) -> GestureDetectorView<Log> {
     let block = Block(Size::new(CHILD, CHILD));
     match scene {
         Scene::VerticalInHorizontal
+        | Scene::PinchOverVertical
+        | Scene::PanZoomOverVertical
+        | Scene::LongPressOverDrag
+        | Scene::DragOverDrag
         | Scene::VerticalInScrollView
         | Scene::VerticalInBoth { .. } => vertical(block),
-        Scene::HorizontalInScrollView | Scene::HorizontalInListView => horizontal(block),
+        Scene::PinchOverHorizontal
+        | Scene::HorizontalInScrollView
+        | Scene::HorizontalInListView => horizontal(block),
         Scene::PanInHorizontal => pan(block),
         Scene::TapInHorizontal => {
             GestureDetector::<Log, _>(block).on_tap(|log: &mut Log| log.events.push("tap"))
@@ -160,6 +179,27 @@ fn child(scene: Scene) -> GestureDetectorView<Log> {
         Scene::DragOverLongPressOverPinch => vertical(follow(GestureDetector::<Log, _>(
             pinch_detector(block).on_scale(|_: &mut Log, _| {}),
         ))),
+    }
+}
+
+/// The child, or a plain block once it left the tree, inside what the scene
+/// keeps around it.
+fn content(scene: Scene, shown: bool) -> AnyView<Log> {
+    let child = if shown {
+        any(child(scene))
+    } else {
+        any(Block(Size::new(CHILD, CHILD)))
+    };
+    match scene {
+        Scene::PinchOverVertical | Scene::PinchOverHorizontal => {
+            any(pinch_detector(child).on_scale(|log: &mut Log, _| log.scales += 1))
+        }
+        Scene::PanZoomOverVertical => {
+            any(pan_zoom(child).on_transform(|log: &mut Log, _| log.scales += 1))
+        }
+        Scene::LongPressOverDrag => any(follow(GestureDetector::<Log, _>(child))),
+        Scene::DragOverDrag => any(vertical(child)),
+        _ => child,
     }
 }
 
@@ -179,11 +219,11 @@ fn body(
             .controller(inner.clone())
     };
     match scene {
-        Scene::HorizontalInScrollView | Scene::VerticalInScrollView => {
-            any(scroll_view(column().child(child).child(blank))
-                .physics(Clamping::new())
-                .controller(inner.clone()))
-        }
+        Scene::PinchOverHorizontal
+        | Scene::HorizontalInScrollView
+        | Scene::VerticalInScrollView => any(scroll_view(column().child(child).child(blank))
+            .physics(Clamping::new())
+            .controller(inner.clone())),
         Scene::VerticalInBoth { outer_yields } => {
             let row = frust_widgets::SizedBox::<Log>(Some(WINDOW.width), Some(CHILD))
                 .child(across(child));
@@ -219,12 +259,7 @@ fn tree(
         .physics(Clamping::new())
         .controller(inner.clone()));
     }
-    let child = if log.child_shown {
-        any(child(scene))
-    } else {
-        any(Block(Size::new(CHILD, CHILD)))
-    };
-    body(scene, child, inner, outer)
+    body(scene, content(scene, log.child_shown), inner, outer)
 }
 
 struct Harness {
@@ -420,10 +455,9 @@ fn a_recognised_horizontal_drag_survives_vertical_drift() {
 }
 
 /// The outer surface runs along the child's own axis, so its rule is the
-/// same-axis one. Both expectations were written from a run on the code
-/// before cross-axis vetoes existed: the outer surface takes the vertical
-/// drag at the slop, before the child's recogniser sees that Move, and the
-/// child's drag never starts.
+/// same-axis one: it takes the vertical drag at the slop, before the child's
+/// recogniser sees that Move, and the child's drag never starts. The
+/// horizontal surface between them never scrolls.
 #[test]
 fn an_outer_surface_along_the_drag_takes_it_as_before() {
     let mut h = Harness::new(Scene::VerticalInBoth {
@@ -583,6 +617,110 @@ fn a_long_press_or_pinch_that_ends_first_leaves_the_drags_veto_up() {
     h.up();
     h.frame();
     assert_eq!(h.log.events, ["start", "end"]);
+    assert_eq!(h.inner.offset(), 0.0);
+    h.assert_next_press_scrolls(LEFT, "after Up");
+}
+
+/// A pinch or pan-zoom around the child begins during the child's drag, along
+/// `drag`, and cancels it. The two-finger gesture still needs the surface to
+/// stay out while its first finger alone travels `along` the surface's axis.
+fn assert_a_stolen_drag_leaves_the_pinch_its_veto(scene: Scene, drag: Vec2, along: Vec2) {
+    let mut h = Harness::new(scene);
+    h.down(ON_CHILD);
+    h.drag(drag, 4);
+    assert_eq!(h.log.events, ["start"], "{scene:?}");
+    let second = ON_CHILD + Vec2::new(30.0, 30.0);
+    h.contact(1, PointerPhase::Down, second);
+    h.drag(along, 1);
+    h.frame();
+    assert_eq!(h.log.events, ["start", "cancel"], "{scene:?}: stolen");
+    for step in 1..=4 {
+        let scales = h.log.scales;
+        h.drag(along * 0.5, 1);
+        assert_eq!(h.inner.offset(), 0.0, "{scene:?}: scrolled, step {step}");
+        assert!(h.log.scales > scales, "{scene:?}: no update, step {step}");
+    }
+    h.up();
+    h.contact(1, PointerPhase::Up, second);
+    h.assert_next_press_scrolls(along, "after the pinch");
+}
+
+#[test]
+fn a_pinch_that_steals_a_vertical_drag_keeps_the_surface_out() {
+    assert_a_stolen_drag_leaves_the_pinch_its_veto(Scene::PinchOverVertical, UP, LEFT);
+}
+
+#[test]
+fn a_pinch_that_steals_a_horizontal_drag_keeps_the_scroll_view_out() {
+    assert_a_stolen_drag_leaves_the_pinch_its_veto(Scene::PinchOverHorizontal, LEFT, UP);
+}
+
+#[test]
+fn a_pan_zoom_that_steals_a_drag_keeps_the_surface_out() {
+    assert_a_stolen_drag_leaves_the_pinch_its_veto(Scene::PanZoomOverVertical, UP, LEFT);
+}
+
+/// The pinch keeps the second finger to itself, so the detector beneath never
+/// hears it come or go.
+#[test]
+fn a_second_finger_tapping_a_pinch_above_leaves_the_drag_running() {
+    let mut h = Harness::new(Scene::PinchOverVertical);
+    h.down(ON_CHILD);
+    h.drag(UP, 4);
+    let second = ON_CHILD + Vec2::new(30.0, 30.0);
+    h.contact(1, PointerPhase::Down, second);
+    h.contact(1, PointerPhase::Up, second);
+    let updates = h.log.updates;
+    h.drag(LEFT, 1);
+    h.drag(UP, 4);
+    assert_eq!(h.log.updates, updates + 5, "every Move reaches the drag");
+    h.up();
+    h.frame();
+    assert_eq!(h.log.events, ["start", "end"]);
+    assert_eq!(h.inner.offset(), 0.0);
+    h.assert_next_press_scrolls(LEFT, "after Up");
+}
+
+/// The first Move after the removal already crosses the surface's slop, and
+/// the surface sees it before the long press could raise anything again.
+#[test]
+fn removing_a_dragging_child_leaves_the_long_press_its_veto() {
+    let mut h = Harness::new(Scene::LongPressOverDrag);
+    h.down(ON_CHILD);
+    h.hold();
+    h.drag(UP, 4);
+    assert_eq!(h.log.long, ["fire"]);
+    assert_eq!(h.log.events, ["start"], "the inner detector drags");
+    h.log.child_shown = false;
+    h.frame();
+    assert_eq!(h.log.events, ["start", "cancel"]);
+    let moves = h.log.long_moves;
+    h.drag(LEFT, 1);
+    h.drag(LEFT, 4);
+    assert_eq!(h.log.long_moves, moves + 5);
+    h.up();
+    h.frame();
+    assert_eq!(h.log.long, ["fire", "end"]);
+    assert_eq!(h.inner.offset(), 0.0);
+    h.assert_next_press_scrolls(LEFT, "after Up");
+}
+
+#[test]
+fn removing_the_inner_of_two_drags_leaves_the_outer_its_hold() {
+    let mut h = Harness::new(Scene::DragOverDrag);
+    h.down(ON_CHILD);
+    h.drag(UP, 4);
+    assert_eq!(h.log.events, ["start", "start"], "both detectors drag");
+    h.log.child_shown = false;
+    h.frame();
+    assert_eq!(h.log.events, ["start", "start", "cancel"]);
+    let updates = h.log.updates;
+    h.drag(LEFT, 1);
+    h.drag(LEFT, 4);
+    assert_eq!(h.log.updates, updates + 5, "the outer drag goes on");
+    h.up();
+    h.frame();
+    assert_eq!(h.log.events, ["start", "start", "cancel", "end"]);
     assert_eq!(h.inner.offset(), 0.0);
     h.assert_next_press_scrolls(LEFT, "after Up");
 }
