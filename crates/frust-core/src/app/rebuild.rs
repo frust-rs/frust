@@ -1,7 +1,11 @@
 //! The rebuild pass on [`RenderRoot`] — build closure, view diff, deferred-callback flush and
 //! unmount drains — plus the shell-facing drains and tree inspection that read its results.
 
+use std::any::Any;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use kurbo::{Rect, Size};
 
@@ -10,10 +14,100 @@ use crate::event::InputEvent;
 use crate::finals::FinalCallbacks;
 use crate::focus_handle::FocusNoticePass;
 use crate::hosted_surface::{HostedSurfaceFrame, HostedSurfaceId};
+use crate::layout::BoxConstraints;
 use crate::shortcuts::AmbientHints;
 use crate::tree::{InspectNode, WidgetPod, WidgetTree};
 use crate::view::{BuildCtx, ChangeFlags, View, WidgetId};
-use crate::widget::PlatformViewFrame;
+use crate::widget::{LayoutCtx, PaintCtx, PaintScene, PlatformViewFrame, Widget};
+
+/// Longest panic message kept, in bytes, before the trailing `...`.
+const MAX_FAILURE_MESSAGE: usize = 1024;
+
+/// Which half of the root diff panicked.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildStage {
+    /// The root view's first build.
+    Build,
+    /// A later diff against the previous view.
+    Rebuild,
+}
+
+impl fmt::Display for RebuildStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RebuildStage::Build => "build",
+            RebuildStage::Rebuild => "rebuild",
+        })
+    }
+}
+
+/// The panic that poisoned a [`RenderRoot`]; see [`RenderRoot::rebuild`].
+#[derive(Clone, Debug)]
+pub struct RebuildFailure {
+    /// The panic message, cut at 1024 bytes with a trailing `...`.
+    pub message: String,
+    /// Where the panic was raised.
+    pub during: RebuildStage,
+}
+
+/// Builds the notice; see [`set_rebuild_failure_notice`].
+type NoticeBuilder = fn(&RebuildFailure, &mut BuildCtx<'_>) -> Box<dyn Widget>;
+
+pub(super) static NOTICE: Mutex<Option<NoticeBuilder>> = Mutex::new(None);
+
+/// Install the process-wide builder of the widget a poisoned root shows, replacing any earlier one.
+/// The widget must be static: it outlives the app's view, so no callback of it may need app state.
+/// With none installed, a poisoned root is blank.
+pub fn set_rebuild_failure_notice(
+    build: fn(&RebuildFailure, &mut BuildCtx<'_>) -> Box<dyn Widget>,
+) {
+    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(build);
+}
+
+/// The notice when no builder is installed, or the installed one panicked.
+struct BlankNotice;
+
+impl Widget for BlankNotice {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.max()
+    }
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+}
+
+/// What a root keeps once its view panicked; never cleared.
+pub(super) struct Poison<V> {
+    failure: RebuildFailure,
+    /// The view the old tree was last diffed against, kept for its `teardown`.
+    prev_view: Option<V>,
+    cleaned: bool,
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic payload>");
+    if text.len() <= MAX_FAILURE_MESSAGE {
+        return text.to_string();
+    }
+    let mut end = MAX_FAILURE_MESSAGE;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// Run one step of a poisoned root's clean-up; a panic in it is logged and yields `None`.
+fn contained<T>(step: &str, f: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(f))
+        .inspect_err(|payload| {
+            let message = panic_message(&**payload);
+            log::error!("frust: {step} panicked after a failed rebuild: {message}");
+        })
+        .ok()
+}
 
 impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// The [`PlatformViewFrame`]s the most recent paint published, in paint order (never stale).
@@ -126,19 +220,22 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// changed. The closure re-runs in full every rebuild, so it must be cheap. While it runs,
     /// [`shortcut_hints`](crate::shortcuts::shortcut_hints) reads this root's last paint.
     ///
-    /// # Deferred-callback flush
+    /// A raised `mark_pending_result_flush`, or an owed focus notice, is answered by one
+    /// [`InputEvent::Housekeeping`] broadcast and a re-diff per pass, at most
+    /// `MAX_PENDING_RESULT_FLUSH_PASSES`; past it the mark stays and one more frame is requested.
+    /// Finals ([`BuildCtx::defer_final`]) run over `state` after each diff and raise the mark.
     ///
-    /// While a structural op has raised `mark_pending_result_flush`, each pass dispatches one
-    /// [`InputEvent::Housekeeping`] broadcast (where `&mut State` is in scope) and re-diffs, capped
-    /// by `MAX_PENDING_RESULT_FLUSH_PASSES`: past it the mark stays raised and one more frame is
-    /// requested. A broadcast's `needs_redraw` requests that frame too. The same broadcast carries
-    /// the deferred focus-change notifications of `crate::focus_handle`. The root diff's final
-    /// callbacks ([`BuildCtx::defer_final`]) run over `state` after each diff and raise the mark.
+    /// A view that panics poisons the root and the panic reaches the caller. The next call tears the
+    /// old tree down for the [`set_rebuild_failure_notice`] widget; `build` never runs again. Only
+    /// unwinding builds get here (release profiles abort); recovery takes a new process.
     pub fn rebuild(
         &mut self,
         build: &mut impl FnMut(&mut State) -> V,
         state: &mut State,
     ) -> ChangeFlags {
+        if self.poison.is_some() {
+            return self.rebuild_poisoned();
+        }
         self.apply_app_focus_options();
         let _hints = AmbientHints::enter(&self.last_hints);
         // First: a pod the diff severs reads this root's session from its destructor.
@@ -218,6 +315,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// The rebuild body. Seeds the diff's focus chain ([`BuildCtx::has_focus`]) with "is there a
     /// session to lose" (`focus_active` or a standing IME surface), so a reconciler marks an orphan
     /// only when the whole chain down to it is live.
+    ///
+    /// A panic in the view poisons the root ([`RenderRoot::poison_with`]) and then goes on to the
+    /// caller; only an unwinding build gets that far, and the root never leaves that state.
     fn rebuild_view(&mut self, view: V) -> (ChangeFlags, FinalCallbacks) {
         let session_live = self.focus_active || self.ime_state.is_some();
         match (self.root_id, self.prev_view.take()) {
@@ -226,7 +326,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 let mut ctx = BuildCtx::new(&mut self.next_id)
                     .with_shortcut_hints(Rc::clone(&self.last_hints));
                 ctx.set_has_focus(session_live);
-                let flags = {
+                let diffed = {
                     let pod = self
                         .tree
                         .pod_mut(root_id)
@@ -235,7 +335,14 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                         .widget_mut()
                         .downcast_mut::<V::Element>()
                         .expect("root widget type matches its originating view");
-                    view.rebuild(&prev, element, &mut ctx)
+                    catch_unwind(AssertUnwindSafe(|| view.rebuild(&prev, element, &mut ctx)))
+                };
+                let flags = match diffed {
+                    Ok(flags) => flags,
+                    Err(payload) => {
+                        drop(ctx);
+                        self.poison_with(RebuildStage::Rebuild, Some(prev), payload)
+                    }
                 };
                 if let Some(pod) = self.tree.pod_mut(root_id) {
                     pod.merge_flags(flags);
@@ -250,7 +357,13 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 // Moot on a first build, but the root always seeds the chain.
                 ctx.set_has_focus(session_live);
                 let id = ctx.alloc_id();
-                let element = view.build(&mut ctx);
+                let element = match catch_unwind(AssertUnwindSafe(|| view.build(&mut ctx))) {
+                    Ok(element) => element,
+                    Err(payload) => {
+                        drop(ctx);
+                        self.poison_with(RebuildStage::Build, None, payload)
+                    }
+                };
                 // `new_typed` also records `V::Element`'s type name for introspection.
                 let pod = WidgetPod::new_typed(id, element);
                 let root_id = self.tree.insert_root(pod);
@@ -259,6 +372,114 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 (ChangeFlags::LAYOUT | ChangeFlags::PAINT, ctx.take_finals())
             }
         }
+    }
+
+    /// The panic that poisoned this root, or `None` while it is healthy.
+    pub fn rebuild_failure(&self) -> Option<&RebuildFailure> {
+        self.poison.as_ref().map(|poison| &poison.failure)
+    }
+
+    /// Whether the root is poisoned and still holds the half-rebuilt tree, which takes no input.
+    pub(super) fn awaits_teardown(&self) -> bool {
+        self.poison.as_ref().is_some_and(|poison| !poison.cleaned)
+    }
+
+    /// Record the failure, ask for the frame that cleans up, and resume the unwind.
+    fn poison_with(
+        &mut self,
+        during: RebuildStage,
+        prev_view: Option<V>,
+        payload: Box<dyn Any + Send>,
+    ) -> ! {
+        let message = panic_message(&*payload);
+        log::error!(
+            "frust: a view panicked during {during}: {message}; the tree will be torn down and \
+             replaced by a notice"
+        );
+        self.poison = Some(Poison {
+            failure: RebuildFailure { message, during },
+            prev_view,
+            cleaned: false,
+        });
+        self.deferred_frame = true;
+        // The unwind skips the paint that reports `deferred_frame`; a frame gate reads this one.
+        self.pending |= ChangeFlags::PAINT;
+        resume_unwind(payload)
+    }
+
+    /// [`RenderRoot::rebuild`] on a poisoned root: the clean-up on the first call, then nothing.
+    fn rebuild_poisoned(&mut self) -> ChangeFlags {
+        let flags = if self.awaits_teardown() {
+            self.replace_with_notice()
+        } else {
+            ChangeFlags::NONE
+        };
+        // No broadcast will ever answer the mark, and left standing it keeps a frame gate running.
+        let _ = crate::event::take_pending_result_flush();
+        flags
+    }
+
+    /// Tear the old tree down, end every session it owned and install the notice as the root.
+    fn replace_with_notice(&mut self) -> ChangeFlags {
+        let Some(poison) = self.poison.as_mut() else {
+            return ChangeFlags::NONE;
+        };
+        // First, so nothing below can make a later call start over.
+        poison.cleaned = true;
+        let failure = poison.failure.clone();
+        let prev_view = poison.prev_view.take();
+        let _hints = AmbientHints::enter(&self.last_hints);
+
+        // Dying pods read this root's session from their destructors.
+        self.publish_focus_session();
+        self.drop_old_tree(prev_view);
+        // Drain the marks the teardown raised; no widget is left, so both links end regardless.
+        let _ = crate::event::take_focus_orphaned();
+        self.release_focus_session();
+        let _ = crate::event::take_hover_orphaned(self.root_identity);
+        if self.hover_active {
+            self.end_hover_link();
+        }
+        self.forget_input_targets();
+
+        let mut ctx =
+            BuildCtx::new(&mut self.next_id).with_shortcut_hints(Rc::clone(&self.last_hints));
+        ctx.set_has_focus(false);
+        let id = ctx.alloc_id();
+        let builder = *NOTICE.lock().unwrap_or_else(|e| e.into_inner());
+        let notice = builder
+            .and_then(|build| contained("the notice builder", || build(&failure, &mut ctx)))
+            .unwrap_or_else(|| Box::new(BlankNotice));
+        drop(ctx);
+        self.root_id = Some(self.tree.insert_root(WidgetPod::new(id, notice)));
+
+        let flags = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
+        self.pending |= flags;
+        self.semantics_gen = self.semantics_gen.wrapping_add(1);
+        flags
+    }
+
+    /// Run the kept view's `teardown` on the old root, then drop the pod whatever that did. Finals
+    /// the teardown queued are dropped unrun: the app's state is no longer driven.
+    fn drop_old_tree(&mut self, prev_view: Option<V>) {
+        let Some(root_id) = self.root_id.take() else {
+            return;
+        };
+        let session_live = self.focus_active || self.ime_state.is_some();
+        let mut ctx =
+            BuildCtx::new(&mut self.next_id).with_shortcut_hints(Rc::clone(&self.last_hints));
+        ctx.set_has_focus(session_live);
+        let element = self
+            .tree
+            .pod_mut(root_id)
+            .and_then(|pod| pod.widget_mut().downcast_mut::<V::Element>());
+        if let (Some(prev), Some(element)) = (&prev_view, element) {
+            contained("the old tree's teardown", || {
+                prev.teardown(element, &mut ctx)
+            });
+        }
+        let pod = self.tree.remove_root(root_id);
+        contained("dropping the old tree", || drop((pod, prev_view)));
     }
 
     /// Run the root diff's finals over `state`; running any marks the result flush so the loop
