@@ -97,6 +97,7 @@ pub(crate) fn auxiliary_images(
 
 pub(crate) fn auxiliary_images_in_file(
     _path: &std::path::Path,
+    _options: &crate::MetadataOptions,
 ) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
     Err(PhotoError::Unsupported)
 }

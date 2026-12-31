@@ -8,8 +8,8 @@
 //! A plane this module cannot describe (a pixel format it does not know, a description that does
 //! not match its data) is logged once and skipped, so one odd plane does not hide the others.
 //!
-//! The token, when there is one, is checked before each type. ImageIO's own read of a plane
-//! cannot be interrupted.
+//! The token, when there is one, is checked before a file is read and before each type.
+//! ImageIO's own read of a plane cannot be interrupted.
 
 use std::ffi::c_void;
 use std::io::Read;
@@ -24,6 +24,7 @@ use crate::apple_decode::{
     sub_dictionary,
 };
 use crate::auxiliary::{AuxiliaryFormat, AuxiliaryImage, AuxiliaryKind, SemanticMatteKind};
+use crate::metadata::MetadataOptions;
 use crate::types::PhotoError;
 
 /// The largest file read: 256 MiB, the ceiling of a library original too.
@@ -103,9 +104,15 @@ fn auxiliary_types() -> [(AuxiliaryKind, &'static CFString); 8] {
 
 /// The auxiliary images of the file at `path`. Reads the whole file, up to [`MAX_FILE_BYTES`].
 /// The caller has refused its UI thread where the platform does.
-pub(crate) fn images_in_file(path: &Path) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+pub(crate) fn images_in_file(
+    path: &Path,
+    options: &MetadataOptions,
+) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+    if options.is_cancelled() {
+        return Err(PhotoError::Cancelled);
+    }
     let bytes = read_bounded(path, MAX_FILE_BYTES)?;
-    images_from_data(bytes, &|| false)
+    images_from_data(bytes, &|| options.is_cancelled())
 }
 
 /// The file's bytes, refusing one longer than `limit`.
@@ -347,6 +354,11 @@ mod tests {
         }
     }
 
+    /// [`images_in_file`] with no token.
+    fn read(path: &Path) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+        images_in_file(path, &MetadataOptions::new())
+    }
+
     /// A grey `width x height` main image.
     fn main_image(width: usize, height: usize) -> CFRetained<CGImage> {
         let mut pixels = vec![128u8; width * height * 4];
@@ -469,9 +481,9 @@ mod tests {
         for (uti, ext) in [("public.jpeg", "jpg"), ("public.png", "png")] {
             let file = TempFile::new("ordinary", ext);
             assert!(write_photo(&file.0, uti, &[]), "{uti}");
-            assert_eq!(images_in_file(&file.0), Ok(Vec::new()), "{uti}");
+            assert_eq!(read(&file.0), Ok(Vec::new()), "{uti}");
             assert_eq!(
-                crate::PhotoLibrary::auxiliary_images_in_file(&file.0),
+                crate::PhotoLibrary::auxiliary_images_in_file(&file.0, &MetadataOptions::new()),
                 Ok(Vec::new()),
                 "{uti}"
             );
@@ -486,11 +498,12 @@ mod tests {
         }
         let file = TempFile::new("disparity", "heic");
         let wrote = plane(AuxiliaryKind::Disparity, b"hdis", 2);
-        if !write_photo(&file.0, "public.heic", std::slice::from_ref(&wrote)) {
-            eprintln!("this system has no HEIC encoder; the planes are left to the device gate");
-            return;
-        }
-        let images = images_in_file(&file.0).expect("read");
+        // Every Mac that Frust supports encodes HEIC; failing beats passing without a read.
+        assert!(
+            write_photo(&file.0, "public.heic", std::slice::from_ref(&wrote)),
+            "no HEIC disparity encoder on this host: the round trip did not run"
+        );
+        let images = read(&file.0).expect("read");
         assert_eq!(images.len(), 1, "{images:?}");
         let image = &images[0];
         assert_eq!(image.kind, AuxiliaryKind::Disparity);
@@ -519,6 +532,7 @@ mod tests {
         ) {
             return;
         }
+        let mut ran = 0;
         for (uti, ext) in [("public.heic", "heic"), ("public.jpeg", "jpg")] {
             for (kind, code, format) in [
                 (AuxiliaryKind::Depth, b"fdep", AuxiliaryFormat::Float32),
@@ -536,18 +550,40 @@ mod tests {
                 let file = TempFile::new("planes", ext);
                 let wrote = plane(kind, code, format.bytes_per_sample());
                 if !write_photo(&file.0, uti, std::slice::from_ref(&wrote)) {
-                    eprintln!("{uti}: cannot encode {kind:?}; left to the device gate");
+                    eprintln!("SKIPPED {uti} {kind:?}: this host cannot encode it");
                     continue;
                 }
-                let images = images_in_file(&file.0).expect("read");
+                let images = read(&file.0).expect("read");
                 assert_eq!(images.len(), 1, "{uti} {kind:?}: {images:?}");
                 let image = &images[0];
                 assert_eq!(image.kind, kind, "{uti}");
                 assert_eq!((image.width, image.height), (32, 24), "{uti} {kind:?}");
                 assert_eq!(image.format, format, "{uti} {kind:?}");
                 assert_eq!(image.data.len(), image.bytes_per_row * 24);
+                ran += 1;
             }
         }
+        assert!(
+            ran > 0,
+            "no depth or matte case could be encoded: nothing was tested"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_token_stops_a_file_call_before_the_read() {
+        let token = crate::CancelToken::new();
+        token.cancel();
+        let options = MetadataOptions::new().cancel(token);
+        // Nothing is at the path: a read would answer `NotFound`.
+        let missing = TempFile::new("cancelled", "heic");
+        assert_eq!(
+            images_in_file(&missing.0, &options),
+            Err(PhotoError::Cancelled)
+        );
+        assert_eq!(
+            crate::PhotoLibrary::auxiliary_images_in_file(&missing.0, &options),
+            Err(PhotoError::Cancelled)
+        );
     }
 
     #[test]
@@ -573,14 +609,11 @@ mod tests {
             return;
         }
         let missing = TempFile::new("missing", "heic");
-        assert_eq!(images_in_file(&missing.0), Err(PhotoError::NotFound));
+        assert_eq!(read(&missing.0), Err(PhotoError::NotFound));
 
         let text = TempFile::new("text", "jpg");
         std::fs::write(&text.0, b"not an image at all").unwrap();
-        assert!(matches!(
-            images_in_file(&text.0),
-            Err(PhotoError::Platform(_))
-        ));
+        assert!(matches!(read(&text.0), Err(PhotoError::Platform(_))));
 
         assert_eq!(read_bounded(&text.0, 19).map(|b| b.len()), Ok(19));
         assert!(matches!(

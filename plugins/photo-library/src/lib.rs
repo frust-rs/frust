@@ -691,11 +691,21 @@ impl PhotoLibrary {
     /// thread; macOS reads on the calling thread, as [`decode_file`](Self::decode_file) does.
     /// A missing file is [`PhotoError::NotFound`], a file with no readable image is
     /// [`PhotoError::Platform`], and a file over 256 MiB is [`PhotoError::InvalidRequest`]. The
-    /// whole file is read into memory. The call takes no [`CancelToken`].
+    /// whole file is read into memory.
+    ///
+    /// Of [`MetadataOptions`] only the [`CancelToken`] applies: the call reads a local file, so
+    /// the network permission ([`MetadataOptions::allow_network`]) has no effect. A token
+    /// cancelled before the call returns [`PhotoError::Cancelled`] on every platform, before the
+    /// file is touched, as for [`decode_file`](Self::decode_file). A later cancel is noticed
+    /// between planes; the file read and ImageIO's read of one plane are not interrupted.
     pub fn auxiliary_images_in_file(
         path: &std::path::Path,
+        options: &MetadataOptions,
     ) -> Result<Vec<AuxiliaryImage>, PhotoError> {
-        platform::auxiliary_images_in_file(path)
+        if options.is_cancelled() {
+            return Err(PhotoError::Cancelled);
+        }
+        platform::auxiliary_images_in_file(path, options)
     }
 
     /// Decodes an image file at its full resolution, downscaled so neither side exceeds

@@ -517,11 +517,12 @@ pub(crate) fn decode_file(
 /// The crate root's `auxiliary_images_in_file` arm: refuses the main thread, then reads.
 pub(crate) fn auxiliary_images_in_file(
     path: &std::path::Path,
+    options: &crate::MetadataOptions,
 ) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
     if MainThreadMarker::new().is_some() {
         return Err(PhotoError::UiThread);
     }
-    crate::apple_auxiliary::images_in_file(path)
+    crate::apple_auxiliary::images_in_file(path, options)
 }
 
 #[cfg(test)]

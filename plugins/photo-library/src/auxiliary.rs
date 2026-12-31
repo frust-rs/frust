@@ -244,8 +244,26 @@ mod tests {
     #[test]
     fn a_file_is_unsupported_without_imageio() {
         assert_eq!(
-            crate::PhotoLibrary::auxiliary_images_in_file(std::path::Path::new("a.heic")),
+            crate::PhotoLibrary::auxiliary_images_in_file(
+                std::path::Path::new("a.heic"),
+                &crate::MetadataOptions::new()
+            ),
             Err(crate::PhotoError::Unsupported)
+        );
+    }
+
+    // As for `decode_file`, whose precheck runs before the platform arm.
+    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+    #[test]
+    fn a_cancelled_token_wins_over_unsupported() {
+        let token = crate::CancelToken::new();
+        token.cancel();
+        assert_eq!(
+            crate::PhotoLibrary::auxiliary_images_in_file(
+                std::path::Path::new("a.heic"),
+                &crate::MetadataOptions::new().cancel(token)
+            ),
+            Err(crate::PhotoError::Cancelled)
         );
     }
 

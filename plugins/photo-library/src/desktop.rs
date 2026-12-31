@@ -192,13 +192,15 @@ pub(crate) fn auxiliary_images(
 #[cfg(target_os = "macos")]
 pub(crate) fn auxiliary_images_in_file(
     path: &std::path::Path,
+    options: &crate::MetadataOptions,
 ) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
-    crate::apple_auxiliary::images_in_file(path)
+    crate::apple_auxiliary::images_in_file(path, options)
 }
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn auxiliary_images_in_file(
     _path: &std::path::Path,
+    _options: &crate::MetadataOptions,
 ) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
     Err(PhotoError::Unsupported)
 }

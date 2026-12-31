@@ -187,7 +187,7 @@ pub(crate) fn with_borrowed_data<T>(
     // SAFETY: `data` is a live CF object.
     if unsafe { CFGetRetainCount(&data) } != 1 {
         log::warn!(
-            "photo library: ImageIO kept the image's data; leaking it instead of freeing it"
+            "photo metadata: ImageIO kept the asset's data; leaking it instead of freeing it"
         );
         std::mem::forget(bytes);
     }
