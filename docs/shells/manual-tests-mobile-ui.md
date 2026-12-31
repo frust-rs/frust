@@ -205,6 +205,11 @@ neither tool reports what is spoken. Not run, with TalkBack and with VoiceOver:
 - **Adjustable wrapper:** stepping one (`on_increment` and its siblings) changes the value and
   announces it.
 
+- [ ] **Live region (VoiceOver, iOS):** UNCHECKED. A `semantics(..)` status line marked `live(..)`
+  is spoken when it appears and when its label changes, wherever focus is; `Assertive` interrupts
+  and `Polite` waits; the same text twice is silent. The TalkBack checks are in
+  [manual-tests-android.md](manual-tests-android.md).
+
 ## iOS IME reconcile legs owed (iOS)
 
 The iOS IME reconcile path (`FrustViewController.swift`) is Swift-only, so no workspace gate

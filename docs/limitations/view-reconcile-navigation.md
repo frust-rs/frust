@@ -164,6 +164,20 @@ apps rely on to leave nothing below a finished flow.
 
 **Evidence**: `crates/frust-core/src/widget.rs`'s `ChildPod::semantics_child` doc comment.
 
+### `android-a11y-description-unheard` — a hint and a live region have not been heard on a device
+
+**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description; a node with a hint and no label or text of its own gets the hint as its whole content description; and a live region with a hint exposes "label, hint".
+
+**Applies to**: apps that set `semantics(..).hint(..)` or `.live(..)`.
+
+**Workaround**: put what must be heard in the label.
+
+**Why accepted**: the pinned adapter publishes no description, so the vendored delegate adds it, and `findFocus` does not tell it which virtual view it found.
+
+**Trigger for removal**: a spoken pass on both platforms, and an adapter release that publishes the description.
+
+**Evidence**: `Delegate.java` (`descriptionAsHint`, `describedName`, `findFocus`); node-info dumps on a Pixel 5 (Android 14); [manual-tests-android.md](../shells/manual-tests-android.md).
+
 ### `secondary-contact-walk-overlay-fallback` — a captor inside a floated overlay surface is reached through the ordinary-delivery fallback, re-admitting ancestor visibility of the other contact
 
 **Observed**: `ChildPod::walk_secondary`'s forward-only walk hands each container between the root and the captor an inert `InputEvent::Overlay` broadcast instead of its own pointer handling; when a container on the path does not forward that broadcast to its children (an overlay owner whose captured pod is a floated surface, which does not route an arbitrary-key broadcast to an arbitrary descendant), the walk falls back to delivering the real event to that one child directly — re-admitting that ancestor's ordinary pointer-handling visibility of the other contact for that configuration, the thing the forward-only walk otherwise exists to prevent.

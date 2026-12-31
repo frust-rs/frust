@@ -26,9 +26,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-beui`: in the command palette, Home and End move through the list and no longer reach the
   query field, with or without Shift, so they do not move the caret or select there. The left and
   right arrows still do.
+- Android: a semantics `hint` is now exposed to assistive technology. A text field gets it as hint
+  text, and any other node gets ", <hint>" appended to its content description (the hint alone when
+  the node has no label or text). A UI test that matches a content description exactly must match
+  the label as a prefix or include the hint. What TalkBack speaks was not heard on a device.
 
 ### Added
 
+- `frust-glyph`: `AppBarView::fill` replaces the app bar's base fill.
+- `frust-glyph`: `TabChipStyle` and `TabChipsView::style`; `TabChipStyle::Detached` draws separate,
+  bordered chips. The default is unchanged.
+- `frust-file-dialogs`: `FolderGrant::added_access` and `AddedAccess` report what a folder pick
+  newly took, and `FolderGrant::release_added_write` gives back only the write access of it.
+- `frust-widgets` and the facade: `SemanticsView::live` marks a live region, with the `Live`
+  re-export.
 - `frust-native-widgets`: `SheetSpec::background` and `SheetSpec::with_background(argb)` paint an OS
   sheet's own ground, which shows around a body that does not reach the sheet's edges (the grabber's
   band and the bottom safe area). Unset, the system's sheet colour stays.
