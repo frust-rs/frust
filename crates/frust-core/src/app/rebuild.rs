@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::mem::replace;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -99,11 +100,16 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
     format!("{}...", &text[..end])
 }
 
+/// `message` on one log line: a line break in a payload must not start a forged entry.
+pub(super) fn log_text(message: &str) -> String {
+    message.replace('\n', "\\n").replace('\r', "\\r")
+}
+
 /// Run one step of a poisoned root's clean-up; a panic in it is logged and yields `None`.
 fn contained<T>(step: &str, f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f))
         .inspect_err(|payload| {
-            let message = panic_message(&**payload);
+            let message = log_text(&panic_message(&**payload));
             log::error!("frust: {step} panicked after a failed rebuild: {message}");
         })
         .ok()
@@ -225,9 +231,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// `MAX_PENDING_RESULT_FLUSH_PASSES`; past it the mark stays and one more frame is requested.
     /// Finals ([`BuildCtx::defer_final`]) run over `state` after each diff and raise the mark.
     ///
-    /// A view that panics poisons the root and the panic reaches the caller. The next call tears the
-    /// old tree down for the [`set_rebuild_failure_notice`] widget; `build` never runs again. Only
-    /// unwinding builds get here (release profiles abort); recovery takes a new process.
+    /// A panic in `build` or in a view poisons the root and reaches the caller. The next call tears
+    /// the old tree down for the [`set_rebuild_failure_notice`] widget; `build` never runs again.
+    /// Only unwinding builds get here (release profiles abort); recovery takes a new process.
     pub fn rebuild(
         &mut self,
         build: &mut impl FnMut(&mut State) -> V,
@@ -240,8 +246,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let _hints = AmbientHints::enter(&self.last_hints);
         // First: a pod the diff severs reads this root's session from its destructor.
         self.publish_focus_session();
-        let view = build(state);
-        let (mut flags, finals) = self.rebuild_view(view);
+        let (mut flags, finals) = self.build_and_diff(build, state);
         flags |= self.run_finals(state, finals);
 
         let mut passes = 0usize;
@@ -267,8 +272,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 flags |= ChangeFlags::PAINT;
                 self.deferred_frame = true;
             }
-            let view = build(state);
-            let (diff, finals) = self.rebuild_view(view);
+            let (diff, finals) = self.build_and_diff(build, state);
             flags |= diff | self.run_finals(state, finals);
             passes += 1;
         }
@@ -312,63 +316,66 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         flags
     }
 
+    /// Run the build closure and diff its view, the one place either may panic: a panic poisons the
+    /// root ([`RenderRoot::poison_with`]) and then goes on to the caller. Only an unwinding build
+    /// gets that far, and the root never leaves that state.
+    fn build_and_diff(
+        &mut self,
+        build: &mut impl FnMut(&mut State) -> V,
+        state: &mut State,
+    ) -> (ChangeFlags, FinalCallbacks) {
+        let during = match self.root_id {
+            Some(_) => RebuildStage::Rebuild,
+            None => RebuildStage::Build,
+        };
+        let prev = self.prev_view.take();
+        // Unwind safety: a poisoned root never runs `build` again, so what the panic left half-done
+        // in `state` or in the closure is never built from, and the half-diffed tree is torn down.
+        let diffed = catch_unwind(AssertUnwindSafe(|| {
+            let view = build(state);
+            let (flags, finals) = self.rebuild_view(&view, prev.as_ref());
+            (view, flags, finals)
+        }));
+        match diffed {
+            Ok((view, flags, finals)) => {
+                self.prev_view = Some(view);
+                (flags, finals)
+            }
+            Err(payload) => self.poison_with(during, prev, payload),
+        }
+    }
+
     /// The rebuild body. Seeds the diff's focus chain ([`BuildCtx::has_focus`]) with "is there a
     /// session to lose" (`focus_active` or a standing IME surface), so a reconciler marks an orphan
     /// only when the whole chain down to it is live.
-    ///
-    /// A panic in the view poisons the root ([`RenderRoot::poison_with`]) and then goes on to the
-    /// caller; only an unwinding build gets that far, and the root never leaves that state.
-    fn rebuild_view(&mut self, view: V) -> (ChangeFlags, FinalCallbacks) {
+    fn rebuild_view(&mut self, view: &V, prev: Option<&V>) -> (ChangeFlags, FinalCallbacks) {
         let session_live = self.focus_active || self.ime_state.is_some();
-        match (self.root_id, self.prev_view.take()) {
+        let mut ctx =
+            BuildCtx::new(&mut self.next_id).with_shortcut_hints(Rc::clone(&self.last_hints));
+        // Moot on a first build, but the root always seeds the chain.
+        ctx.set_has_focus(session_live);
+        match (self.root_id, prev) {
             // Reconcile against the previous view of the same type.
             (Some(root_id), Some(prev)) => {
-                let mut ctx = BuildCtx::new(&mut self.next_id)
-                    .with_shortcut_hints(Rc::clone(&self.last_hints));
-                ctx.set_has_focus(session_live);
-                let diffed = {
-                    let pod = self
-                        .tree
-                        .pod_mut(root_id)
-                        .expect("root pod present when root_id is set");
-                    let element = pod
-                        .widget_mut()
-                        .downcast_mut::<V::Element>()
-                        .expect("root widget type matches its originating view");
-                    catch_unwind(AssertUnwindSafe(|| view.rebuild(&prev, element, &mut ctx)))
-                };
-                let flags = match diffed {
-                    Ok(flags) => flags,
-                    Err(payload) => {
-                        drop(ctx);
-                        self.poison_with(RebuildStage::Rebuild, Some(prev), payload)
-                    }
-                };
-                if let Some(pod) = self.tree.pod_mut(root_id) {
-                    pod.merge_flags(flags);
-                }
-                self.prev_view = Some(view);
+                let pod = self
+                    .tree
+                    .pod_mut(root_id)
+                    .expect("root pod present when root_id is set");
+                let element = pod
+                    .widget_mut()
+                    .downcast_mut::<V::Element>()
+                    .expect("root widget type matches its originating view");
+                let flags = view.rebuild(prev, element, &mut ctx);
+                pod.merge_flags(flags);
                 (flags, ctx.take_finals())
             }
             // First build: materialise the widget and insert it as the root.
             _ => {
-                let mut ctx = BuildCtx::new(&mut self.next_id)
-                    .with_shortcut_hints(Rc::clone(&self.last_hints));
-                // Moot on a first build, but the root always seeds the chain.
-                ctx.set_has_focus(session_live);
                 let id = ctx.alloc_id();
-                let element = match catch_unwind(AssertUnwindSafe(|| view.build(&mut ctx))) {
-                    Ok(element) => element,
-                    Err(payload) => {
-                        drop(ctx);
-                        self.poison_with(RebuildStage::Build, None, payload)
-                    }
-                };
+                let element = view.build(&mut ctx);
                 // `new_typed` also records `V::Element`'s type name for introspection.
                 let pod = WidgetPod::new_typed(id, element);
-                let root_id = self.tree.insert_root(pod);
-                self.root_id = Some(root_id);
-                self.prev_view = Some(view);
+                self.root_id = Some(self.tree.insert_root(pod));
                 (ChangeFlags::LAYOUT | ChangeFlags::PAINT, ctx.take_finals())
             }
         }
@@ -393,8 +400,9 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     ) -> ! {
         let message = panic_message(&*payload);
         log::error!(
-            "frust: a view panicked during {during}: {message}; the tree will be torn down and \
-             replaced by a notice"
+            "frust: a view panicked during {during}: {}; the tree will be torn down and \
+             replaced by a notice",
+            log_text(&message)
         );
         self.poison = Some(Poison {
             failure: RebuildFailure { message, during },
@@ -450,7 +458,7 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         let notice = builder
             .and_then(|build| contained("the notice builder", || build(&failure, &mut ctx)))
             .unwrap_or_else(|| Box::new(BlankNotice));
-        drop(ctx);
+        contained("dropping the notice's finals", || drop(ctx));
         self.root_id = Some(self.tree.insert_root(WidgetPod::new(id, notice)));
 
         let flags = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
@@ -478,8 +486,15 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
                 prev.teardown(element, &mut ctx)
             });
         }
-        let pod = self.tree.remove_root(root_id);
-        contained("dropping the old tree", || drop((pod, prev_view)));
+        // One boundary each, as any of these destructors may panic. The root's arena descendants drop
+        // inside `remove_root`, and a panic there leaks the pod it was returning: hand it a blank.
+        let finals = ctx.take_finals();
+        contained("dropping the teardown's finals", || drop(finals));
+        let blank = WidgetPod::new(root_id, Box::new(BlankNotice));
+        let old = self.tree.pod_mut(root_id).map(|pod| replace(pod, blank));
+        contained("dropping the old tree", || self.tree.remove_root(root_id));
+        contained("dropping the old root", || drop(old));
+        contained("dropping the old view", || drop(prev_view));
     }
 
     /// Run the root diff's finals over `state`; running any marks the result flush so the loop
