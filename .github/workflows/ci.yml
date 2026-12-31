@@ -107,6 +107,10 @@ jobs:
       # No workspace member enables the notifications plugin's `fcm` feature.
       - name: Clippy notifications with fcm
         run: cargo clippy -p frust-notifications --features fcm --all-targets --locked -- -D warnings
+      # The native-widgets plugin's `test-support` feature (its public `testing`
+      # module and the stand-in chrome host) is off in the workspace run.
+      - name: Clippy native-widgets with test-support
+        run: cargo clippy -p frust-native-widgets --features test-support --all-targets --locked -- -D warnings
 
   test:
     if: github.event_name != 'schedule'
@@ -148,6 +152,11 @@ jobs:
       # feature and compile to nothing without it.
       - name: Facade test-support tests
         run: cargo test -p frust-ui --features test-support --locked --lib --test handler_owner --test semantics_wrapper --test lifecycle_isolation --test caret_reveal --test keyboard_dismiss --test start_gate --test start_gate_deep_link_before --test start_gate_deep_link_during --test start_gate_deep_link_none --test tester_refused_frames --test text_input_focus --test back_isolation --test repaint_request --test mouse_region --test text_input_on_key --test menu_dispatch_conformance --test semantics_action --test item_strip --test event_input_time --test baseline_row --test gesture_removal --test removal_finals --test sibling_swap_keeps_press --test back_can_pop --test router_replace_with --test use_effect --test menu_edit_items --test menu_item_state
+      # The native-widgets `testing` module, its doctest and
+      # `tests/test_support.rs` compile only with the plugin's `test-support`
+      # feature, which the workspace run above does not enable.
+      - name: Native-widgets test-support tests
+        run: cargo test -p frust-native-widgets --features test-support --locked
       # The `gpu` feature arms are not compiled by the workspace run above;
       # `crates/frust/tests/gpu_seam.rs` only exists with the feature on.
       - name: Shell-common gpu tests
