@@ -1733,6 +1733,7 @@ pub use frust_reactive::push_menu_event;
 
 mod back_glue;
 mod effect_glue;
+mod rebuild_notice;
 mod repaint_glue;
 mod route_state;
 mod router_glue;
@@ -2838,6 +2839,7 @@ pub use frust_shell_web as __frust_shell_web;
 pub fn __web_bootstrap() {
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Warn);
+    __install_rebuild_failure_notice();
 }
 
 /// Brings up the process-wide [`frust_reactive::ReactiveRuntime`] (the w0-04
@@ -2888,6 +2890,14 @@ pub fn __install_default_selection_toolbar() {
     frust_core::install_selection_toolbar_builder_if_unset(std::sync::Arc::new(|req, _win| {
         frust_widgets::selection_toolbar(req)
     }));
+}
+
+/// Install the facade's rebuild-failure notice, once per process, keeping one the app already
+/// set with [`set_rebuild_failure_notice`]. Reached from every start path: the desktop choke
+/// point, [`app!`]'s Android and iOS closures, and [`__web_bootstrap`].
+#[doc(hidden)]
+pub fn __install_rebuild_failure_notice() {
+    rebuild_notice::install();
 }
 
 /// The browser counterpart of [`android_app!`]/[`ios_app!`]: binds a
@@ -3062,6 +3072,12 @@ pub use frust_shell_desktop::config::{Decorations, TitleButtons};
 /// ```
 pub use frust_core::{ResizeEdge, WindowCommand, WindowState, push_window_command};
 
+/// What a failed build or rebuild left behind, handed to the builder installed with
+/// [`set_rebuild_failure_notice`]. An app may replace the notice a panicked tree is swapped for;
+/// the widget it returns must be static, since it outlives the app's view.
+pub use frust_core::{RebuildFailure, RebuildStage};
+pub use rebuild_notice::set_rebuild_failure_notice;
+
 /// A Frust application: the app state plus the `build` closure that maps it
 /// to a view tree.
 ///
@@ -3196,6 +3212,7 @@ where
 {
     __install_desktop_logger();
     __install_default_selection_toolbar();
+    __install_rebuild_failure_notice();
     let extensions = desktop_extensions(&config);
     frust_shell_desktop::run_desktop_with(state, build, config, extensions)
 }
@@ -3680,6 +3697,7 @@ macro_rules! app {
             || {
                 #[cfg(all(debug_assertions, not(test)))]
                 $crate::__frust_register_hotpatch_anchor(__frust_hotpatch_anchor);
+                $crate::__install_rebuild_failure_notice();
                 $($setup)?
                 $crate::__install_default_selection_toolbar();
                 $crate::Component::init(&<$root as ::core::default::Default>::default())
@@ -3698,6 +3716,7 @@ macro_rules! app {
             || {
                 #[cfg(all(debug_assertions, not(test)))]
                 $crate::__frust_register_hotpatch_anchor(__frust_hotpatch_anchor);
+                $crate::__install_rebuild_failure_notice();
                 $($setup)?
                 $crate::__install_default_selection_toolbar();
                 $crate::Component::init(&<$root as ::core::default::Default>::default())
