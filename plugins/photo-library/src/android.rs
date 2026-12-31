@@ -868,6 +868,22 @@ pub(crate) fn asset_metadata(
     android_metadata::asset_metadata(id, options)
 }
 
+// Auxiliary images: no reader here. A Dynamic Depth or GDepth file carries them as XMP plus
+// appended images, which an app reads from the exported original itself.
+#[cfg(feature = "library")]
+pub(crate) fn auxiliary_images(
+    _id: &crate::AssetId,
+    _options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
+pub(crate) fn auxiliary_images_in_file(
+    _path: &Path,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
 // Decode: `decode_file` through `ImageDecoder` into a direct `ByteBuffer`.
 #[cfg(feature = "decode")]
 #[path = "android_decode.rs"]

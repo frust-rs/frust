@@ -86,6 +86,21 @@ pub(crate) fn asset_metadata(
     Err(PhotoError::Unsupported)
 }
 
+// Auxiliary images: these targets have no reader.
+#[cfg(feature = "library")]
+pub(crate) fn auxiliary_images(
+    _id: &crate::AssetId,
+    _options: &crate::MetadataOptions,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
+pub(crate) fn auxiliary_images_in_file(
+    _path: &std::path::Path,
+) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+    Err(PhotoError::Unsupported)
+}
+
 #[cfg(feature = "save")]
 pub(crate) fn save(
     _request: &crate::SaveRequest,

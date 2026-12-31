@@ -5,7 +5,9 @@ use std::fmt;
 
 use crate::cancel::CancelToken;
 
-/// Options for [`PhotoLibrary::asset_metadata`](crate::PhotoLibrary::asset_metadata).
+/// Options for [`PhotoLibrary::asset_metadata`](crate::PhotoLibrary::asset_metadata) and
+/// [`PhotoLibrary::auxiliary_images`](crate::PhotoLibrary::auxiliary_images), which both read an
+/// asset's original.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct MetadataOptions {
