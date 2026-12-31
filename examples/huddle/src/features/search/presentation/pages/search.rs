@@ -29,9 +29,9 @@
 //! stable slot at index 1 whose content swaps internally (hint / no-results /
 //! result rows) as the query changes; every child inside it — including the
 //! single hint/no-results placeholder — carries a stable key via
-//! [`keyed`], so a query transition never mixes keyed and unkeyed siblings
-//! in the same list (see `docs/WIDGETS_CODE_STANDARDS.md`'s keyed-list contract:
-//! keys are all-or-nothing per list).
+//! [`keyed`], so each child is matched by key across a query transition. A
+//! list may mix keyed and unkeyed children, but an unkeyed one is matched only
+//! by order among the unkeyed, not by what it shows.
 //!
 //! [`search_field`] applies the identical "stable shape, swap content
 //! internally" pattern to itself, one level down (`12b-search-field-stable-row`):
@@ -91,9 +91,8 @@ pub fn search_screen() -> impl View<HuddleState> {
 /// The single stable child of the outer `Column` (always index 1): its own
 /// content swaps internally between the empty-query hint, the no-results
 /// view, and the keyed section rows as the query changes (see the module
-/// docs). Every branch keys its child(ren) so a transition between branches
-/// never mixes keyed and unkeyed siblings in the same list (all-or-nothing
-/// per `docs/WIDGETS_CODE_STANDARDS.md`'s keyed-list contract).
+/// docs). Every branch keys its child(ren), so a transition between branches
+/// matches each child by its own identity rather than by order.
 fn results_container(
     query: &str,
     results: SearchResults,
