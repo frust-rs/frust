@@ -20,6 +20,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   named must add `params` or `..`. Drawing through `draw_shader` is unchanged.
 - `frust-gpu`: `ShaderEffects::encode_pass` takes a last argument, `params: [f32; 8]`. Pass
   `[0.0; 8]` for the previous behaviour.
+- `frust-beui`: a disabled `pull_to_refresh` now turns off the pull only and passes every event to
+  its content. Before, a disabled container passed its content nothing. An app that used
+  `disabled(true)` to keep presses off the content wraps that content in `ignore_pointer(..)`.
+- `frust-beui`: in the command palette, Home and End move through the list and no longer reach the
+  query field, with or without Shift, so they do not move the caret or select there. The left and
+  right arrows still do.
 
 ### Added
 
@@ -50,9 +56,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `ScaffoldPublish`, `is_test_chrome_installed`).
 - `frust` CLI: a warning on `frust doctor`, `frust build` and `frust run` when the app's `Cargo.lock`
   resolves another `frust-ui` version than the CLI's. It never fails a command.
-- `frust-beui`: the command palette takes Home, End, PageUp and PageDown to move through its list.
-  These keys, like the up and down arrows, no longer reach the query field, so Home and End, with or
-  without Shift, do not move the caret or select there.
+- `frust-beui`: the command palette takes Home, End, PageUp and PageDown to move through its list
+  (see Breaking for Home and End in the query field).
 
 ### Changed
 
