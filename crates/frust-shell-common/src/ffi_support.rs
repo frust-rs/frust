@@ -1270,6 +1270,76 @@ mod tests {
         assert!(lines.is_empty());
     }
 
+    /// A view with nothing in it, for a real app tree.
+    struct EmptyView;
+
+    struct EmptyWidget;
+
+    impl frust_core::widget::Widget for EmptyWidget {
+        fn layout(
+            &mut self,
+            _ctx: &mut frust_core::widget::LayoutCtx,
+            _bc: &frust_core::layout::BoxConstraints,
+        ) -> kurbo::Size {
+            kurbo::Size::ZERO
+        }
+
+        fn paint(
+            &mut self,
+            _ctx: &mut frust_core::widget::PaintCtx,
+            _scene: &mut dyn frust_core::PaintScene,
+        ) {
+        }
+    }
+
+    impl frust_core::view::View<bool> for EmptyView {
+        type Element = EmptyWidget;
+
+        fn build(&self, _ctx: &mut frust_core::view::BuildCtx<'_>) -> EmptyWidget {
+            EmptyWidget
+        }
+
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut EmptyWidget,
+            _ctx: &mut frust_core::view::BuildCtx<'_>,
+        ) -> frust_core::view::ChangeFlags {
+            frust_core::view::ChangeFlags::NONE
+        }
+    }
+
+    /// The first rebuild of a real app tree, whose build closure panics if
+    /// `panics`, as a shell's create path runs it.
+    fn first_built_tree(panics: bool) -> Box<dyn crate::AppTree> {
+        let mut app = crate::new_boxed_app(panics, |panics: &mut bool| {
+            assert!(!*panics, "the page broke");
+            EmptyView
+        });
+        contain_first_rebuild(
+            app.as_mut(),
+            |app| app.rebuild(),
+            |app| app.rebuild_failure().is_some(),
+        );
+        app
+    }
+
+    #[test]
+    fn a_healthy_app_tree_reports_no_rebuild_failure() {
+        assert!(first_built_tree(false).rebuild_failure().is_none());
+    }
+
+    #[test]
+    fn an_app_tree_whose_first_build_panicked_is_kept_and_reports_the_failure() {
+        let mut app = first_built_tree(true);
+        let failure = app.rebuild_failure().expect("the root is poisoned");
+        assert_eq!(failure.during, frust_core::RebuildStage::Build);
+        assert!(failure.message.contains("the page broke"));
+        // The first frame's rebuild: it returns, and the failure stands.
+        app.rebuild();
+        assert!(app.rebuild_failure().is_some());
+    }
+
     #[test]
     fn payload_text_replaces_a_non_string_payload() {
         assert_eq!(payload_text(&42_u32), NON_STRING_PAYLOAD);
