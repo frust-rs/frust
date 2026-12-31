@@ -3026,4 +3026,102 @@ mod tests {
         assert!(other.is_focused(), "the press moved focus");
         assert!(!field.is_focused(), "and ended the field's link");
     }
+
+    /// A `native_scaffold` under a view that panics in `rebuild` when asked to,
+    /// after the scaffold has diffed, so the root is left half rebuilt.
+    struct Faulty {
+        inner: NativeScaffoldView<frust::TextView>,
+        panics: bool,
+    }
+
+    impl View<bool> for Faulty {
+        type Element = ScaffoldWidget;
+
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> ScaffoldWidget {
+            View::<bool>::build(&self.inner, ctx)
+        }
+
+        fn rebuild(
+            &self,
+            prev: &Self,
+            element: &mut ScaffoldWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            let flags = View::<bool>::rebuild(&self.inner, &prev.inner, element, ctx);
+            assert!(!self.panics, "the page broke");
+            flags
+        }
+
+        fn teardown(&self, element: &mut ScaffoldWidget, ctx: &mut BuildCtx<'_>) {
+            View::<bool>::teardown(&self.inner, element, ctx);
+        }
+    }
+
+    /// The root's app state is the `panics` switch.
+    fn faulty(panics: &mut bool) -> Faulty {
+        Faulty {
+            inner: scaffold(),
+            panics: *panics,
+        }
+    }
+
+    /// Break `root`'s next rebuild and catch the unwind, as a shell's guard
+    /// does. The half-rebuilt tree still holds its generation afterwards.
+    fn poison(root: &mut frust_core::RenderRoot<bool, Faulty>) {
+        let held = chrome::live_generation();
+        assert!(held.is_some(), "a generation is live");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            root.rebuild(&mut faulty, &mut true)
+        }));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        let failure = root.rebuild_failure().expect("poisoned");
+        assert_eq!(failure.during, frust_core::RebuildStage::Rebuild);
+        assert_eq!(chrome::live_generation(), held, "not torn down yet");
+    }
+
+    fn holds_a_scaffold(root: &frust_core::RenderRoot<bool, Faulty>) -> bool {
+        let nodes = root.inspect();
+        nodes
+            .iter()
+            .any(|n| n.type_name.ends_with("ScaffoldWidget"))
+    }
+
+    // A `teardown` of the scaffold that itself panics is not covered here.
+    #[test]
+    fn tearing_down_a_poisoned_root_releases_the_chrome() {
+        let _guard = chrome::slot_test_guard();
+        let mut root = frust_core::RenderRoot::new();
+        root.rebuild(&mut faulty, &mut false);
+        assert!(holds_a_scaffold(&root));
+        poison(&mut root);
+        chrome::with_test_host(|host| host.take_calls());
+
+        root.rebuild(&mut faulty, &mut false);
+        assert!(!holds_a_scaffold(&root), "the notice replaced the tree");
+        assert!(root.root_id().is_some(), "the notice is the root");
+        assert_eq!(chrome::live_generation(), None);
+        let calls = chrome::with_test_host(|host| host.take_calls());
+        assert_eq!(calls, [chrome::host::HostCall::Dispose]);
+    }
+
+    #[test]
+    fn a_fresh_root_is_not_refused_after_a_poisoned_one() {
+        let _guard = chrome::slot_test_guard();
+        let mut poisoned = frust_core::RenderRoot::new();
+        poisoned.rebuild(&mut faulty, &mut false);
+        let first = chrome::live_generation();
+        poison(&mut poisoned);
+        poisoned.rebuild(&mut faulty, &mut false);
+
+        // The poisoned root stays alive: only its tear-down can have freed the slot.
+        let mut fresh = frust_core::RenderRoot::new();
+        fresh.rebuild(&mut faulty, &mut false);
+        let outcome = chrome::last_publish_outcome().expect("published");
+        assert!(
+            matches!(outcome, PublishOutcome::Installed(_)),
+            "got {outcome:?}"
+        );
+        assert!(chrome::live_generation() > first);
+        assert!(holds_a_scaffold(&fresh));
+    }
 }
