@@ -32,10 +32,15 @@ or `platform_wiring`.
   could not be made. Informational: it never moves `doctor`'s exit code.
 - **CLI and app versions** (`frust-drive::doctor::check_frust_version`): the CLI's own version is
   compared, as an exact string, with the `frust-ui` entry of the `Cargo.lock` at the app's
-  workspace root. No lock file, no entry, or a path or git source give "unknown". Inside a project
+  workspace root. No lock file, no entry, a path or git source, or a lock version that is not a
+  semantic version give "unknown". A difference within one `major.minor` series reads as a
+  note; another series reads as a stronger warning. Inside a project
   (a `frust.toml`), `doctor` ends with one row: same, differs, or not compared and why. `frust
   build` and `frust run` print one `warning:` line before any lane when the versions differ, and
   nothing otherwise. It never fails a command or moves an exit code.
+- **iOS bundle name** (`frust-drive::doctor::check_ios_bundle_name`): for a project with an
+  `ios/Runner/Info.plist`, one row warns when `CFBundleName` is still `$(PRODUCT_NAME)`, which
+  system prompts show as "Runner". Informational.
 
 ## Key Types
 

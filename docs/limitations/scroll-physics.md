@@ -353,14 +353,14 @@ could be checked on a phone before a widget fixes them.
 
 **Evidence**: `examples/playground/src/pages/sheet.rs`; `crates/frust-widgets/src/motion/detent.rs`.
 
-### `scroll-physics-cross-axis-drag-hold-gaps` — only a `GestureDetector`'s vertical or horizontal drag holds off a cross-axis scroll surface
+### `scroll-physics-cross-axis-drag-hold-gaps` — scroll surfaces and pan detectors do not hold off a cross-axis scroll surface
 
-**Observed**: a recognised vertical or horizontal `GestureDetector` drag holds off the scroll surfaces across its axis, and nothing else raises that hold. A nested scroll surface that has taken its own drag (a vertical list inside a horizontal pager) can still lose the press to the outer surface on cross-axis drift. A pan recogniser raises no hold. One `Move` that crosses both the surface's slop and the child's is the surface's. The built-in sliders (core, and the design-system sliders) do not raise the hold, so a horizontal slider in a vertical scroll view is still cancelled when the finger drifts vertically past the touch slop.
+**Observed**: a recognised vertical or horizontal `GestureDetector` drag holds off the scroll surfaces across its axis, as does a started drag of the core slider and of the Material, shadcn and beUI sliders (`DragHoldTrack`). Nothing else raises that hold. A nested scroll surface that has taken its own drag (a vertical list inside a horizontal pager) can still lose the press to the outer surface on cross-axis drift. A pan recogniser raises no hold. One `Move` that crosses both the surface's slop and the child's is the surface's. The Material time picker dial and the beUI disclosure have not been checked.
 
-**Applies to**: nested scroll surfaces on different axes, pan detectors and built-in sliders inside a scroll surface. Not run on a device.
+**Applies to**: nested scroll surfaces on different axes and pan detectors inside a scroll surface. Not run on a device.
 
-**Why accepted**: the hold is limited to a detector's axis drag; raising it from scroll surfaces or sliders would change which drags scroll in existing apps.
+**Why accepted**: the hold is limited to a detector's axis drag and a slider's drag; raising it from scroll surfaces would change which drags scroll in existing apps.
 
-**Trigger for removal**: scroll surfaces and the built-in sliders raise the hold for the drags they own.
+**Trigger for removal**: scroll surfaces raise the hold for the drags they own.
 
-**Evidence**: `crates/frust-widgets/tests/cross_axis_drag_keep.rs` (`a_started_pan_still_loses_the_press_to_the_surface`, `one_move_across_both_slops_is_the_surfaces`) pins the pan and single-move cases on the host; the nested-surface and slider cases are traced by reading `crates/frust-widgets/src/scroll_core.rs`, `crates/frust-widgets/src/slider.rs` and the plugin sliders.
+**Evidence**: `crates/frust-widgets/tests/cross_axis_drag_keep.rs` (`a_started_pan_still_loses_the_press_to_the_surface`, `one_move_across_both_slops_is_the_surfaces`) pins the pan and single-move cases on the host, and `crates/frust-widgets/tests/slider_cross_axis_keep.rs` the slider's hold; the nested-surface case is traced by reading `crates/frust-widgets/src/scroll_core.rs`.
