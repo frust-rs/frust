@@ -958,6 +958,8 @@ impl<'a> PaintCtx<'a> {
 
     /// Request another frame because paint advanced animation state
     /// ([`TickClass::Transition`]).
+    /// Unpaced, it also owes a layout of this widget's path to the root on each such frame; a loop
+    /// with no endpoint uses [`Self::request_frame_paced`] or [`Self::request_frame_paced_at`].
     pub fn request_frame(&mut self) {
         self.request_frame_class(TickClass::Transition);
     }

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::export::{CopyProgress, copy_file_with};
 use crate::folder::write_into;
 use crate::{
-    CallOptions, ExportOutcome, FileDialogError, FolderEntry, FolderGrant, Kind, ListOptions,
-    Request, WriteOptions, WrittenFile,
+    AddedAccess, CallOptions, ExportOutcome, FileDialogError, FolderEntry, FolderGrant, Kind,
+    ListOptions, Request, WriteOptions, WrittenFile,
 };
 
 /// A desktop grant holds nothing beyond its path.
@@ -86,6 +86,13 @@ pub(crate) fn release_folder(_state: GrantState, _token: &str) {}
 
 /// A path grant holds nothing to give back.
 pub(crate) fn release_added(_state: GrantState, _token: &str) {}
+
+/// A path grant shares no persisted permission, so a pick adds none.
+pub(crate) fn grant_added_access(_state: &GrantState) -> AddedAccess {
+    AddedAccess::None
+}
+
+pub(crate) fn release_added_write(_state: GrantState, _token: &str) {}
 
 /// Refuses a bad `source` before asking the user anything, then copies it to the
 /// chosen destination. The copy runs in chunks, checks the token between them and reports
@@ -253,6 +260,22 @@ mod tests {
         FolderGrant::restore(token).unwrap().release_added();
         assert_eq!(older.list(&ListOptions::new()).unwrap().len(), 1);
         assert!(FolderGrant::restore(token).is_ok());
+    }
+
+    #[test]
+    fn a_path_grant_has_no_added_access() {
+        let dir = TestDir::new();
+        assert_eq!(grant_on(&dir).added_access(), AddedAccess::None);
+    }
+
+    #[test]
+    fn releasing_the_added_write_access_leaves_the_folder_listable() {
+        let dir = TestDir::new();
+        dir.write("a.txt", b"a");
+        let older = grant_on(&dir);
+        grant_on(&dir).release_added_write();
+        assert_eq!(older.list(&ListOptions::new()).unwrap().len(), 1);
+        assert!(older.is_writable());
     }
 
     #[test]

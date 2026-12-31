@@ -115,8 +115,8 @@ pub enum MainAxisAlignment {
 ///
 /// `key` is `None` for the plain [`Row`]/[`Column`]/[`flexible`]/[`inflexible`]
 /// sugar (positional reconciliation, unchanged) and `Some` only for children
-/// built with [`keyed`], which opts the whole list into key-matched
-/// reconciliation so reorders/inserts preserve widget state.
+/// built with [`keyed`], which are matched by key so reorders/inserts preserve
+/// their widget state.
 pub struct FlexChild<State: 'static> {
     view: AnyView<State>,
     flex: u32,
@@ -183,20 +183,18 @@ impl<State: 'static> FlexChild<State> {
 /// An inflexible child tagged with a stable [`ChildKey`], for a list whose items
 /// reorder, insert, or delete between frames.
 ///
-/// Attaching a key to *any* child opts the whole [`FlexView`] into keyed
-/// reconciliation: on the next rebuild, children are matched to their live
-/// widgets by key rather than by position, so a shuffled or grown list preserves
-/// each surviving row's widget and its internal state (a scroll offset, a text
-/// buffer, a toggle) instead of rebuilding whatever now sits at that index. Keys
-/// are all-or-nothing per list and must be unique within it (see
-/// [`ChildKey`]).
+/// On the next rebuild a keyed child is matched to its live widget by key rather
+/// than by position, so a shuffled or grown list preserves each surviving row's
+/// widget and its internal state (a scroll offset, a text buffer, a toggle)
+/// instead of rebuilding whatever now sits at that index. Keys must be unique
+/// within the list (see [`ChildKey`]).
 ///
-/// **All-or-nothing rule**: once one child has a key, *all* children in that
-/// container must have keys — do not mix `.keyed(..)` with `.child(..)`/`.flex(..)`
-/// in the same container. A keyed list cannot hold a `.flex` spacer. Mixing keyed
-/// and unkeyed children debug-asserts on the first rebuild and falls back to
-/// positional matching (preserving layout and interaction but losing the state
-/// retention that keying adds).
+/// **Mixed lists**: keyed children may sit beside unkeyed ones (`.child(..)`,
+/// `.children(..)`, a `.flex(..)` spacer). An unkeyed child is matched by its
+/// order among the unkeyed children of the list (first with first, second with
+/// second), whatever keyed children sit between them. Inserting or removing an
+/// unkeyed child therefore shifts the later unkeyed children onto each other's
+/// widgets, so give a child a key when its state must not move.
 ///
 /// Use it inside [`FlexView::new`] alongside (or instead of) [`inflexible`]:
 ///
@@ -262,7 +260,7 @@ impl<State: 'static> FlexView<State> {
     }
 
     /// Append an inflexible child tagged with a stable [`ChildKey`] (see
-    /// [`keyed`] for the reconciliation semantics and the all-or-nothing rule).
+    /// [`keyed`] for how keyed and unkeyed children are matched).
     pub fn keyed<V: View<State>>(mut self, key: impl Into<ChildKey>, view: V) -> Self {
         self.children.push(keyed(key, view));
         self
@@ -273,9 +271,8 @@ impl<State: 'static> FlexView<State> {
     /// Accepts any [`ViewSeq`]: a `Vec`/array of views, a tuple of mixed view
     /// types, an `Option`, nested sequences, or `views(iter)` for an iterator.
     /// Tuples are positional: a `None` element drops its slot and nested
-    /// sequences flatten in order. For a keyed list use [`FlexView::keyed`] per
-    /// child (the all-or-nothing rule of [`keyed`] still applies; a tuple does
-    /// not carry keys).
+    /// sequences flatten in order. These children carry no key; for a keyed
+    /// child use [`FlexView::keyed`], which may be mixed with them.
     pub fn children<M>(mut self, children: impl ViewSeq<State, M>) -> Self {
         let mut erased = Vec::new();
         children.extend_views(&mut erased);
@@ -494,8 +491,8 @@ impl<State: 'static> View<State> for FlexView<State> {
 
         // Reconcile the child pods through the shared helper (build/rebuild/
         // teardown + focus/capture retention for unchanged siblings across a
-        // structural change). Keyed children (`|child| child.key`) opt the list
-        // into key-matched reconciliation; an all-unkeyed list stays positional.
+        // structural change). Keyed children (`|child| child.key`) match by key and
+        // unkeyed ones by order; an all-unkeyed list stays positional.
         flags |= crate::authoring::rebuild_children(
             &prev.children,
             &self.children,

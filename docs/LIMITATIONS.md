@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 467
+Entries: 473
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -22,7 +22,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 |-----------|--------:|-------|
 | [limitations/android-platform.md](limitations/android-platform.md) | 22 | Android thread-local budget, native overlays, texture-bus import and first-frame costs, activity relaunches, windowing modes and foldables, the unannounced expanded state, plus Apple overlay limits. |
 | [limitations/auth-session.md](limitations/auth-session.md) | 8 | The auth-session plugin: Android Custom Tabs, loopback listener and https callbacks. |
-| [limitations/beui-components.md](limitations/beui-components.md) | 9 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
+| [limitations/beui-components.md](limitations/beui-components.md) | 11 | Named gaps in the beUI component, agents and blocks catalogs: focus, consent, density, sidebar, modal back. |
 | [limitations/beui-gpu-fidelity.md](limitations/beui-gpu-fidelity.md) | 6 | Not-ported components, backdrop blur, per-character text, 3D approximations and gpu_fx fidelity. |
 | [limitations/camera-barcode-video.md](limitations/camera-barcode-video.md) | 12 | The camera, barcode and video plugins and hosted platform views on desktop. |
 | [limitations/cli-scaffolding.md](limitations/cli-scaffolding.md) | 23 | The frust CLI/TUI scaffolding, plugin add and manifest limits, build gaps and release-graph quirks. |
@@ -31,8 +31,8 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 17 | Window, decoration, menu, installer, lifecycle and expanded-state accessibility limits of the macOS, Linux and Windows shells. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
-| [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
-| [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 8 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
+| [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 21 | The file-dialogs and clipboard plugins on every platform. |
+| [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 9 | Hot patching, the in-app devtools service, metrics, Windows hot-run constraints and the rebuild-panic notice. |
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
 | [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 24 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 10 | Native controls, typeface publishing, component listeners, density changes and platform parity gaps. |
@@ -42,7 +42,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/photo-library.md](limitations/photo-library.md) | 19 | Photo library behavior common to platforms or specific to iOS and desktop. |
 | [limitations/photo-library-android.md](limitations/photo-library-android.md) | 11 | Photo library behavior specific to Android. |
 | [limitations/rich-text-chat.md](limitations/rich-text-chat.md) | 15 | Rich text links and selection, the Glyph chat components, and the Glyph table. |
-| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 20 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
+| [limitations/scroll-physics.md](limitations/scroll-physics.md) | 21 | Scroll views, physics, overscroll, paging and nested scroll arbitration. |
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
 | [limitations/shader-effects.md](limitations/shader-effects.md) | 3 | Fragment shaders (`shader_view`, `draw_shader`): a program shared by several draws, headless rendering and the first-frame warning. |
@@ -51,7 +51,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's `hvgl` fonts, decorations, size, untrusted fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 15 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
-| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 26 | Child sequences, focus wrappers, gesture arbitration, pen input, navigator back routing and test drivers. |
+| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 27 | Child sequences, focus wrappers, gesture arbitration, pen input, navigator back routing, test drivers and unheard hint and live-region speech. |
 | [limitations/web-shell.md](limitations/web-shell.md) | 8 | The web shell and desktop pinch input. |
 
 ## Find an entry

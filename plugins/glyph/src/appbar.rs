@@ -783,6 +783,8 @@ pub struct AppBarView<State: 'static> {
     leading: Option<AnyView<State>>,
     actions: Vec<AnyView<State>>,
     elevated: bool,
+    /// The base fill override (see [`AppBarView::fill`]).
+    fill: Option<Color>,
     corner_shift: bool,
     title_direction: TitleDirection,
     title_position: TitlePosition,
@@ -805,6 +807,7 @@ pub fn app_bar<State: 'static>(title: impl Into<String>) -> AppBarView<State> {
         leading: None,
         actions: Vec::new(),
         elevated: false,
+        fill: None,
         corner_shift: true,
         title_direction: TitleDirection::Forward,
         title_position: TitlePosition::Leading,
@@ -852,6 +855,31 @@ impl<State: 'static> AppBarView<State> {
     /// `on_scroll`; see the [module docs](self)).
     pub fn elevated(mut self, elevated: bool) -> Self {
         self.elevated = elevated;
+        self
+    }
+
+    /// Replace the bar's base fill, including the status-bar inset the bar
+    /// paints through; the default is the theme's `surface_container`. Use it
+    /// for a bar that blends with a page drawn on another surface role,
+    /// without restyling the cards and lists that share `surface_container`.
+    ///
+    /// The selection wash and the elevated shadow composite over whichever
+    /// fill is set, exactly as they do over the default. The banner strip
+    /// sits below the bar's own height and keeps its variant tint.
+    ///
+    /// ```
+    /// use frust::Color;
+    /// use frust_glyph::app_bar;
+    ///
+    /// let page_surface = frust_glyph::baseline().scheme().surface;
+    /// let bar = app_bar::<()>("Inbox").fill(page_surface);
+    ///
+    /// // Or any literal colour.
+    /// let ink = app_bar::<()>("Inbox").fill(Color::from_rgb8(0x10, 0x12, 0x18));
+    /// ```
+    #[must_use]
+    pub fn fill(mut self, fill: Color) -> Self {
+        self.fill = Some(fill);
         self
     }
 
@@ -1037,6 +1065,8 @@ pub struct AppBarWidget {
     title_pressed: bool,
     title_captured: bool,
     elevated_target: bool,
+    /// The base fill override; `None` paints the theme's surface.
+    fill: Option<Color>,
     // --- large variant ---
     /// Whether the current view carries a [`LargeConfig`] (its layout is only
     /// *active* when not also in selection mode — see `large_active`).
@@ -1147,6 +1177,7 @@ impl<State: 'static> View<State> for AppBarView<State> {
             title_pressed: false,
             title_captured: false,
             elevated_target: self.elevated,
+            fill: self.fill,
             large_present,
             big_title: ShapedRun::new(
                 self.large
@@ -1281,6 +1312,11 @@ impl<State: 'static> View<State> for AppBarView<State> {
         // Elevation target.
         if prev.elevated != self.elevated {
             element.elevated_target = self.elevated;
+            flags |= ChangeFlags::PAINT;
+        }
+
+        if prev.fill != self.fill {
+            element.fill = self.fill;
             flags |= ChangeFlags::PAINT;
         }
 
@@ -1974,7 +2010,7 @@ impl AppBarWidget {
 
         // Surface: fills the bar's extended height (running under the status
         // bar), plus the selection wash overlay.
-        scene.fill_rect(origin, bar_size, colors.surface);
+        scene.fill_rect(origin, bar_size, self.fill.unwrap_or(colors.surface));
         if self.sel_progress > 0.0 {
             scene.fill_rect(
                 origin,
@@ -3413,6 +3449,101 @@ mod tests {
             rec.rects[0].2, FALLBACK_SURFACE,
             "surface fill is the fallback"
         );
+    }
+
+    // -- Base fill override ------------------------------------------------
+
+    /// A fill no Glyph role or fallback constant uses.
+    const CUSTOM_FILL: Color = Color::from_rgb8(0x12, 0x34, 0x56);
+
+    /// Lay `view` out under a 47 px status bar and paint it, returning the
+    /// widget and what it recorded.
+    fn painted_under_status_bar(
+        view: &AppBarView<()>,
+        theme: Option<&Theme>,
+    ) -> (AppBarWidget, Recorder) {
+        let mut w = build(view);
+        let insets = WindowInsets::new(top_padding(47.0), WindowEdgeInsets::ZERO);
+        layout_with_window_insets(&mut w, insets, 360.0);
+        let (rec, _) = paint(&mut w, ft_ms(0.0), theme);
+        (w, rec)
+    }
+
+    #[test]
+    fn a_fill_paints_the_bar_and_its_status_bar_inset_themed_and_unthemed() {
+        let theme = crate::baseline();
+        for theme in [Some(&theme), None] {
+            let view = app_bar("Home").fill(CUSTOM_FILL);
+            let (w, rec) = painted_under_status_bar(&view, theme);
+            let (origin, size, color) = rec.rects[0];
+            assert_eq!(color, CUSTOM_FILL);
+            // One rect from the window's top edge covers the inset and the bar.
+            assert_eq!(origin, Point::ZERO);
+            assert_eq!(size, Size::new(360.0, w.bar_height));
+            assert!(w.bar_height > 47.0);
+            assert_eq!(rec.rects.len(), 1, "no other base fill");
+        }
+    }
+
+    #[test]
+    fn without_a_fill_the_base_is_the_default_surface() {
+        let theme = crate::baseline();
+        let (_, rec) = painted_under_status_bar(&app_bar("Home"), Some(&theme));
+        assert_eq!(rec.rects[0].2, theme.scheme().surface_container);
+        let (_, rec) = painted_under_status_bar(&app_bar("Home"), None);
+        assert_eq!(rec.rects[0].2, FALLBACK_SURFACE);
+    }
+
+    #[test]
+    fn the_selection_wash_composites_over_a_fill() {
+        let theme = crate::baseline();
+        let view = app_bar("Home")
+            .fill(CUSTOM_FILL)
+            .selection(Some(selection_bar(2, |_: &mut ()| {})));
+        let (_, rec) = painted_under_status_bar(&view, Some(&theme));
+        assert_eq!(rec.rects[0].2, CUSTOM_FILL);
+        assert_eq!(
+            rec.rects[1].2,
+            with_alpha(theme.scheme().primary_container, SELECTION_WASH_ALPHA),
+            "the wash is painted over the fill"
+        );
+        assert_eq!(rec.rects[1].1, rec.rects[0].1);
+    }
+
+    #[test]
+    fn a_fill_leaves_the_banner_tint_unchanged() {
+        let theme = crate::baseline();
+        let plain = app_bar("Home").banner(Some(banner_spec("lost", BannerVariant::Warning)));
+        let filled = app_bar("Home")
+            .fill(CUSTOM_FILL)
+            .banner(Some(banner_spec("lost", BannerVariant::Warning)));
+        let (_, plain) = painted_under_status_bar(&plain, Some(&theme));
+        let (_, filled) = painted_under_status_bar(&filled, Some(&theme));
+        assert_eq!(filled.rects[0].2, CUSTOM_FILL);
+        // Everything above the base: the banner's tint and hairline.
+        assert!(plain.rects.len() > 1);
+        assert_eq!(filled.rects[1..], plain.rects[1..]);
+    }
+
+    #[test]
+    fn a_rebuild_changing_only_the_fill_repaints_without_a_relayout() {
+        let prev = app_bar("Home");
+        let mut w = build(&prev);
+        layout(&mut w, Size::new(360.0, 100.0), None);
+
+        let next = app_bar("Home").fill(CUSTOM_FILL);
+        let flags = rebuild(&prev, &next, &mut w);
+        assert!(flags.needs_paint());
+        assert!(!flags.needs_layout());
+        let (rec, _) = paint(&mut w, ft_ms(0.0), None);
+        assert_eq!(rec.rects[0].2, CUSTOM_FILL);
+
+        // Dropping it restores the default surface.
+        let flags = rebuild(&next, &prev, &mut w);
+        assert!(flags.needs_paint());
+        assert!(!flags.needs_layout());
+        let (rec, _) = paint(&mut w, ft_ms(16.0), None);
+        assert_eq!(rec.rects[0].2, FALLBACK_SURFACE);
     }
 
     // -- Semantics -------------------------------------------------------------

@@ -89,7 +89,10 @@ dispatch/diff/lifecycle contract; see [TESTING.md](../TESTING.md). CI also build
 (`--all-targets -- -D warnings`) for `frust-ui` and `frust-shell-desktop` with `--features gpu` and
 `frust-beui` with `--features gpu-effects`. The facade's `text-raster` feature has the same two
 gates, both in CI: `cargo test -p frust-ui --features text-raster --locked` and
-`cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings`. The
+`cargo clippy -p frust-ui --features text-raster --all-targets --locked -- -D warnings`.
+`frust-native-widgets`' `test-support` feature has its own two, both in CI:
+`cargo clippy -p frust-native-widgets --features test-support --all-targets --locked -- -D warnings`
+and `cargo test -p frust-native-widgets --features test-support --locked`. The
 advisory macOS text job (`text-oracle-macos`) also runs `cargo test -p frust-text --locked` and
 `cargo test -p frust-text-raster --locked every_machine`: the image sizes that arm64 computes must
 be the ones checked in. It also runs

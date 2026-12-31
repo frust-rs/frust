@@ -16,6 +16,7 @@ chrome host.
 | `api/scaffold.rs` | `native_scaffold`/`NativeScaffoldView` and `EdgeFade`: builds the spec from builder methods, publishes it, lays out the body and fallback bars |
 | `android/chrome.rs` | `AndroidChromeHost`: drives the Kotlin `FrustNativeChrome` over JNI and exports its four callbacks |
 | `apple/chrome.rs` | `IosChromeHost`: the iOS tab-bar/navigation-controller chrome, zero Swift |
+| `testing.rs` (feature `test-support`) | Host-test access to the chrome slot |
 
 ## Data Flow
 
@@ -69,6 +70,32 @@ chrome host.
     `AppBarLayout.setLifted`, and the scaffold resizes its body for the keyboard by default.
   - *Elsewhere* the scaffold lays out the fallback bars beside its body and feeds their taps through
     the same `deliver` path; the fallback search row ends on its close button or Escape.
+
+## Refusal
+
+A scaffold that finds the chrome held publishes nothing and draws no bars. It shows a strip under
+the top padding, as tall as its wording and at most half the height offered, and lays its body out
+beneath it, usable, without the top padding the strip stands below. The strip reads
+"native_scaffold refused: the chrome is in use" and names the holding generation, its age and the
+two causes: a second `native_scaffold` is mounted, or an earlier tree was not torn down (for example
+after a panic during a rebuild). The age is fixed when the wording is built (at refusal, or when
+another generation takes the chrome) and does not count up; the web shows none. The warn line, once
+per holding generation, names the same. The strip goes on the first rebuild that finds the chrome
+free. The repeated-action-id banner of an accepted scaffold is not a strip: it fills the height.
+
+## Test Support
+
+The non-default `test-support` feature (it also turns on the facade's `test-support`; enable it from
+`[dev-dependencies]` only) adds `frust_native_widgets::testing`. `install_test_chrome()` returns a
+`TestChrome` guard: the process-wide slot, emptied, over a stand-in host that accepts every install
+and calls no platform; `is_test_chrome_installed()` says whether one is up. Every test in a binary
+that mounts a scaffold must hold the guard, declared before its trees; it is not reentrant.
+
+- `TestChrome::published_generation()`: the holding generation, if any.
+- `TestChrome::snapshot()`: a `ChromeSnapshot { generation, title, tab_titles, selected_tab,
+  action_labels }`, the labels being top-bar actions, toolbar items, then the primary.
+- `TestChrome::last_publish()`: the latest outcome under this guard, as
+  `ScaffoldPublish::Installed { generation }` or `ScaffoldPublish::Refused { reason }`.
 
 ## Avatar Actions
 

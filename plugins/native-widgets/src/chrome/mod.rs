@@ -83,6 +83,7 @@ pub(crate) use host::{ChromeDiff, ChromeError, ChromeHost};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
 
 use crate::api::{TabIcon, TabId, TabItem};
 use crate::events::{
@@ -962,8 +963,48 @@ impl PublishOutcome {
     }
 }
 
+/// Who holds the chrome, as a refused publisher reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChromeHolder {
+    pub(crate) generation: ChromeGeneration,
+    /// How long it has been live; `None` where there is no monotonic clock
+    /// (the web).
+    pub(crate) held_for: Option<Duration>,
+}
+
+/// The monotonic instant a publish is stamped with: `None` on `wasm32`, where
+/// `std`'s clock panics.
+fn monotonic_now() -> Option<Instant> {
+    (!cfg!(target_family = "wasm")).then(Instant::now)
+}
+
+/// `held` as whole seconds below a minute, else as minutes and seconds.
+pub(crate) fn held_for_text(held: Duration) -> String {
+    let secs = held.as_secs();
+    if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
+/// The warn line for a publisher refused by `holder`.
+fn refusal_log_line(holder: ChromeHolder) -> String {
+    let held = holder
+        .held_for
+        .map_or_else(String::new, |held| format!(" for {}", held_for_text(held)));
+    format!(
+        "frust-native-widgets: native_scaffold refused — chrome generation {} has held the \
+         chrome{held}; either a second native_scaffold is mounted, or an earlier tree was not \
+         torn down (for example after a panic during a rebuild)",
+        holder.generation.0
+    )
+}
+
 struct Live {
     generation: ChromeGeneration,
+    /// When this generation took the slot ([`monotonic_now`]).
+    published_at: Option<Instant>,
     spec: ChromeSpec,
     /// `Err` when the host refused the install.
     installed: Result<(), ChromeError>,
@@ -972,6 +1013,18 @@ struct Live {
     /// What the search field holds (module doc, "The search field echoes
     /// nothing").
     field: FieldState,
+}
+
+impl Live {
+    /// This generation as the holder seen at `now`.
+    fn holder(&self, now: Option<Instant>) -> ChromeHolder {
+        ChromeHolder {
+            generation: self.generation,
+            held_for: now
+                .zip(self.published_at)
+                .map(|(now, then)| now.saturating_duration_since(then)),
+        }
+    }
 }
 
 /// What the search field holds, as its reports and the slot's own applies
@@ -1067,6 +1120,14 @@ pub(crate) struct ChromeSlot<H> {
     host: H,
     live: Option<Live>,
     last_generation: u64,
+    /// Test-only: every refusal line warned, as emitted (the crate's one
+    /// process-wide `log` sink belongs to another test module).
+    #[cfg(test)]
+    refusal_lines: Vec<String>,
+    /// What the last [`publish`] to the process-wide slot did, for
+    /// `crate::testing`.
+    #[cfg(any(test, feature = "test-support"))]
+    last_outcome: Option<PublishOutcome>,
 }
 
 impl<H: ChromeHost> ChromeSlot<H> {
@@ -1075,7 +1136,23 @@ impl<H: ChromeHost> ChromeSlot<H> {
             host,
             live: None,
             last_generation: 0,
+            #[cfg(test)]
+            refusal_lines: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            last_outcome: None,
         }
+    }
+
+    /// The live generation and how long it has been live at `now`.
+    pub(crate) fn holder(&self, now: Option<Instant>) -> Option<ChromeHolder> {
+        self.live.as_ref().map(|live| live.holder(now))
+    }
+
+    /// Test-only: the holder as it reads `age` after it took the slot.
+    #[cfg(test)]
+    pub(crate) fn holder_after(&self, age: Duration) -> Option<ChromeHolder> {
+        let then = self.live.as_ref()?.published_at?;
+        self.holder(Some(then + age))
     }
 
     /// Publish `spec` as `publisher` — `None` for a scaffold that holds no
@@ -1102,6 +1179,7 @@ impl<H: ChromeHost> ChromeSlot<H> {
             };
             self.live = Some(Live {
                 generation,
+                published_at: monotonic_now(),
                 field: FieldState::of(spec.search.as_ref()),
                 spec,
                 installed,
@@ -1113,11 +1191,10 @@ impl<H: ChromeHost> ChromeSlot<H> {
         if publisher != Some(live.generation) {
             if !live.busy_logged {
                 live.busy_logged = true;
-                log::warn!(
-                    "frust-native-widgets: native_scaffold refused — chrome generation {} is \
-                     live (one native_scaffold per app)",
-                    live.generation.0
-                );
+                let line = refusal_log_line(live.holder(monotonic_now()));
+                #[cfg(test)]
+                self.refusal_lines.push(line.clone());
+                log::warn!("{line}");
             }
             return PublishOutcome::Refused(ChromeError::Busy);
         }
@@ -1223,7 +1300,7 @@ impl<H: ChromeHost> ChromeSlot<H> {
     }
 
     /// Test-only: drop whatever is live, disposing an installed host.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn clear(&mut self) {
         if let Some(live) = self.live.as_mut() {
             absorb_failure(&mut self.host, live);
@@ -1308,23 +1385,23 @@ impl<H: ChromeHost> ChromeSlot<H> {
     }
 
     /// The live generation, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn generation(&self) -> Option<ChromeGeneration> {
         self.live.as_ref().map(|live| live.generation)
     }
 
     /// The retained spec of the live generation, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn spec(&self) -> Option<&ChromeSpec> {
         self.live.as_ref().map(|live| &live.spec)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn host(&self) -> &H {
         &self.host
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
@@ -1367,19 +1444,86 @@ type PlatformChromeHost = RecordingChromeHost;
 #[cfg(not(any(test, target_os = "ios", target_os = "android")))]
 type PlatformChromeHost = host::NullChromeHost;
 
-static SLOT: Mutex<ChromeSlot<PlatformChromeHost>> =
-    Mutex::new(ChromeSlot::new(PlatformChromeHost::new()));
+/// What the process-wide slot drives: the target's host, which a
+/// `test-support` build can stand aside for the length of a test.
+#[cfg(any(test, not(feature = "test-support")))]
+type SlotHost = PlatformChromeHost;
+#[cfg(all(feature = "test-support", not(test)))]
+type SlotHost = SwappableChromeHost;
+
+/// The target's host, or — while [`Self::stand_in`] is set — a host that
+/// accepts every install and calls no platform. What was published is read
+/// from the slot's retained spec, so the stand-in keeps no log of its own.
+#[cfg(all(feature = "test-support", not(test)))]
+struct SwappableChromeHost {
+    platform: PlatformChromeHost,
+    /// Set and cleared only with the slot empty, so no generation is split
+    /// across the two hosts.
+    stand_in: bool,
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+impl SwappableChromeHost {
+    const fn new() -> Self {
+        Self {
+            platform: PlatformChromeHost::new(),
+            stand_in: false,
+        }
+    }
+}
+
+#[cfg(all(feature = "test-support", not(test)))]
+impl ChromeHost for SwappableChromeHost {
+    fn install(
+        &mut self,
+        generation: ChromeGeneration,
+        spec: &ChromeSpec,
+    ) -> Result<(), ChromeError> {
+        if self.stand_in {
+            return Ok(());
+        }
+        self.platform.install(generation, spec)
+    }
+
+    fn apply(&mut self, diff: &ChromeDiff<'_>) {
+        if !self.stand_in {
+            self.platform.apply(diff);
+        }
+    }
+
+    fn dispose(&mut self) {
+        if !self.stand_in {
+            self.platform.dispose();
+        }
+    }
+
+    fn take_failure(&mut self, generation: ChromeGeneration) -> Option<ChromeError> {
+        if self.stand_in {
+            return None;
+        }
+        self.platform.take_failure(generation)
+    }
+
+    fn abandon(&mut self, generation: ChromeGeneration) {
+        if !self.stand_in {
+            self.platform.abandon(generation);
+        }
+    }
+}
+
+static SLOT: Mutex<ChromeSlot<SlotHost>> = Mutex::new(ChromeSlot::new(SlotHost::new()));
 
 /// Lock [`SLOT`], recovering from poisoning: a panicking caller must not turn
 /// every later chrome call into a panic.
-fn lock_slot() -> MutexGuard<'static, ChromeSlot<PlatformChromeHost>> {
+fn lock_slot() -> MutexGuard<'static, ChromeSlot<SlotHost>> {
     SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Serialises every test that touches the process-wide slot and hands it
-/// over clean, so a test that panicked while holding it cannot leave a
-/// generation live for the next. Poisoning is ignored for the same reason.
-#[cfg(test)]
+/// over clean, with a host that calls no platform, so a test that panicked
+/// while holding it cannot leave a generation live for the next. Poisoning is
+/// ignored for the same reason.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn slot_test_guard() -> MutexGuard<'static, ()> {
     static GUARD: Mutex<()> = Mutex::new(());
     let guard = GUARD
@@ -1387,8 +1531,50 @@ pub(crate) fn slot_test_guard() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut slot = lock_slot();
     slot.clear();
-    *slot.host_mut() = RecordingChromeHost::new();
+    slot.last_outcome = None;
+    #[cfg(test)]
+    {
+        *slot.host_mut() = RecordingChromeHost::new();
+    }
+    #[cfg(not(test))]
+    {
+        slot.host_mut().stand_in = true;
+    }
     guard
+}
+
+/// Empty the process-wide slot and give it back its previous host; called
+/// while [`slot_test_guard`]'s lock is still held.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn restore_slot_host() {
+    let mut slot = lock_slot();
+    slot.clear();
+    slot.last_outcome = None;
+    #[cfg(not(test))]
+    {
+        slot.host_mut().stand_in = false;
+    }
+}
+
+/// Whether the process-wide slot is off the platform's host. Always so in this
+/// crate's own unit tests, whose host is the recorder.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn slot_host_is_stand_in() -> bool {
+    #[cfg(test)]
+    {
+        true
+    }
+    #[cfg(not(test))]
+    {
+        lock_slot().host().stand_in
+    }
+}
+
+/// What the last [`publish`] did since [`slot_test_guard`] handed the slot
+/// over, if any.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn last_publish_outcome() -> Option<PublishOutcome> {
+    lock_slot().last_outcome.clone()
 }
 
 /// Test-only: run `f` on the process-wide slot's recording host.
@@ -1398,20 +1584,37 @@ pub(crate) fn with_test_host<R>(f: impl FnOnce(&mut RecordingChromeHost) -> R) -
 }
 
 /// Test-only: the process-wide slot's live generation, if any.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn live_generation() -> Option<ChromeGeneration> {
     lock_slot().generation()
 }
 
 /// Test-only: the process-wide slot's retained spec, if a generation is live.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn live_spec() -> Option<ChromeSpec> {
     lock_slot().spec().cloned()
 }
 
 /// Publish `spec` to the process-wide slot — see [`ChromeSlot::publish`].
 pub(crate) fn publish(publisher: Option<ChromeGeneration>, spec: ChromeSpec) -> PublishOutcome {
-    lock_slot().publish(publisher, spec)
+    let mut slot = lock_slot();
+    let outcome = slot.publish(publisher, spec);
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        slot.last_outcome = Some(outcome.clone());
+    }
+    outcome
+}
+
+/// Who holds the process-wide slot now — see [`ChromeSlot::holder`].
+pub(crate) fn holder() -> Option<ChromeHolder> {
+    lock_slot().holder(monotonic_now())
+}
+
+/// Test-only: take the refusal lines the process-wide slot has warned.
+#[cfg(test)]
+pub(crate) fn take_refusal_log() -> Vec<String> {
+    std::mem::take(&mut lock_slot().refusal_lines)
 }
 
 /// Scaffold teardown — see [`ChromeSlot::withdraw`].

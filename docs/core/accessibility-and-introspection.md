@@ -73,6 +73,27 @@ Read when: changing `perform_accessibility_action`, `SemanticsAction`, `WidgetTr
   rest, not per frame: `DetentController` does when a drag, settle or placement ends, and the scroll
   surfaces when a drag, fling or controller motion stops.
 
+## Label, Value and Hint per Platform
+
+`semantics(..).hint(..)` sets the node's description. It is for secondary spoken text, such as why
+a control is unavailable.
+
+| Platform | Label | Value (text) | Description (`hint`) |
+|---|---|---|---|
+| iOS | `accessibilityLabel` | `accessibilityValue` | `accessibilityHint` |
+| Android | content description | text; state description beside a label (API 30+, not editable) | text field: hint text; other nodes: end of the content description, after ", " |
+| macOS | `accessibilityTitle` | `accessibilityValue` | `accessibilityHelp` |
+| Windows | UIA `Name` | UIA `Value` pattern | UIA `FullDescription` |
+| Linux (AT-SPI) | name | not exposed (only a numeric value is) | description |
+
+A `Role::Label` node's value is its text and takes the label's place. The pinned adapters provide
+every column except Android's description, which the vendored delegate adds
+([appearance-and-text-input.md](../shells/appearance-and-text-input.md)); the delegate also moves
+the Android value to the state description. An Android node with no label puts its text before the
+hint in the content description, and one with neither gets the hint alone. On API 29, the lowest
+the embedding supports, a node with a label and a value reads "label, hint" and the value stays in
+the text. On macOS the desktop shell clears the text value of a node that steps a number.
+
 ## Key Types
 
 | Type | Purpose |

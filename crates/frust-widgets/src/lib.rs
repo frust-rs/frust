@@ -133,6 +133,8 @@ pub use frust_core::OverlayKeys;
 /// The axis a [`CustomScrollView`] scrolls along, re-exported so its
 /// [`axis`](CustomScrollView::axis) builder needs no direct `frust-core` import.
 pub use frust_core::ScrollAxis;
+/// The politeness [`SemanticsView::live`] takes.
+pub use frust_core::accesskit::Live;
 pub use frust_core::{AppearFocus, FocusHandle};
 pub use gesture::{
     DoubleTapDetails, DragEndDetails, DragStartBehavior, DragStartDetails, DragUpdateDetails,
@@ -243,9 +245,10 @@ pub use wrap::{WrapAlignment, WrapCrossAlignment, WrapView, WrapWidget, wrap};
 ///
 /// Built from any [`Hash`] value (an item id, a string name, an index) via the
 /// `From` impls below and [`keyed`](crate::keyed); the hashed `u64` is what the
-/// reconciler compares. Two children in the same list must not collide — a
-/// duplicate key is a `debug_assert` tripwire that falls back to positional
-/// reconciliation (see [`authoring::rebuild_children`]).
+/// reconciler compares. Keys must be unique within a list; unkeyed children may
+/// sit beside keyed ones. A repeated key is caught in debug builds only (a
+/// `debug_assert`); a release build silently falls back to positional
+/// reconciliation for that list (see [`authoring::rebuild_children`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ChildKey(u64);
 

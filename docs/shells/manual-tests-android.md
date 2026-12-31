@@ -1,12 +1,14 @@
-# Android Manual Tests: Deep Links, Edge-to-Edge, Google Play Adaptive Quality, Memory Pressure
+# Android Manual Tests: Deep Links, Edge-to-Edge, Google Play Quality, TalkBack, Memory
 
 Person-driven Android checks: the deep-link cold and warm start, migrating a scaffolded app to
-edge-to-edge, the Google Play adaptive quality checklist, and the memory-pressure triggers.
+edge-to-edge, the Google Play adaptive quality checklist, the TalkBack hint and live-region checks,
+and the memory-pressure triggers.
 
 Owning crates: `frust-shell-android`, `frust-shell-ios`, `frust-shell-macos`
 
 Read when: checking a deep link on a device, migrating an old scaffold's manifest theme, preparing
-an app for Google Play's foldable requirements, or exercising the memory-pressure levels.
+an app for Google Play's foldable requirements, changing how a hint or live region reaches TalkBack,
+or exercising the memory-pressure levels.
 
 ## Deep-link manual test (Android)
 
@@ -102,6 +104,25 @@ Each `--shot-size` overrides the display size for one capture and resets it, and
 names each saved shot with a side under 960 px, without changing the exit status.
 `--align-device-states` needs an image that allows `adb root`. Emulator setup:
 [android-emulator-lab.md](../testing/android-emulator-lab.md).
+
+## TalkBack hint and live-region checks
+
+A scratch page with these `semantics(..)` wrappers, on a device with TalkBack. The node-info results
+come from a Pixel 5 on Android 14, by `uiautomator` dump and log; nobody listened to TalkBack, and
+API 29 was not run.
+
+- [x] **Disabled button with a hint, node info (that Pixel 5):** content description "label, hint"
+  with `enabled=false`, and no link error in the log.
+- [x] **Merged cell with label, value and hint, node info (that Pixel 5):** content description
+  "label, hint".
+- [x] **Live node, node info (that Pixel 5):** the content description followed its changing text.
+- [ ] UNCHECKED. A disabled button with a hint: TalkBack speaks the label, the state and the hint.
+- [ ] UNCHECKED. A list row with a label and a hint: both are spoken.
+- [ ] UNCHECKED. A node with label, value and hint: all three are spoken.
+- [ ] UNCHECKED. A text field with a hint: the hint is spoken with the field's label.
+- [ ] UNCHECKED. A `Live::Polite` region waits for the current speech, then speaks its new label.
+- [ ] UNCHECKED. A `Live::Assertive` region interrupts the current speech.
+- [ ] UNCHECKED. The same text set twice is silent the second time.
 
 ## Memory-pressure gates
 

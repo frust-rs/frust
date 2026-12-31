@@ -72,32 +72,27 @@ shifts.
 tuple impls), `crates/frust-widgets/tests/builders.rs` (tuple == `vec![any(..)]`
 == fluent equivalence, `Option` slot drop).
 
-### `keyed-list-all-or-nothing-debug-only` — a mixed keyed/unkeyed list is caught by a `debug_assert` only, and the erasure codemod skips some sites
+### `keyed-list-all-or-nothing-debug-only` — a repeated key is caught by a `debug_assert` only, and the erasure codemod skips some sites
 
-**Observed**: a `FlexView` / `column()` / `row()` child list must be all-keyed
-or all-unkeyed. Mixing `.keyed(..)` with `.child(..)` / `.flex(..)` is detected
-by a `debug_assert!` on rebuild only
+**Observed**: keys must be unique within a keyed child list. A repeated key is
+detected by a `debug_assert!` on rebuild only
 (`crates/frust-widgets/src/authoring.rs`'s `rebuild_children` documents the tripwire; like the
-`debug_assert` noted in `list_view.rs`'s module doc it is inert in release builds), so in a release build a mixed list silently falls back to
+`debug_assert` noted in `list_view.rs`'s module doc it is inert in release builds), so in a release build such a list silently falls back to
 positional reconciliation: keyed children lose identity across a reorder and
-are rebuilt in place rather than relocated, with no diagnostic. The same
-applies to a duplicate key set.
+are rebuilt in place rather than relocated, with no diagnostic.
 
-**Applies to**: any `FlexView` child list built with a mix of keyed and unkeyed
-children, in release builds only. All-keyed and all-unkeyed lists are
-unaffected. The erasure codemod also has documented blind spots: it skips,
+**Applies to**: any keyed child list that repeats a key, in release builds only.
+The erasure codemod also has documented blind spots: it skips,
 with a note, a site where a local binding or fn shadows a builder name, and a
-mixed keyed list; and a closure parameter typed `AnyView` whose `any()` call
+mixed keyed list (such a list is now legal); and a closure parameter typed `AnyView` whose `any()` call
 the tool would drop is not rewritten safely, which the compiler catches as a
 type error rather than a silent change.
 
 **Why not fixed**: the rule is a documented contract (`docs/widgets/child-lists-and-erasure.md`'s
-"Keyed lists are all-or-nothing, and keys must be unique": a mixed or
-duplicate key set `debug_assert!`s and falls back to positional matching in
-release, never panicking live), chosen so a live app never panics on a list
-shape error. Turning it into a compile-time or always-on check needs a
-typestate on the builder or a release-mode diagnostic channel, neither of
-which is in scope. The codemod's skipped sites are listed in its summary (they change the
+"Keys must be unique within a list": a repeated key `debug_assert!`s and falls
+back to positional matching in release, never panicking live), chosen so a live
+app never panics on a list shape error. Turning it into an always-on check needs
+a release-mode diagnostic channel, which is not in scope. The codemod's skipped sites are listed in its summary (they change the
 exit status only under `--strict`, which exits 2) and fixed by hand, and its one silent-risk case is compiler-caught.
 
 **Evidence**: `docs/widgets/child-lists-and-erasure.md` (keyed-list rule),
@@ -168,6 +163,20 @@ apps rely on to leave nothing below a finished flow.
 **Trigger for removal**: an accesskit node shape richer than an axis-aligned rect, or a documented need for exact rotated-bounds accessibility reporting.
 
 **Evidence**: `crates/frust-core/src/widget.rs`'s `ChildPod::semantics_child` doc comment.
+
+### `android-a11y-description-unheard` — a hint and a live region have not been heard on a device
+
+**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description; a node with a hint and no label or text of its own gets the hint as its whole content description; and a live region with a hint exposes "label, hint".
+
+**Applies to**: apps that set `semantics(..).hint(..)` or `.live(..)`.
+
+**Workaround**: put what must be heard in the label.
+
+**Why accepted**: the pinned adapter publishes no description, so the vendored delegate adds it, and `findFocus` does not tell it which virtual view it found.
+
+**Trigger for removal**: a spoken pass on both platforms, and an adapter release that publishes the description.
+
+**Evidence**: `Delegate.java` (`descriptionAsHint`, `describedName`, `findFocus`); node-info dumps on a Pixel 5 (Android 14); [manual-tests-android.md](../shells/manual-tests-android.md).
 
 ### `secondary-contact-walk-overlay-fallback` — a captor inside a floated overlay surface is reached through the ordinary-delivery fallback, re-admitting ancestor visibility of the other contact
 
