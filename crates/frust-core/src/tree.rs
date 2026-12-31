@@ -232,6 +232,21 @@ impl WidgetTree {
         id
     }
 
+    /// Take root `id` and its whole subtree out of the tree, returning the root's pod for the caller
+    /// to drop (its arena descendants are dropped here). `None` if `id` is not a root.
+    pub fn remove_root(&mut self, id: WidgetId) -> Option<WidgetPod> {
+        if !self.arena.roots().has(id.0) {
+            return None;
+        }
+        let mut subtree = vec![id];
+        while let Some(node) = subtree.pop() {
+            subtree.extend(self.children(node));
+            self.child_order.remove(&node);
+        }
+        self.root_order.retain(|root| *root != id);
+        self.arena.roots_mut().remove(id.0)
+    }
+
     /// Insert `pod` as a child of `parent`; `None` if `parent` is not in the tree.
     pub fn insert_child(&mut self, parent: WidgetId, pod: WidgetPod) -> Option<WidgetId> {
         let id = pod.id();
@@ -649,6 +664,35 @@ mod tests {
         // Leaves and unknown ids both report no children, never a dangling id.
         assert!(tree.children(c1).is_empty());
         assert!(tree.children(WidgetId(999)).is_empty());
+    }
+
+    #[test]
+    fn remove_root_takes_the_subtree_and_leaves_the_other_root() {
+        let mut tree = WidgetTree::new();
+        let gone = tree.insert_root(pod(1));
+        let kept = tree.insert_root(pod(2));
+        let child = tree.insert_child(gone, pod(3)).unwrap();
+        let grandchild = tree.insert_child(child, pod(4)).unwrap();
+        let kept_child = tree.insert_child(kept, pod(5)).unwrap();
+
+        assert!(tree.remove_root(child).is_none(), "a child is not a root");
+        assert!(tree.remove_root(WidgetId(99)).is_none());
+        assert_eq!(
+            tree.children(gone),
+            vec![child],
+            "a refusal changes nothing"
+        );
+
+        let removed = tree.remove_root(gone).expect("the root's pod");
+        assert_eq!(removed.id(), gone);
+        for id in [gone, child, grandchild] {
+            assert!(tree.pod(id).is_none());
+            assert!(!tree.child_order.contains_key(&id));
+        }
+        assert_eq!(tree.roots(), vec![kept]);
+        assert_eq!(tree.root_order, vec![kept]);
+        assert_eq!(tree.children(kept), vec![kept_child]);
+        assert!(tree.remove_root(gone).is_none(), "taken once");
     }
 
     #[test]

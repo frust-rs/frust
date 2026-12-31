@@ -11,6 +11,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
+use super::doctor::warn_on_version_mismatch;
 use super::run::{NativeLane, prepare_native_build};
 use crate::cli::{BuildFlags, BuildTarget, validate_feature_token_charset};
 use frust_drive::android_build::{self, AndroidArtifact};
@@ -63,6 +64,21 @@ fn run_in_with_env(
     project_dir: &Path,
     target: BuildTarget,
 ) -> Result<u8> {
+    run_in_with_notes(runner, env, project_dir, target, &mut |line| {
+        println!("{line}")
+    })
+}
+
+/// [`run_in_with_env`], with the sink for the CLI-version warning injected so
+/// a test can read it. The warning comes first, once, whichever lane runs.
+fn run_in_with_notes(
+    runner: &dyn ProcessRunner,
+    env: &dyn EnvLookup,
+    project_dir: &Path,
+    target: BuildTarget,
+    on_note: &mut dyn FnMut(&str),
+) -> Result<u8> {
+    warn_on_version_mismatch(project_dir, on_note);
     match target {
         BuildTarget::Apk {
             build,
@@ -594,6 +610,66 @@ mod tests {
         let dir = unique_project_dir(tag);
         fs::create_dir_all(dir.join("ios/Runner.xcodeproj")).unwrap();
         dir
+    }
+
+    /// An Android project whose lockfile resolves `frust-ui` at `version`.
+    fn locked_project_dir(tag: &str, version: &str) -> std::path::PathBuf {
+        let dir = android_project_dir(tag);
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
+             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.lock"),
+            format!(
+                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// Runs `build apk` over an empty runner, returning the notes and the
+    /// lane's own preflight error.
+    fn apk_notes(dir: &Path) -> (Vec<String>, String) {
+        let target = BuildTarget::Apk {
+            build: BuildFlags::default(),
+            split_per_abi: false,
+            target_platform: None,
+        };
+        let mut notes = Vec::new();
+        let err = run_in_with_notes(
+            &FakeProcessRunner::new(),
+            &EmptyEnv,
+            dir,
+            target,
+            &mut |line| notes.push(line.to_string()),
+        )
+        .unwrap_err();
+        (notes, err.to_string())
+    }
+
+    #[test]
+    fn a_differing_frust_version_warns_once_and_the_build_proceeds() {
+        let dir = locked_project_dir("version-differs", "0.0.1");
+        let (notes, err) = apk_notes(&dir);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("warning: frust CLI "), "{notes:?}");
+        assert!(notes[0].contains("frust-ui 0.0.1 differ"), "{notes:?}");
+        assert!(err.contains("rustup target add"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_matching_frust_version_prints_nothing() {
+        let dir = locked_project_dir("version-same", env!("CARGO_PKG_VERSION"));
+        let (notes, err) = apk_notes(&dir);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(err.contains("rustup target add"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A flavored build's banner names the identity resolved for that

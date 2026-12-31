@@ -20,6 +20,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   named must add `params` or `..`. Drawing through `draw_shader` is unchanged.
 - `frust-gpu`: `ShaderEffects::encode_pass` takes a last argument, `params: [f32; 8]`. Pass
   `[0.0; 8]` for the previous behaviour.
+- `frust-beui`: a disabled `pull_to_refresh` now turns off the pull only and passes every event to
+  its content. Before, a disabled container passed its content nothing. An app that used
+  `disabled(true)` to keep presses off the content wraps that content in `ignore_pointer(..)`.
+- `frust-beui`: in the command palette, Home and End move through the list and no longer reach the
+  query field, with or without Shift, so they do not move the caret or select there. The left and
+  right arrows still do.
 
 ### Added
 
@@ -44,6 +50,30 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   field's caret and selection highlight, for example on a light field in a dark theme. The selection
   colour is used as given, so choose its alpha. A disabled field dims both. Unset, the colours are
   unchanged.
+- `frust-native-widgets`: the feature `test-support`, for tests only (it also turns on the facade's
+  `test-support`). Its `testing` module lets a host test mount a `native_scaffold` and read what it
+  published, or that it was refused (`install_test_chrome`, `TestChrome`, `ChromeSnapshot`,
+  `ScaffoldPublish`, `is_test_chrome_installed`).
+- `frust` CLI: a warning on `frust doctor`, `frust build` and `frust run` when the app's `Cargo.lock`
+  resolves another `frust-ui` version than the CLI's. It never fails a command.
+- `frust-beui`: the command palette takes Home, End, PageUp and PageDown to move through its list
+  (see Breaking for Home and End in the query field).
+- `frust` and `frust-core`: `set_rebuild_failure_notice` replaces the notice shown after a panic
+  during a build or rebuild, with `RebuildFailure` and `RebuildStage` describing the panic. Also
+  `RenderRoot::rebuild_failure` and `WidgetTree::remove_root` (`frust-core`),
+  `AppTree::rebuild_failure` and `contain_first_rebuild` (`frust-shell-common`).
+
+### Changed
+
+- `frust-widgets`: a child list in `column`, `row`, `grid` or `wrap` may mix keyed and unkeyed
+  children. Before, a mixed list asserted on its first rebuild in debug builds, and in release
+  builds matched every child by position, ignoring its keys. Now keyed children are matched by key
+  and unkeyed children by their order among themselves, and the unkeyed ones drop a held press and
+  focus by the same rule as an unkeyed list. An app with such a list sees its keys take effect.
+- Android and iOS, debug builds: after a panic during a build or rebuild that the shell catches,
+  the app shows a notice with the panic message instead of continuing with a second tree. The
+  app's build function does not run again, so restart the app. The shell's log line for a caught
+  panic now includes the message. Release builds still abort at the panic.
 
 ### Fixed
 
@@ -54,6 +84,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-native-widgets` (Android): controls of a dark theme are built on the framework's night
   theme. They were built on its light theme, so the date picker, which has no colour setter, drew
   dark text in a dark app.
+- `frust-beui`: a `pull_to_refresh` direct drag left the pressed row pressed. The content now gets
+  one `Cancel` when the drag takes the gesture, and the drag waits for the touch slop first, so the
+  pull begins 18 px later.
+- `frust-beui`: the content of a disabled `pull_to_refresh` could not be pressed. `disabled` now
+  turns off the pull only.
+- `frust-beui`: command palette rows beyond the panel could not be reached. The list now scrolls by
+  wheel, drag and keys.
+- `frust-beui`: a reopened command palette left its highlight pill on the previous row.
+- `frust-native-widgets`: a refused `native_scaffold` covered the page with its banner. It now shows
+  a strip under the top padding, with the body usable beneath, naming the holder of the chrome.
+- iOS: a new app's bundle name was "Runner" in system prompts. New apps set `CFBundleName` to
+  `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
+  `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
+  `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
 
 ## 0.6.11 — 2026-12-29
 

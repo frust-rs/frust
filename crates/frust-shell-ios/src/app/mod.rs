@@ -164,7 +164,7 @@ use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
     AppTree, FrameGate, LocaleDefaultWatcher, MousePointer, PlatformViewState,
-    ThemeOverrideWatcher, WindowMetricsPublisher, sanitize_scale,
+    ThemeOverrideWatcher, WindowMetricsPublisher, contain_first_rebuild, sanitize_scale,
 };
 use frust_text::TextContext;
 use frust_theme::{Brightness, Theme, TypeScale};
@@ -628,7 +628,13 @@ impl IosAppHandle {
         {
             provide_context(metrics);
         }
-        app.rebuild();
+        // A panic in the first build keeps the handle, for the first frame to
+        // show the notice; the steps below need no built tree.
+        contain_first_rebuild(
+            app.as_mut(),
+            |app| app.rebuild(),
+            |app| app.rebuild_failure().is_some(),
+        );
         let mut executor = executor;
         executor.record_first_rebuild();
         // The gate honors the `FRUST_NO_FRAME_GATE` kill switch at

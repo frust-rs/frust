@@ -5,8 +5,10 @@ use std::rc::Weak;
 
 use kurbo::Rect;
 
+use super::held_keys::HeldKeys;
 use super::{RenderRoot, advance_focus_epoch, advance_focus_epoch_past};
 use crate::event::{CursorIcon, ImeState, PointerId};
+use crate::focus_scope::FocusReturns;
 use crate::overlay::{OverlayHit, OverlayInput, OverlayKey, OverlayKeys};
 use crate::view::View;
 
@@ -240,6 +242,20 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
         }
         self.end_hover_link();
         true
+    }
+
+    /// Drop every route into a tree that is gone: capture, pending blur, held keys, floated
+    /// surfaces, focus returns and owed focus notices. A paint re-registers what still exists.
+    pub(super) fn forget_input_targets(&mut self) {
+        self.capture_claimant = None;
+        self.capture_contacts = false;
+        self.contacts_captor_is_root = false;
+        self.pending_blur = None;
+        self.held_keys = HeldKeys::default();
+        self.overlay_hits.clear();
+        self.overlay_pods.clear();
+        self.focus_returns = FocusReturns::default();
+        self.focus_notice.clear();
     }
 
     /// End the standing hover link outside a hover pass: advance the epoch (stranding every stamp

@@ -34,6 +34,12 @@ pub trait AppTree {
     /// Re-run the build closure and reconcile the retained tree.
     fn rebuild(&mut self);
 
+    /// The panic that poisoned the root, or `None` while it is healthy (delegates to
+    /// [`RenderRoot::rebuild_failure`]). Defaults to `None`, for a tree with no root to poison.
+    fn rebuild_failure(&self) -> Option<&frust_core::RebuildFailure> {
+        None
+    }
+
     /// Take (and clear) the layout/paint dirtiness accumulated since the last
     /// call (delegates to [`RenderRoot::take_change_flags`]).
     ///
@@ -537,6 +543,10 @@ where
         // merged into `RenderRoot::pending` and surfaced to the shell's frame
         // gate via `take_change_flags`/`has_pending_change_flags` below.
         let _flags = self.root.rebuild(&mut self.build, &mut self.state);
+    }
+
+    fn rebuild_failure(&self) -> Option<&frust_core::RebuildFailure> {
+        self.root.rebuild_failure()
     }
 
     fn take_change_flags(&mut self) -> ChangeFlags {

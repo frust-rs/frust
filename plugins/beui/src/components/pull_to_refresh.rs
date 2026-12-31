@@ -33,6 +33,25 @@
 //!   drag, resisted by [`resisted_distance`], for a container that is not inside
 //!   a scroll surface at all.
 //!
+//! The direct drag waits for [`TOUCH_SLOP`] of downward travel before it takes
+//! the gesture. Until then the content receives every event, so a tap with a
+//! little jitter still fires, and the pull distance counts from the slop, so
+//! the indicator starts at zero. At the claim the content is sent one pointer
+//! `Cancel`, which clears its pressed look, and receives nothing more of that
+//! press.
+//!
+//! A pull stays up only while something holds it: a drag that took the gesture,
+//! or an overscroll still past the top. When the surface reports that it is back
+//! in range, the pull settles even if a press is down, unless that press has
+//! taken the gesture. A taken gesture whose end never arrived settles at the
+//! next press. A surface can also return to range without reporting it (a
+//! press that halts its bounce-back, or a `Cancel`), so the end of a press this
+//! container armed, and any `Cancel`, settles a pull that no drag has taken.
+//! None of these refreshes.
+//!
+//! [`PullToRefreshView::disabled`] turns off the pull only. The content still
+//! receives every event, so a disabled list scrolls and its rows can be tapped.
+//!
 //! **A `ScrollView` child must pipe [`PullToRefreshView::scroll_offset`].** A
 //! captured pointer routes parent-first, so without the offset the direct drag
 //! sees every downward drag before the scroller does and hijacks it: the page
@@ -101,12 +120,13 @@ use std::time::Duration;
 
 use frust::authoring::{
     Affine, AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, ErasedCallback, EventCtx,
-    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsCtx,
-    Shape, TickClass, View, Widget, any, build_child, erase_callback, rebuild_child,
-    route_event_single, teardown_child,
+    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent,
+    PointerPhase, Role, SemanticsCtx, Shape, TickClass, View, Widget, any, build_child,
+    erase_callback, rebuild_child, route_event_single, teardown_child,
     text::{FontWeight, TextStyle},
     visit_children,
 };
+use frust::input::TOUCH_SLOP;
 use frust::{FrameTime, Theme};
 use kurbo::{Arc, Point, Size, Vec2};
 use peniko::{Brush, Color, ColorStop, Gradient};
@@ -293,7 +313,7 @@ impl<State: 'static> PullToRefreshView<State> {
         self
     }
 
-    /// Make the container inert (`disabled`).
+    /// Turn the pull off (`disabled`). The content keeps receiving every event.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -378,8 +398,12 @@ impl<State: 'static> PullToRefreshView<State> {
 struct PullGesture {
     /// Where the press landed, so the drag is measured from it.
     start: Point,
-    /// Whether the gesture has been abandoned (an upward or sideways drag).
+    /// Whether the gesture has been abandoned (an upward or sideways drag, or
+    /// disabling after the claim).
     abandoned: bool,
+    /// Whether the drag took the press: the content has been sent its `Cancel`
+    /// and receives nothing more of it.
+    claimed: bool,
 }
 
 /// The retained widget for a [`PullToRefreshView`].
@@ -510,19 +534,31 @@ impl PullToRefreshWidget {
             (self.on_refresh)(ctx);
             return;
         }
-        self.set_status(PullToRefreshStatus::Idle);
-        self.settle(0.0);
+        self.release_pull();
+    }
+
+    /// Let go of the pull without refreshing: spring to the resting distance
+    /// while a refresh runs, otherwise to zero.
+    fn release_pull(&mut self) {
+        if self.is_refreshing() {
+            self.set_status(PullToRefreshStatus::Refreshing);
+            self.settle(self.resting);
+        } else {
+            self.set_status(PullToRefreshStatus::Idle);
+            self.settle(0.0);
+        }
+    }
+
+    /// Whether a drag has taken the gesture, and with it the pull.
+    fn is_claimed(&self) -> bool {
+        self.gesture.is_some_and(|gesture| gesture.claimed)
     }
 
     /// Reconcile the refreshing flags against the indicator — the rebuild half
     /// of the controlled contract.
     fn sync_refreshing(&mut self) {
-        if self.is_refreshing() {
-            self.set_status(PullToRefreshStatus::Refreshing);
-            self.settle(self.resting);
-        } else if self.status.is_refreshing() {
-            self.set_status(PullToRefreshStatus::Idle);
-            self.settle(0.0);
+        if self.is_refreshing() || self.status.is_refreshing() {
+            self.release_pull();
         }
     }
 
@@ -680,7 +716,16 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
         if element.disabled != self.disabled {
             element.disabled = self.disabled;
             if self.disabled {
-                element.gesture = None;
+                // A claimed gesture is kept, abandoned, so the rest of its
+                // press stays off the content it cancelled.
+                element.gesture =
+                    element
+                        .gesture
+                        .filter(|gesture| gesture.claimed)
+                        .map(|gesture| PullGesture {
+                            abandoned: true,
+                            ..gesture
+                        });
                 element.internal_refreshing = false;
                 element.set_status(PullToRefreshStatus::Idle);
                 element.settle(0.0);
@@ -704,16 +749,17 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
 
         if prev.overscroll != self.overscroll {
             element.overscroll = self.overscroll;
-            if element.gesture.is_none() && !element.is_refreshing() && !element.disabled {
+            if !element.is_claimed() && !element.is_refreshing() && !element.disabled {
                 // `ScrollInfo::overscroll` is negative past the top, and the
                 // surface has already applied its own resistance; this component
                 // applies its own on top so the two routes read identically.
                 let past_top = (-self.overscroll).max(0.0);
-                if past_top > 0.0 {
+                if past_top <= 0.0 {
+                    // Applied under an unclaimed press too: this change is
+                    // reported once, so skipping it would leave the pull up.
+                    element.release_pull();
+                } else if element.gesture.is_none() {
                     element.update_pull(past_top);
-                } else if element.status != PullToRefreshStatus::Idle {
-                    element.set_status(PullToRefreshStatus::Idle);
-                    element.settle(0.0);
                 }
             }
             flags |= ChangeFlags::PAINT;
@@ -813,13 +859,26 @@ impl Widget for PullToRefreshWidget {
             self.child.event_child(ctx, event);
             return EventResult::Ignored;
         }
-        if self.disabled {
-            return EventResult::Ignored;
-        }
         let size = ctx.size();
         let InputEvent::Pointer(pointer) = event else {
             return route_event_single(&mut self.child, ctx, event);
         };
+        if pointer.phase == PointerPhase::Down && presses(pointer) {
+            // A new press never inherits a gesture whose end was lost, nor the
+            // pull that gesture was holding up.
+            if self.is_claimed() {
+                self.release_pull();
+                ctx.request_redraw();
+            }
+            self.gesture = None;
+        }
+        if let Some(gesture) = self.gesture.filter(|gesture| gesture.claimed) {
+            return self.claimed_event(ctx, pointer, gesture);
+        }
+        if self.disabled {
+            // Only the pull is off: no gesture is armed.
+            return route_event_single(&mut self.child, ctx, event);
+        }
         match pointer.phase {
             PointerPhase::Down => {
                 if !presses(pointer)
@@ -832,6 +891,7 @@ impl Widget for PullToRefreshWidget {
                 self.gesture = Some(PullGesture {
                     start: pointer.position,
                     abandoned: false,
+                    claimed: false,
                 });
                 // Not consumed: the press still belongs to whatever is under it
                 // until the drag proves itself vertical.
@@ -859,27 +919,36 @@ impl Widget for PullToRefreshWidget {
                     });
                     return route_event_single(&mut self.child, ctx, event);
                 }
-                if self.update_pull(delta.y) {
+                if delta.y > TOUCH_SLOP && self.update_pull(delta.y - TOUCH_SLOP) {
                     // Only now is the gesture ours, which is the moment to take
                     // the pointer off whatever the press landed on.
+                    self.gesture = Some(PullGesture {
+                        claimed: true,
+                        ..gesture
+                    });
+                    self.take_over_from_content(ctx, pointer.position);
                     ctx.capture_pointer();
                     ctx.request_redraw();
                     return EventResult::Handled;
                 }
-                EventResult::Ignored
+                route_event_single(&mut self.child, ctx, event)
             }
             PointerPhase::Up | PointerPhase::Cancel => {
-                if self.gesture.is_none() {
-                    return route_event_single(&mut self.child, ctx, event);
+                // Never became a pull: hand the release to the content. A pull
+                // still showing here came from the overscroll route, and the
+                // surface may never report its return: a press that halts the
+                // bounce-back starts no settle, and a Cancel reports nothing.
+                // So the end of a press this container armed, and any Cancel,
+                // settles it. It never refreshes.
+                let armed = self.gesture.take().is_some();
+                if armed || pointer.phase == PointerPhase::Cancel {
+                    let shown = (self.status, self.pull.target());
+                    self.release_pull();
+                    if shown != (self.status, self.pull.target()) {
+                        ctx.request_redraw();
+                    }
                 }
-                if self.pull() <= 0.0 {
-                    // Never became a pull: hand the release to the content.
-                    self.gesture = None;
-                    return route_event_single(&mut self.child, ctx, event);
-                }
-                self.finish_pull(ctx);
-                ctx.request_redraw();
-                EventResult::Handled
+                route_event_single(&mut self.child, ctx, event)
             }
         }
     }
@@ -904,6 +973,47 @@ impl Widget for PullToRefreshWidget {
 }
 
 impl PullToRefreshWidget {
+    /// End the content's press: one `Cancel`, then off the active path.
+    fn take_over_from_content(&mut self, ctx: &mut EventCtx, position: Point) {
+        let cancel = InputEvent::Pointer(PointerEvent {
+            phase: PointerPhase::Cancel,
+            position,
+            button: PointerButton::Primary,
+        });
+        self.child.event_child(ctx, &cancel);
+        ctx.release_captured_child(&mut self.child);
+    }
+
+    /// The rest of a press the drag has claimed. All of it is consumed: the
+    /// content has already been cancelled.
+    fn claimed_event(
+        &mut self,
+        ctx: &mut EventCtx,
+        pointer: &PointerEvent,
+        gesture: PullGesture,
+    ) -> EventResult {
+        match pointer.phase {
+            PointerPhase::Move => {
+                if !gesture.abandoned {
+                    // Dragging back up returns the pull to zero.
+                    let travel = pointer.position.y - gesture.start.y;
+                    self.update_pull(travel - TOUCH_SLOP);
+                }
+            }
+            PointerPhase::Up | PointerPhase::Cancel => {
+                if gesture.abandoned {
+                    self.gesture = None;
+                } else {
+                    self.finish_pull(ctx);
+                }
+            }
+            // Only a secondary button reaches here; a primary press has reset.
+            PointerPhase::Down => {}
+        }
+        ctx.request_redraw();
+        EventResult::Handled
+    }
+
     /// Paint the content `shift` px below its layout origin.
     ///
     /// The shift is a paint-time **origin**, not a scene transform: a
@@ -1131,8 +1241,8 @@ fn paint_band(scene: &mut dyn PaintScene, origin: Point, band: Size, surface: Co
 mod tests {
     use super::*;
     use frust::SizedBox;
+    use frust::authoring::BezPath;
     use frust::authoring::text::TextContext;
-    use frust::authoring::{BezPath, PointerButton, PointerEvent};
     use frust_core::{BuildCtx, EventCtx, PaintCtx};
     use kurbo::Rect;
     use std::any::Any;
@@ -1785,7 +1895,7 @@ mod tests {
             &mut state,
             PointerPhase::Move,
             100.0,
-            10.0 + travel_for(40.0),
+            10.0 + TOUCH_SLOP + travel_for(40.0),
         );
         let pull = widget.pull();
         assert!((pull - 40.0).abs() < 1e-9, "a ~40 px pull, got {pull}");
@@ -1798,7 +1908,7 @@ mod tests {
             &mut state,
             PointerPhase::Up,
             100.0,
-            10.0 + travel_for(40.0),
+            10.0 + TOUCH_SLOP + travel_for(40.0),
         );
         assert_eq!(state.count, 0, "a short pull refreshed");
         assert_eq!(settled(&mut widget, 16), (ROW, 0.0), "after the release");
@@ -1832,7 +1942,7 @@ mod tests {
         }
         assert_eq!(armed_at.0, armed_at.1, "the threshold moved");
         // And it is the resistance curve's own distance, to the pixel.
-        let expected = travel_for(DEFAULT_THRESHOLD).ceil() as u32;
+        let expected = (TOUCH_SLOP + travel_for(DEFAULT_THRESHOLD)).ceil() as u32;
         assert_eq!(armed_at.0, Some(expected));
     }
 
@@ -2006,6 +2116,504 @@ mod tests {
         send(&mut widget, &mut state, PointerPhase::Move, 100.0, 60.0);
         assert!(widget.pull() > 0.0, "the gesture did not pull");
         assert_eq!(published(&mut widget, 0, Some(&theme)), (ROW, 0.0));
+    }
+
+    // ---- The content's press when the pull takes the drag ------------------
+
+    /// What one [`RowWidget`] saw: every pointer phase, and whether it is
+    /// pressed now.
+    #[derive(Default)]
+    struct RowLog {
+        phases: Vec<PointerPhase>,
+        pressed: bool,
+    }
+
+    type SharedRow = Rc<std::cell::RefCell<RowLog>>;
+
+    /// The height of each of the two recording rows.
+    const HALF: f64 = 150.0;
+
+    /// A list row: presses and captures on `Down`, lets go on `Up`/`Cancel`.
+    struct RowView(SharedRow);
+
+    struct RowWidget(SharedRow);
+
+    impl Widget for RowWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::new(BOX.width, HALF))
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+        fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+            let InputEvent::Pointer(pointer) = event else {
+                return EventResult::Ignored;
+            };
+            let mut log = self.0.borrow_mut();
+            log.phases.push(pointer.phase);
+            match pointer.phase {
+                PointerPhase::Down => {
+                    log.pressed = true;
+                    ctx.capture_pointer();
+                }
+                PointerPhase::Up | PointerPhase::Cancel => log.pressed = false,
+                PointerPhase::Move => {}
+            }
+            EventResult::Handled
+        }
+    }
+
+    impl View<Refreshes> for RowView {
+        type Element = RowWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> RowWidget {
+            RowWidget(self.0.clone())
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut RowWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    /// A container over two recording rows, one above the other.
+    fn rows(first: &SharedRow, second: &SharedRow) -> PullToRefreshView<Refreshes> {
+        pull_to_refresh(
+            frust::column::<Refreshes>()
+                .child(RowView(first.clone()))
+                .child(RowView(second.clone())),
+            |state: &mut Refreshes| state.count += 1,
+        )
+    }
+
+    #[test]
+    fn a_claimed_pull_cancels_the_contents_press_once() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 60.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+        assert!(!first.borrow().pressed, "the row was left pressed");
+        assert!(!widget.child.is_active(), "the content stayed on the path");
+
+        send(&mut widget, &mut state, Down, 100.0, HALF + 10.0);
+        assert_eq!(second.borrow().phases, vec![Down]);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+    }
+
+    #[test]
+    fn a_move_inside_the_slop_leaves_the_tap_with_the_content() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 10.0 + TOUCH_SLOP);
+        send(&mut widget, &mut state, Up, 100.0, 10.0 + TOUCH_SLOP);
+        assert_eq!(first.borrow().phases, vec![Down, Move, Up]);
+        assert_eq!(widget.pull(), 0.0);
+        assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+    }
+
+    #[test]
+    fn the_pull_starts_from_zero_at_the_slop() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        let edge = 10.0 + TOUCH_SLOP;
+        send(
+            &mut widget,
+            &mut state,
+            PointerPhase::Move,
+            100.0,
+            edge + 0.5,
+        );
+        let early = widget.pull();
+        assert!(early > 0.0 && early <= 0.5, "the indicator jumped: {early}");
+        send(
+            &mut widget,
+            &mut state,
+            PointerPhase::Move,
+            100.0,
+            edge + 30.0,
+        );
+        assert_eq!(widget.pull(), resisted_distance(30.0, DEFAULT_MAX_PULL));
+    }
+
+    #[test]
+    fn a_cancel_mid_pull_ends_the_pull_and_the_content_saw_one_cancel() {
+        use PointerPhase::{Cancel, Down, Move};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 60.0);
+        send(&mut widget, &mut state, Cancel, 100.0, 60.0);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+        assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+        assert_eq!(widget.pull.target(), 0.0);
+        assert_eq!(state.count, 0);
+    }
+
+    /// Once the content is cancelled, dragging back up or sideways sends it
+    /// nothing, and the pull follows the finger back to zero.
+    #[test]
+    fn a_claimed_press_never_returns_to_the_content() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 40.0);
+        send(&mut widget, &mut state, Move, 100.0, 100.0);
+        send(&mut widget, &mut state, Move, 190.0, 50.0);
+        send(&mut widget, &mut state, Move, 100.0, 10.0);
+        assert_eq!(widget.pull(), 0.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+        assert!(second.borrow().phases.is_empty());
+        assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+    }
+
+    /// A press that lands while an earlier pull is still springing back is a
+    /// tap like any other.
+    #[test]
+    fn a_tap_during_the_settle_reaches_the_content() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 60.0);
+        send(&mut widget, &mut state, Up, 100.0, 60.0);
+        assert!(widget.pull() > 0.0, "nothing left to settle");
+
+        send(&mut widget, &mut state, Down, 100.0, HALF + 10.0);
+        send(&mut widget, &mut state, Up, 100.0, HALF + 10.0);
+        assert_eq!(second.borrow().phases, vec![Down, Up]);
+    }
+
+    #[test]
+    fn disabling_during_a_press_still_ends_it_for_the_content() {
+        use PointerPhase::{Down, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let live = rows(&first, &second);
+        let mut widget = laid_out(&live);
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&live, &rows(&first, &second).disabled(true), &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert!(!first.borrow().pressed);
+    }
+
+    #[test]
+    fn disabling_mid_pull_sends_the_cancelled_content_nothing_more() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let live = rows(&first, &second);
+        let off = rows(&first, &second).disabled(true);
+        for reenable in [false, true] {
+            first.borrow_mut().phases.clear();
+            let mut widget = laid_out(&live);
+            let mut state = Refreshes::default();
+
+            send(&mut widget, &mut state, Down, 100.0, 10.0);
+            send(&mut widget, &mut state, Move, 100.0, 250.0);
+            rebuilt(&live, &off, &mut widget);
+            if reenable {
+                rebuilt(&off, &live, &mut widget);
+            }
+            send(&mut widget, &mut state, Move, 100.0, 260.0);
+            send(&mut widget, &mut state, Up, 100.0, 260.0);
+            assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+            assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+            assert_eq!(state.count, 0);
+        }
+    }
+
+    #[test]
+    fn a_scrolled_down_content_receives_the_whole_press() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second).scroll_offset(40.0));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert_eq!(first.borrow().phases, vec![Down, Move, Up]);
+        assert_eq!(widget.pull(), 0.0);
+    }
+
+    // ---- A displayed pull settles when no gesture owns it ------------------
+
+    /// The state a pull must be in once no finger and no overscroll holds it.
+    fn assert_released(widget: &PullToRefreshWidget) {
+        assert_eq!(widget.pull.target(), 0.0, "the pull was left up");
+        assert_eq!(widget.status(), PullToRefreshStatus::Idle);
+    }
+
+    /// A page dragged past its top reports the return to 0 one event late, on
+    /// the Down of the next tap. The indicator still goes away.
+    #[test]
+    fn a_tap_that_delivers_the_late_overscroll_return_settles_the_pull() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let fed = |offset: f64, overscroll: f64| {
+            rows(&first, &second)
+                .scroll_offset(offset)
+                .overscroll(overscroll)
+        };
+        let scrolled = fed(40.0, 0.0);
+        let past_top = fed(0.0, -30.0);
+        let mut widget = laid_out(&scrolled);
+        let mut state = Refreshes::default();
+
+        // Scrolled down, so the press arms nothing and the page takes the drag.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        rebuilt(&scrolled, &past_top, &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert_eq!(widget.status(), PullToRefreshStatus::Pulling);
+        assert!(widget.pull() > 0.0);
+        first.borrow_mut().phases.clear();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&past_top, &fed(0.0, 0.0), &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// A tap during the bounce-back halts the surface, which then never
+    /// reports its return to range. The end of that tap settles the pull, and
+    /// a later tap finds nothing left up.
+    #[test]
+    fn a_tap_that_halts_the_bounce_back_settles_the_pull() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let fed = |offset: f64, overscroll: f64| {
+            rows(&first, &second)
+                .scroll_offset(offset)
+                .overscroll(overscroll)
+        };
+        let scrolled = fed(40.0, 0.0);
+        let past_top = fed(0.0, -30.0);
+        let mid_bounce = fed(0.0, -12.0);
+        let mut widget = laid_out(&scrolled);
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        rebuilt(&scrolled, &past_top, &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert!(widget.pull() > 0.0);
+        first.borrow_mut().phases.clear();
+
+        // The tap's Down delivers one more value, still past the top; nothing
+        // after it ever reports 0.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&past_top, &mid_bounce, &mut widget);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// A Cancel while the page is dragged past its top reports nothing, so the
+    /// Cancel itself settles the pull, armed press or not.
+    #[test]
+    fn a_cancel_while_overscrolled_settles_the_pull() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let fed = |offset: f64, overscroll: f64| {
+            rows(&first, &second)
+                .scroll_offset(offset)
+                .overscroll(overscroll)
+        };
+        let scrolled = fed(40.0, 0.0);
+        let past_top = fed(0.0, -30.0);
+        let mut widget = laid_out(&scrolled);
+        let mut state = Refreshes::default();
+
+        // Scrolled down, so the press arms nothing.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        rebuilt(&scrolled, &past_top, &mut widget);
+        assert!(widget.pull() > 0.0);
+        send(&mut widget, &mut state, Cancel, 100.0, 90.0);
+        assert_released(&widget);
+        first.borrow_mut().phases.clear();
+
+        // The reported overscroll is still the stale value; a tap changes nothing.
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    /// While a refresh runs, the end of an armed press rests the pull at the
+    /// hold distance; it does not clear the indicator.
+    #[test]
+    fn an_armed_release_during_a_refresh_rests_at_the_hold_distance() {
+        use PointerPhase::{Down, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let idle = rows(&first, &second);
+        let busy = rows(&first, &second).refreshing(true);
+        let mut widget = laid_out(&idle);
+        rebuilt(&idle, &busy, &mut widget);
+        let mut state = Refreshes::default();
+        let resting = widget.pull.target();
+        assert!(resting > 0.0);
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(widget.pull.target(), resting);
+        assert_eq!(widget.status(), PullToRefreshStatus::Refreshing);
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn an_overscroll_return_before_a_cancel_settles_the_pull() {
+        use PointerPhase::{Cancel, Down};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let past_top = rows(&first, &second).overscroll(-30.0);
+        let mut widget = laid_out(&rows(&first, &second));
+        rebuilt(&rows(&first, &second), &past_top, &mut widget);
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&past_top, &rows(&first, &second), &mut widget);
+        send(&mut widget, &mut state, Cancel, 100.0, 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+        assert_released(&widget);
+    }
+
+    #[test]
+    fn a_new_press_settles_a_claimed_pull_whose_end_was_lost() {
+        use PointerPhase::{Cancel, Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Move, 100.0, 250.0);
+        assert_eq!(widget.status(), PullToRefreshStatus::Ready);
+
+        send(&mut widget, &mut state, Down, 100.0, HALF + 10.0);
+        assert_released(&widget);
+        assert!(widget.gesture.is_some_and(|gesture| !gesture.claimed));
+        send(&mut widget, &mut state, Up, 100.0, HALF + 10.0);
+        assert_eq!(first.borrow().phases, vec![Down, Cancel]);
+        assert_eq!(second.borrow().phases, vec![Down, Up]);
+        assert_released(&widget);
+        assert_eq!(state.count, 0, "a lost pull refreshed");
+    }
+
+    #[test]
+    fn overscroll_does_not_move_a_claimed_pull() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut widget, &mut state, PointerPhase::Move, 100.0, 60.0);
+        let held = widget.pull();
+        assert!(held > 0.0);
+
+        let past_top = view().overscroll(-200.0);
+        rebuilt(&view(), &past_top, &mut widget);
+        assert_eq!((widget.pull(), widget.pull.target()), (held, held));
+        rebuilt(&past_top, &view(), &mut widget);
+        assert_eq!((widget.pull(), widget.pull.target()), (held, held));
+        assert_eq!(widget.status(), PullToRefreshStatus::Pulling);
+    }
+
+    /// A refresh the app starts mid-drag keeps the indicator at its resting
+    /// distance, whether the drag is released or its end is lost.
+    #[test]
+    fn a_pull_that_ends_while_refreshing_settles_at_the_resting_distance() {
+        for end in [PointerPhase::Up, PointerPhase::Down] {
+            let mut widget = laid_out(&view());
+            let mut state = Refreshes::default();
+            send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+            send(&mut widget, &mut state, PointerPhase::Move, 100.0, 60.0);
+            rebuilt(&view(), &view().refreshing(true), &mut widget);
+
+            send(&mut widget, &mut state, end, 100.0, 60.0);
+            assert_eq!(widget.pull.target(), DEFAULT_HOLD_DISTANCE, "{end:?}");
+            assert_eq!(widget.status(), PullToRefreshStatus::Refreshing);
+            assert_eq!(state.count, 0);
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_release_never_refreshes() {
+        use PointerPhase::{Down, Up};
+        for overscroll in [-30.0, -400.0] {
+            let past_top = view().overscroll(overscroll);
+            let mut widget = laid_out(&view());
+            rebuilt(&view(), &past_top, &mut widget);
+            assert!(widget.pull() > 0.0);
+            let mut state = Refreshes::default();
+            send(&mut widget, &mut state, Down, 100.0, 10.0);
+            send(&mut widget, &mut state, Up, 100.0, 10.0);
+            assert_eq!(state.count, 0, "refreshed at {overscroll}");
+
+            rebuilt(&past_top, &view(), &mut widget);
+            assert_released(&widget);
+        }
+    }
+
+    // ---- Disabled turns off the pull, not the content ----------------------
+
+    #[test]
+    fn a_disabled_container_passes_the_whole_press_to_its_content() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let mut widget = laid_out(&rows(&first, &second).disabled(true));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        assert!(first.borrow().pressed);
+        assert!(widget.gesture.is_none(), "a disabled container armed");
+        send(&mut widget, &mut state, Move, 100.0, 250.0);
+        send(&mut widget, &mut state, Up, 100.0, 250.0);
+        assert_eq!(first.borrow().phases, vec![Down, Move, Up]);
+        assert_eq!(widget.pull(), 0.0);
+        assert_released(&widget);
+        assert_eq!(state.count, 0);
+    }
+
+    #[test]
+    fn a_tap_fires_inside_a_disabled_container() {
+        let taps = Rc::new(std::cell::Cell::new(0));
+        let tapped = taps.clone();
+        let content =
+            frust::GestureDetector(SizedBox::<Refreshes>(Some(BOX.width), Some(BOX.height)))
+                .on_tap(move |_: &mut Refreshes| tapped.set(tapped.get() + 1));
+        let disabled =
+            pull_to_refresh(content, |state: &mut Refreshes| state.count += 1).disabled(true);
+        let mut widget = laid_out(&disabled);
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 10.0);
+        assert_eq!(taps.get(), 1);
     }
 
     // ---- Typeface: the status label follows the live theme -----------------

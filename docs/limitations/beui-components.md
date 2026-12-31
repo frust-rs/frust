@@ -298,3 +298,31 @@ the only party that knows which overlay a press should close.
 `BackFallback`s).
 
 **Trigger for removal**: a modal host that registers its own back interest while open.
+
+### `beui-select-list-clips` — a long `select`, `multi_select` or `combobox` list is clipped
+
+**Observed**: the option panel is capped in height (300 px for `select`, 256 px for `combobox` and
+`multi_select`) and the rows past the cap are clipped. The list does not scroll.
+
+**Applies to**: `frust_beui::components::select`/`multi_select`/`combobox` on every platform.
+
+**Why accepted**: a scrollable panel would have to mount a `frust::scroll_view` under an overlay
+host, which `beui-overlay-seam` rules out, and these lists keep no scroll offset of their own as
+`blocks::command_palette` does. Keep a `select`'s options few; the query field of `combobox` and
+`multi_select` narrows the list.
+
+**Evidence**: `plugins/beui/src/components/select.rs` module docs ("No scroll"), `combobox.rs` and
+`multi_select.rs` module docs (the height cap).
+
+### `beui-pull-overscroll-no-refresh` — an overscroll-fed pull never refreshes by itself
+
+**Observed**: `pull_to_refresh(..).overscroll(..)` shows the pull the scroll surface reports, but
+`on_refresh` is called only when the container's own direct drag is released past the threshold.
+
+**Applies to**: `frust_beui::components::pull_to_refresh` where the pull comes from `overscroll`.
+
+**Why accepted**: the reported overscroll carries no release, and the container cannot take the
+gesture off the scroll view. The direct drag at the top (with `scroll_offset` piped) does refresh.
+
+**Evidence**: `plugins/beui/src/components/pull_to_refresh.rs` module docs ("A pull stays up only
+while something holds it") and `PullToRefreshWidget::finish_pull`, reached only from a claimed drag.

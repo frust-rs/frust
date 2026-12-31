@@ -136,7 +136,7 @@ use frust_shell_common::platform_view::FramePairing;
 use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
     AppTree, FrameGate, LocaleDefaultWatcher, MousePointer, OverridePoll, PlatformViewState,
-    ThemeOverrideWatcher, WindowMetricsPublisher, default_theme,
+    ThemeOverrideWatcher, WindowMetricsPublisher, contain_first_rebuild, default_theme,
     effective_brightness_for_platform_change, sanitize_scale,
 };
 use frust_text::TextContext;
@@ -734,7 +734,13 @@ impl AndroidAppHandle {
         {
             provide_context(metrics);
         }
-        app.rebuild();
+        // A panic in the first build keeps the handle, for the first frame to
+        // show the notice; the steps below need no built tree.
+        contain_first_rebuild(
+            app.as_mut(),
+            |app| app.rebuild(),
+            |app| app.rebuild_failure().is_some(),
+        );
         let mut executor = executor;
         executor.record_first_rebuild();
         // Seed the resume-warmup window so the first handful of frames run

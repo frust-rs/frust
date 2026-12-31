@@ -179,9 +179,10 @@ pub use anim::{
 };
 pub use app::{
     FocusInfo, FocusRingPolicy, HEIGHT_CLASS_EXPANDED_MIN, HEIGHT_CLASS_MEDIUM_MIN,
-    HeightSizeClass, Orientation, RenderRoot, WIDTH_CLASS_EXPANDED_MIN,
-    WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN, WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass,
-    WindowMetrics, WindowSizeClass, set_app_focus_ring_policy, set_app_tab_traversal,
+    HeightSizeClass, Orientation, RebuildFailure, RebuildStage, RenderRoot,
+    WIDTH_CLASS_EXPANDED_MIN, WIDTH_CLASS_EXTRA_LARGE_MIN, WIDTH_CLASS_LARGE_MIN,
+    WIDTH_CLASS_MEDIUM_MIN, WidthSizeClass, WindowMetrics, WindowSizeClass,
+    set_app_focus_ring_policy, set_app_tab_traversal, set_rebuild_failure_notice,
 };
 pub use component::{Component, ComponentView, ComponentWidget, component};
 pub use event::{

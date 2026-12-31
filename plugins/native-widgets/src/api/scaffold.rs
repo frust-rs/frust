@@ -4,8 +4,18 @@
 //! `platform_view` slot: the scaffold builds a `ChromeSpec` from its builder
 //! methods and publishes it to the process-wide slot in `crate::chrome`, where
 //! an arm (or, on a target without one, the fallback chrome) owns the real
-//! bars. The body renders full-bleed. A second live scaffold publishes
-//! nothing and shows the refusal banner above its body.
+//! bars. The body renders full-bleed. One scaffold holds the chrome at a time.
+//!
+//! # Refusal
+//!
+//! A scaffold that finds the chrome held publishes nothing, draws no bars and
+//! shows a strip under the status bar: as tall as its wording (at most half
+//! the height offered), naming the generation that holds the chrome and for
+//! how long. The body stays usable under it, with the rest of the height and
+//! its usual insets less the top padding the strip stands below. There are
+//! two causes: a second `native_scaffold` is mounted, or an earlier tree was
+//! not torn down (for example after a panic during a rebuild). The strip goes
+//! on the first rebuild that finds the chrome free.
 //!
 //! # Controlled, like the bare tab bar
 //!
@@ -82,7 +92,7 @@ use frust_core::{
 use kurbo::{Point, Size};
 use peniko::{Brush, Color, Gradient};
 
-use super::builders::{TabId, TabItem, banner_placeholder};
+use super::builders::{TabId, TabItem, banner_placeholder, strip_banner};
 use super::signals::{ChromeHandlers, on_chrome};
 use super::theme;
 use crate::chrome::fallback::{
@@ -90,9 +100,9 @@ use crate::chrome::fallback::{
     teardown_search_row, teardown_tab_row, teardown_toolbar_row, teardown_top_bar,
 };
 use crate::chrome::{
-    self, ActionId, ActionItem, BARS_FLOAT_OVER_BODY, ChromeEvent, ChromeGeneration, ChromeSpec,
-    Leading, MenuItemId, PublishOutcome, ScrollState, SearchEvent, SearchSpec, ToolbarSpec,
-    TopBarSpec, shown_toolbar,
+    self, ActionId, ActionItem, BARS_FLOAT_OVER_BODY, ChromeEvent, ChromeGeneration, ChromeHolder,
+    ChromeSpec, Leading, MenuItemId, PublishOutcome, ScrollState, SearchEvent, SearchSpec,
+    ToolbarSpec, TopBarSpec, held_for_text, shown_toolbar,
 };
 
 /// How far past a bar's inset line the edge fade reaches into the body, in
@@ -200,9 +210,7 @@ struct ResolvedFade {
 }
 
 /// The refusal banner's label.
-const REFUSAL_LABEL: &str = "one native_scaffold per app";
-/// Its description.
-const REFUSAL_DESCRIPTION: &str = "this scaffold publishes no chrome";
+const REFUSAL_LABEL: &str = "native_scaffold refused: the chrome is in use";
 /// The repeated-id banner's label.
 const REPEAT_LABEL: &str = "chrome action ids must be unique";
 /// Its description.
@@ -496,7 +504,37 @@ fn without_repeats(
     (kept, repeats)
 }
 
-/// Which one-line banner the scaffold shows above its body.
+/// The refusal banner's description for the `holder` of the chrome.
+fn refusal_description(holder: Option<ChromeHolder>) -> String {
+    let held = match holder {
+        Some(ChromeHolder {
+            generation,
+            held_for: Some(held),
+        }) => format!(
+            "Generation {} has held it for {}. ",
+            generation.get(),
+            held_for_text(held)
+        ),
+        // No clock (the web): the generation alone.
+        Some(ChromeHolder { generation, .. }) => {
+            format!("Generation {} holds it. ", generation.get())
+        }
+        None => String::new(),
+    };
+    format!(
+        "{held}Either a second native_scaffold is mounted, or an earlier tree was not torn down \
+         (for example after a panic during a rebuild)."
+    )
+}
+
+/// The wording of an up refusal banner, built when it went up (or when another
+/// generation took the chrome), so its age does not tick with the frames.
+struct Refusal {
+    generation: Option<ChromeGeneration>,
+    description: String,
+}
+
+/// Which banner the scaffold shows above its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Banner {
     /// Another scaffold holds the chrome: this one publishes nothing.
@@ -506,12 +544,16 @@ enum Banner {
 }
 
 impl Banner {
-    fn view<Outer: 'static>(self) -> AnyView<Outer> {
-        let (label, description) = match self {
-            Self::Refused => (REFUSAL_LABEL, REFUSAL_DESCRIPTION),
-            Self::Repeated => (REPEAT_LABEL, REPEAT_DESCRIPTION),
-        };
-        banner_placeholder(None, label.to_string(), description.to_string())
+    /// The banner's view; `refusal` is the refusal strip's description.
+    fn view<Outer: 'static>(self, refusal: &str) -> AnyView<Outer> {
+        match self {
+            Self::Refused => strip_banner(REFUSAL_LABEL.to_string(), refusal.to_string()),
+            Self::Repeated => banner_placeholder(
+                None,
+                REPEAT_LABEL.to_string(),
+                REPEAT_DESCRIPTION.to_string(),
+            ),
+        }
     }
 }
 
@@ -687,12 +729,14 @@ impl ScrollLink {
 }
 
 /// The retained widget of a [`NativeScaffoldView`]: the body, the refusal
-/// line when refused, the fallback bars when drawn, and the chrome
+/// strip when refused, the fallback bars when drawn, and the chrome
 /// publication it owns.
 pub struct ScaffoldWidget {
     body: ChildPod,
     /// The up banner and what it shows, kept together so they cannot disagree.
     banner: Option<(Banner, ChildPod)>,
+    /// The refusal strip's wording, while refused.
+    refusal: Option<Refusal>,
     /// The toolbar ids the last sync dropped, so a repeat is logged once.
     repeats: Vec<ActionId>,
     top: Option<ChildPod>,
@@ -742,14 +786,17 @@ type Retire = fn(&mut ChildPod, &mut BuildCtx<'_>);
 fn sync_banner<Outer: 'static>(
     element: &mut ScaffoldWidget,
     wanted: Option<Banner>,
+    shown_refusal: &str,
     ctx: &mut BuildCtx<'_>,
 ) -> ChangeFlags {
     if let Some(kind) = wanted {
-        let view = kind.view::<Outer>();
+        let refusal = element.refusal.as_ref();
+        let view = kind.view::<Outer>(refusal.map_or("", |r| &r.description));
         if let Some((shown, pod)) = element.banner.as_mut()
             && *shown == kind
         {
-            return rebuild_child(&view, &view, pod, ctx);
+            let prev = kind.view::<Outer>(shown_refusal);
+            return rebuild_child(&prev, &view, pod, ctx);
         }
         let mut flags = retire_banner::<Outer>(element, ctx);
         element.banner = Some((kind, build_child(&view, ctx)));
@@ -767,7 +814,7 @@ fn retire_banner<Outer: 'static>(
     let Some((shown, mut pod)) = element.banner.take() else {
         return ChangeFlags::NONE;
     };
-    teardown_child(&shown.view::<Outer>(), &mut pod, ctx);
+    teardown_child(&shown.view::<Outer>(""), &mut pod, ctx);
     ChangeFlags::LAYOUT | ChangeFlags::PAINT
 }
 
@@ -834,7 +881,27 @@ impl<V> NativeScaffoldView<V> {
         } else {
             None
         };
-        let mut flags = sync_banner::<Outer>(element, wanted, ctx);
+        let shown_refusal = element
+            .refusal
+            .as_ref()
+            .map_or_else(String::new, |refusal| refusal.description.clone());
+        if wanted == Some(Banner::Refused) {
+            let holder = chrome::holder();
+            let generation = holder.map(|holder| holder.generation);
+            if element
+                .refusal
+                .as_ref()
+                .is_none_or(|refusal| refusal.generation != generation)
+            {
+                element.refusal = Some(Refusal {
+                    generation,
+                    description: refusal_description(holder),
+                });
+            }
+        } else {
+            element.refusal = None;
+        }
+        let mut flags = sync_banner::<Outer>(element, wanted, &shown_refusal, ctx);
         let drawn = generation.filter(|_| draws_fallback(&outcome));
         let top = drawn
             .filter(|_| spec.top.is_some())
@@ -952,6 +1019,7 @@ impl<V> NativeScaffoldView<V> {
         let mut element = ScaffoldWidget {
             body: build_child(&self.body, ctx),
             banner: None,
+            refusal: None,
             repeats: Vec::new(),
             top: None,
             search: None,
@@ -1008,7 +1076,7 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeScaffoldView<V> {
 
     fn teardown(&self, element: &mut ScaffoldWidget, ctx: &mut BuildCtx<'_>) {
         teardown_child(&self.body, &mut element.body, ctx);
-        sync_banner::<Outer>(element, None, ctx);
+        retire_banner::<Outer>(element, ctx);
         if let Some(mut top) = element.top.take() {
             teardown_top_bar::<Outer>(&mut top, ctx);
         }
@@ -1119,12 +1187,19 @@ impl ScaffoldWidget {
         }
     }
 
-    /// The insets the body sees: the edges the fallback bars took, consumed;
+    /// Whether the refusal strip is up.
+    fn refused(&self) -> bool {
+        matches!(self.banner, Some((Banner::Refused, _)))
+    }
+
+    /// The insets the body sees: the edges the fallback bars took, consumed,
+    /// as is the top the refusal strip stands below;
     /// when shrunk by the keyboard, no IME inset and no bottom padding the
     /// keyboard already covers; a large title's collapsing top padding held.
     fn body_insets(&self, insets: WindowInsets) -> WindowInsets {
         let below = self.bottom.is_some() || self.toolbar.is_some();
-        let mut body = insets.consuming(false, self.top.is_some(), false, below);
+        let above = self.top.is_some() || self.refused();
+        let mut body = insets.consuming(false, above, false, below);
         if self.holds_top() {
             body.view_padding.top = body.view_padding.top.max(self.held_top);
         }
@@ -1192,19 +1267,27 @@ fn route_pods(
 
 impl Widget for ScaffoldWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
-        let banner_height = match self.banner.as_mut().map(|(_, pod)| pod) {
+        let window = ctx.window_insets();
+        // The refusal strip stands below the status bar; the repeated-id
+        // banner stays at the origin.
+        let banner_top = if self.refused() {
+            window.view_padding.top.max(0.0)
+        } else {
+            0.0
+        };
+        let banner = match self.banner.as_mut().map(|(_, pod)| pod) {
             Some(banner) => {
                 let loose = BoxConstraints::new(
                     Size::new(bc.min().width, 0.0),
                     Size::new(bc.max().width, bc.max().height),
                 );
-                let height = banner.layout_child(ctx, &loose).height;
-                banner.set_origin(Point::ORIGIN);
-                height
+                let size = banner.layout_child(ctx, &loose);
+                banner.set_origin(Point::new(0.0, banner_top));
+                size
             }
-            None => 0.0,
+            None => Size::ZERO,
         };
-        let window = ctx.window_insets();
+        let banner_height = banner.height;
         let width = if bc.max().width.is_finite() {
             bc.max().width
         } else {
@@ -1214,16 +1297,25 @@ impl Widget for ScaffoldWidget {
         let ime = self.keyboard(window);
         self.bottom_hidden = ime > 0.0 && self.bottom.is_some();
         if !self.has_bars() {
-            let cut = banner_height + ime;
+            let above = banner_top + banner_height;
+            let cut = above + ime;
             let body_bc = BoxConstraints::new(
                 Size::new(bc.min().width, (bc.min().height - cut).max(0.0)),
                 Size::new(bc.max().width, (bc.max().height - cut).max(0.0)),
             );
             let insets = self.body_insets(window);
+            let refused = self.refused();
             let body_pod = &mut self.body;
             let body = ctx.with_window_insets(insets, |ctx| body_pod.layout_child(ctx, &body_bc));
-            self.body.set_origin(Point::new(0.0, banner_height));
-            return bc.constrain(Size::new(body.width, body.height + banner_height));
+            self.body.set_origin(Point::new(0.0, above));
+            // The strip is as wide as the offer: a narrower body must not
+            // leave it outside the scaffold's bounds.
+            let width = if refused {
+                body.width.max(banner.width)
+            } else {
+                body.width
+            };
+            return bc.constrain(Size::new(width, body.height + above));
         }
         // Column: banner, top bar, body (flexible), toolbar row, tab row — bars full width.
         let bar_bc = BoxConstraints::new(Size::new(width, 0.0), Size::new(width, bc.max().height));
@@ -2160,6 +2252,190 @@ mod tests {
         teardown(&view, &mut second);
     }
 
+    /// A body filling its box that records where a press landed in it.
+    struct TapBody(Rc<RefCell<Option<Point>>>);
+
+    impl Widget for TapBody {
+        fn layout(&mut self, _: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.max()
+        }
+        fn paint(&mut self, _: &mut PaintCtx, _: &mut dyn PaintScene) {}
+        fn event(&mut self, _: &mut EventCtx, event: &InputEvent) -> EventResult {
+            match event {
+                InputEvent::Pointer(p) if p.phase == frust_core::PointerPhase::Down => {
+                    *self.0.borrow_mut() = Some(p.position);
+                    EventResult::Handled
+                }
+                _ => EventResult::Ignored,
+            }
+        }
+    }
+
+    /// Lay `element` out in 400x800 under a top view padding of 47.
+    fn lay_out_under_status_bar(element: &mut ScaffoldWidget) -> Size {
+        let insets = WindowInsets::new(
+            frust_core::insets::EdgeInsets::new(0.0, 47.0, 0.0, 0.0),
+            frust_core::insets::EdgeInsets::new(0.0, 0.0, 0.0, 0.0),
+        );
+        let mut text_ctx = frust_text::TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx as &mut dyn std::any::Any);
+        let bc = BoxConstraints::loose(Size::new(400.0, 800.0));
+        lctx.with_window_insets(insets, |ctx| element.layout(ctx, &bc))
+    }
+
+    /// The strip's origin and size.
+    fn strip(element: &ScaffoldWidget) -> (Point, Size) {
+        let (kind, pod) = element.banner.as_ref().expect("a banner");
+        assert_eq!(*kind, Banner::Refused);
+        (pod.origin(), pod.size())
+    }
+
+    #[test]
+    fn the_refusal_is_a_strip_under_the_status_bar_over_a_usable_body() {
+        let _guard = chrome::slot_test_guard();
+        let view = scaffold();
+        let (mut first, _) = build(&view);
+        let (mut second, _) = build(&view);
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        second.body = ChildPod::new(Box::new(ProbeBody(seen.clone())));
+        let size = lay_out_under_status_bar(&mut second);
+
+        let (origin, strip) = strip(&second);
+        assert_eq!(origin, Point::new(0.0, 47.0));
+        assert_eq!(strip.width, 400.0);
+        assert!(strip.height > 0.0 && strip.height < 200.0, "{strip:?}");
+        assert_eq!(second.body.origin().y, 47.0 + strip.height);
+        assert_eq!(seen.borrow().max.height, 800.0 - 47.0 - strip.height);
+        assert_eq!(
+            seen.borrow().insets.view_padding.top,
+            0.0,
+            "the body does not pad for the status bar a second time"
+        );
+        assert_eq!(size, Size::new(400.0, 800.0));
+        teardown(&view, &mut first);
+        teardown(&view, &mut second);
+    }
+
+    #[test]
+    fn a_tap_in_the_body_reaches_it_while_refused() {
+        let _guard = chrome::slot_test_guard();
+        let view = scaffold();
+        let (mut first, _) = build(&view);
+        let (mut second, _) = build(&view);
+        let tapped = Rc::new(RefCell::new(None));
+        second.body = ChildPod::new(Box::new(TapBody(tapped.clone())));
+        lay_out_under_status_bar(&mut second);
+        let body_y = second.body.origin().y;
+
+        let mut state = ();
+        let state: &mut dyn std::any::Any = &mut state;
+        let mut ctx = EventCtx::new(state, Point::ZERO, Size::new(400.0, 800.0));
+        let down = InputEvent::Pointer(frust_core::PointerEvent {
+            phase: frust_core::PointerPhase::Down,
+            position: Point::new(10.0, body_y + 5.0),
+            button: frust_core::PointerButton::Primary,
+        });
+        assert_eq!(second.event(&mut ctx, &down), EventResult::Handled);
+        assert_eq!(*tapped.borrow(), Some(Point::new(10.0, 5.0)));
+        teardown(&view, &mut first);
+        teardown(&view, &mut second);
+    }
+
+    #[test]
+    fn the_refusal_names_the_holding_generation_and_its_age() {
+        let mut slot = chrome::ChromeSlot::new(chrome::RecordingChromeHost::new());
+        let generation = slot
+            .publish(None, ChromeSpec::default())
+            .generation()
+            .expect("installed");
+        for (secs, age) in [
+            (5, "5 s"),
+            (59, "59 s"),
+            (60, "1 min 0 s"),
+            (125, "2 min 5 s"),
+        ] {
+            let holder = slot.holder_after(std::time::Duration::from_secs(secs));
+            assert_eq!(
+                refusal_description(holder),
+                format!(
+                    "Generation {} has held it for {age}. Either a second native_scaffold is \
+                     mounted, or an earlier tree was not torn down (for example after a panic \
+                     during a rebuild).",
+                    generation.get()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_strip_follows_whichever_generation_holds_the_chrome() {
+        let _guard = chrome::slot_test_guard();
+        let view = scaffold();
+        let (mut first, _) = build(&view);
+        let (mut second, _) = build(&view);
+        let wording = |element: &ScaffoldWidget| {
+            let refusal = element.refusal.as_ref().expect("refused");
+            refusal.description.clone()
+        };
+        let named = |element: &ScaffoldWidget| {
+            let generation = element.generation.expect("installed").get();
+            format!("Generation {generation} has held it for ")
+        };
+        assert!(wording(&second).starts_with(&named(&first)));
+
+        teardown(&view, &mut first);
+        let (mut third, _) = build(&view);
+        rebuild(&view, &scaffold(), &mut second);
+        assert!(wording(&second).starts_with(&named(&third)));
+        teardown(&view, &mut third);
+        teardown(&view, &mut second);
+    }
+
+    #[test]
+    fn a_refusal_lasting_several_frames_is_warned_once() {
+        let _guard = chrome::slot_test_guard();
+        let view = scaffold();
+        let (mut first, _) = build(&view);
+        let generation = first.generation.expect("installed").get();
+        chrome::take_refusal_log();
+        let (mut second, _) = build(&view);
+        for _ in 0..4 {
+            rebuild(&view, &scaffold(), &mut second);
+        }
+        let lines = chrome::take_refusal_log();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let named = format!("chrome generation {generation} has held the chrome for ");
+        assert!(lines[0].contains(&named), "{}", lines[0]);
+        assert!(lines[0].contains(" s; either"), "{}", lines[0]);
+        teardown(&view, &mut first);
+        teardown(&view, &mut second);
+    }
+
+    #[test]
+    fn the_strip_goes_and_the_body_takes_the_height_once_the_chrome_is_free() {
+        let _guard = chrome::slot_test_guard();
+        let view = bare();
+        let (mut first, _) = build(&view);
+        let (mut second, _) = build(&view);
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        second.body = ChildPod::new(Box::new(ProbeBody(seen.clone())));
+        lay_out_under_status_bar(&mut second);
+        assert!(seen.borrow().max.height < 800.0 - 47.0);
+
+        teardown(&view, &mut first);
+        // The probe stands in for the body, so only the publish is re-run.
+        let mut counter = 0u64;
+        let (_, outcome) = view.sync::<()>(&mut second, &mut BuildCtx::new(&mut counter));
+        assert!(matches!(outcome, PublishOutcome::Installed(_)));
+        assert!(second.banner.is_none() && second.refusal.is_none());
+        // A title-less bare scaffold has no fallback bars either.
+        lay_out_under_status_bar(&mut second);
+        assert_eq!(second.body.origin().y, 0.0);
+        assert_eq!(seen.borrow().max.height, 800.0);
+        assert_eq!(seen.borrow().insets.view_padding.top, 47.0);
+        teardown(&view, &mut second);
+    }
+
     /// What the probe body saw on its last layout.
     #[derive(Default)]
     struct Seen {
@@ -2749,5 +3025,103 @@ mod tests {
         press(&mut [&mut field, &mut chrome, &mut other], 110.0);
         assert!(other.is_focused(), "the press moved focus");
         assert!(!field.is_focused(), "and ended the field's link");
+    }
+
+    /// A `native_scaffold` under a view that panics in `rebuild` when asked to,
+    /// after the scaffold has diffed, so the root is left half rebuilt.
+    struct Faulty {
+        inner: NativeScaffoldView<frust::TextView>,
+        panics: bool,
+    }
+
+    impl View<bool> for Faulty {
+        type Element = ScaffoldWidget;
+
+        fn build(&self, ctx: &mut BuildCtx<'_>) -> ScaffoldWidget {
+            View::<bool>::build(&self.inner, ctx)
+        }
+
+        fn rebuild(
+            &self,
+            prev: &Self,
+            element: &mut ScaffoldWidget,
+            ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            let flags = View::<bool>::rebuild(&self.inner, &prev.inner, element, ctx);
+            assert!(!self.panics, "the page broke");
+            flags
+        }
+
+        fn teardown(&self, element: &mut ScaffoldWidget, ctx: &mut BuildCtx<'_>) {
+            View::<bool>::teardown(&self.inner, element, ctx);
+        }
+    }
+
+    /// The root's app state is the `panics` switch.
+    fn faulty(panics: &mut bool) -> Faulty {
+        Faulty {
+            inner: scaffold(),
+            panics: *panics,
+        }
+    }
+
+    /// Break `root`'s next rebuild and catch the unwind, as a shell's guard
+    /// does. The half-rebuilt tree still holds its generation afterwards.
+    fn poison(root: &mut frust_core::RenderRoot<bool, Faulty>) {
+        let held = chrome::live_generation();
+        assert!(held.is_some(), "a generation is live");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            root.rebuild(&mut faulty, &mut true)
+        }));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        let failure = root.rebuild_failure().expect("poisoned");
+        assert_eq!(failure.during, frust_core::RebuildStage::Rebuild);
+        assert_eq!(chrome::live_generation(), held, "not torn down yet");
+    }
+
+    fn holds_a_scaffold(root: &frust_core::RenderRoot<bool, Faulty>) -> bool {
+        let nodes = root.inspect();
+        nodes
+            .iter()
+            .any(|n| n.type_name.ends_with("ScaffoldWidget"))
+    }
+
+    // A `teardown` of the scaffold that itself panics is not covered here.
+    #[test]
+    fn tearing_down_a_poisoned_root_releases_the_chrome() {
+        let _guard = chrome::slot_test_guard();
+        let mut root = frust_core::RenderRoot::new();
+        root.rebuild(&mut faulty, &mut false);
+        assert!(holds_a_scaffold(&root));
+        poison(&mut root);
+        chrome::with_test_host(|host| host.take_calls());
+
+        root.rebuild(&mut faulty, &mut false);
+        assert!(!holds_a_scaffold(&root), "the notice replaced the tree");
+        assert!(root.root_id().is_some(), "the notice is the root");
+        assert_eq!(chrome::live_generation(), None);
+        let calls = chrome::with_test_host(|host| host.take_calls());
+        assert_eq!(calls, [chrome::host::HostCall::Dispose]);
+    }
+
+    #[test]
+    fn a_fresh_root_is_not_refused_after_a_poisoned_one() {
+        let _guard = chrome::slot_test_guard();
+        let mut poisoned = frust_core::RenderRoot::new();
+        poisoned.rebuild(&mut faulty, &mut false);
+        let first = chrome::live_generation();
+        poison(&mut poisoned);
+        poisoned.rebuild(&mut faulty, &mut false);
+
+        // The poisoned root stays alive: only its tear-down can have freed the slot.
+        let mut fresh = frust_core::RenderRoot::new();
+        fresh.rebuild(&mut faulty, &mut false);
+        let outcome = chrome::last_publish_outcome().expect("published");
+        assert!(
+            matches!(outcome, PublishOutcome::Installed(_)),
+            "got {outcome:?}"
+        );
+        assert!(chrome::live_generation() > first);
+        assert!(holds_a_scaffold(&fresh));
     }
 }

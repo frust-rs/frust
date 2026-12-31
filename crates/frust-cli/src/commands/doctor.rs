@@ -8,6 +8,9 @@ use frust_drive::platform_wiring;
 use frust_drive::process::ProcessRunner;
 use frust_drive::web_build::{self, WebPreflight};
 
+/// The version this CLI was built as, compared with the app's `frust-ui`.
+pub(super) const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Runs all doctor validators and prints their results, then the browser
 /// preflight under its own "Web" heading, and returns the process exit code
 /// by the one rule [`exit_code`] states: `1` if any validator is `Fail`, else
@@ -47,7 +50,9 @@ use frust_drive::web_build::{self, WebPreflight};
 /// the host projects to — or why they could not be located. Informational
 /// too: it never moves the exit code. A "Plugins" heading follows it, listing
 /// built-in plugins the app depends on whose project edits are still pending
-/// (see [`plugin_lines`]); it is absent when nothing is pending.
+/// (see [`plugin_lines`]); it is absent when nothing is pending. Last comes one
+/// row comparing this CLI's version with the app's resolved `frust-ui`
+/// ([`frust_version_line`]), informational as well.
 pub fn run_in(runner: &dyn ProcessRunner, verbose: bool) -> Result<u8> {
     let env = RealEnv;
     let ctx = DoctorCtx {
@@ -94,8 +99,29 @@ fn run_with(
     for line in plugin_lines(project_dir) {
         println!("{line}");
     }
+    if let Some(line) = frust_version_line(project_dir) {
+        println!("{line}");
+    }
 
     exit_code(&results)
+}
+
+/// The row comparing [`CLI_VERSION`] with the project's `frust-ui`; `None`
+/// when `project_dir` is no Frust project (holds no `frust.toml`).
+fn frust_version_line(project_dir: &Path) -> Option<String> {
+    project_dir.join("frust.toml").is_file().then(|| {
+        frust_drive::doctor::check_frust_version(project_dir, CLI_VERSION).line(CLI_VERSION)
+    })
+}
+
+/// Hands `on_line` the one warning `frust build` and `frust run` print before
+/// a lane starts when the app's `frust-ui` is another version than this CLI.
+/// Silent when the versions match or cannot be compared.
+pub(super) fn warn_on_version_mismatch(project_dir: &Path, on_line: &mut dyn FnMut(&str)) {
+    let found = frust_drive::doctor::check_frust_version(project_dir, CLI_VERSION);
+    if let Some(warning) = found.warning() {
+        on_line(&format!("warning: {warning}"));
+    }
 }
 
 /// The "Plugins" heading's lines: one row group per built-in plugin the app
@@ -605,6 +631,61 @@ mod tests {
             },
             true,
         );
+    }
+
+    /// A project whose lockfile resolves `frust-ui` at `version`.
+    fn project_locked_at(tag: &str, version: &str) -> PathBuf {
+        let dir = empty_dir(tag);
+        std::fs::write(dir.join("frust.toml"), "").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
+             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.lock"),
+            format!(
+                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_version_row_renders_same_differs_and_unknown() {
+        let same = project_locked_at("version-same", CLI_VERSION);
+        let line = frust_version_line(&same).unwrap();
+        assert!(line.starts_with("[\u{2713}]"), "{line}");
+        assert!(line.contains(CLI_VERSION), "{line}");
+
+        let other = project_locked_at("version-differs", "0.0.1");
+        let line = frust_version_line(&other).unwrap();
+        assert!(line.starts_with("[!] frust CLI "), "{line}");
+        assert!(
+            line.contains("cargo install frust-cli --version 0.0.1"),
+            "{line}"
+        );
+        let runner = FakeProcessRunner::new();
+        let env = EmptyEnv;
+        assert_eq!(
+            run_with(&ctx(&runner, &env), &fixed(&[Status::Pass]), &other, false),
+            0
+        );
+
+        std::fs::write(other.join("Cargo.lock"), "[[package").unwrap();
+        let line = frust_version_line(&other).unwrap();
+        assert!(
+            line.starts_with("[i] Frust version not compared: "),
+            "{line}"
+        );
+
+        std::fs::remove_file(other.join("frust.toml")).unwrap();
+        assert_eq!(frust_version_line(&other), None);
+        let _ = std::fs::remove_dir_all(&same);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// `frust.toml` plus an app with native-widgets whose Gradle include was
