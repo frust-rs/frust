@@ -392,36 +392,9 @@ pub fn rebuild_child<State: 'static, V: View<State>>(
     flags
 }
 
-/// Like [`rebuild_child`], but also reports whether the rebuild *replaced* the
-/// underlying widget (an [`AnyView`] concrete-type swap, or an enum view's arm
-/// swap) rather than mutating it in place.
-///
-/// The swap flag drives both callers' capture bookkeeping: [`rebuild_children`]'s
-/// (multi-child `Vec` containers — `Flex`/`Stack`, always `V` = [`AnyView`]) and
-/// [`rebuild_child`]'s (single-child wrappers). A fresh widget swapped in at a
-/// still-captured index/pod never saw the original `Down`, so its stale `active`
-/// path is dropped without a synthetic `Cancel` (there is nothing armed to
-/// unwind). Detection has two halves, ORed:
-///
-/// - the element's widget [`TypeId`](std::any::TypeId) compared across the
-///   rebuild (see `widget_type_id`): the *inner* widget's for an [`AnyView`]
-///   element, so an `AnyView` child reports exactly the swaps it always has, and
-///   `V::Element`'s own for a concrete child, which no rebuild can change;
-/// - the element-replaced signal, collected by running the nested rebuild as a
-///   [`BuildCtx::track_element_replaced`] scope: an
-///   [`Either`](crate::Either) / `EitherOfN` child (or one nested inline inside
-///   an `AnyView` or another enum) keeps its element type across an arm swap
-///   and reports the swap through [`BuildCtx::mark_element_replaced`] instead.
-///   This pod is the nearest scope, so it consumes the signal; a pod deeper in
-///   the swapped subtree ran its own scope and consumed its own.
-///
-/// **This is the descent that extends the focus chain.** The nested rebuild runs
-/// under [`BuildCtx::with_focus_link`]`(pod.holds_live_focus(), …)`, so a container
-/// deeper in the tree sees `ctx.has_focus()` == "is the whole chain from the root
-/// to me focused" — the value the orphan-marking sites gate on. Every route into
-/// a child's `rebuild`/`teardown` funnels through here (or through
-/// [`teardown_child`]), which is what makes the chain complete through arbitrary
-/// nesting.
+/// [`rebuild_child_swap`] for [`rebuild_child`]'s single-child wrappers: one
+/// flag, whether the rebuild replaced the widget, whichever kind of swap did it.
+/// A lone child has no siblings for a swap to shift.
 fn rebuild_child_tracked<State: 'static, V: View<State>>(
     prev: &V,
     next: &V,
@@ -449,7 +422,38 @@ enum SlotSwap {
     Type,
 }
 
-/// [`rebuild_child_tracked`] with the swap classified (see [`SlotSwap`]).
+/// Rebuild one child in place against its previous view, classifying whether
+/// the rebuild *replaced* the underlying widget (an [`AnyView`] concrete-type
+/// swap, or an enum view's arm swap) rather than mutating it (see
+/// [`SlotSwap`]).
+///
+/// The answer drives both callers' capture bookkeeping: [`rebuild_children`]'s
+/// (multi-child `Vec` containers — `Flex`/`Stack`, always `V` = [`AnyView`],
+/// positional and keyed alike) and [`rebuild_child`]'s (single-child wrappers,
+/// through [`rebuild_child_tracked`]). A fresh widget swapped in at a
+/// still-captured index/pod never saw the original `Down`, so its stale `active`
+/// path is dropped without a synthetic `Cancel` (there is nothing armed to
+/// unwind). Detection has two halves:
+///
+/// - the element's widget [`TypeId`](std::any::TypeId) compared across the
+///   rebuild (see `widget_type_id`): the *inner* widget's for an [`AnyView`]
+///   element, so an `AnyView` child reports exactly the swaps it always has, and
+///   `V::Element`'s own for a concrete child, which no rebuild can change;
+/// - the element-replaced signal, collected by running the nested rebuild as a
+///   [`BuildCtx::track_element_replaced`] scope: an
+///   [`Either`](crate::Either) / `EitherOfN` child (or one nested inline inside
+///   an `AnyView` or another enum) keeps its element type across an arm swap
+///   and reports the swap through [`BuildCtx::mark_element_replaced`] instead.
+///   This pod is the nearest scope, so it consumes the signal; a pod deeper in
+///   the swapped subtree ran its own scope and consumed its own.
+///
+/// **This is the descent that extends the focus chain.** The nested rebuild runs
+/// under [`BuildCtx::with_focus_link`]`(pod.holds_live_focus(), …)`, so a container
+/// deeper in the tree sees `ctx.has_focus()` == "is the whole chain from the root
+/// to me focused" — the value the orphan-marking sites gate on. Every route into
+/// a child's `rebuild`/`teardown` funnels through here (or through
+/// [`teardown_child`]), which is what makes the chain complete through arbitrary
+/// nesting.
 fn rebuild_child_swap<State: 'static, V: View<State>>(
     prev: &V,
     next: &V,
@@ -724,7 +728,7 @@ fn cancel_active_children(pods: &mut [ChildPod], ctx: &BuildCtx<'_>) {
 /// rule among themselves. A structural-change-free rebuild leaves every recorded
 /// path untouched, so an ordinary every-frame rebuild never breaks a captured
 /// drag or dismisses the keyboard for an unchanged child. A "swap" here is
-/// whatever `rebuild_child_tracked` reports: an [`AnyView`] concrete-type change,
+/// whatever `rebuild_child_swap` reports: an [`AnyView`] concrete-type change,
 /// or an [`Either`](crate::Either) / `EitherOfN` arm swap inside the child
 /// (reported through [`BuildCtx::mark_element_replaced`]) — both replace the
 /// widget.
@@ -780,6 +784,33 @@ fn slot_keys<C>(children: &[C], key_of: impl Fn(&C) -> Option<ChildKey>) -> Vec<
             }
         })
         .collect()
+}
+
+/// The cutoff for children matched by order: from this index on, a child's pod
+/// may hold other content than before, so its recorded focus and capture are no
+/// longer its own. `None` when nothing moved.
+///
+/// Matching by order cannot tell a replacement from a removal or insertion that
+/// moved later children onto other widgets, so the rule reads the two signs:
+///
+/// - **The number of children matched by order changed:** from the first swap of
+///   either kind (`first_swap`).
+/// - **The number held:** from the first concrete-type change
+///   (`first_type_change`). An enum arm swap leaves its slot the same branch
+///   point, so it moves no sibling.
+///
+/// A swapped child before the cutoff clears only its own slot. A changed count
+/// with no swap cuts nothing: the tail is fresh pods, or torn down.
+fn shifted_from(
+    count_changed: bool,
+    first_swap: Option<usize>,
+    first_type_change: Option<usize>,
+) -> Option<usize> {
+    if count_changed {
+        first_swap
+    } else {
+        first_type_change
+    }
 }
 
 /// The positional reconciler: common indices rebuild in place, a grown tail is
@@ -850,17 +881,10 @@ fn rebuild_children_positional<State: 'static, C>(
     }
     // Every swapped index is `< common <= pods.len()`. `ctx` carries the chain
     // down to *this container*; each pod's own flag is ANDed onto it inside.
-    // From `shifted_from` on, a pod may hold other content than before: a type
-    // change always (it may be a removal that pulled the tail up), and any swap
-    // when the length changed too. Arm swaps before it shifted nothing and
-    // clear exactly their own slot; a pure length change cancels nothing (fresh
-    // tail; a truncated active pod was cancelled in `teardown_child`).
-    let shifted_from = if length_changed {
-        swapped.first().copied()
-    } else {
-        first_type_change
-    };
-    let cut = shifted_from.unwrap_or(pods.len());
+    // Swapped pods before the cutoff (see `shifted_from`) clear their own slot
+    // only; a truncated active pod was cancelled in `teardown_child`.
+    let cut = shifted_from(length_changed, swapped.first().copied(), first_type_change)
+        .unwrap_or(pods.len());
     for &i in swapped.iter().take_while(|&&i| i < cut) {
         cancel_active_children(std::slice::from_mut(&mut pods[i]), ctx);
     }
@@ -1003,20 +1027,16 @@ fn rebuild_children_keyed<State: 'static, C>(
     }
 
     // The positional rule over the unkeyed children (see
-    // `rebuild_children_positional`): from `shifted_from` on, one may hold other
-    // content than before. A swapped pod was cleared above, so its fresh widget
+    // `shifted_from`): from the cutoff on, one may hold other content than
+    // before. A swapped pod was cleared above, so its fresh widget
     // sees no `Cancel`; a keyed pod in between kept its identity and is skipped.
     let unkeyed = |keys: &[SlotKey]| {
         keys.iter()
             .filter(|key| matches!(key, SlotKey::Ordinal(_)))
             .count()
     };
-    let shifted_from = if unkeyed(prev_keys) != unkeyed(next_keys) {
-        first_swap
-    } else {
-        first_type_change
-    };
-    if let Some(from) = shifted_from {
+    let count_changed = unkeyed(prev_keys) != unkeyed(next_keys);
+    if let Some(from) = shifted_from(count_changed, first_swap, first_type_change) {
         for (pod, key) in new_pods.iter_mut().zip(next_keys).skip(from) {
             if matches!(key, SlotKey::Ordinal(_)) {
                 cancel_active_children(std::slice::from_mut(pod), ctx);
