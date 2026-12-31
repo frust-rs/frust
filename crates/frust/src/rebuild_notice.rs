@@ -1,5 +1,7 @@
 //! The notice a root shows once its view panicked (`RenderRoot::rebuild`), built from baseline
-//! widgets with fixed colours so it reads with or without a theme. Only unwinding builds reach it.
+//! widgets with fixed colours so it reads with or without a theme. It appears on Android and iOS
+//! only, in unwinding builds: their shells catch the panic and rebuild the same root on the next
+//! frame. A desktop app exits at the panic, and the browser traps before the root records it.
 
 use std::sync::Once;
 
@@ -29,11 +31,19 @@ pub(crate) fn install() {
 }
 
 /// Replace the notice shown in place of a tree whose build or rebuild panicked. By default an app
-/// started through this crate shows the panic message on a dark red ground.
+/// started with [`app!`](crate::app) shows the panic message on a dark red ground.
+///
+/// The notice appears on Android and iOS, in unwinding builds, once a running app panics in the
+/// root's build closure or in a view's build or rebuild. A panic in the very first build still
+/// fails the app's start there and leaves the screen blank. Nothing is shown elsewhere: a desktop
+/// app exits at the panic, the browser traps, and release profiles abort.
+///
+/// An app that calls [`android_app!`](crate::android_app) or [`ios_app!`](crate::ios_app) itself
+/// gets a blank notice unless it calls this. The `testing` driver installs none.
 ///
 /// `build` is process-wide and the last call wins, whether it runs before or after the app starts.
 /// The widget it returns must be static: it outlives the app's view, so none of its callbacks may
-/// need app state. Only unwinding builds get this far; release profiles abort at the panic.
+/// need app state.
 pub fn set_rebuild_failure_notice(
     build: fn(&RebuildFailure, &mut BuildCtx<'_>) -> Box<dyn Widget>,
 ) {

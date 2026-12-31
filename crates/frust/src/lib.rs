@@ -2839,6 +2839,7 @@ pub use frust_shell_web as __frust_shell_web;
 pub fn __web_bootstrap() {
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Warn);
+    // No effect today: a panic traps on this target, so no root lives to show the notice.
     __install_rebuild_failure_notice();
 }
 
@@ -2893,8 +2894,10 @@ pub fn __install_default_selection_toolbar() {
 }
 
 /// Install the facade's rebuild-failure notice, once per process, keeping one the app already
-/// set with [`set_rebuild_failure_notice`]. Reached from every start path: the desktop choke
-/// point, [`app!`]'s Android and iOS closures, and [`__web_bootstrap`].
+/// set with [`set_rebuild_failure_notice`]. Reached from [`app!`]'s Android and iOS closures, the
+/// only places it has an effect, and from the desktop choke point and [`__web_bootstrap`], where a
+/// panic ends the app before any notice. An app calling [`android_app!`] or [`ios_app!`] directly
+/// does not reach it and gets the blank notice; neither does the `testing` driver.
 #[doc(hidden)]
 pub fn __install_rebuild_failure_notice() {
     rebuild_notice::install();
@@ -3212,6 +3215,7 @@ where
 {
     __install_desktop_logger();
     __install_default_selection_toolbar();
+    // No effect today: the desktop shell catches no panic, so the process exits at it.
     __install_rebuild_failure_notice();
     let extensions = desktop_extensions(&config);
     frust_shell_desktop::run_desktop_with(state, build, config, extensions)

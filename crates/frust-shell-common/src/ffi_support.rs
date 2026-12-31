@@ -5,7 +5,7 @@
 //! (a shell's FFI boundary and per-frame driver) is platform-gated.
 
 use std::any::Any;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use frust_core::WindowMetrics;
 use frust_core::insets::{
@@ -445,6 +445,37 @@ pub fn guard<T>(what: &str, default: T, f: impl FnOnce() -> T) -> T {
             default
         }
     }
+}
+
+/// Run a handle's first rebuild, containing a panic that poisoned the root, so
+/// the handle is still built and its first frame's rebuild shows the notice.
+///
+/// Without this the unwind would drop the poisoned root together with the
+/// half-built handle, no frame would ever run, and the screen would stay blank.
+///
+/// `rebuild` drives `app`; `poisoned` then tells whether `app`'s root recorded
+/// the failure (`RenderRoot::rebuild_failure`). A contained panic is logged once
+/// at `error`, its payload as text by [`guard`]'s rule. A panic that did not
+/// poison the root is resumed unlogged, for the [`guard`] around the entry
+/// point. Under `panic = "abort"` nothing is caught.
+pub fn contain_first_rebuild<A: ?Sized>(
+    app: &mut A,
+    rebuild: impl FnOnce(&mut A),
+    poisoned: impl FnOnce(&A) -> bool,
+) {
+    // Unwind safety: a poisoned root is never diffed again, only torn down, and
+    // any other half-updated state goes with the unwind that is resumed here.
+    let Err(payload) = catch_unwind(AssertUnwindSafe(|| rebuild(app))) else {
+        return;
+    };
+    if !poisoned(app) {
+        resume_unwind(payload);
+    }
+    let message = payload_text(&*payload);
+    log::error!(
+        "frust-shell: panic caught in the first rebuild; the first frame replaces the tree: \
+         {message}"
+    );
 }
 
 /// Run a shell-spawned render-thread body, catching any panic so the thread
@@ -1181,6 +1212,62 @@ mod tests {
                     .to_string()
             )]
         );
+    }
+
+    /// Stands in for an app tree: whether its root is poisoned, and its rebuilds.
+    #[derive(Default)]
+    struct FakeApp {
+        poisoned: bool,
+        rebuilds: usize,
+    }
+
+    fn first_rebuild(app: &mut FakeApp, rebuild: impl FnOnce(&mut FakeApp)) {
+        contain_first_rebuild(app, rebuild, |app| app.poisoned);
+    }
+
+    #[test]
+    fn a_first_rebuild_that_poisoned_the_root_returns_and_logs_once() {
+        let mut app = FakeApp::default();
+        let lines = logged_by(|| {
+            first_rebuild(&mut app, |app| {
+                app.rebuilds += 1;
+                app.poisoned = true;
+                panic!("the page broke");
+            });
+        });
+        assert_eq!(app.rebuilds, 1);
+        assert_eq!(
+            lines,
+            [(
+                log::Level::Error,
+                "frust-shell: panic caught in the first rebuild; the first frame replaces the \
+                 tree: the page broke"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_first_rebuild_that_panicked_without_poisoning_re_raises_its_payload() {
+        let mut app = FakeApp::default();
+        let mut raised = None;
+        let lines = logged_by(|| {
+            raised = catch_unwind(AssertUnwindSafe(|| {
+                first_rebuild(&mut app, |_| panic!("not the root"));
+            }))
+            .err();
+        });
+        let payload = raised.expect("the panic goes on to the caller");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"not the root"));
+        assert!(lines.is_empty(), "the outer guard logs it: {lines:?}");
+    }
+
+    #[test]
+    fn a_first_rebuild_that_does_not_panic_is_untouched() {
+        let mut app = FakeApp::default();
+        let lines = logged_by(|| first_rebuild(&mut app, |app| app.rebuilds += 1));
+        assert_eq!(app.rebuilds, 1);
+        assert!(lines.is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use frust::authoring::{
     BuildCtx, ChangeFlags, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton,
     PointerEvent, PointerPhase,
 };
-use frust::{RebuildFailure, RebuildStage, View, WindowEdgeInsets, WindowInsets};
+use frust::{Component, RebuildFailure, RebuildStage, View, WindowEdgeInsets, WindowInsets};
 use frust_core::{BoxConstraints, FrameTime, InspectDetail, RenderRoot, TextInspect, Widget};
 use frust_scene::GlyphRun;
 use frust_text::TextContext;
@@ -262,4 +262,41 @@ fn a_view_that_panics_on_a_rebuild_leaves_the_panic_message_on_screen() {
         matches!(node.detail, Some(InspectDetail::Text(t)) if t.text == "index out of bounds: the len is 0")
     });
     assert!(shown);
+}
+
+struct BrokenRoot;
+
+impl Component for BrokenRoot {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        if true {
+            panic!("the root component broke");
+        }
+        frust::text("never shown")
+    }
+}
+
+/// The build closure here is the one `app!` generates, `__frust_root_build` over the component.
+#[test]
+fn a_root_component_that_panics_on_its_first_build_shows_the_notice() {
+    frust::__install_rebuild_failure_notice();
+    let mut build = |state: &mut ()| frust::__frust_root_build(&BrokenRoot, state);
+    let mut root = RenderRoot::new();
+    let caught = catch_unwind(AssertUnwindSafe(|| root.rebuild(&mut build, &mut ())));
+    assert!(caught.is_err(), "the component's panic reaches the caller");
+
+    root.rebuild(&mut build, &mut ());
+    root.layout_with_text(PHONE, &mut TextContext::new());
+    let shown: Vec<String> = root
+        .inspect()
+        .into_iter()
+        .filter_map(|node| match node.detail {
+            Some(InspectDetail::Text(text)) => Some(text.text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, [WHILE_BUILDING, "the root component broke", CLOSING]);
 }
