@@ -160,12 +160,26 @@ fn run_in_project(
     // under `--no-hot`).
     if watch {
         return match device_id.as_deref() {
-            None => {
-                run_desktop_fallback(runner, &info, &extra_features, watch, no_hot, hooks.watch)
-            }
+            None => run_desktop_fallback(
+                runner,
+                &info,
+                &extra_features,
+                watch,
+                no_hot,
+                hooks.watch,
+                project_dir,
+            ),
             Some(id) => {
                 let device = resolve_watch_device(runner, id, verbose)?;
-                run_watch_on_device(runner, &device, &info, &extra_features, no_hot, hooks.watch)
+                run_watch_on_device(
+                    runner,
+                    project_dir,
+                    &device,
+                    &info,
+                    &extra_features,
+                    no_hot,
+                    hooks.watch,
+                )
             }
         };
     }
@@ -204,9 +218,17 @@ fn run_in_project(
             if debug_signed {
                 bail!(DEBUG_SIGNED_DEVICE_REJECTION);
             }
-            run_desktop_fallback(runner, &info, &extra_features, watch, no_hot, hooks.watch)
+            run_desktop_fallback(
+                runner,
+                &info,
+                &extra_features,
+                watch,
+                no_hot,
+                hooks.watch,
+                project_dir,
+            )
         }
-        DeviceSelection::Auto(device) => run_on_device_in(
+        DeviceSelection::Auto(device) => run_on_device(
             runner,
             project_dir,
             &device,
@@ -214,9 +236,14 @@ fn run_in_project(
             &extra_features,
             debug_signed,
         ),
-        DeviceSelection::Ambiguous(candidates) => {
-            select_from_prompt(runner, &candidates, &info, &extra_features, debug_signed)
-        }
+        DeviceSelection::Ambiguous(candidates) => select_from_prompt(
+            runner,
+            project_dir,
+            &candidates,
+            &info,
+            &extra_features,
+            debug_signed,
+        ),
         DeviceSelection::Error(message) => bail!(message),
     }
 }
@@ -227,23 +254,10 @@ const DEBUG_SIGNED_DEVICE_REJECTION: &str = "--debug-signed signs with the Andro
      needs an Android device; connect one or name it with -d, or drop --debug-signed";
 
 /// Dispatches a resolved [`Device`] to its platform's mode/flavor-aware
-/// drive pipeline for the project in the current directory
-/// ([`run_on_device_in`]).
-fn run_on_device(
-    runner: &dyn ProcessRunner,
-    device: &Device,
-    info: &BuildInfo,
-    extra_features: &[String],
-    debug_signed: bool,
-) -> Result<u8> {
-    let cwd = std::env::current_dir().context("reading current directory")?;
-    run_on_device_in(runner, &cwd, device, info, extra_features, debug_signed)
-}
-
-/// [`run_on_device`] for the project at `project_dir`, after
+/// drive pipeline for the project at `project_dir`, after
 /// [`prepare_native_build`] has brought its Android/iOS wiring up to date and
 /// found no plugin edit pending.
-fn run_on_device_in(
+fn run_on_device(
     runner: &dyn ProcessRunner,
     project_dir: &Path,
     device: &Device,
@@ -362,6 +376,7 @@ impl WatchedDevice {
 /// hot patching needs a debug build.
 fn run_watch_on_device(
     runner: &dyn ProcessRunner,
+    project_dir: &Path,
     device: &Device,
     info: &BuildInfo,
     extra_features: &[String],
@@ -388,21 +403,20 @@ fn run_watch_on_device(
             watched.session_seam()
         );
     }
-    let cwd = std::env::current_dir().context("reading current directory")?;
     let lane = match watched {
         WatchedDevice::Android => NativeLane::Android,
         WatchedDevice::Simulator => NativeLane::Ios,
     };
     prepare_native_build(
         runner,
-        &cwd,
+        project_dir,
         lane,
         &mut |line| println!("{line}"),
         &mut |line| eprintln!("{line}"),
     )?;
     match watched {
-        WatchedDevice::Android => run_android_watch(&cwd, device, info, no_hot, hooks),
-        WatchedDevice::Simulator => run_simulator_watch(&cwd, device, info, no_hot, hooks),
+        WatchedDevice::Android => run_android_watch(project_dir, device, info, no_hot, hooks),
+        WatchedDevice::Simulator => run_simulator_watch(project_dir, device, info, no_hot, hooks),
     }
 }
 
@@ -600,10 +614,18 @@ fn run_desktop_fallback(
     watch: bool,
     no_hot: bool,
     hooks: WatchHooks,
+    project_dir: &Path,
 ) -> Result<u8> {
     println!("No Android device connected; falling back to `cargo run` (desktop preview).");
-    let cwd = std::env::current_dir().context("reading current directory")?;
-    run_desktop_fallback_in(runner, info, extra_features, watch, no_hot, hooks, &cwd)
+    run_desktop_fallback_in(
+        runner,
+        info,
+        extra_features,
+        watch,
+        no_hot,
+        hooks,
+        project_dir,
+    )
 }
 
 /// Builds and stages the native libraries `root` declares, and stages its
@@ -662,13 +684,10 @@ fn run_desktop_fallback_in(
     preflight_desktop_resolve(runner, info, &plan, &cwd)?;
     stage_desktop_run(runner, info, &cwd)?;
     let mut on_line = |line: &str| println!("{line}");
-    // `cwd` is `None` rather than `plan.cwd`: the plan's working directory IS
-    // this process's current directory (that is what it was resolved from), so
-    // inheriting it keeps the spawn byte-identical to the pre-convergence one.
     let out = runner.run_streaming(
         &plan.program,
         &arg_refs(&plan.args),
-        None,
+        Some(&plan.cwd),
         &env_refs(&env),
         &mut on_line,
     )?;
@@ -1548,16 +1567,17 @@ fn drain_available_lines(current: &mut Option<RunningApp>, on_line: &mut dyn FnM
 
 /// Spawn one streamed desktop-preview child from a resolved plan — the single
 /// spawn shape both the plain fallback and the `--watch` loop's relaunches use.
-///
-/// `cwd` is `None` for the same reason [`run_desktop_fallback`]'s own spawn
-/// passes it: the plan's working directory is this process's current
-/// directory.
 fn spawn_preview(
     runner: &dyn ProcessRunner,
     plan: &DesktopPlan,
     env: &[(String, String)],
 ) -> Result<StreamHandle> {
-    runner.spawn_streaming(&plan.program, &arg_refs(&plan.args), None, &env_refs(env))
+    runner.spawn_streaming(
+        &plan.program,
+        &arg_refs(&plan.args),
+        Some(&plan.cwd),
+        &env_refs(env),
+    )
 }
 
 /// The env pairs [`run_desktop_fallback`]'s `cargo run` is spawned with: the
@@ -2387,6 +2407,7 @@ fn relaunch_loop(
 
 fn select_from_prompt(
     runner: &dyn ProcessRunner,
+    project_dir: &Path,
     candidates: &[Device],
     info: &BuildInfo,
     extra_features: &[String],
@@ -2416,6 +2437,7 @@ fn select_from_prompt(
 
     run_on_device(
         runner,
+        project_dir,
         &candidates[index],
         info,
         extra_features,
@@ -2697,6 +2719,7 @@ mod tests {
         let runner = FakeProcessRunner::new();
         let err = run_on_device(
             &runner,
+            &std::env::current_dir().unwrap(),
             &ios_physical_device(),
             &release_info(),
             NO_EXTRA,
@@ -2747,6 +2770,7 @@ mod tests {
         let runner = FakeProcessRunner::new();
         let err = run_on_device(
             &runner,
+            &std::env::current_dir().unwrap(),
             &ios_physical_device(),
             &debug_info(),
             NO_EXTRA,
@@ -3400,6 +3424,7 @@ mod tests {
             false,
             false,
             WatchHooks::fake(),
+            &std::env::current_dir().unwrap(),
         )
         .unwrap();
         assert_eq!(out, 0);
@@ -4041,6 +4066,7 @@ mod tests {
             false,
             false,
             WatchHooks::fake(),
+            &std::env::current_dir().unwrap(),
         )
         .unwrap();
         assert_eq!(out, 0);
@@ -4068,6 +4094,7 @@ mod tests {
             let device = ios_physical_device();
             let err = run_watch_on_device(
                 &runner,
+                &std::env::current_dir().unwrap(),
                 &device,
                 &debug_info(),
                 NO_EXTRA,
@@ -4189,20 +4216,7 @@ mod tests {
     /// A project whose lockfile resolves `frust-ui` at `version`.
     fn project_locked_at(tag: &str, version: &str) -> std::path::PathBuf {
         let dir = wiring_project(tag);
-        std::fs::write(
-            dir.join("Cargo.toml"),
-            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
-             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("Cargo.lock"),
-            format!(
-                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
-                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-            ),
-        )
-        .unwrap();
+        super::super::doctor::write_locked_app(&dir, version);
         dir
     }
 
@@ -4253,6 +4267,38 @@ mod tests {
         let (notes, err) = run_notes(&FakeProcessRunner::new(), &dir, Some("web"));
         assert!(notes.is_empty(), "{notes:?}");
         assert!(err.contains("frust-shell-web"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The desktop lanes read and run the project the command was given, not
+    /// the process's current directory.
+    #[test]
+    fn the_desktop_lanes_use_the_project_directory() {
+        let dir = project_locked_at("desktop-project-dir", env!("CARGO_PKG_VERSION"));
+        for watch in [false, true] {
+            let runner = FakeProcessRunner::new();
+            let _ = run_in_project(
+                &runner,
+                BuildFlags {
+                    build: BuildArgs {
+                        release: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                None,
+                watch,
+                false,
+                false,
+                true,
+                RunHooks::fake(),
+                &dir,
+                &mut |_| {},
+            );
+            if !watch {
+                assert_eq!(runner.recorded_cwd(), Some(dir.clone()));
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5420,6 +5466,7 @@ mod tests {
         for info in [profile_info(), release_info()] {
             let err = run_watch_on_device(
                 &runner,
+                &std::env::current_dir().unwrap(),
                 &fake_android(),
                 &info,
                 NO_EXTRA,
@@ -5431,6 +5478,7 @@ mod tests {
         }
         let err = run_watch_on_device(
             &runner,
+            &std::env::current_dir().unwrap(),
             &fake_android(),
             &debug_info(),
             &["extra".to_string()],
@@ -6439,6 +6487,7 @@ mod tests {
         for info in [profile_info(), release_info()] {
             let err = run_watch_on_device(
                 &runner,
+                &std::env::current_dir().unwrap(),
                 &fake_simulator(),
                 &info,
                 NO_EXTRA,
@@ -6454,6 +6503,7 @@ mod tests {
         }
         let err = run_watch_on_device(
             &runner,
+            &std::env::current_dir().unwrap(),
             &fake_simulator(),
             &debug_info(),
             &["extra".to_string()],
@@ -6604,6 +6654,7 @@ mod tests {
             };
             let err = run_watch_on_device(
                 &FakeProcessRunner::new(),
+                &std::env::current_dir().unwrap(),
                 &ios_physical_device(),
                 &debug_info(),
                 NO_EXTRA,
@@ -6672,7 +6723,7 @@ mod discovered_plugin_tests {
         let fx = Fixture::new("run-pending");
         let before = fx.tracked();
         let runner = fx.runner();
-        let err = run_on_device_in(
+        let err = run_on_device(
             &runner,
             &fx.app,
             &android_emulator(),
@@ -6704,7 +6755,7 @@ mod discovered_plugin_tests {
         fx.unwire();
         let tracked = fx.tracked();
         let runner = fx.runner();
-        let err = run_on_device_in(
+        let err = run_on_device(
             &runner,
             &fx.app,
             &android_emulator(),

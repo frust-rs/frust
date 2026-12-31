@@ -326,11 +326,11 @@ fn missing_thread_screen(thread_id: &str) -> FlexView<HuddleState> {
 
 /// The loaded body: the root bubble, then either the empty-thread state or
 /// the "N replies" divider plus the keyed reply list. The reply list is its
-/// own nested `FlexView` rather than flattened into this one — keyed
-/// reconciliation is all-or-nothing per list (see
-/// `docs/CODE_STANDARDS.md`'s Interaction Semantics), and the root bubble/
-/// divider above it are deliberately unkeyed (positional; there's only ever
-/// one of each).
+/// own nested `FlexView` rather than flattened into this one, keeping the
+/// keyed replies apart from the root bubble and divider above them, which are
+/// deliberately unkeyed (positional; there's only ever one of each). A list
+/// may mix the two (keyed children match by key, unkeyed ones by order among
+/// themselves); the nesting is for readability here, not a requirement.
 fn thread_content(
     controller: &Arc<MessagesController>,
     root: &FeedMessage,

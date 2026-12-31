@@ -50,9 +50,10 @@ pub(super) const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the host projects to — or why they could not be located. Informational
 /// too: it never moves the exit code. A "Plugins" heading follows it, listing
 /// built-in plugins the app depends on whose project edits are still pending
-/// (see [`plugin_lines`]); it is absent when nothing is pending. Last comes one
+/// (see [`plugin_lines`]); it is absent when nothing is pending. Then comes one
 /// row comparing this CLI's version with the app's resolved `frust-ui`
-/// ([`frust_version_line`]), informational as well.
+/// ([`frust_version_line`]), and, for a project with an iOS `Info.plist`, one on
+/// its bundle name ([`ios_bundle_name_line`]); both informational as well.
 pub fn run_in(runner: &dyn ProcessRunner, verbose: bool) -> Result<u8> {
     let env = RealEnv;
     let ctx = DoctorCtx {
@@ -102,6 +103,9 @@ fn run_with(
     if let Some(line) = frust_version_line(project_dir) {
         println!("{line}");
     }
+    if let Some(line) = ios_bundle_name_line(project_dir) {
+        println!("{line}");
+    }
 
     exit_code(&results)
 }
@@ -112,6 +116,35 @@ fn frust_version_line(project_dir: &Path) -> Option<String> {
     project_dir.join("frust.toml").is_file().then(|| {
         frust_drive::doctor::check_frust_version(project_dir, CLI_VERSION).line(CLI_VERSION)
     })
+}
+
+/// The row on the bundle name in the project's `ios/Runner/Info.plist`;
+/// `None` when `project_dir` is no Frust project or has no such file.
+fn ios_bundle_name_line(project_dir: &Path) -> Option<String> {
+    if !project_dir.join("frust.toml").is_file() {
+        return None;
+    }
+    frust_drive::doctor::check_ios_bundle_name(project_dir).map(|found| found.line())
+}
+
+/// Writes into `dir` a `Cargo.toml` and a lockfile resolving `frust-ui` at
+/// `version`: the app fixture of the version-warning tests.
+#[cfg(test)]
+pub(super) fn write_locked_app(dir: &Path, version: &str) {
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
+         frust = { package = \"frust-ui\", version = \"0.6\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Cargo.lock"),
+        format!(
+            "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        ),
+    )
+    .unwrap();
 }
 
 /// Hands `on_line` the one warning `frust build` and `frust run` print before
@@ -637,20 +670,7 @@ mod tests {
     fn project_locked_at(tag: &str, version: &str) -> PathBuf {
         let dir = empty_dir(tag);
         std::fs::write(dir.join("frust.toml"), "").unwrap();
-        std::fs::write(
-            dir.join("Cargo.toml"),
-            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
-             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("Cargo.lock"),
-            format!(
-                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
-                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-            ),
-        )
-        .unwrap();
+        write_locked_app(&dir, version);
         dir
     }
 
@@ -686,6 +706,32 @@ mod tests {
         assert_eq!(frust_version_line(&other), None);
         let _ = std::fs::remove_dir_all(&same);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn the_bundle_name_row_needs_a_frust_project_with_an_ios_plist() {
+        let dir = empty_dir("bundle-name");
+        std::fs::write(dir.join("frust.toml"), "").unwrap();
+        assert_eq!(ios_bundle_name_line(&dir), None);
+
+        std::fs::create_dir_all(dir.join("ios/Runner")).unwrap();
+        std::fs::write(
+            dir.join("ios/Runner/Info.plist"),
+            "<key>CFBundleName</key>\n<string>$(PRODUCT_NAME)</string>\n",
+        )
+        .unwrap();
+        let line = ios_bundle_name_line(&dir).unwrap();
+        assert!(line.starts_with("[!] iOS bundle name: "), "{line}");
+        let runner = FakeProcessRunner::new();
+        let env = EmptyEnv;
+        assert_eq!(
+            run_with(&ctx(&runner, &env), &fixed(&[Status::Pass]), &dir, false),
+            0
+        );
+
+        std::fs::remove_file(dir.join("frust.toml")).unwrap();
+        assert_eq!(ios_bundle_name_line(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `frust.toml` plus an app with native-widgets whose Gradle include was

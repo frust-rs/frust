@@ -24,8 +24,9 @@ Rewrites (each one is type-preserving, or changes only an argument's type):
       `column()` / `row()` chained: `inflexible(X)` -> `.child(X')`,
       `flexible(N, X)` -> `.flex(N, X')`, `keyed(K, X)` -> `.keyed(K, X')`,
       anything else -> `.push(elem)`. A list mixing literal `keyed(..)` with
-      literal `inflexible`/`flexible` children is left alone (keyed flex lists
-      are all-or-nothing) and reported as a note.
+      literal `inflexible`/`flexible` children is left alone and reported as a
+      note. A list may mix them (keyed children match by key, unkeyed ones by
+      order among themselves), so the skip is a caution, not a rule.
   T5  (opt-in, `--t5` only) `api(.., vec![any(E1), .., any(En)], ..)` ->
       `api(.., vec![E1, .., En], ..)` when the `vec![..]` literal (n >= 1) is a
       whole argument of a list entry of the name list, of `Column`/`Row`/
@@ -1589,7 +1590,8 @@ def _t3(s, k, o, qual, cands, notes):
     kinds = {r[0][0] for r in rendered}
     if "keyed" in kinds and kinds & {"inflexible", "flexible"}:
         notes.append((s.line_of(s.t[k].start),
-                      "note: T3 skipped: FlexView::new list mixes keyed(..) with unkeyed children"))
+                      "note: T3 skipped: FlexView::new list mixes keyed(..) with unkeyed "
+                      "children (a caution, not a rule: a list may mix them)"))
         return
     builder = "column" if axis == "Vertical" else "row"
     res = _resolve_builder(s, k, o, "FlexView", builder, qual, notes, "T3")
