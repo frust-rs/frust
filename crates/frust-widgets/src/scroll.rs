@@ -166,7 +166,7 @@
 //!
 //! A `GestureDetector`'s recognised vertical or horizontal drag holds off only
 //! the surfaces that scroll across its axis
-//! ([`ambient_scroll_vetoes_by_axis`]), and through a second cell, the
+//! ([`ambient_drag_holds_by_axis`]), and through a second cell, the
 //! surface's [`DragHold`]. The veto cell is one flag whose last writer wins,
 //! so a drag that ended there would lower it under a pinch or a long press
 //! that still needs it, the pinch that just cancelled the drag included. The
@@ -636,6 +636,14 @@ impl Drop for MultiContactVetoGuard {
     }
 }
 
+/// Run `f` with `veto` alone on the veto stack and no drag hold beside it: the
+/// seam a test stands in for a surface with. A scroll surface forwards through
+/// [`with_axis_scroll_veto`].
+#[cfg(test)]
+pub(crate) fn with_scroll_veto<R>(veto: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
+    push_scroll_veto(veto, f)
+}
+
 /// Run `f` (a `Down` forward into this surface's own children) with `veto`
 /// installed as the ambient multi-contact veto cell, so a recognizer reached
 /// underneath that opts into the gesture's other contacts can capture it and
@@ -643,19 +651,19 @@ impl Drop for MultiContactVetoGuard {
 ///
 /// The `multi_contact_veto` borrow is released *before* `f` runs, mirroring
 /// [`with_scroll_claim`].
-pub(crate) fn with_scroll_veto<R>(veto: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
+fn push_scroll_veto<R>(veto: &Rc<Cell<bool>>, f: impl FnOnce() -> R) -> R {
     thread_state::with(|locals| locals.multi_contact_veto.borrow_mut().push(Rc::clone(veto)));
     let _guard = MultiContactVetoGuard;
     f()
 }
 
-/// Pops `axis_veto` on drop, as [`MultiContactVetoGuard`] does its stack.
-struct AxisVetoGuard;
+/// Pops `axis_drag_holds` on drop, as [`MultiContactVetoGuard`] does its stack.
+struct AxisDragHoldGuard;
 
-impl Drop for AxisVetoGuard {
+impl Drop for AxisDragHoldGuard {
     fn drop(&mut self) {
         let _ = thread_state::try_with(|locals| {
-            locals.axis_veto.borrow_mut().pop();
+            locals.axis_drag_holds.borrow_mut().pop();
         });
     }
 }
@@ -683,17 +691,29 @@ impl DragHold {
     }
 }
 
-/// [`with_scroll_veto`] for a surface scrolling along `axis`, whose drag hold
-/// is listed with that axis for [`ambient_scroll_vetoes_by_axis`].
+/// Run `f` (a scroll surface's `Down` forward into its children) with both of
+/// its cells ambient: `veto` as the multi-contact veto cell and `hold`, listed
+/// with the `axis` the surface scrolls along, for
+/// [`ambient_drag_holds_by_axis`].
+///
+/// Every scroll surface must forward its `Down` through this function. A
+/// recognised axis drag holds a surface off only through the hold listed here,
+/// so a surface that pushed its veto cell alone would take a drag over that it
+/// has to stay out of. Outside tests nothing else pushes a veto cell.
 pub(crate) fn with_axis_scroll_veto<R>(
     axis: ScrollAxis,
     hold: &DragHold,
     veto: &Rc<Cell<bool>>,
     f: impl FnOnce() -> R,
 ) -> R {
-    thread_state::with(|locals| locals.axis_veto.borrow_mut().push((hold.clone(), axis)));
-    let _guard = AxisVetoGuard;
-    with_scroll_veto(veto, f)
+    thread_state::with(|locals| {
+        locals
+            .axis_drag_holds
+            .borrow_mut()
+            .push((hold.clone(), axis))
+    });
+    let _guard = AxisDragHoldGuard;
+    push_scroll_veto(veto, f)
 }
 
 /// The multi-contact veto cell of the scroll surface currently forwarding a
@@ -729,8 +749,16 @@ pub(crate) fn ambient_scroll_vetoes() -> Vec<Rc<Cell<bool>>> {
 /// drag hold and the axis it scrolls along. For a recognizer that owns its
 /// gesture against the surfaces of one axis only (a `GestureDetector`'s
 /// vertical or horizontal drag).
-pub(crate) fn ambient_scroll_vetoes_by_axis() -> Vec<(DragHold, ScrollAxis)> {
-    thread_state::with(|locals| locals.axis_veto.borrow().iter().rev().cloned().collect())
+pub(crate) fn ambient_drag_holds_by_axis() -> Vec<(DragHold, ScrollAxis)> {
+    thread_state::with(|locals| {
+        locals
+            .axis_drag_holds
+            .borrow()
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
+    })
 }
 
 /// What a surface sitting at `metrics` under `physics` claims it could do with

@@ -140,10 +140,10 @@ pub(crate) struct WidgetLocals {
     /// The **drag holds** of the same surfaces, each with the axis its surface
     /// scrolls along, innermost last: what a recognised axis drag reads to
     /// hold off only the surfaces across its axis
-    /// (`scroll::ambient_scroll_vetoes_by_axis`). A scroll surface pushes both
+    /// (`scroll::ambient_drag_holds_by_axis`). A scroll surface pushes both
     /// stacks together; the hold is a counter apart from the veto cell, so a
     /// drag that ends never lowers what another recognizer raised.
-    pub(crate) axis_veto: RefCell<Vec<(DragHold, ScrollAxis)>>,
+    pub(crate) axis_drag_holds: RefCell<Vec<(DragHold, ScrollAxis)>>,
 
     /// The viewports currently forwarding a primary `Down`, innermost last —
     /// what lets a nested viewport learn its enclosing surface's axis (the
@@ -161,7 +161,7 @@ impl WidgetLocals {
             scroll_claim: RefCell::new(Vec::new()),
             drag_claim: RefCell::new(Vec::new()),
             multi_contact_veto: RefCell::new(Vec::new()),
-            axis_veto: RefCell::new(Vec::new()),
+            axis_drag_holds: RefCell::new(Vec::new()),
             viewport_frames: RefCell::new(Vec::new()),
         }
     }
@@ -216,7 +216,7 @@ mod tests {
                 l.multi_contact_veto
                     .borrow_mut()
                     .push(Rc::new(Cell::new(true)));
-                l.axis_veto
+                l.axis_drag_holds
                     .borrow_mut()
                     .push((DragHold::default(), ScrollAxis::Vertical));
                 l.viewport_frames.borrow_mut().push(Rc::new(AxisFrame {
