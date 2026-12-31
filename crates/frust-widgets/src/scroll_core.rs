@@ -80,7 +80,7 @@ use crate::physics::{
 use crate::scroll::{
     InnerScrollState, METRICS_FALLBACK_DPR, SETTLE_DECAY, SETTLE_STOP_PX, ScrollInfo,
     ambient_scroll_claim, crossed_refresh_trigger, inner_claim_state, stretch_about_edge,
-    with_scroll_claim, with_scroll_veto,
+    with_axis_scroll_veto, with_scroll_claim,
 };
 use crate::scroll_controller::{
     AnimateTo, ControllerCommand, ItemAlignment, ScrollBinding, ScrollCommand, ScrollController,
@@ -284,7 +284,9 @@ pub struct ScrollSurfaceCore {
     /// The live multi-contact veto a nested recognizer (`pinch_detector`,
     /// [`crate::pan_zoom()`]'s child-owned-press branch) raises for the rest of
     /// this gesture while it tracks more than the claimant's own contact
-    /// (`scroll.rs`'s *Multi-contact veto*). Checked on every `Move` at the
+    /// (`scroll.rs`'s *Multi-contact veto*), or a recognizer that owns the
+    /// press with one contact, such as a drag recognised across this surface's
+    /// axis, holds until the press ends. Checked on every `Move` at the
     /// takeover site. Replaced with a fresh, unset cell on every `Down` (and
     /// again on `Up`/`Cancel`) so a stale recognizer handle from a previous
     /// gesture can never veto this one.
@@ -1593,6 +1595,7 @@ pub(crate) trait ScrollSurface {
         }
         let claim = Rc::new(Cell::new(InnerScrollState::default()));
         let veto = Rc::clone(&self.core().live_veto);
+        let axis = self.core().axis;
         // This surface's own drag-claim cell copies the ambient cell's
         // `host_defers` (a detector above opted into deferring to nested
         // drags), so the opt-in also reaches surfaces nested below this one.
@@ -1600,7 +1603,7 @@ pub(crate) trait ScrollSurface {
         let host_defers = drag_claim.get().host_defers;
         with_drag_claim(&drag_claim, || {
             with_scroll_claim(&claim, || {
-                with_scroll_veto(&veto, || self.forward_pointer(ctx, event))
+                with_axis_scroll_veto(axis, &veto, || self.forward_pointer(ctx, event))
             })
         });
         self.core_mut().inner_at_down = claim.get();

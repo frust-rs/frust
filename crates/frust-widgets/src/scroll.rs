@@ -158,6 +158,12 @@
 //! [`TOUCH_SLOP`](frust_core::TOUCH_SLOP) while the second
 //! finger was down takes over immediately once the veto lifts.
 //!
+//! A recognizer that owns its gesture once begun raises the same cell with a
+//! single contact down, and holds it until the press ends: a drag session or
+//! a followed long press on every enclosing surface, a `GestureDetector`'s
+//! recognised vertical or horizontal drag only on the surfaces that scroll
+//! across its axis ([`ambient_scroll_vetoes_by_axis`]).
+//!
 //! ## Yielding at an edge
 //!
 //! [`ScrollView::yield_drag_at_edge`] (and `ListView`'s builder of the same
@@ -348,7 +354,7 @@ use frust_core::accesskit::Role;
 use frust_core::{
     AnyView, BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, ImeState,
     InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    SemanticsCtx, View, Widget, any,
+    ScrollAxis, SemanticsCtx, View, Widget, any,
 };
 use frust_theme::Theme;
 use kurbo::{Affine, Point, Rect, Size};
@@ -632,6 +638,29 @@ pub(crate) fn with_scroll_veto<R>(veto: &Rc<Cell<bool>>, f: impl FnOnce() -> R) 
     f()
 }
 
+/// Pops `axis_veto` on drop, as [`MultiContactVetoGuard`] does its stack.
+struct AxisVetoGuard;
+
+impl Drop for AxisVetoGuard {
+    fn drop(&mut self) {
+        let _ = thread_state::try_with(|locals| {
+            locals.axis_veto.borrow_mut().pop();
+        });
+    }
+}
+
+/// [`with_scroll_veto`] for a surface scrolling along `axis`: `veto` is also
+/// listed with that axis, for [`ambient_scroll_vetoes_by_axis`].
+pub(crate) fn with_axis_scroll_veto<R>(
+    axis: ScrollAxis,
+    veto: &Rc<Cell<bool>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    thread_state::with(|locals| locals.axis_veto.borrow_mut().push((Rc::clone(veto), axis)));
+    let _guard = AxisVetoGuard;
+    with_scroll_veto(veto, f)
+}
+
 /// The multi-contact veto cell of the scroll surface currently forwarding a
 /// `Down` — the *nearest enclosing* one — or `None` outside that forward (a
 /// top-level surface's own `Down`, or any non-`Down` event).
@@ -659,6 +688,14 @@ pub(crate) fn ambient_scroll_vetoes() -> Vec<Rc<Cell<bool>>> {
             .cloned()
             .collect()
     })
+}
+
+/// Every scroll surface currently forwarding this `Down`, nearest first: its
+/// veto cell and the axis it scrolls along. For a recognizer that owns its
+/// gesture against the surfaces of one axis only (a `GestureDetector`'s
+/// vertical or horizontal drag).
+pub(crate) fn ambient_scroll_vetoes_by_axis() -> Vec<(Rc<Cell<bool>>, ScrollAxis)> {
+    thread_state::with(|locals| locals.axis_veto.borrow().iter().rev().cloned().collect())
 }
 
 /// What a surface sitting at `metrics` under `physics` claims it could do with
