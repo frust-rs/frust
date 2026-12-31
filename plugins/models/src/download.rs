@@ -1010,10 +1010,11 @@ mod tests {
                     head.push_str("\r\n");
                     let body = &s.body[start..];
                     let sent = s.truncate_to.map_or(body.len(), |t| t.min(body.len()));
+                    // Recorded before the response goes out: a client is done as soon as
+                    // it has `Content-Length` bytes, and the test then reads `seen`.
+                    log.lock().unwrap().push(headers);
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.write_all(&body[..sent]);
-                    drop(s);
-                    log.lock().unwrap().push(headers);
                 }
             });
             Server { addr, served, seen }
