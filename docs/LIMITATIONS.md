@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 470
+Entries: 472
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -31,7 +31,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 17 | Window, decoration, menu, installer, lifecycle and expanded-state accessibility limits of the macOS, Linux and Windows shells. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
-| [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
+| [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 21 | The file-dialogs and clipboard plugins on every platform. |
 | [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 9 | Hot patching, the in-app devtools service, metrics, Windows hot-run constraints and the rebuild-panic notice. |
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
 | [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 24 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
@@ -51,7 +51,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's `hvgl` fonts, decorations, size, untrusted fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |
 | [limitations/url-launcher-share.md](limitations/url-launcher-share.md) | 15 | The url-launcher, share, secure-storage and IAP plugins and deep-link hand-off. |
-| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 26 | Child sequences, focus wrappers, gesture arbitration, pen input, navigator back routing and test drivers. |
+| [limitations/view-reconcile-navigation.md](limitations/view-reconcile-navigation.md) | 27 | Child sequences, focus wrappers, gesture arbitration, pen input, navigator back routing, test drivers and unheard hint and live-region speech. |
 | [limitations/web-shell.md](limitations/web-shell.md) | 8 | The web shell and desktop pinch input. |
 
 ## Find an entry

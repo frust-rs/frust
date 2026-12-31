@@ -4,7 +4,8 @@
 //! the box-drawing/tofu coverage story), a vertical `glyph_rail`, a chip tab
 //! strip (`tab_chips`) whose chips close and reopen, and avatar size/accent
 //! variants plus status dots and corner badges. The tabs, segmented control and
-//! chip strip each repeat in the neutral selection tone.
+//! chip strip each repeat in the neutral selection tone, and a second chip
+//! strip uses the detached style.
 //!
 //! # Local demo state (deliberately not `CatalogState`)
 //!
@@ -61,8 +62,8 @@ use frust::{
     button, column, component, icons, row, text, use_context,
 };
 use frust_glyph::{
-    BadgeVariant, SelectionTone, glyph_rail, menu_header, menu_item, rail_item, show_glyph_menu,
-    status_dot, tab_chip, tab_chips,
+    BadgeVariant, SelectionTone, TabChipStyle, glyph_rail, menu_header, menu_item, rail_item,
+    show_glyph_menu, status_dot, tab_chip, tab_chips,
 };
 
 use super::anchor::{anchor_reporter, named_anchor};
@@ -643,6 +644,34 @@ impl Component for ShortTabChips {
     }
 }
 
+/// The detached chip style: bordered chips with a gap between them, the
+/// selected one marked by its raised fill.
+struct DetachedTabChips;
+
+/// The detached strip's chip labels, unique on the page.
+const DETACHED_CHIPS: [&str; 3] = ["diff", "build log", "preview"];
+
+impl Component for DetachedTabChips {
+    /// The selected chip.
+    type State = usize;
+
+    fn init(&self) -> usize {
+        0
+    }
+
+    fn build(&self, selected: &mut usize) -> impl View<usize> {
+        column()
+            .child(text("Detached chips").size(11.0))
+            .child(SizedBox(None, Some(6.0)))
+            .child(
+                tab_chips(DETACHED_CHIPS.map(tab_chip::<usize>).into())
+                    .style(TabChipStyle::Detached)
+                    .selected(Some(*selected))
+                    .on_select(|selected: &mut usize, i| *selected = i),
+            )
+    }
+}
+
 /// See the page-fn contract in [`crate::pages`].
 pub fn page(state: &CatalogState) -> impl View<CatalogState> {
     Padding(
@@ -685,8 +714,69 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> {
             .child(tab_chips_demo(state.nav.clone()))
             .child(gap(12.0))
             .child(component(ShortTabChips))
+            .child(gap(12.0))
+            .child(component(DetachedTabChips))
             .child(gap(20.0))
             .child(heading("Avatars"))
             .child(avatars_demo()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+
+    use frust_core::{InputEvent, PointerButton, PointerEvent, PointerPhase, RenderRoot};
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use kurbo::{Point, Size};
+    use reactive_graph::owner::Owner;
+
+    use frust::{AnyView, any};
+
+    use super::{DETACHED_CHIPS, page};
+    use crate::CatalogState;
+
+    #[test]
+    fn selecting_a_detached_chip_updates_the_selection() {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let ambient = Owner::new();
+        ambient.set();
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        // erasure: keep the RenderRoot root type is AnyView, shared by every page test
+        let mut logic = |s: &mut CatalogState| any(page(s));
+        let mut frame = |root: &mut RenderRoot<_, _>, state: &mut CatalogState| {
+            root.rebuild(&mut logic, state);
+            let tcx_any: &mut dyn Any = &mut tcx;
+            root.layout_with_text(Size::new(390.0, 3000.0), tcx_any);
+            // Each detached chip's selected state and window centre.
+            let nodes = root.semantics().nodes;
+            DETACHED_CHIPS.map(|label| {
+                let (_, node) = nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .unwrap_or_else(|| panic!("the page carries a chip {label:?}"));
+                let b = node.bounds().expect("chip bounds");
+                let centre = Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                (node.is_selected() == Some(true), centre)
+            })
+        };
+
+        let before = frame(&mut root, &mut state);
+        assert_eq!(before.map(|(selected, _)| selected), [true, false, false]);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            root.event(
+                &mut state,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: before[2].1,
+                    button: PointerButton::Primary,
+                }),
+            );
+        }
+        let after = frame(&mut root, &mut state);
+        assert_eq!(after.map(|(selected, _)| selected), [false, false, true]);
+    }
 }

@@ -310,10 +310,16 @@ impl Component for SaveCopy {
 
 | Call | When |
 |------|------|
-| `grant.release_added()` | after a one-off export into a picked folder: gives up only the access this pick newly took |
 | `grant.release()` | to forget the folder entirely: gives up all access, also for any other grant on it |
+| `grant.release_added()` | after a one-off export, when nothing else in the app uses the folder: gives up only the access this pick newly took |
+| `grant.release_added_write()` | when another part of the app may read the same folder: gives up only the write access this pick newly took, never read access |
 
-The two differ on Android only, where the app holds one persisted permission per
+`grant.added_access()` says what the pick newly took: `AddedAccess::None`, `Read`
+(read only, as for a new folder picked with `pick_folder`), `Write` (the app could
+already read it) or `ReadWrite`. It is taken at the pick and does not change when
+access is released later.
+
+`release` and `release_added` differ on Android only, where the app holds one persisted permission per
 folder, shared by every grant on it. `release_added` drops the read and write
 access that was not there before the pick: both for a new folder, write only for a
 folder already picked for reading, and nothing for a folder already picked for
@@ -325,6 +331,13 @@ Android caps the persisted permissions per app and drops the oldest beyond the
 cap, so a one-off export should give its grant back. Dropping a `FolderGrant`
 does not do it: call `release_added`. On iOS and desktop there is no persisted
 permission to share, and `release_added` does exactly what `release` does.
+
+On Android `release_added_write` drops the write access if this pick took it, and
+otherwise nothing. Other grants on the folder keep reading and lose writing. A
+folder the app held nothing on is left with a read-only persisted permission,
+which still counts toward the cap. On iOS and desktop `added_access` is always
+`AddedAccess::None`, and `release_added_write` releases nothing itself: it only
+consumes the grant, which is dropped like any other.
 
 ### Cancel and progress
 

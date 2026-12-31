@@ -31,6 +31,52 @@ pub(crate) fn added_access(requested: u8, held: i32) -> u8 {
         .fold(0, |added, bit| added | bit)
 }
 
+/// The [`AddedAccess`] that the bits a pick newly took stand for. Bits other than
+/// [`ACCESS_READ`] and [`ACCESS_WRITE`] are ignored.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn added_access_kind(added: u8) -> AddedAccess {
+    match (added & ACCESS_READ != 0, added & ACCESS_WRITE != 0) {
+        (false, false) => AddedAccess::None,
+        (true, false) => AddedAccess::Read,
+        (false, true) => AddedAccess::Write,
+        (true, true) => AddedAccess::ReadWrite,
+    }
+}
+
+/// The bits [`FolderGrant::release_added_write`] gives back out of the ones a pick newly took:
+/// the write bit when the pick added it, otherwise none.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn added_write_access(added: u8) -> u8 {
+    added & ACCESS_WRITE
+}
+
+/// What the pick that made a [`FolderGrant`] newly took, on top of what the app already held
+/// for that folder. See [`FolderGrant::added_access`].
+///
+/// ```
+/// use frust_file_dialogs::AddedAccess;
+///
+/// fn can_give_back_write(added: AddedAccess) -> bool {
+///     matches!(added, AddedAccess::Write | AddedAccess::ReadWrite)
+/// }
+/// assert!(can_give_back_write(AddedAccess::ReadWrite));
+/// assert!(!can_give_back_write(AddedAccess::None));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AddedAccess {
+    /// Nothing: the app already held what the pick asked for, the grant was
+    /// [restored](FolderGrant::restore), or the platform holds no persisted folder permission.
+    None,
+    /// Read access only, as when a folder the app held nothing on is picked with
+    /// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder).
+    Read,
+    /// Write access only: the app could already read the folder.
+    Write,
+    /// Both: the app held nothing on a folder picked for writing.
+    ReadWrite,
+}
+
 /// Access to a user-chosen folder, from
 /// [`FileDialog::pick_folder`](crate::FileDialog::pick_folder),
 /// [`FileDialog::pick_folder_for_writing`](crate::FileDialog::pick_folder_for_writing) or
@@ -152,8 +198,9 @@ impl FolderGrant {
     ///   folder returns a writable grant. [Releasing](Self::release) any grant on the folder
     ///   ends write access for it: another grant made earlier still answers `true` here, but
     ///   its `write_file` fails with [`FileDialogError::AccessLost`].
-    ///   [`release_added`](Self::release_added) does the same when that grant's pick is the
-    ///   one that took the write access.
+    ///   [`release_added`](Self::release_added) and
+    ///   [`release_added_write`](Self::release_added_write) do the same when that grant's
+    ///   pick is the one that took the write access.
     pub fn is_writable(&self) -> bool {
         backend::is_writable(self)
     }
@@ -237,7 +284,9 @@ impl FolderGrant {
     ///   [`restore`](Self::restore), which adds no access.
     ///
     /// A grant made on the folder after this pick shares the access this pick took, and loses
-    /// it here. Android caps the persisted permissions per app and drops the oldest beyond the
+    /// it here. Where the app may have made one, ask [`added_access`](Self::added_access) what
+    /// is at stake and use [`release_added_write`](Self::release_added_write), which never
+    /// takes read access away. Android caps the persisted permissions per app and drops the oldest beyond the
     /// cap, so an app that keeps the grant of every one-off export can lose a folder it still
     /// needs.
     ///
@@ -246,6 +295,71 @@ impl FolderGrant {
     /// not give up an Android permission.
     pub fn release_added(self) {
         backend::release_added(self.state, &self.token);
+    }
+
+    /// What the pick that made this grant newly took, on top of what the app already held for
+    /// the folder. Does not block.
+    ///
+    /// The answer is taken at the pick and is not asked again: releasing access later, through
+    /// this grant's folder or another grant on it, does not change it. A grant from
+    /// [`restore`](Self::restore) answers [`AddedAccess::None`].
+    ///
+    /// On iOS and desktop it is always [`AddedAccess::None`]: those platforms hold no
+    /// persisted permission for grants to share.
+    ///
+    /// ```no_run
+    /// use frust_file_dialogs::{AddedAccess, FileDialog};
+    ///
+    /// // Blocks: call inside `frust::spawn_blocking`.
+    /// if let Some(grant) = FileDialog::new().pick_folder_for_writing()? {
+    ///     if grant.added_access() == AddedAccess::None {
+    ///         // Nothing to give back after the export.
+    ///     }
+    /// }
+    /// # Ok::<(), frust_file_dialogs::FileDialogError>(())
+    /// ```
+    pub fn added_access(&self) -> AddedAccess {
+        backend::grant_added_access(&self.state)
+    }
+
+    /// Gives back only the write access the pick that made this grant newly took, and never
+    /// read access.
+    ///
+    /// Use it after a one-off export when something else in the app may have started reading
+    /// the folder since the pick, so [`release_added`](Self::release_added) would take that
+    /// read away. Use [`release_added`](Self::release_added) when nothing else in the app uses
+    /// the folder.
+    ///
+    /// On Android, when the pick added write access:
+    ///
+    /// - other grants on the folder keep reading and lose writing: one made earlier still
+    ///   answers `true` to [`is_writable`](Self::is_writable), but its
+    ///   [`write_file`](Self::write_file) fails with [`FileDialogError::AccessLost`];
+    /// - a folder the app held nothing on before the pick is left with a read-only persisted
+    ///   permission, which still counts toward Android's per-app cap on them.
+    ///
+    /// Otherwise it gives back nothing: the app could already write the folder, the pick was
+    /// for reading, or the grant is from [`restore`](Self::restore).
+    ///
+    /// On iOS and desktop there is no persisted write access to give back. Unlike
+    /// [`release_added`](Self::release_added), which there is [`release`](Self::release), this
+    /// releases nothing itself. It still consumes the grant, which is dropped like any other,
+    /// and on iOS a dropped grant leaves its security scope.
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use frust_file_dialogs::{FileDialog, WriteOptions};
+    ///
+    /// // Blocks: call inside `frust::spawn_blocking`.
+    /// if let Some(grant) = FileDialog::new().pick_folder_for_writing()? {
+    ///     let written = grant.write_file(Path::new("report.pdf"), "report.pdf", &WriteOptions::new());
+    ///     grant.release_added_write(); // also after a failed write
+    ///     written?;
+    /// }
+    /// # Ok::<(), frust_file_dialogs::FileDialogError>(())
+    /// ```
+    pub fn release_added_write(self) {
+        backend::release_added_write(self.state, &self.token);
     }
 }
 
@@ -769,6 +883,36 @@ mod tests {
             modified_unix_ms: None,
             location: EntryLocation::Path(path),
         }
+    }
+
+    #[test]
+    fn added_bits_map_to_the_access_they_stand_for() {
+        assert_eq!(added_access_kind(0), AddedAccess::None);
+        assert_eq!(added_access_kind(ACCESS_READ), AddedAccess::Read);
+        assert_eq!(added_access_kind(ACCESS_WRITE), AddedAccess::Write);
+        assert_eq!(
+            added_access_kind(ACCESS_READ | ACCESS_WRITE),
+            AddedAccess::ReadWrite
+        );
+    }
+
+    #[test]
+    fn each_pick_reports_what_it_added() {
+        let both = ACCESS_READ | ACCESS_WRITE;
+        let kind = |requested, held: u8| added_access_kind(added_access(requested, held.into()));
+        assert_eq!(kind(both, 0), AddedAccess::ReadWrite);
+        assert_eq!(kind(both, ACCESS_READ), AddedAccess::Write);
+        assert_eq!(kind(both, both), AddedAccess::None);
+        assert_eq!(kind(ACCESS_READ, 0), AddedAccess::Read);
+        assert_eq!(kind(ACCESS_READ, ACCESS_READ), AddedAccess::None);
+    }
+
+    #[test]
+    fn releasing_the_added_write_asks_for_the_write_bit_only_when_added() {
+        assert_eq!(added_write_access(ACCESS_READ | ACCESS_WRITE), ACCESS_WRITE);
+        assert_eq!(added_write_access(ACCESS_WRITE), ACCESS_WRITE);
+        assert_eq!(added_write_access(ACCESS_READ), 0);
+        assert_eq!(added_write_access(0), 0);
     }
 
     #[test]

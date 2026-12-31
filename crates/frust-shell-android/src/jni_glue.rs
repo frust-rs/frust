@@ -4501,6 +4501,56 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yPerformCu
     })
 }
 
+// ---------------------------------------------------------------------
+// The description seam. accesskit_android 0.9.1 publishes no node description
+// (a semantics hint), so the vendored `Delegate.java` adds it, finding the
+// node with the same `ACTION_FOCUS` probe as the custom actions. These two are
+// the delegate's own static natives, keyed by the host view and bound by name
+// (the adapter registers its own five). Both run on the UI thread and touch no
+// app handle.
+// ---------------------------------------------------------------------
+
+/// `Delegate.armDescriptionProbe`: arm the probe for the view `host` before the
+/// delegate sends the adapter its `ACTION_FOCUS` probe. `false` means no node
+/// has a description and the delegate skips the probe.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_accesskit_android_Delegate_armDescriptionProbe<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    host: JObject<'local>,
+) -> jboolean {
+    guard("armDescriptionProbe", false, || {
+        // SAFETY: `env` and `host` are this native call's own (see `bridge_jni`).
+        unsafe { bridge_jni(&env, &host) }.is_some_and(|(ak_env, ak_host)| {
+            AndroidAppHandle::a11y_arm_description(&ak_env, &ak_host)
+        })
+    })
+}
+
+/// `Delegate.takeDescription`: the probed node's description, or `null` when it
+/// has none or the probe captured nothing. The probe is always reset.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_accesskit_android_Delegate_takeDescription<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    host: JObject<'local>,
+) -> jstring {
+    guard("takeDescription", std::ptr::null_mut(), || {
+        // SAFETY: `env` and `host` are this native call's own (see `bridge_jni`).
+        let Some((ak_env, ak_host)) = (unsafe { bridge_jni(&env, &host) }) else {
+            return std::ptr::null_mut();
+        };
+        let Some(description) = AndroidAppHandle::a11y_take_description(&ak_env, &ak_host) else {
+            return std::ptr::null_mut();
+        };
+        env.with_env(|env| -> jni::errors::Result<JObject> {
+            Ok(JString::new(env, &description)?.into())
+        })
+        .resolve::<LogErrorAndDefault>()
+        .into_raw()
+    })
+}
+
 /// Arm the probe of the bridge `key` names; `false` for a dead handle.
 fn arm_custom_actions(key: BridgeKey) -> bool {
     crate::ffi_support::handle_is_live(key.0) && AndroidAppHandle::a11y_arm_custom_actions(key)

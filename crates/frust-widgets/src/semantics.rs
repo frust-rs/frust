@@ -40,6 +40,11 @@
 //! container node nor any node of the subtree is present in the published
 //! tree. The child still lays out, paints and receives events.
 //!
+//! # Live regions
+//!
+//! [`live(..)`](SemanticsView::live) marks the node so a screen reader speaks
+//! its label when it appears or changes, wherever focus is.
+//!
 //! # Adjustable controls
 //!
 //! The step builders ([`on_increment`](SemanticsView::on_increment), Flutter's `onIncrease`, and
@@ -64,7 +69,7 @@ use frust_core::{
 };
 use kurbo::{Point, Size};
 
-use frust_core::accesskit::{Action, CustomAction, Node, Role};
+use frust_core::accesskit::{Action, CustomAction, Live, Node, Role};
 
 use crate::authoring::{
     ErasedArgCallback, ErasedCallback, TypedArgCallback, erase_callback, erase_callback_arg,
@@ -103,6 +108,8 @@ struct Published {
     disabled: bool,
     /// `None` for a node that is not a disclosure.
     expanded: Option<bool>,
+    /// `None` publishes no live-region setting.
+    live: Option<Live>,
     /// `(id, label)` in call order, ids unique.
     custom_actions: Vec<(i32, String)>,
 }
@@ -177,6 +184,9 @@ impl Published {
         if let Some(expanded) = self.expanded {
             node.set_expanded(expanded);
         }
+        if let Some(live) = self.live {
+            node.set_live(live);
+        }
     }
 
     fn add_actions(&self, node: &mut Node) {
@@ -240,6 +250,7 @@ pub fn semantics<State: 'static, V: View<State>>(child: V) -> SemanticsView<Stat
             step: None,
             disabled: false,
             expanded: None,
+            live: None,
             custom_actions: Vec::new(),
         },
         on_click: None,
@@ -502,6 +513,39 @@ impl<State: 'static> SemanticsView<State> {
     /// of invoke, and this wrapper does not answer those two requests.
     pub fn expanded(mut self, expanded: impl Into<Option<bool>>) -> Self {
         self.props.expanded = expanded.into();
+        self
+    }
+
+    /// Mark the node as a live region, so that a screen reader speaks its text
+    /// while focus is somewhere else: a status such as "Done, five steps" or
+    /// "Download finished". [`Live::Polite`] waits for the current speech to
+    /// finish and [`Live::Assertive`] interrupts it. Unset, the default, the
+    /// node publishes no live setting.
+    ///
+    /// The text spoken is the node's [`label`](Self::label), so put it there
+    /// and not only in [`value`](Self::value). Nodes beneath a live wrapper
+    /// are live too: add [`merged(true)`](Self::merged) to a status line, or a
+    /// child that shows the same text is announced as well.
+    ///
+    /// An announcement happens when the node appears or its text changes, so
+    /// the same text twice in a row is silent: change the text, or remove the
+    /// node and add it again on a later rebuild. Nothing is spoken when no
+    /// screen reader is running. A [`hidden`](Self::hidden) wrapper, or one
+    /// inside a merged ancestor, publishes no node and announces nothing.
+    ///
+    /// ```
+    /// use frust_widgets::{Live, SemanticsView, semantics, text};
+    ///
+    /// fn status_line(status: &str) -> SemanticsView<()> {
+    ///     semantics(text(status))
+    ///         .label(status)
+    ///         .merged(true)
+    ///         .live(Live::Polite)
+    /// }
+    /// # let _ = status_line("Download finished");
+    /// ```
+    pub fn live(mut self, level: Live) -> Self {
+        self.props.live = Some(level);
         self
     }
 

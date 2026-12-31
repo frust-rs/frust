@@ -187,6 +187,20 @@ other apps, and a focus move during the wait.
 
 **Evidence**: `plugins/file-dialogs/src/android.rs` (*Folder grants*); `FrustFileDialogsHost.kt` (persist failure path).
 
+### `file-dialogs-release-added-write-keeps-read` — `release_added_write` can leave a read-only permission behind
+
+**Observed**: for a folder the app held nothing on before the pick, `FolderGrant::release_added_write` gives back the write access and leaves a read-only persisted permission, which counts toward Android's per-app cap (`file-dialogs-android-persisted-grant-cap`). iOS and desktop have no shared permission, so `FolderGrant::added_access` is always `AddedAccess::None` there.
+
+**Applies to**: Android; apps that export into many new folders with `release_added_write`.
+
+**Workaround**: use `release_added` when nothing else in the app uses the folder.
+
+**Why accepted**: the call never takes read access away, because another part of the app may have started reading the folder since the pick.
+
+**Trigger for removal**: a way for the plugin to know that nothing else in the app reads the folder.
+
+**Evidence**: `plugins/file-dialogs/src/folder.rs` (`release_added_write`, `added_write_access`, `AddedAccess`); `plugins/file-dialogs/src/android.rs` (`release_added_write`).
+
 ### `file-dialogs-dialog-not-closable-by-token` — a cancel cannot close a dialog that is already showing
 
 **Observed**: `FileDialog::cancel` and `ListOptions::cancel` take effect before a dialog shows, while the plugin waits and while it copies or lists. A native dialog already on screen cannot be closed: on desktop the token is checked again when the dialog closes, and on Android the call returns `Cancelled` at once while the system dialog stays up until the user dismisses it. If the Android host fails to close the stream after a finished copy and a cancel had arrived, the document is removed and the call reports `Cancelled`. The token is the plugin's own `CancelToken`, separate from `frust-photo-library`'s, because neither crate can depend on the other on every target.

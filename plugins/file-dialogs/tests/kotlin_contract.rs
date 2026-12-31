@@ -28,6 +28,8 @@
 //!   writes nor removes a document outside the granted tree;
 //! - `releaseTreeAccess` drops only the bits it is passed, and a pick's answer
 //!   carries the access held before it;
+//! - releasing the added write access passes the write bit alone as
+//!   `releaseTreeAccess`'s second parameter;
 //! - a write or export that stops early removes its document before the stream
 //!   closes, and one that finished its copy is kept through a later cancel.
 
@@ -955,6 +957,33 @@ fn releasing_added_access_drops_only_the_bits_the_pick_took() {
             && added.contains("release_tree_access(token, state.added)")
             && !added.contains("release_tree("),
         "nothing added releases nothing"
+    );
+}
+
+#[test]
+fn releasing_added_write_access_passes_the_write_bit_alone() {
+    let kotlin = read(KOTLIN_HOST);
+    let rust = code(&read(RUST_ANDROID));
+
+    let release = function(&kotlin, "fun releaseTreeAccess(");
+    assert!(
+        release.starts_with("fun releaseTreeAccess(uri: String, access: Int)"),
+        "the access bits are the second parameter"
+    );
+    assert!(release.contains("releaseAccess(ctx, Uri.parse(uri), access)"));
+    assert!(
+        function(&kotlin, "private fun releaseAccess(")
+            .contains("releasePersistableUriPermission(tree, access)"),
+        "the passed bits are the ones released"
+    );
+
+    let write = function(&rust, "pub(crate) fn release_added_write(");
+    assert!(
+        write.contains("let access = added_write_access(state.added);")
+            && write.contains("if access != 0 {")
+            && write.contains("release_tree_access(token, access)")
+            && !write.contains("release_tree("),
+        "only an added write bit is released"
     );
 }
 

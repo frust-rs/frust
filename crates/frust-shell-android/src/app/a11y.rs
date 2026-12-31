@@ -7,6 +7,11 @@
 //! `Delegate.java` adds them itself through three natives keyed by the handle
 //! value (see [`AndroidAppHandle::a11y_arm_custom_actions`]).
 //!
+//! The same bridge serves a node's description (a semantics hint), which
+//! accesskit_android 0.9.1 does not publish either: the `Delegate` asks for it
+//! through two natives keyed by the host view (see
+//! [`AndroidAppHandle::a11y_arm_description`]).
+//!
 //! **Hosted surfaces.** Each hosted surface's view gets a second adapter of its
 //! own ([`HostedA11y`]), fed its subtree split off the one tree
 //! ([`split_hosted_semantics`]): node ids are kept and every adapter queues into
@@ -33,6 +38,7 @@ use super::AndroidAppHandle;
 use super::input::under_root_owner;
 use crate::editor_rect::physical_editor_rect;
 use crate::ffi_support::{BridgeKey, CustomActionInterner};
+use crate::node_descriptions::NodeDescriptions;
 
 /// Per-handle accessibility state: the injecting accesskit Android
 /// adapter plus the two UI-thread-shared channels its handlers use to talk to
@@ -145,6 +151,7 @@ impl HostedA11y {
             tree_snapshot.clone(),
             pending_actions.clone(),
         )));
+        register_view_bridge(env, host, &bridge);
         let adapter = InjectingAdapter::new(
             env,
             host,
@@ -164,8 +171,8 @@ impl HostedA11y {
     }
 }
 
-/// Hand `tree` to one adapter: snapshot it for a late activation, flag its
-/// custom actions for the bridge, then push it.
+/// Hand `tree` to one adapter: snapshot it for a late activation, give the
+/// bridge its custom-action flag and node descriptions, then push it.
 fn push_tree(
     adapter: &mut InjectingAdapter,
     tree_snapshot: &Mutex<Option<TreeUpdate>>,
@@ -183,6 +190,11 @@ fn push_tree(
     // under the adapter's own.
     if let Ok(mut bridge) = bridge.lock() {
         bridge.has_custom = has_custom;
+        bridge.descriptions.replace_all(
+            tree.nodes
+                .iter()
+                .map(|(id, node)| (id.0, node.description())),
+        );
     }
     adapter.update_if_active(move || tree);
 }
@@ -244,7 +256,8 @@ enum Probe {
     Captured(NodeId),
 }
 
-/// What the custom-action natives share with the adapter's action handler.
+/// What the custom-action and description natives share with the adapter's
+/// action handler.
 ///
 /// accesskit_android 0.9.1 exposes no custom actions, and Java sees only a
 /// virtual view id while the adapter's id map is crate-private. So the
@@ -259,6 +272,11 @@ enum Probe {
 /// is resolved back and checked against the current snapshot before it is
 /// queued for the frame loop like any other action.
 ///
+/// A node's description is found by the same probe, then read from
+/// [`Self::descriptions`], which every publish replaces whole. The adapter's
+/// virtual view ids are its own and private, so the store cannot be keyed by
+/// them.
+///
 /// Lock order: the adapter's mutex, then this one (in `do_action`); this one,
 /// then the snapshot or the queue (in the natives). Nothing holds this lock
 /// across a call into the adapter.
@@ -270,6 +288,8 @@ pub(super) struct A11yBridge {
     /// Whether the last published tree has any node offering a custom
     /// action: the arm native's fast path when none does.
     has_custom: bool,
+    /// The descriptions in the last published tree.
+    descriptions: NodeDescriptions,
     /// Whether the empty-probe warning was already logged for this bridge.
     warned_empty_probe: bool,
 }
@@ -285,6 +305,7 @@ impl A11yBridge {
             tree_snapshot,
             pending_actions,
             has_custom: false,
+            descriptions: NodeDescriptions::default(),
             warned_empty_probe: false,
         }
     }
@@ -292,6 +313,15 @@ impl A11yBridge {
     /// Arm the probe, unless no node offers a custom action.
     fn arm(&mut self) -> bool {
         if !self.has_custom {
+            return false;
+        }
+        self.probe = Probe::Armed;
+        true
+    }
+
+    /// Arm the probe for a description, unless no node has one.
+    fn arm_description(&mut self) -> bool {
+        if self.descriptions.is_empty() {
             return false;
         }
         self.probe = Probe::Armed;
@@ -308,24 +338,35 @@ impl A11yBridge {
         false
     }
 
-    /// Take the probe's result, always leaving it idle: the captured node's
-    /// custom actions as `(android id, label)` pairs, or `None` when it offers
-    /// none or the probe captured nothing.
-    fn take_custom_actions(&mut self) -> Option<Vec<(i32, String)>> {
-        let probe = std::mem::replace(&mut self.probe, Probe::Idle);
-        let node_id = match probe {
-            Probe::Captured(node_id) => node_id,
+    /// The node the probe captured, always leaving it idle.
+    fn take_probe(&mut self) -> Option<NodeId> {
+        match std::mem::replace(&mut self.probe, Probe::Idle) {
+            Probe::Captured(node_id) => Some(node_id),
             Probe::Armed | Probe::Idle => {
                 if !self.warned_empty_probe {
                     self.warned_empty_probe = true;
                     log::warn!(
-                        "frust-shell-android: the custom-action probe captured no node; \
-                         listing no custom actions (accesskit_android behaviour changed?)"
+                        "frust-shell-android: the node probe captured no node; listing no \
+                         custom actions or description (accesskit_android behaviour changed?)"
                     );
                 }
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// Take the probe's result as the captured node's description, or `None`
+    /// when it has none or the probe captured nothing.
+    fn take_description(&mut self) -> Option<String> {
+        let node_id = self.take_probe()?;
+        self.descriptions.get(node_id.0).map(str::to_owned)
+    }
+
+    /// Take the probe's result, always leaving it idle: the captured node's
+    /// custom actions as `(android id, label)` pairs, or `None` when it offers
+    /// none or the probe captured nothing.
+    fn take_custom_actions(&mut self) -> Option<Vec<(i32, String)>> {
+        let node_id = self.take_probe()?;
         let snapshot = self.tree_snapshot.lock().ok()?;
         let node = offering_node(snapshot.as_ref()?, node_id)?;
         let interner = &mut self.interner;
@@ -411,6 +452,45 @@ fn register_bridge(key: BridgeKey, bridge: &Arc<Mutex<A11yBridge>>) {
         bridges.retain(|_, bridge| bridge.strong_count() > 0);
         bridges.insert(key, Arc::downgrade(bridge));
     }
+}
+
+/// Each live adapter's bridge by the host view it serves, for the description
+/// natives: the `Delegate` knows its view but no handle value. Entries of
+/// dropped bridges are pruned on every insert.
+static VIEW_BRIDGES: Mutex<Vec<(ak_jni::objects::WeakRef, Weak<Mutex<A11yBridge>>)>> =
+    Mutex::new(Vec::new());
+
+/// Register `bridge` as the one serving the view `host`. A JNI failure is
+/// logged and leaves the view's nodes without descriptions.
+fn register_view_bridge(
+    env: &mut ak_jni::JNIEnv,
+    host: &ak_jni::objects::JObject,
+    bridge: &Arc<Mutex<A11yBridge>>,
+) {
+    let view = match env.new_weak_ref(host) {
+        Ok(Some(view)) => view,
+        Ok(None) => return,
+        Err(err) => {
+            log::warn!("frust-shell-android: no node descriptions for this view: {err}");
+            return;
+        }
+    };
+    if let Ok(mut bridges) = VIEW_BRIDGES.lock() {
+        bridges.retain(|(_, bridge)| bridge.strong_count() > 0);
+        bridges.push((view, Arc::downgrade(bridge)));
+    }
+}
+
+/// The live bridge serving the view `host`, if any.
+fn view_bridge_for(
+    env: &ak_jni::JNIEnv,
+    host: &ak_jni::objects::JObject,
+) -> Option<Arc<Mutex<A11yBridge>>> {
+    let bridges = VIEW_BRIDGES.lock().ok()?;
+    bridges
+        .iter()
+        .filter(|(view, _)| view.is_same_object(env, host).unwrap_or(false))
+        .find_map(|(_, bridge)| bridge.upgrade())
 }
 
 /// Assemble an accesskit [`TreeUpdate`] from a [`SemanticsUpdate`] via the
@@ -560,6 +640,28 @@ impl AndroidAppHandle {
                 .lock()
                 .is_ok_and(|mut b| b.perform_custom_action(android_id))
         })
+    }
+
+    /// `Delegate.armDescriptionProbe`: arm the probe of the bridge serving the
+    /// view `host`. `false`, the fast path, when no node has a description or
+    /// no bridge serves the view. Takes no handle.
+    pub(crate) fn a11y_arm_description(
+        env: &ak_jni::JNIEnv,
+        host: &ak_jni::objects::JObject,
+    ) -> bool {
+        view_bridge_for(env, host)
+            .is_some_and(|bridge| bridge.lock().is_ok_and(|mut b| b.arm_description()))
+    }
+
+    /// `Delegate.takeDescription`: the description of the node the probe on the
+    /// view `host` captured, leaving the probe idle. Takes no handle.
+    pub(crate) fn a11y_take_description(
+        env: &ak_jni::JNIEnv,
+        host: &ak_jni::objects::JObject,
+    ) -> Option<String> {
+        let bridge = view_bridge_for(env, host)?;
+        let mut bridge = bridge.lock().ok()?;
+        bridge.take_description()
     }
 
     /// Drain and apply any accessibility actions assistive tech queued since the

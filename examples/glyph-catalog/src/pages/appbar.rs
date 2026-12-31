@@ -9,7 +9,7 @@
 //!
 //! `pub fn page(state)` is a launcher: one inline anatomy diagram
 //! ([`demo_anatomy`], the "Anatomy" moment, kept inline deliberately) and the
-//! inline [`PressableTitleBar`]
+//! inline [`PressableTitleBar`] and [`BlendedFillBars`]
 //! over a [`glyph_list`] of six variation rows. Each row's
 //! `on_press` routes through [`open_variation`] to one of six `open_*`
 //! functions (`pub` — see their own docs), which `state.nav.push`es a real,
@@ -363,6 +363,36 @@ impl Component for PressableTitleBar {
                     },
                 );
             })
+    }
+}
+
+/// A default bar above one whose [`fill`](frust_glyph::AppBarView::fill) is the
+/// page's own `surface`, so that bar and the page read as one.
+struct BlendedFillBars;
+
+impl Component for BlendedFillBars {
+    type State = ();
+
+    fn init(&self) {}
+
+    fn build(&self, _state: &mut ()) -> impl View<()> {
+        let theme = use_context::<Theme>().unwrap_or_else(frust_glyph::baseline);
+        let scheme = theme.scheme();
+        column()
+            .child(text("Blended fill").size(13.0).color(scheme.primary))
+            .child(
+                text("a default bar, then one filled with the page's surface")
+                    .size(11.0)
+                    .color(scheme.on_surface_variant),
+            )
+            .child(SizedBox(None, Some(6.0)))
+            .child(app_bar("Default bar").corner_shift(false))
+            .child(SizedBox(None, Some(6.0)))
+            .child(
+                app_bar("Blended bar")
+                    .fill(scheme.surface)
+                    .corner_shift(false),
+            )
     }
 }
 
@@ -1084,6 +1114,7 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> + use<> {
                     nav: state.nav.clone(),
                 })),
             ]))
+            .push(block(vec![inflexible(component(BlendedFillBars))]))
             .push(gap(12.0))
             .child(label("Variations"))
             .child(caption(
@@ -1095,4 +1126,43 @@ pub fn page(state: &CatalogState) -> impl View<CatalogState> + use<> {
                 glyph_list(items).on_press(|state: &mut CatalogState, i| open_variation(state, i)),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+
+    use frust_core::RenderRoot;
+    use frust_reactive::ReactiveRuntime;
+    use frust_text::TextContext;
+    use kurbo::Size;
+    use reactive_graph::owner::Owner;
+
+    use frust::{AnyView, any};
+
+    use super::page;
+    use crate::CatalogState;
+
+    #[test]
+    fn the_page_builds_a_blended_bar_beside_a_default_one() {
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let ambient = Owner::new();
+        ambient.set();
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        // erasure: keep the RenderRoot root type is AnyView, shared by every page test
+        let mut logic = |s: &mut CatalogState| any(page(s));
+        root.rebuild(&mut logic, &mut state);
+        let tcx_any: &mut dyn Any = &mut tcx;
+        root.layout_with_text(Size::new(390.0, 2000.0), tcx_any);
+
+        let nodes = root.semantics().nodes;
+        for title in ["Default bar", "Blended bar"] {
+            assert!(
+                nodes.iter().any(|(_, node)| node.label() == Some(title)),
+                "the app bar page carries a bar titled {title:?}",
+            );
+        }
+    }
 }
