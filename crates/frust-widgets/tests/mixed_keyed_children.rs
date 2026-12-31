@@ -11,9 +11,9 @@ use std::cell::{Cell, RefCell};
 
 use frust_core::{
     BoxConstraints, BuildCtx, ChangeFlags, EventCtx, EventResult, InputEvent, LayoutCtx, PaintCtx,
-    PaintScene, PointerButton, PointerEvent, PointerPhase, View, Widget,
+    PaintScene, PointerButton, PointerEvent, PointerPhase, RenderRoot, View, Widget,
 };
-use frust_widgets::{FlexView, GridView, WrapView, column, grid, wrap};
+use frust_widgets::{Either, FlexView, GridView, WrapView, column, grid, wrap};
 use kurbo::{Point, Size};
 use peniko::Color;
 
@@ -32,6 +32,12 @@ thread_local! {
 
 /// A leaf showing `content`. Each `KIND` is a distinct view and widget type.
 struct Probe<const KIND: u8>(i32);
+
+/// The kinds of the shift cases: a list row (what [`probe`] builds), a banner of
+/// another type, and a field, which also takes focus when pressed.
+const ROW: u8 = 0;
+const BANNER: u8 = 1;
+const FIELD: u8 = 2;
 
 fn probe(content: i32) -> Probe<0> {
     Probe(content)
@@ -90,6 +96,9 @@ impl<const KIND: u8> Widget for ProbeWidget<KIND> {
             PointerPhase::Down => {
                 self.armed = true;
                 ctx.capture_pointer();
+                if KIND == FIELD {
+                    ctx.request_focus();
+                }
             }
             PointerPhase::Move => {}
             PointerPhase::Up => {
@@ -188,12 +197,44 @@ impl<V: View<Log>> Live<V> {
         self.painted().iter().map(|child| child.1).collect()
     }
 
+    /// Build `view`, then press and hold its child at `index`.
+    fn held(view: V, index: usize) -> (Self, Log) {
+        let mut live = Self::build(view);
+        live.painted();
+        let mut log = Log::new();
+        let mut centres = Vec::new();
+        live.element
+            .visit_children(&mut |pod| centres.push(pod.origin() + pod.size().to_vec2() * 0.5));
+        live.pointer_at(&mut log, PointerPhase::Down, centres[index]);
+        assert_eq!(live.active(), [index], "the press is held");
+        (live, log)
+    }
+
+    /// The indices of the children holding a captured press.
+    fn active(&self) -> Vec<usize> {
+        let mut active = Vec::new();
+        self.element
+            .visit_children(&mut |pod| active.push(pod.is_active()));
+        (0..active.len()).filter(|&i| active[i]).collect()
+    }
+
+    /// Release over the first child: a captured press completes wherever the
+    /// release lands, and an unarmed probe ignores one.
+    fn release(&mut self, log: &mut Log) {
+        self.painted();
+        self.pointer(log, PointerPhase::Up, ROW_H * 0.5);
+    }
+
     fn pointer(&mut self, log: &mut Log, phase: PointerPhase, y: f64) {
+        self.pointer_at(log, phase, Point::new(5.0, y));
+    }
+
+    fn pointer_at(&mut self, log: &mut Log, phase: PointerPhase, position: Point) {
         let state: &mut dyn Any = log;
         let mut ctx = EventCtx::new(state, Point::ZERO, Size::new(100.0, 400.0));
         let event = InputEvent::Pointer(PointerEvent {
             phase,
-            position: Point::new(5.0, y),
+            position,
             button: PointerButton::Primary,
         });
         self.element.event(&mut ctx, &event);
@@ -297,6 +338,31 @@ fn keyed_children_swap_around_an_unkeyed_one<L: List>() {
     assert!(torn_down().is_empty());
 }
 
+/// Removing the banner hands each row's widget the next row's content, so a press
+/// held on row 1 must not complete as row 2.
+fn an_unkeyed_removal_cancels_a_press_on_a_shifted_child<L: List>() {
+    let rows = |list: L| list.plain(Probe::<ROW>(1)).plain(Probe::<ROW>(2));
+    let banner = L::empty().plain(Probe::<BANNER>(0));
+    let (mut live, mut log) = Live::held(rows(banner).key(1, 10), 1);
+
+    live.rebuild(rows(L::empty()).key(1, 10));
+    assert_eq!(live.contents(), [1, 2, 10]);
+    let active = live.active();
+    live.release(&mut log);
+    assert_eq!((active, log), (vec![], vec![]), "(active children, fired)");
+}
+
+fn an_unkeyed_insertion_cancels_a_press_on_a_shifted_child<L: List>() {
+    let rows = |list: L| list.plain(Probe::<ROW>(1)).plain(Probe::<ROW>(2));
+    let (mut live, mut log) = Live::held(rows(L::empty().key(1, 10)), 2);
+
+    live.rebuild(rows(L::empty().key(1, 10).plain(Probe::<BANNER>(0))));
+    assert_eq!(live.contents(), [10, 0, 1, 2]);
+    let active = live.active();
+    live.release(&mut log);
+    assert_eq!((active, log), (vec![], vec![]), "(active children, fired)");
+}
+
 macro_rules! for_every_container {
     ($($case:ident),* $(,)?) => {
         mod column_cases {
@@ -315,6 +381,8 @@ for_every_container!(
     same_shape_keeps_every_instance,
     a_new_key_in_the_same_position_is_a_new_instance,
     keyed_children_swap_around_an_unkeyed_one,
+    an_unkeyed_removal_cancels_a_press_on_a_shifted_child,
+    an_unkeyed_insertion_cancels_a_press_on_a_shifted_child,
 );
 
 // --- Mixed lists, column only --------------------------------------------
@@ -443,6 +511,139 @@ fn a_captured_press_survives_a_keyed_sibling_moving_around_it() {
     // Released over the third child: only a kept capture routes this to index 1.
     live.pointer(&mut log, PointerPhase::Up, ROW_H * 2.5);
     assert_eq!(log, [1]);
+}
+
+#[test]
+fn a_keyed_child_keeps_its_press_while_unkeyed_children_shift() {
+    let rows = |list: FlexView<Log>| list.child(probe(1)).child(probe(2));
+
+    let banner = column().child(Probe::<BANNER>(0));
+    let (mut live, mut log) = Live::held(rows(banner).keyed(1, probe(10)), 3);
+    live.rebuild(rows(column()).keyed(1, probe(10)));
+    assert_eq!(live.active(), [2]);
+    live.release(&mut log);
+    assert_eq!(log, [10], "after a removal");
+
+    let (mut live, mut log) = Live::held(rows(column().keyed(1, probe(10))), 0);
+    live.rebuild(rows(column().keyed(1, probe(10)).child(Probe::<BANNER>(0))));
+    assert_eq!(live.active(), [0]);
+    live.release(&mut log);
+    assert_eq!(log, [10], "after an insertion");
+}
+
+/// `[banner, a, ..]` to `[a, b, ..]` keeps the count, so a type change alone may
+/// be a removal that pulled the later unkeyed children up.
+#[test]
+fn an_unkeyed_type_change_at_an_equal_count_cancels_a_later_press() {
+    let (mut live, mut log) = Live::held(
+        column()
+            .child(Probe::<BANNER>(0))
+            .child(probe(1))
+            .keyed(1, probe(10)),
+        1,
+    );
+    live.rebuild(column().child(probe(1)).child(probe(2)).keyed(1, probe(10)));
+    assert_eq!(live.active(), [0usize; 0]);
+    live.release(&mut log);
+    assert!(log.is_empty());
+}
+
+/// `[either, row 1, .., keyed]`, the first child on its right or left arm.
+fn arm_list(right: bool, rows: i32) -> FlexView<Log> {
+    let first: Either<Probe<ROW>, Probe<BANNER>> = if right {
+        Either::Right(Probe(0))
+    } else {
+        Either::Left(Probe(0))
+    };
+    (1..=rows)
+        .fold(column().child(first), |list, row| list.child(probe(row)))
+        .keyed(1, probe(10))
+}
+
+#[test]
+fn an_unkeyed_arm_swap_at_an_equal_count_clears_only_its_own_slot() {
+    let (mut live, mut log) = Live::held(arm_list(false, 1), 1);
+    live.rebuild(arm_list(true, 1));
+    assert_eq!(live.active(), [1], "a later sibling keeps its press");
+    live.release(&mut log);
+    assert_eq!(log, [1]);
+
+    let (mut live, mut log) = Live::held(arm_list(false, 1), 0);
+    live.rebuild(arm_list(true, 1));
+    assert_eq!(
+        live.active(),
+        [0usize; 0],
+        "the swapped slot drops its press"
+    );
+    live.release(&mut log);
+    assert!(log.is_empty());
+}
+
+#[test]
+fn an_unkeyed_arm_swap_with_a_count_change_cancels_a_later_press() {
+    let (mut live, mut log) = Live::held(arm_list(false, 2), 1);
+    live.rebuild(arm_list(true, 1));
+    assert_eq!(live.active(), [0usize; 0]);
+    live.release(&mut log);
+    assert!(log.is_empty());
+}
+
+#[test]
+fn an_unkeyed_tail_growing_or_shrinking_keeps_an_earlier_press() {
+    let list = |rows: i32| {
+        (1..=rows)
+            .fold(column(), |list, row| list.child(probe(row)))
+            .keyed(1, probe(10))
+    };
+    let (mut live, mut log) = Live::held(list(2), 0);
+    live.rebuild(list(3));
+    assert_eq!(live.active(), [0], "after growing");
+    live.rebuild(list(1));
+    assert_eq!(live.active(), [0], "after shrinking");
+    live.release(&mut log);
+    assert_eq!(log, [1]);
+}
+
+/// The focus half of the removal case, through a real root so the session's
+/// release is visible.
+#[test]
+fn an_unkeyed_removal_releases_the_focus_of_a_shifted_child() {
+    fn focused(root: &RenderRoot<Log, FlexView<Log>>) -> Vec<bool> {
+        let id = root.root_id().expect("root built");
+        let mut focused = Vec::new();
+        root.tree()
+            .pod(id)
+            .expect("root pod")
+            .widget()
+            .visit_children(&mut |pod| focused.push(pod.is_focused()));
+        focused
+    }
+    let fields = |list: FlexView<Log>| {
+        list.child(Probe::<FIELD>(1))
+            .child(Probe::<FIELD>(2))
+            .keyed(1, probe(10))
+    };
+    let mut log = Log::new();
+    let mut root = RenderRoot::new();
+    root.rebuild(
+        &mut |_: &mut Log| fields(column().child(Probe::<BANNER>(0))),
+        &mut log,
+    );
+    root.layout(Size::new(100.0, 400.0));
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        let tap = InputEvent::Pointer(PointerEvent {
+            phase,
+            position: Point::new(5.0, ROW_H * 1.5),
+            button: PointerButton::Primary,
+        });
+        root.event(&mut log, &tap);
+    }
+    assert_eq!(focused(&root), [false, true, false, false]);
+    assert!(root.is_focus_active());
+
+    root.rebuild(&mut |_: &mut Log| fields(column()), &mut log);
+    assert_eq!(focused(&root), [false; 3]);
+    assert!(!root.is_focus_active(), "the session dies with its owner");
 }
 
 fn rebuild_with_a_repeated_key() -> Vec<i32> {
