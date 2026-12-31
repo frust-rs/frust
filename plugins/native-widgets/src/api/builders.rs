@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
 
 use frust::authoring::text::{
-    FontWeight, LineHeight, LocaleStamp, TextContext, TextLayout, TextStyle,
+    FontWeight, LineHeight, LocaleStamp, TextContext, TextLayout, TextOverflow, TextStyle,
 };
 use frust::{
     Color, PlatformViewView, ResolvedSurfaceMode, SizedBox, Theme, on_cleanup, platform_view,
@@ -212,18 +212,35 @@ pub(super) fn placeholder<State: 'static>(
 /// The sized, slot-clipped [`RefusalBanner`] itself, with caller-chosen
 /// wording — [`placeholder`]'s body, shared with the compile-time
 /// no-platform-arm fallback ([`NativeSegmentedView`] on Linux/Windows/web, see
-/// [`SEGMENTED_ARM`]) and the scaffold's one-per-app refusal, which refuses for a different reason and so says a
-/// different thing. Logging is the caller's: each refusal reason logs once
-/// under its own `Once`.
+/// [`SEGMENTED_ARM`]) and the scaffold's repeated-id banner, which each say a
+/// different thing. Logging is the caller's.
 // erasure: keep result is a child of mixed-type if/else arms and AnyView-returning builders
 pub(super) fn banner_placeholder<State: 'static>(
     size: Option<(f64, f64)>,
     label: String,
     description: String,
 ) -> AnyView<State> {
-    let banner: AnyView<State> = any(RefusalBanner { label, description });
+    let banner: AnyView<State> = any(RefusalBanner {
+        label,
+        description,
+        strip: false,
+    });
     let sized = SizedBox(size.map(|(w, _)| w), size.map(|(_, h)| h)).child(banner);
     any(ClipToSlot { child: any(sized) })
+}
+
+/// The [`RefusalBanner`] as a strip: the width it is offered and the height of
+/// its own prose, at most half the height offered, the description ending in
+/// an ellipsis beyond that. The scaffold's refusal, which must leave its body
+/// usable.
+// erasure: keep result is the other arm of the scaffold's banner match
+pub(super) fn strip_banner<State: 'static>(label: String, description: String) -> AnyView<State> {
+    let banner: AnyView<State> = any(RefusalBanner {
+        label,
+        description,
+        strip: true,
+    });
+    any(ClipToSlot { child: banner })
 }
 
 /// Unthemed fallback fill for [`RefusalBanner`] — a muted warning amber, used
@@ -274,6 +291,7 @@ struct BannerText {
     layout: Option<TextLayout>,
     laid_out_style: Option<TextStyle>,
     laid_out_max_width: Option<f32>,
+    laid_out_max_lines: Option<usize>,
     laid_out_locale: LocaleStamp,
 }
 
@@ -284,6 +302,7 @@ impl BannerText {
             layout: None,
             laid_out_style: None,
             laid_out_max_width: None,
+            laid_out_max_lines: None,
             laid_out_locale: LocaleStamp::default(),
         }
     }
@@ -297,8 +316,21 @@ impl BannerText {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.layout_capped(ctx, style, max_width, None)
+    }
+
+    /// [`BannerText::layout`], cut to `max_lines` with an ellipsis (`None`:
+    /// no cap).
+    fn layout_capped(
+        &mut self,
+        ctx: &mut LayoutCtx,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        max_lines: Option<usize>,
+    ) -> Size {
         if let Some(cached) = &self.layout
             && self.laid_out_max_width == max_width
+            && self.laid_out_max_lines == max_lines
             && self.laid_out_style.as_ref() == Some(style)
             && self.laid_out_locale.is_current(style.locale.as_deref())
         {
@@ -307,13 +339,18 @@ impl BannerText {
         // Read the stamp BEFORE shaping: a locale write landing mid-shape then leaves the
         // stored stamp stale, so the next pass re-shapes instead of trusting the old layout.
         let stamp = LocaleStamp::for_style(style.locale.as_deref());
-        let laid = ctx
-            .text_context::<TextContext>()
-            .layout(&self.content, style, max_width);
+        let laid = ctx.text_context::<TextContext>().layout_bounded(
+            &self.content,
+            style,
+            max_width,
+            max_lines,
+            TextOverflow::Ellipsis,
+        );
         let size = laid.size();
         self.layout = Some(laid);
         self.laid_out_style = Some(style.clone());
         self.laid_out_max_width = max_width;
+        self.laid_out_max_lines = max_lines;
         self.laid_out_locale = stamp;
         size
     }
@@ -360,10 +397,12 @@ fn refusal_text_color(theme: Option<&Theme>) -> Color {
 /// refused control still reads as a deliberate "something is wrong here"
 /// marker rather than a hole) carrying `label` and `description` as visible
 /// prose, and publishes exactly one `Role::Alert` semantics node with the same
-/// two strings — the accessible half of the same refusal contract.
+/// two strings — the accessible half of the same refusal contract. A `strip`
+/// banner ([`strip_banner`]) takes only the height of that prose instead.
 struct RefusalBanner {
     label: String,
     description: String,
+    strip: bool,
 }
 
 /// The retained widget for [`RefusalBanner`].
@@ -378,6 +417,7 @@ struct RefusalBannerWidget {
     label_run: BannerText,
     description_run: BannerText,
     label_size: Size,
+    strip: bool,
 }
 
 impl<State: 'static> View<State> for RefusalBanner {
@@ -390,6 +430,7 @@ impl<State: 'static> View<State> for RefusalBanner {
             label_run: BannerText::new(self.label.clone()),
             description_run: BannerText::new(self.description.clone()),
             label_size: Size::ZERO,
+            strip: self.strip,
         }
     }
 
@@ -399,9 +440,13 @@ impl<State: 'static> View<State> for RefusalBanner {
         element: &mut Self::Element,
         _ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        if prev.label == self.label && prev.description == self.description {
+        if prev.label == self.label
+            && prev.description == self.description
+            && prev.strip == self.strip
+        {
             return ChangeFlags::NONE;
         }
+        element.strip = self.strip;
         element.label = self.label.clone();
         element.description = self.description.clone();
         element.label_run.set_content(self.label.clone());
@@ -418,7 +463,8 @@ impl<State: 'static> View<State> for RefusalBanner {
 impl Widget for RefusalBannerWidget {
     fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
         // Fill whatever the enclosing `SizedBox` tightened to; with no
-        // explicit slot size the builders leave it filling the parent.
+        // explicit slot size the builders leave it filling the parent. A strip
+        // takes the offered width and only its prose's height (below).
         let size = bc.max();
 
         // Colour is baked into the shaped runs, so it is resolved here rather
@@ -438,10 +484,32 @@ impl Widget for RefusalBannerWidget {
         self.label_size = self
             .label_run
             .layout(ctx, &refusal_label_style(color), max_width);
-        self.description_run
-            .layout(ctx, &refusal_description_style(color), max_width);
+        // A strip's cap, and the whole description lines that fit under the
+        // label within it (one at least; the clip takes what still overflows).
+        let cap = (self.strip && size.height.is_finite()).then(|| size.height / 2.0);
+        let max_lines = cap.map(|cap| {
+            let room = cap - REFUSAL_PAD * 2.0 - self.label_size.height - REFUSAL_ROW_GAP;
+            let line = f64::from(REFUSAL_DESC_SIZE * REFUSAL_LINE_HEIGHT);
+            (room.max(0.0) / line).floor().max(1.0) as usize
+        });
+        let description_size = self.description_run.layout_capped(
+            ctx,
+            &refusal_description_style(color),
+            max_width,
+            max_lines,
+        );
+        if !self.strip {
+            return size;
+        }
 
-        size
+        let content =
+            REFUSAL_PAD * 2.0 + self.label_size.height + REFUSAL_ROW_GAP + description_size.height;
+        let width = if size.width.is_finite() {
+            size.width
+        } else {
+            self.label_size.width.max(description_size.width) + REFUSAL_PAD * 2.0
+        };
+        Size::new(width, cap.map_or(content, |cap| content.min(cap)))
     }
 
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
@@ -478,7 +546,8 @@ impl Widget for RefusalBannerWidget {
         // The prose paints last, over the fill and the border hairline. What
         // keeps a run that outgrows a short slot from escaping it is
         // [`ClipToSlot`], which wraps the whole banner (see [`placeholder`]) —
-        // deliberately, so the wording stays complete rather than truncated.
+        // deliberately, so a slot's wording stays complete rather than
+        // truncated (only a strip cuts its description, during layout).
         self.label_run
             .paint(origin + Vec2::new(REFUSAL_PAD, REFUSAL_PAD), scene);
         let description_y = REFUSAL_PAD + self.label_size.height + REFUSAL_ROW_GAP;
@@ -4103,6 +4172,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn lay_out(element: &mut dyn Widget, offered: Size) -> Size {
+        let mut text_ctx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx as &mut dyn Any);
+        element.layout(&mut lctx, &BoxConstraints::loose(offered))
+    }
+
+    #[test]
+    fn a_placeholder_inside_a_sized_box_still_fills_the_box() {
+        let mut element = build_any(placeholder::<()>(Some((260.0, 120.0)), "Switch"));
+        let laid = lay_out(element.as_mut(), Size::new(400.0, 800.0));
+        assert_eq!(laid, Size::new(260.0, 120.0));
+        let mut unsized_box = build_any(placeholder::<()>(None, "Switch"));
+        let laid = lay_out(unsized_box.as_mut(), Size::new(400.0, 800.0));
+        assert_eq!(laid, Size::new(400.0, 800.0));
+    }
+
+    #[test]
+    fn a_strip_banner_is_as_tall_as_its_prose_and_at_most_half_the_offer() {
+        let strip =
+            |description: &str| build_any(strip_banner::<()>("Refused".into(), description.into()));
+        let long = "a sentence that wraps over several lines of the strip. ".repeat(12);
+        let offered = Size::new(400.0, 800.0);
+        let short = lay_out(strip("Short.").as_mut(), offered);
+        let tall = lay_out(strip(&long).as_mut(), offered);
+        assert_eq!((short.width, tall.width), (400.0, 400.0));
+        assert!(
+            short.height > 0.0 && short.height < tall.height && tall.height < 400.0,
+            "the strip grows with its prose: {short:?} {tall:?}"
+        );
+        let cut = lay_out(strip(&long).as_mut(), Size::new(400.0, 100.0));
+        assert!(cut.height <= 50.0, "half the height offered: {cut:?}");
+    }
+
+    #[test]
+    fn a_strip_banner_cuts_its_description_rather_than_clipping_it() {
+        let long = "a sentence that wraps over several lines of the strip. ".repeat(12);
+        let mut run = BannerText::new(long);
+        let style = refusal_description_style(Color::BLACK);
+        let mut text_ctx = TextContext::new();
+        let mut lctx = LayoutCtx::with_text_context(&mut text_ctx as &mut dyn Any);
+        let whole = run.layout(&mut lctx, &style, Some(392.0));
+        let capped = run.layout_capped(&mut lctx, &style, Some(392.0), Some(2));
+        assert!(capped.height < whole.height, "{capped:?} {whole:?}");
+        let again = run.layout(&mut lctx, &style, Some(392.0));
+        assert_eq!(again, whole, "the cap is part of the cache key");
     }
 
     /// The original refusal test must still pass unchanged after the clip wrapper

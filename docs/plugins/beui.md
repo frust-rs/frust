@@ -30,7 +30,18 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   past-edge travel) and a direct drag at the top. A `ScrollView` child must also pipe
   `scroll_offset(..)` (its `ScrollInfo::offset`), or the direct drag sees every downward drag first
   and the page can never be dragged back up. Android's default physics clamps at the edge, so
-  there the pull comes from the direct drag.
+  there the pull comes from the direct drag. The direct drag waits for `TOUCH_SLOP` (18 px) of
+  downward travel and counts the pull from there; at that claim the content gets one `Cancel` and
+  is released from the press. A pull stays up only while a drag that took the gesture, or an
+  overscroll past the top, holds it, and the overscroll route never calls `on_refresh` by itself.
+  `disabled` turns off the pull only; the content still receives every event.
+
+- **`blocks::command_palette` scrolls its own list**, since no `ScrollView` may sit under its host:
+  a wheel or trackpad over the panel, a drag past the touch slop (any primary pointer), and Up,
+  Down, Home, End, PageUp and PageDown, which keep the highlight in view. Those keys no longer
+  reach the query field. The offset lives in the widget: a new row set or a reopen starts at the
+  top, a list that fits never scrolls, and there is no fling and no scrollbar. A row scrolled out
+  of view keeps its accessibility node, without the click action.
 
 - **Metrics are an app-attachable theme extension.** `theme_with_density`/`install_with_density`
   pick the `Comfortable` or `Touch` set; `theme_with_metrics(BeuiMetrics)` and

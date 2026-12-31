@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use notify::{RecursiveMode, Watcher};
 
+use super::doctor::warn_on_version_mismatch;
 use crate::cli::BuildFlags;
 use frust_drive::android_run::{self, AndroidLaunch, DeviceSelection, StoppedShort, force_stop};
 use frust_drive::build_info::{BuildInfo, BuildMode};
@@ -78,6 +79,37 @@ fn run_in_with_hooks(
     no_open: bool,
     hooks: RunHooks,
 ) -> Result<u8> {
+    let cwd = std::env::current_dir().context("reading current directory")?;
+    run_in_project(
+        runner,
+        build_args,
+        device_id,
+        watch,
+        no_hot,
+        verbose,
+        no_open,
+        hooks,
+        &cwd,
+        &mut |line| println!("{line}"),
+    )
+}
+
+/// [`run_in_with_hooks`] for the project at `project_dir`, with the sink for
+/// the CLI-version warning injected so a test can read it. The warning comes
+/// once, after the flag checks and before any lane.
+#[allow(clippy::too_many_arguments)]
+fn run_in_project(
+    runner: &dyn ProcessRunner,
+    build_args: BuildFlags,
+    device_id: Option<String>,
+    watch: bool,
+    no_hot: bool,
+    verbose: bool,
+    no_open: bool,
+    hooks: RunHooks,
+    project_dir: &Path,
+    on_note: &mut dyn FnMut(&str),
+) -> Result<u8> {
     // `--watch -d web` has no watch loop at all (the browser lane serves
     // files; nothing relaunches it), so it is refused up front, before
     // anything runs. Every other `-d` is refused after discovery unless it
@@ -116,6 +148,8 @@ fn run_in_with_hooks(
         }
     }
 
+    warn_on_version_mismatch(project_dir, on_note);
+
     // `--watch` without `-d` always means the desktop preview —
     // short-circuit here, before device discovery runs, so an
     // attached-but-unselected device (e.g. a charging phone) never makes
@@ -147,8 +181,14 @@ fn run_in_with_hooks(
         .as_deref()
         .is_some_and(|id| id.eq_ignore_ascii_case("web"))
     {
-        let cwd = std::env::current_dir().context("reading current directory")?;
-        return run_web(runner, &cwd, &info, &extra_features, no_open, hooks.web);
+        return run_web(
+            runner,
+            project_dir,
+            &info,
+            &extra_features,
+            no_open,
+            hooks.web,
+        );
     }
 
     let discoverers = devices::default_discoverers();
@@ -166,9 +206,14 @@ fn run_in_with_hooks(
             }
             run_desktop_fallback(runner, &info, &extra_features, watch, no_hot, hooks.watch)
         }
-        DeviceSelection::Auto(device) => {
-            run_on_device(runner, &device, &info, &extra_features, debug_signed)
-        }
+        DeviceSelection::Auto(device) => run_on_device_in(
+            runner,
+            project_dir,
+            &device,
+            &info,
+            &extra_features,
+            debug_signed,
+        ),
         DeviceSelection::Ambiguous(candidates) => {
             select_from_prompt(runner, &candidates, &info, &extra_features, debug_signed)
         }
@@ -4139,6 +4184,76 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("frust-shell-web"), "{err}");
+    }
+
+    /// A project whose lockfile resolves `frust-ui` at `version`.
+    fn project_locked_at(tag: &str, version: &str) -> std::path::PathBuf {
+        let dir = wiring_project(tag);
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
+             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.lock"),
+            format!(
+                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// Runs `frust run` over `runner` for the project at `dir`, returning the
+    /// notes and the lane's own error.
+    fn run_notes(
+        runner: &FakeProcessRunner,
+        dir: &Path,
+        device: Option<&str>,
+    ) -> (Vec<String>, String) {
+        let mut notes = Vec::new();
+        let err = run_in_project(
+            runner,
+            BuildFlags::default(),
+            device.map(str::to_string),
+            false,
+            false,
+            false,
+            true,
+            RunHooks::fake(),
+            dir,
+            &mut |line| notes.push(line.to_string()),
+        )
+        .unwrap_err();
+        (notes, err.to_string())
+    }
+
+    #[test]
+    fn a_differing_frust_version_warns_once_and_the_run_proceeds() {
+        let dir = project_locked_at("version-differs", "0.0.1");
+        // The browser lane, then an Android device: each reaches its own
+        // pipeline after one warning.
+        let web = run_notes(&FakeProcessRunner::new(), &dir, Some("web"));
+        let android = run_notes(&adb_lists_fake_android(), &dir, Some("FAKE"));
+        for (notes, _) in [&web, &android] {
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with("warning: frust CLI "), "{notes:?}");
+            assert!(notes[0].contains("frust-ui 0.0.1 differ"), "{notes:?}");
+        }
+        assert!(web.1.contains("frust-shell-web"), "{}", web.1);
+        assert!(android.1.contains("frust.toml"), "{}", android.1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_matching_frust_version_prints_nothing_on_run() {
+        let dir = project_locked_at("version-same", env!("CARGO_PKG_VERSION"));
+        let (notes, err) = run_notes(&FakeProcessRunner::new(), &dir, Some("web"));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(err.contains("frust-shell-web"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `frust run --debug-signed` with the given mode, target and watch flag,
