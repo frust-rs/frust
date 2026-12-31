@@ -1,6 +1,7 @@
 # Limitations: Hot reload and devtools
 
-Hot patching, the in-app devtools service, metrics and Windows hot-run constraints.
+Hot patching, the in-app devtools service, metrics, Windows hot-run constraints and the
+rebuild-panic notice.
 
 ### `devtools-ios-physical-forward-deferred` — the devtools client can't reach a physical iOS device
 
@@ -260,3 +261,39 @@ ms, 13.5% of 10861 ms; the PDB gate refused D2 and D4), `## Stage 4: iOS simulat
 `crates/frust-hotpatch/src/lib.rs` (wasm32 `compile_error!`); `crates/frust/src/lib.rs`
 (`pub fn run<C: Component>`); `crates/frust-reactive/src/runtime.rs` (`static RUNTIME`);
 `scripts/ci/hotpatch-canary.sh` (Linux and macOS canary).
+
+### `rebuild-panic-notice-scope` — the rebuild-panic notice covers only mobile debug builds and only build or rebuild panics
+
+**Observed**: a panic in the app's build closure or in a view's build or rebuild poisons the root,
+and the next rebuild replaces the tree with a notice (the first build included). Outside that:
+
+- The notice appears only on Android and iOS in unwinding (debug) builds. The desktop shell has no
+unwind boundary around rebuild, so the process exits at the panic; a web panic traps; release
+profiles abort.
+- An app that calls `android_app!` or `ios_app!` directly, not through `app!`, gets a blank notice
+unless it installs one, and the testing driver installs none.
+- A panic in an event handler, layout, paint, semantics, a focus callback or a final the root runs
+over the app state does not poison the root. A second panic while one is unwinding aborts the
+process.
+- Poisoning is permanent: a hot patch does not clear it, and only a restart recovers.
+- The old tree's teardown runs against an element the failed rebuild may have half changed, so
+some subtrees may be dropped without their own teardown.
+- The default notice's closing line says the previous tree was torn down even after a first-build
+panic, where there was none.
+
+A root `native_scaffold` does release the native chrome when the poisoned root is torn down.
+
+**Applies to**: every app. The notice on a device has been seen on one iPhone only; Android, a
+notice longer than the screen, a native scaffold at the root and a root build that panics after
+start were not checked.
+
+**Why accepted**: the root's diff is the one place made an unwind boundary. A half-diffed tree and
+whatever the panic left half-done in the state are not built from again, and release builds abort
+by profile.
+
+**Evidence**: `crates/frust-core/src/app/rebuild.rs` (`build_and_diff`, `replace_with_notice`,
+`drop_old_tree`); `crates/frust/src/rebuild_notice.rs` (`CLOSING`, `notice`);
+`crates/frust/src/lib.rs` (`__install_rebuild_failure_notice`, `app!`); root `Cargo.toml`
+(`[profile.release]` `panic = "abort"`); `plugins/native-widgets/src/api/scaffold.rs`
+(`tearing_down_a_poisoned_root_releases_the_chrome`);
+[manual-tests-mobile-ui.md](../shells/manual-tests-mobile-ui.md).

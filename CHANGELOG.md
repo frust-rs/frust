@@ -58,6 +58,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   resolves another `frust-ui` version than the CLI's. It never fails a command.
 - `frust-beui`: the command palette takes Home, End, PageUp and PageDown to move through its list
   (see Breaking for Home and End in the query field).
+- `frust` and `frust-core`: `set_rebuild_failure_notice` replaces the notice shown after a panic
+  during a build or rebuild, with `RebuildFailure` and `RebuildStage` describing the panic. Also
+  `RenderRoot::rebuild_failure` and `WidgetTree::remove_root` (`frust-core`),
+  `AppTree::rebuild_failure` and `contain_first_rebuild` (`frust-shell-common`).
 
 ### Changed
 
@@ -66,6 +70,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   builds matched every child by position, ignoring its keys. Now keyed children are matched by key
   and unkeyed children by their order among themselves, and the unkeyed ones drop a held press and
   focus by the same rule as an unkeyed list. An app with such a list sees its keys take effect.
+- Android and iOS, debug builds: after a panic during a build or rebuild that the shell catches,
+  the app shows a notice with the panic message instead of continuing with a second tree. The
+  app's build function does not run again, so restart the app. The shell's log line for a caught
+  panic now includes the message. Release builds still abort at the panic.
 
 ### Fixed
 

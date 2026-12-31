@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 469
+Entries: 470
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -32,7 +32,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 20 | The file-dialogs and clipboard plugins on every platform. |
-| [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 8 | Hot patching, the in-app devtools service, metrics and Windows hot-run constraints. |
+| [limitations/hot-reload-devtools.md](limitations/hot-reload-devtools.md) | 9 | Hot patching, the in-app devtools service, metrics, Windows hot-run constraints and the rebuild-panic notice. |
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
 | [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 24 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 10 | Native controls, typeface publishing, component listeners, density changes and platform parity gaps. |
