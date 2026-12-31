@@ -9,7 +9,7 @@
 use frust_core::event::PointerId;
 use frust_core::{
     AnyView, FrameTime, InputEvent, PaintScene, PointerButton, PointerEvent, PointerPhase,
-    RenderRoot, any,
+    RenderRoot, View, any,
 };
 use frust_widgets::{Clamping, ScrollController, SizedBox, column, list_view, scroll_view, slider};
 use kurbo::{Point, Size, Vec2};
@@ -43,8 +43,8 @@ impl PaintScene for NullScene {
     fn draw_text(&mut self, _origin: Point, _text: &str) {}
 }
 
-fn blank(height: f64) -> AnyView<Log> {
-    any(SizedBox::<Log>(Some(WINDOW.width), Some(height)))
+fn blank(height: f64) -> impl View<Log> {
+    SizedBox::<Log>(Some(WINDOW.width), Some(height))
 }
 
 /// The slider, or a blank row once it left the tree.
@@ -55,7 +55,7 @@ fn row(value: f64, shown: bool) -> AnyView<Log> {
             log.changes += 1;
         }))
     } else {
-        blank(24.0)
+        any(blank(24.0))
     }
 }
 
@@ -75,7 +75,7 @@ fn tree(surface: Surface, log: &Log, scroll: &ScrollController) -> AnyView<Log> 
                 // The second row starts `ABOVE` px down, as the column's does.
                 any(column().child(row(value, shown)))
             } else {
-                blank(ABOVE)
+                any(blank(ABOVE))
             }
         })
         .physics(Clamping::new())

@@ -1681,7 +1681,7 @@ mod nested_drag_tests {
         let scroll = ScrollController::new();
         let surface = scroll.clone();
         let mut logic = move |app: &mut App| -> AnyView<App> {
-            let control = range_slider(app.value.clone(), |app: &mut App, value| {
+            let control = range_slider(app.value, |app: &mut App, value| {
                 app.value = value;
                 app.changes += 1;
             });
