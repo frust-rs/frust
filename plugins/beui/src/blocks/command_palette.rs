@@ -37,9 +37,10 @@
 //!
 //! # The keyboard, and why the field does not own it
 //!
-//! The panel widget intercepts `ArrowDown`/`ArrowUp`, `Home`/`End`,
+//! The panel widget intercepts `ArrowDown`/`ArrowUp`, unmodified `Home`/`End`,
 //! `PageUp`/`PageDown` and `Enter` **before** routing to the wrapped field, and
-//! forwards everything else (characters, Backspace, within-text arrows). Escape is deliberately neither handled nor forwarded:
+//! forwards everything else (characters, Backspace, within-text arrows, `Home`
+//! and `End` with a modifier held). Escape is deliberately neither handled nor forwarded:
 //! the baseline field treats it as *blur* and would swallow the very key that
 //! closes the palette, so returning `Ignored` lets the enclosing host dismiss
 //! and play the exit ramp. That is the interception
@@ -123,9 +124,9 @@ use std::time::Duration;
 use frust::authoring::{
     Action, BezPath, BoxConstraints, Brush, BuildCtx, ChangeFlags, ChildPod, Color,
     ErasedArgCallback, ErasedCallback, EventCtx, EventResult, InputEvent, Key, KeyEvent, LayoutCtx,
-    NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role, ScrollDelta,
-    SemanticsCtx, Size, Vec2, View, Widget, build_child, erase_callback, erase_callback_arg,
-    rebuild_child, route_event_single, teardown_child,
+    Modifiers, NamedKey, PaintCtx, PaintScene, Point, PointerEvent, PointerPhase, Rect, Role,
+    ScrollDelta, SemanticsCtx, Size, Vec2, View, Widget, build_child, erase_callback,
+    erase_callback_arg, rebuild_child, route_event_single, teardown_child,
     text::{FontWeight, TextStyle},
     visit_children,
 };
@@ -1396,8 +1397,13 @@ impl CommandPaletteWidget {
             Key::Named(NamedKey::Escape) => EventResult::Ignored,
             Key::Named(NamedKey::ArrowDown) => self.navigate(ctx, self.step_active(1)),
             Key::Named(NamedKey::ArrowUp) => self.navigate(ctx, self.step_active(-1)),
-            Key::Named(NamedKey::Home) => self.navigate(ctx, self.step_active(isize::MIN)),
-            Key::Named(NamedKey::End) => self.navigate(ctx, self.step_active(isize::MAX)),
+            // A modified Home or End selects or moves the caret in the field.
+            Key::Named(NamedKey::Home) if key.modifiers == Modifiers::NONE => {
+                self.navigate(ctx, self.step_active(isize::MIN))
+            }
+            Key::Named(NamedKey::End) if key.modifiers == Modifiers::NONE => {
+                self.navigate(ctx, self.step_active(isize::MAX))
+            }
             Key::Named(NamedKey::PageDown) => {
                 self.navigate(ctx, self.step_active(self.page_rows()))
             }
@@ -1426,6 +1432,10 @@ impl CommandPaletteWidget {
         // field too.
         if !presses(p) && p.phase != PointerPhase::Move {
             return EventResult::Ignored;
+        }
+        // A primary Down starts a new press, so one still recorded lost its end.
+        if p.phase == PointerPhase::Down {
+            self.press = None;
         }
         // A press the list captured stays the list's wherever it travels.
         if self.press.is_none() {
@@ -1779,6 +1789,16 @@ mod tests {
             self.event(InputEvent::Key(KeyEvent {
                 key: Key::Named(key),
                 modifiers: Modifiers::default(),
+                repeat: false,
+            }));
+            self.settle();
+        }
+
+        /// [`Harness::key`] with `modifiers` held.
+        fn chord(&mut self, key: NamedKey, modifiers: Modifiers) {
+            self.event(InputEvent::Key(KeyEvent {
+                key: Key::Named(key),
+                modifiers,
                 repeat: false,
             }));
             self.settle();
@@ -2358,6 +2378,64 @@ mod tests {
         h.event(InputEvent::EditCommand(EditCommand::Paste("m".to_string())));
         h.settle();
         assert_eq!(h.state.query, "om", "the caret stayed after the \"o\"");
+    }
+
+    #[test]
+    fn shift_home_selects_in_the_field_and_leaves_the_highlight() {
+        let mut h = Harness::opened_with(many_items);
+        h.type_query("o");
+        h.focus_query();
+        h.key(NamedKey::ArrowDown);
+        let highlighted = h.highlighted();
+        assert_ne!(highlighted, 0, "a highlight Home would move");
+        for modifiers in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::META] {
+            h.chord(NamedKey::Home, modifiers);
+            assert_eq!(h.highlighted(), highlighted, "{modifiers:?}");
+        }
+
+        // Shift+Home from the end again: the paste replaces what it selected.
+        h.key(NamedKey::ArrowRight);
+        h.chord(NamedKey::Home, Modifiers::SHIFT);
+        h.event(InputEvent::EditCommand(EditCommand::Paste("m".to_string())));
+        h.settle();
+        assert_eq!(h.state.query, "m", "the field selected the \"o\"");
+    }
+
+    #[test]
+    fn shift_end_selects_in_the_field_and_leaves_the_highlight() {
+        let mut h = Harness::opened_with(many_items);
+        h.type_query("o");
+        h.focus_query();
+        h.key(NamedKey::ArrowLeft);
+        let highlighted = h.highlighted();
+        for modifiers in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::META] {
+            h.chord(NamedKey::End, modifiers);
+            assert_eq!(h.highlighted(), highlighted, "{modifiers:?}");
+        }
+
+        // Shift+End from the start again: the paste replaces what it selected.
+        h.key(NamedKey::ArrowLeft);
+        h.chord(NamedKey::End, Modifiers::SHIFT);
+        h.event(InputEvent::EditCommand(EditCommand::Paste("m".to_string())));
+        h.settle();
+        assert_eq!(h.state.query, "m", "the field selected the \"o\"");
+    }
+
+    #[test]
+    fn a_down_on_the_query_row_drops_a_press_whose_end_was_lost() {
+        let mut h = Harness::opened_with(many_items);
+        let row = h.list().center();
+        // No Up or Cancel ever follows this press.
+        h.event(pointer(PointerPhase::Down, row.x, row.y));
+
+        let query = h.panel().origin() + Vec2::new(200.0, PALETTE_INPUT_HEIGHT / 2.0);
+        h.event(pointer(PointerPhase::Down, query.x, query.y));
+        let y = query.y - TOUCH_SLOP - 30.0;
+        h.event(pointer(PointerPhase::Move, query.x, y));
+        assert_offset(&mut h, 0.0);
+        h.event(pointer(PointerPhase::Up, query.x, y));
+        h.settle();
+        assert!(h.state.selected.is_empty());
     }
 
     #[test]
