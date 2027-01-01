@@ -103,7 +103,9 @@
 //!   widget keeps its own offset for the rows beyond it: a wheel or trackpad
 //!   over the panel and a drag on the list move it, and the navigation keys
 //!   scroll the highlighted row into view. The query row stays put. A new row
-//!   set and a fresh open both start at the top.
+//!   set and a fresh open both start at the top. For a screen reader the list
+//!   node carries the offset and offers a page scroll each way it can move, and
+//!   every row offers to be scrolled into view.
 //! - **No auto-focus on open.** There is no focus-on-appear hook; the host
 //!   claims focus on the first press that lands on it, which is what makes the
 //!   arrows, Enter and Escape reachable. Recorded by
@@ -740,12 +742,19 @@ impl CommandPaletteWidget {
         true
     }
 
-    /// Scroll the least distance that shows the highlighted row whole. The first
-    /// and last commands bring the list's own end with them: its padding, and
-    /// the heading over the first. Returns whether the list moved.
+    /// [`reveal_row`](Self::reveal_row) for the highlighted row. Returns
+    /// whether the list moved.
     fn reveal_active(&mut self) -> bool {
-        let Some((index, row)) = self.active.and_then(|i| Some((i, self.rows.get(i)?))) else {
-            return false;
+        self.active
+            .is_some_and(|index| self.reveal_row(index) != 0.0)
+    }
+
+    /// Scroll the least distance that shows the row at `index` whole. The first
+    /// and last commands bring the list's own end with them: its padding, and
+    /// the heading over the first. Returns how far the list moved.
+    fn reveal_row(&mut self, index: usize) -> f64 {
+        let Some(row) = self.rows.get(index) else {
+            return 0.0;
         };
         let top = row.rect.y0 - self.list_top;
         let bottom = row.rect.y1 - self.list_top;
@@ -770,7 +779,7 @@ impl CommandPaletteWidget {
                 offset = (bottom - self.viewport_height).min(top);
             }
         }
-        self.scroll_to(offset) != 0.0
+        self.scroll_to(offset)
     }
 
     /// How many whole rows fit the list's viewport, at least one.
@@ -901,6 +910,18 @@ impl CommandPaletteWidget {
         Some(items[at.saturating_add(step).clamp(0, last) as usize])
     }
 
+    /// The row a command's semantics node in `slot` describes: slot `1` is the
+    /// first command. `None` when the current rows have no such command.
+    fn item_row(&self, slot: u16) -> Option<usize> {
+        let nth = slot.checked_sub(LIST_SLOT + 1)?;
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row.kind, RowKind::Item(_)))
+            .nth(usize::from(nth))
+            .map(|(index, _)| index)
+    }
+
     /// The selectable row `position` (in the panel's own space) lands on, in a
     /// `width`-wide panel. A row's clipped part is not there to be hit.
     fn row_at(&self, position: Point, width: f64) -> Option<usize> {
@@ -949,6 +970,9 @@ impl Row {
         }
     }
 }
+
+/// The semantics slot of the list's node, the first the panel publishes.
+const LIST_SLOT: u16 = 0;
 
 /// The type-scale role the filter field's family (typed text and placeholder)
 /// resolves from at layout.
@@ -1238,7 +1262,14 @@ impl Widget for CommandPaletteWidget {
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
         if event.is_broadcast() {
             self.field.event_child(ctx, event);
-            return EventResult::Ignored;
+            // A routed accessibility action is a broadcast too, and may be
+            // aimed at one of this widget's own nodes.
+            return match event {
+                InputEvent::Semantics(routed) if self.config.open => {
+                    self.handle_semantics(ctx, routed.action)
+                }
+                _ => EventResult::Ignored,
+            };
         }
         if !self.config.open {
             return EventResult::Ignored;
@@ -1270,9 +1301,23 @@ impl Widget for CommandPaletteWidget {
         let active = self.active;
         let origin = ctx.origin().to_vec2();
         let viewport = self.viewport(ctx.size().width);
+        // The list is this widget's first node ([`LIST_SLOT`]) and the command
+        // rows follow it in order, which [`CommandPaletteWidget::item_row`]
+        // reads back.
         ctx.push_container(
             Role::ListBox,
-            |_| {},
+            |node| {
+                let max = self.max_scroll();
+                node.set_scroll_y(self.scroll);
+                node.set_scroll_y_min(0.0);
+                node.set_scroll_y_max(max);
+                if self.scroll < max {
+                    node.add_action(Action::ScrollDown);
+                }
+                if self.scroll > 0.0 {
+                    node.add_action(Action::ScrollUp);
+                }
+            },
             |ctx| {
                 for (index, row) in self.rows.iter().enumerate() {
                     if !matches!(row.kind, RowKind::Item(_)) {
@@ -1285,6 +1330,7 @@ impl Widget for CommandPaletteWidget {
                             node.set_label(row.label.content());
                             node.set_selected(active == Some(index));
                             node.set_bounds(access_rect(shown + origin));
+                            node.add_action(Action::ScrollIntoView);
                             if reachable {
                                 node.add_action(Action::Click);
                             }
@@ -1354,6 +1400,35 @@ impl CommandPaletteWidget {
         } else {
             EventResult::Ignored
         }
+    }
+
+    /// The `Widget::event` accessibility arm: a page scroll asked of the list,
+    /// or a row asked into view. Neither moves the highlight. Every other action,
+    /// and one aimed at a node that is not this widget's, is left unanswered.
+    fn handle_semantics(&mut self, ctx: &mut EventCtx, action: Action) -> EventResult {
+        let Some(slot) = ctx.semantics_slot() else {
+            return EventResult::Ignored;
+        };
+        match action {
+            Action::ScrollDown | Action::ScrollUp if slot == LIST_SLOT => {
+                // The page keys' step, as a distance.
+                let page = self.page_rows() as f64 * PALETTE_ROW_HEIGHT;
+                let towards_end = action == Action::ScrollDown;
+                self.scroll_by(ctx, if towards_end { page } else { -page });
+            }
+            Action::ScrollIntoView => {
+                let Some(row) = self.item_row(slot) else {
+                    return EventResult::Ignored;
+                };
+                let moved = self.reveal_row(row);
+                ctx.report_scroll_consumed(Vec2::new(0.0, moved));
+            }
+            _ => return EventResult::Ignored,
+        }
+        // The published offset, actions and row bounds all follow the scroll.
+        frust::request_semantics_refresh();
+        ctx.request_redraw();
+        EventResult::Handled
     }
 
     /// Follow a `Move` of the captured `press` at height `y`: past
@@ -1624,9 +1699,10 @@ impl Row {
 mod tests {
     use super::*;
     use crate::components::popover::tests::{Recorder, escape, ft_ms, light, pointer, reduced};
+    use frust::accesskit::NodeId;
     use frust::authoring::text::TextContext;
     use frust::authoring::{EditCommand, Key, KeyEvent, Modifiers, NamedKey};
-    use frust_core::RenderRoot;
+    use frust_core::{RenderRoot, SemanticsAction};
     use std::any::Any;
 
     /// A window big enough for the palette's `max-w-xl` panel to be capped by
@@ -2569,6 +2645,190 @@ mod tests {
                 .any(|r| r.clickable && r.bounds.height() < PALETTE_ROW_HEIGHT),
             "a row cut by the edge is described by the part that shows"
         );
+    }
+
+    // ---- Screen-reader scrolling -------------------------------------------
+
+    impl Harness {
+        /// The list's published offset and range, then whether it offers
+        /// `ScrollDown` and `ScrollUp`.
+        fn list_scroll(&self) -> ([Option<f64>; 3], bool, bool) {
+            let update = self.root.semantics();
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::ListBox)
+                .expect("the list's node");
+            (
+                [node.scroll_y(), node.scroll_y_min(), node.scroll_y_max()],
+                node.supports_action(Action::ScrollDown),
+                node.supports_action(Action::ScrollUp),
+            )
+        }
+
+        fn list_id(&self) -> NodeId {
+            let update = self.root.semantics();
+            let (id, _) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::ListBox)
+                .expect("the list's node");
+            *id
+        }
+
+        fn row_ids(&self) -> Vec<NodeId> {
+            self.root
+                .semantics()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::ListBoxOption)
+                .map(|(id, _)| *id)
+                .collect()
+        }
+
+        /// Perform `action` as a screen reader would, then run a frame.
+        fn perform(&mut self, node: NodeId, action: Action) -> frust::authoring::EventOutcome {
+            let outcome = self
+                .root
+                .perform_accessibility_action(&mut self.state, node, action);
+            self.settle();
+            outcome
+        }
+
+        /// The indices of the commands that offer a click.
+        fn reachable(&self) -> Vec<usize> {
+            self.described()
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.clickable)
+                .map(|(index, _)| index)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn the_list_publishes_its_offset_and_the_scroll_actions_that_can_move_it() {
+        let mut h = Harness::opened_with(many_items);
+        let max = h.max_offset();
+        let at = |offset: f64| [Some(offset), Some(0.0), Some(max)];
+        assert_eq!(h.list_scroll(), (at(0.0), true, false), "at the top");
+        h.wheel(50.0);
+        h.settle();
+        assert_eq!(h.list_scroll(), (at(50.0), true, true), "in the middle");
+        h.wheel(10_000.0);
+        h.settle();
+        assert_eq!(h.list_scroll(), (at(max), false, true), "at the bottom");
+
+        let h = Harness::opened_with(three_items);
+        assert_eq!(
+            h.list_scroll(),
+            ([Some(0.0), Some(0.0), Some(0.0)], false, false),
+            "a list that fits"
+        );
+    }
+
+    #[test]
+    fn a_screen_reader_scrolls_the_list_a_page_at_a_time() {
+        let mut h = Harness::opened_with(many_items);
+        let list = h.list_id();
+        let page = (h.list().height() / PALETTE_ROW_HEIGHT).floor() * PALETTE_ROW_HEIGHT;
+        let at_top = h.reachable();
+
+        let generation = h.root.semantics_generation();
+        let outcome = h
+            .root
+            .perform_accessibility_action(&mut h.state, list, Action::ScrollDown);
+        assert!(outcome.handled && outcome.needs_redraw);
+        assert_eq!(outcome.scroll_consumed, Vec2::new(0.0, page));
+        // A paint alone republishes the tree: no rebuild has to follow.
+        h.read_after(0.0);
+        assert_ne!(h.root.semantics_generation(), generation);
+        assert_offset(&mut h, page);
+        let paged = h.reachable();
+        assert_ne!(paged, at_top);
+        assert!(!paged.contains(&0) && paged.last() > at_top.last());
+        assert_eq!(h.highlighted(), 0, "a scroll leaves the highlight alone");
+
+        assert!(h.perform(list, Action::ScrollUp).handled);
+        assert_offset(&mut h, 0.0);
+        assert_eq!(h.reachable(), at_top);
+
+        // Each end clamps, and then stops offering the action.
+        let max = h.max_offset();
+        for _ in 0..MANY {
+            h.perform(list, Action::ScrollDown);
+        }
+        assert_offset(&mut h, max);
+        assert!(!h.perform(list, Action::ScrollDown).handled);
+    }
+
+    #[test]
+    fn a_row_out_of_view_can_be_asked_into_view() {
+        let mut h = Harness::opened_with(many_items);
+        let rows = h.row_ids();
+        assert_eq!(rows.len(), MANY);
+        assert!(!h.reachable().contains(&20));
+
+        assert!(h.perform(rows[20], Action::ScrollIntoView).handled);
+        let row = &h.described()[20];
+        assert!(row.clickable);
+        assert!(near(row.bounds.height(), PALETTE_ROW_HEIGHT), "shown whole");
+        assert_eq!(h.highlighted(), 0, "the highlight does not move");
+        assert_eq!(h.row_ids(), rows, "the ids hold across a scroll");
+
+        // The first command brings its heading back with it.
+        assert!(h.perform(rows[0], Action::ScrollIntoView).handled);
+        assert_offset(&mut h, 0.0);
+
+        // And a row brought into view is clicked like any other.
+        h.perform(rows[MANY - 1], Action::ScrollIntoView);
+        h.perform(rows[MANY - 1], Action::Click);
+        assert_eq!(h.state.selected, vec![MANY - 1]);
+    }
+
+    #[test]
+    fn a_row_id_the_list_no_longer_has_is_ignored() {
+        let mut h = Harness::opened_with(many_items);
+        let stale = h.row_ids()[25];
+        h.type_query("07");
+        assert_eq!(h.row_ids().len(), 1);
+        assert!(!h.perform(stale, Action::ScrollIntoView).handled);
+        assert_eq!(h.highlighted(), 0);
+    }
+
+    #[test]
+    fn a_routed_action_for_a_slot_without_a_command_is_left_unanswered() {
+        let panel = PalettePanelView::<App> {
+            items: three_items(),
+            query: String::new(),
+            config: Rc::new(RefCell::new(PaletteConfig {
+                open: true,
+                placeholder: String::new(),
+                empty: String::new(),
+            })),
+            controller: Rc::new(RefCell::new(None)),
+            on_query_change: Rc::new(|_, _| {}),
+            on_select: Rc::new(|_, _| {}),
+            on_open_change: Rc::new(RefCell::new(None)),
+        };
+        let mut counter = 0u64;
+        let mut widget = View::<App>::build(&panel, &mut BuildCtx::new(&mut counter));
+        let size = Size::new(500.0, 400.0);
+        let mut tcx = TextContext::new();
+        let mut layout = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        widget.layout(&mut layout, &BoxConstraints::tight(size));
+
+        let mut state = App::default();
+        for (slot, answered) in [(1, true), (3, true), (4, false), (u16::MAX, false)] {
+            let event = InputEvent::Semantics(SemanticsAction {
+                target: NodeId(0),
+                action: Action::ScrollIntoView,
+                data: None,
+            });
+            let mut ctx = EventCtx::new(&mut state, Point::ORIGIN, size).with_semantics_slot(slot);
+            let result = widget.event(&mut ctx, &event);
+            assert_eq!(result == EventResult::Handled, answered, "slot {slot}");
+        }
     }
 
     #[test]
