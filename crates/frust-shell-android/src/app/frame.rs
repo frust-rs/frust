@@ -268,6 +268,12 @@ impl AndroidAppHandle {
         // on the overlay switch; a report for a gone record is dropped.
         crate::jni_glue::forward_hosted_reports(&mut *self.app);
 
+        // The last ingest left a native view shown whose slot was not painted:
+        // one more frame has to ingest before the host is told to hide it.
+        // Taken on its own, past the early returns, so no other input
+        // short-circuits the take into a second extra frame.
+        let follow_up_frame = crate::jni_glue::take_follow_up_frame_request();
+
         let inputs = FrameInputs {
             signals_dirty,
             // Pending buffered pointer samples (a sample too new for this tick's
@@ -284,6 +290,7 @@ impl AndroidAppHandle {
             // hosted surface and this frame's paint carries its scene.
             events_since_last_frame: std::mem::take(&mut self.events_since_last_frame)
                 || self.resampler.has_pending()
+                || follow_up_frame
                 || crate::jni_glue::take_overlay_frame_request()
                 || crate::jni_glue::take_hosted_frame_request(),
             pointer_capture_active: self.app.is_pointer_captured(),
@@ -642,6 +649,11 @@ impl AndroidAppHandle {
             self.platform_view_state
                 .ingest(self.app.platform_view_frames(), self.app.input_shields())
         };
+        // A shown slot missing from this paint is hidden only by a later
+        // ingest, which an otherwise idle tree would never run.
+        if self.platform_view_state.needs_follow_up_frame() {
+            crate::jni_glue::request_follow_up_frame();
+        }
         if produced {
             let (generation, _) = self.platform_view_state.commands();
             self.platform_view_due

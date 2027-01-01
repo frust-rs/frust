@@ -230,13 +230,20 @@ impl IosAppHandle {
         // `renderFrame` IME reconcile is unaffected: it polls the published Rust
         // state directly, whether or not this tick produces a frame.
         let focus_ime_gen = self.app.focus_ime_generation();
+        // The last ingest left a native view shown whose slot was not painted:
+        // one more frame has to ingest before the host is told to hide it.
+        // Taken on its own, past the ready/paused gate, so no other input
+        // short-circuits the take into a second extra frame.
+        let follow_up_frame = crate::ffi_glue::FOLLOW_UP_FRAME_REQUEST.take();
         let inputs = FrameInputs {
             signals_dirty,
             // Pending buffered pointer samples (too new for this tick's instant)
             // keep frames running until drained — the resampler's pending signal
             // ORs into the events input (the "never starves the
             // gate" contract; default-to-run rule).
-            events_since_last_frame: self.events_since_last_frame || self.resampler.has_pending(),
+            events_since_last_frame: self.events_since_last_frame
+                || self.resampler.has_pending()
+                || follow_up_frame,
             // A mid-drag gesture reads straight from the retained tree's
             // `RenderRoot` state; the focus/IME input is the generation edge
             // gathered just above. Both mirror the Android shell's gate
@@ -604,6 +611,11 @@ impl IosAppHandle {
             self.platform_views
                 .ingest(self.app.platform_view_frames(), self.app.input_shields())
         };
+        // A shown slot missing from this paint is hidden only by a later
+        // ingest, which an otherwise idle tree would never run.
+        if self.platform_views.needs_follow_up_frame() {
+            crate::ffi_glue::FOLLOW_UP_FRAME_REQUEST.request();
+        }
         if produced && self.present_sync {
             let (generation, _) = self.platform_views.commands();
             self.platform_view_due
