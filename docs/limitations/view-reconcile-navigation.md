@@ -166,7 +166,7 @@ apps rely on to leave nothing below a finished flow.
 
 ### `android-a11y-description-unheard` — a hint and a live region have not been heard on a device
 
-**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description. Changed in the delegate, not yet observed on a device: live regions, and parents with no label or text, no longer get the hint.
+**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description. Changed, not yet observed on a device: a node that is itself a live region (decided on the Rust side), and a parent with no label or text (in the delegate), no longer get the hint.
 
 **Applies to**: apps that set `semantics(..).hint(..)` or `.live(..)`.
 
