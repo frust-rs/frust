@@ -4468,33 +4468,34 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedDropAccessibi
 }
 
 // ---------------------------------------------------------------------
-// The custom-action seam. accesskit_android 0.9.1 lists no custom actions, so
-// the vendored `Delegate.java` adds them through the host view's
+// The custom-action and description seam. accesskit_android 0.9.1 lists no
+// custom actions and publishes no node description, so the vendored
+// `Delegate.java` adds both through the host view's
 // `Delegate.CustomActionHost`, which `FrustSurfaceView` implements with these
 // three natives, and `FrustHostedSurfaceView` with their hosted twins. All
 // run on the UI thread from inside the delegate's
 // `AccessibilityNodeProvider`, look the handle value up in the bridge
 // registry and never dereference it (see `AndroidAppHandle::
-// a11y_arm_custom_actions`).
+// a11y_arm_probe`).
 // ---------------------------------------------------------------------
 
-/// `nativeA11yArmCustomActions`: arm the custom-action probe before the
-/// delegate sends the adapter its `ACTION_FOCUS` probe. `false` (the fast path,
-/// and the answer for a dead handle) means no node offers a custom action and
+/// `nativeA11yArmCustomActions`: arm the node probe before the delegate sends
+/// the adapter its `ACTION_FOCUS` probe. `false` (the fast path, and the answer
+/// for a dead handle) means no node has a custom action or a description and
 /// the delegate skips the probe.
 pub fn native_a11y_arm_custom_actions(handle: jlong) -> jboolean {
     guard("nativeA11yArmCustomActions", false, || {
-        arm_custom_actions((handle, None))
+        arm_probe((handle, None))
     })
 }
 
-/// `nativeA11yTakeCustomActions`: take the probe's result as a `String[]`
-/// alternating the Android action id (decimal) and its label, or `null` when
-/// the probed node offers no custom action or the probe captured nothing. The
-/// probe is always reset.
+/// `nativeA11yTakeCustomActions`: take the probe's result as a `String[]` of the
+/// node's description (empty when it has none) followed by each custom action's
+/// Android action id (decimal) and label, or `null` when the probed node has
+/// neither or the probe captured nothing. The probe is always reset.
 pub fn native_a11y_take_custom_actions(env: EnvUnowned, handle: jlong) -> jobjectArray {
     guard("nativeA11yTakeCustomActions", std::ptr::null_mut(), || {
-        take_custom_actions(env, (handle, None))
+        take_probe(env, (handle, None))
     })
 }
 
@@ -4518,7 +4519,7 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yArmCustom
 ) -> jboolean {
     guard("nativeHostedA11yArmCustomActions", false, || {
         hosted_surface_id_from_jlong(surface_id)
-            .is_some_and(|surface_id| arm_custom_actions((handle, Some(surface_id))))
+            .is_some_and(|surface_id| arm_probe((handle, Some(surface_id))))
     })
 }
 
@@ -4535,7 +4536,7 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yTakeCusto
         "nativeHostedA11yTakeCustomActions",
         std::ptr::null_mut(),
         || match hosted_surface_id_from_jlong(surface_id) {
-            Some(surface_id) => take_custom_actions(env, (handle, Some(surface_id))),
+            Some(surface_id) => take_probe(env, (handle, Some(surface_id))),
             None => std::ptr::null_mut(),
         },
     )
@@ -4560,59 +4561,9 @@ pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeHostedA11yPerformCu
     })
 }
 
-// ---------------------------------------------------------------------
-// The description seam. accesskit_android 0.9.1 publishes no node description
-// (a semantics hint), so the vendored `Delegate.java` adds it, finding the
-// node with the same `ACTION_FOCUS` probe as the custom actions. These two are
-// the delegate's own static natives, keyed by the host view and bound by name
-// (the adapter registers its own five). Both run on the UI thread and touch no
-// app handle.
-// ---------------------------------------------------------------------
-
-/// `Delegate.armDescriptionProbe`: arm the probe for the view `host` before the
-/// delegate sends the adapter its `ACTION_FOCUS` probe. `false` means no node
-/// has a description and the delegate skips the probe.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_accesskit_android_Delegate_armDescriptionProbe<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    host: JObject<'local>,
-) -> jboolean {
-    guard("armDescriptionProbe", false, || {
-        // SAFETY: `env` and `host` are this native call's own (see `bridge_jni`).
-        unsafe { bridge_jni(&env, &host) }.is_some_and(|(ak_env, ak_host)| {
-            AndroidAppHandle::a11y_arm_description(&ak_env, &ak_host)
-        })
-    })
-}
-
-/// `Delegate.takeDescription`: the probed node's description, or `null` when it
-/// has none or the probe captured nothing. The probe is always reset.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_accesskit_android_Delegate_takeDescription<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    host: JObject<'local>,
-) -> jstring {
-    guard("takeDescription", std::ptr::null_mut(), || {
-        // SAFETY: `env` and `host` are this native call's own (see `bridge_jni`).
-        let Some((ak_env, ak_host)) = (unsafe { bridge_jni(&env, &host) }) else {
-            return std::ptr::null_mut();
-        };
-        let Some(description) = AndroidAppHandle::a11y_take_description(&ak_env, &ak_host) else {
-            return std::ptr::null_mut();
-        };
-        env.with_env(|env| -> jni::errors::Result<JObject> {
-            Ok(JString::new(env, &description)?.into())
-        })
-        .resolve::<LogErrorAndDefault>()
-        .into_raw()
-    })
-}
-
 /// Arm the probe of the bridge `key` names; `false` for a dead handle.
-fn arm_custom_actions(key: BridgeKey) -> bool {
-    crate::ffi_support::handle_is_live(key.0) && AndroidAppHandle::a11y_arm_custom_actions(key)
+fn arm_probe(key: BridgeKey) -> bool {
+    crate::ffi_support::handle_is_live(key.0) && AndroidAppHandle::a11y_arm_probe(key)
 }
 
 /// Queue the custom action `android_action_id` on the bridge `key` names;
@@ -4624,29 +4575,23 @@ fn perform_custom_action(key: BridgeKey, android_action_id: jint) -> bool {
 
 /// The probe's result from the bridge `key` names, as the `String[]` the
 /// delegate reads (see [`native_a11y_take_custom_actions`]), or `null`.
-fn take_custom_actions(mut env: EnvUnowned, key: BridgeKey) -> jobjectArray {
+fn take_probe(mut env: EnvUnowned, key: BridgeKey) -> jobjectArray {
     if !crate::ffi_support::handle_is_live(key.0) {
         return std::ptr::null_mut();
     }
-    let Some(actions) = AndroidAppHandle::a11y_take_custom_actions(key) else {
+    let Some(reply) = AndroidAppHandle::a11y_take_probe(key) else {
         return std::ptr::null_mut();
     };
-    if actions.is_empty() {
-        return std::ptr::null_mut();
-    }
     env.with_env(|env| -> jni::errors::Result<JObject> {
-        let first = JString::new(env, actions[0].0.to_string())?;
-        let array = JObjectArray::<JString>::new(env, actions.len() * 2, &first)?;
-        env.delete_local_ref(first);
+        let empty = JString::new(env, "")?;
+        let array = JObjectArray::<JString>::new(env, reply.len(), &empty)?;
+        env.delete_local_ref(empty);
         // Each element's local ref is released once stored, so a node
         // with many actions cannot exhaust the native frame's table.
-        for (slot, (id, label)) in actions.iter().enumerate() {
-            let id = JString::new(env, id.to_string())?;
-            array.set_element(env, slot * 2, &id)?;
-            env.delete_local_ref(id);
-            let label = JString::new(env, label)?;
-            array.set_element(env, slot * 2 + 1, &label)?;
-            env.delete_local_ref(label);
+        for (slot, text) in reply.iter().enumerate() {
+            let text = JString::new(env, text)?;
+            array.set_element(env, slot, &text)?;
+            env.delete_local_ref(text);
         }
         Ok(array.into())
     })

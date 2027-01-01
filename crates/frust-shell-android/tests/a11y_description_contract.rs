@@ -1,13 +1,18 @@
 //! Node-description (semantics hint) contract, checked on the host.
 //!
 //! accesskit_android publishes no node description, so the vendored
-//! `Delegate.java` adds it, asking the Rust side through two natives of its
-//! own. No host cargo gate compiles either end, so this file pins on the source
-//! the natives' names and signatures, the store's wiring into the publish, the
+//! `Delegate.java` adds it, asking the Rust side through the host view's probe,
+//! the same one that lists a node's custom actions. No host cargo gate compiles
+//! either end, so this file pins on the source the natives' names and
+//! signatures, the store's wiring into the publish, the one probe per node, the
 //! order of the delegate's patch steps and what each step does.
 
 const GLUE: &str = include_str!("../src/jni_glue.rs");
 const A11Y: &str = include_str!("../src/app/a11y.rs");
+const LIB: &str = include_str!("../src/lib.rs");
+const SURFACE: &str = include_str!(
+    "../platform/android/frust-embedding/src/main/kotlin/dev/frust/FrustSurfaceView.kt"
+);
 const DELEGATE: &str = include_str!(
     "../platform/android/frust-embedding/src/main/java/dev/accesskit/android/Delegate.java"
 );
@@ -63,39 +68,61 @@ fn at(haystack: &str, needle: &str) -> usize {
 }
 
 /// The natives bind by name, so a signature changed on one side only is silent
-/// until a screen reader asks for a node.
+/// until a screen reader asks for a node. The hosted twins are pinned in
+/// `hosted_surface.rs`.
 #[test]
-fn the_delegate_natives_match_the_rust_exports() {
-    let delegate = code(DELEGATE);
-    let glue = code(GLUE);
-    for (declared, export, returns, bridged) in [
+fn the_probe_natives_match_the_rust_exports() {
+    let surface = code(SURFACE);
+    let lib = code(LIB);
+    for (declared, export, parameters, returns) in [
         (
-            "private static native boolean armDescriptionProbe(View host);",
-            "Java_dev_accesskit_android_Delegate_armDescriptionProbe<'local>(",
-            ") -> jboolean {",
-            "AndroidAppHandle::a11y_arm_description(&ak_env, &ak_host)",
+            "private external fun nativeA11yArmCustomActions(handle: Long): Boolean",
+            "Java_dev_frust_FrustSurfaceView_nativeA11yArmCustomActions<'local>(",
+            "handle: $crate::__jni::jlong, )",
+            ") -> $crate::__jni::jboolean {",
         ),
         (
-            "private static native String takeDescription(View host);",
-            "Java_dev_accesskit_android_Delegate_takeDescription<'local>(",
-            ") -> jstring {",
-            "AndroidAppHandle::a11y_take_description(&ak_env, &ak_host)",
+            "private external fun nativeA11yTakeCustomActions(handle: Long): Array<String>?",
+            "Java_dev_frust_FrustSurfaceView_nativeA11yTakeCustomActions<'local>(",
+            "handle: $crate::__jni::jlong, )",
+            ") -> $crate::__jni::jobjectArray {",
         ),
     ] {
-        assert_has(&delegate, declared);
-        let body = block(&glue, export);
-        assert_has(
-            body,
-            "env: EnvUnowned<'local>, _class: JClass<'local>, host: JObject<'local>, )",
-        );
+        assert_has(&surface, declared);
+        let body = block(&lib, export);
+        assert_has(body, parameters);
         assert_has(body, returns);
-        assert_has(body, "guard(");
-        assert_has(body, bridged);
     }
 }
 
+/// The delegate's own natives are the adapter's, which it registers itself: the
+/// bridge adds none to the class.
 #[test]
-fn every_publish_replaces_the_descriptions_and_each_view_finds_its_own() {
+fn the_delegate_declares_no_native_of_its_own() {
+    let delegate = code(DELEGATE);
+    let natives: Vec<&str> = delegate
+        .split("private static native ")
+        .skip(1)
+        .map(|rest| {
+            let signature = &rest[..rest.find('(').expect("a parameter list")];
+            signature.rsplit(' ').next().expect("a name")
+        })
+        .collect();
+    assert_eq!(
+        natives,
+        [
+            "runCallback",
+            "createAccessibilityNodeInfo",
+            "findFocus",
+            "performAction",
+            "onHoverEvent",
+        ]
+    );
+    assert!(!code(GLUE).contains("Java_dev_accesskit_android_Delegate_"));
+}
+
+#[test]
+fn every_publish_replaces_the_descriptions_the_probe_answers_from() {
     let a11y = code(A11Y);
     let push = block(&a11y, "fn push_tree(");
     assert_has(push, "bridge.descriptions.replace_all(");
@@ -105,35 +132,48 @@ fn every_publish_replaces_the_descriptions_and_each_view_finds_its_own() {
         "the descriptions are in place before the adapter serves the tree"
     );
     assert_has(
-        block(&a11y, "impl HostedA11y {"),
-        "register_view_bridge(env, host, &bridge);",
+        block(&a11y, "fn arm(&mut self) -> bool {"),
+        ".arm(self.has_custom, !self.descriptions.is_empty())",
     );
     assert_has(
-        block(&a11y, "fn view_bridge_for("),
-        "view.is_same_object(env, host)",
+        block(&a11y, "fn take_reply("),
+        "probe_reply(self.descriptions.get(node), &actions)",
     );
 }
 
 #[test]
-fn the_description_is_probed_and_the_probe_is_always_taken() {
+fn one_probe_per_node_and_the_probe_is_always_taken() {
     let delegate = code(DELEGATE);
-    let lookup = block(&delegate, "private String nodeDescription(");
+    assert_eq!(
+        delegate
+            .matches("AccessibilityNodeInfo.ACTION_FOCUS")
+            .count(),
+        1,
+        "node creation probes once"
+    );
+    let lookup = block(&delegate, "private String probeNode(");
     assert_has(
         lookup,
         "virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID",
     );
-    let arm = at(lookup, "!armDescriptionProbe(host)");
+    let arm = at(lookup, "!bridge.armCustomActions()");
     let probe = at(lookup, "Delegate.performAction(");
+    let focus = at(lookup, "AccessibilityNodeInfo.ACTION_FOCUS");
     let finally = at(lookup, "} finally {");
-    let take = at(lookup, "description = takeDescription(host);");
-    assert!(arm < probe && probe < finally && finally < take);
-    assert_has(
-        block(
-            &delegate,
-            "public AccessibilityNodeInfo createAccessibilityNodeInfo(",
-        ),
-        "return patch(info, nodeDescription(host, virtualViewId, info));",
+    let take = at(lookup, "reply = bridge.takeCustomActions();");
+    assert!(arm < probe && probe < focus && focus < finally && finally < take);
+    assert_has(lookup, "for (int i = 1; i + 1 < reply.length; i += 2) {");
+    assert_has(lookup, "return reply[0].isEmpty() ? null : reply[0];");
+    let create = block(
+        &delegate,
+        "public AccessibilityNodeInfo createAccessibilityNodeInfo(",
     );
+    assert_has(
+        create,
+        "return patch(info, probeNode(host, virtualViewId, info));",
+    );
+    assert_eq!(create.matches("probeNode(").count(), 1);
+    assert_eq!(delegate.matches("probeNode(").count(), 2, "one call site");
 }
 
 /// Label first, value second, description last: the last step appends to

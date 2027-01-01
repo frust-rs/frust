@@ -313,6 +313,184 @@ mod node_descriptions {
     }
 }
 
+// The accessibility node probe: the delegate's `ACTION_FOCUS` question about one
+// virtual view id, and the answer it takes back. Host-tested; only the
+// (Android-only) accessibility module drives it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod node_probe {
+    /// One bridge's probe. Node ids are AccessKit's, as integers.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) enum NodeProbe {
+        /// No probe in flight: every request is enqueued.
+        #[default]
+        Idle,
+        /// The delegate is about to send the probe's `Focus` request.
+        Armed,
+        /// The probe's `Focus` request named this node.
+        Captured(u64),
+    }
+
+    impl NodeProbe {
+        /// Arm the probe, unless no node has a custom action or a description:
+        /// there is nothing to ask about then.
+        pub(crate) fn arm(&mut self, has_custom_actions: bool, has_descriptions: bool) -> bool {
+            let wanted = has_custom_actions || has_descriptions;
+            if wanted {
+                *self = Self::Armed;
+            }
+            wanted
+        }
+
+        /// Record an armed probe's target. `focus_target` is the node a `Focus`
+        /// request names, `None` for any other request. `true` when the request
+        /// was the probe and must not be enqueued.
+        pub(crate) fn capture(&mut self, focus_target: Option<u64>) -> bool {
+            match focus_target {
+                Some(node) if *self == Self::Armed => {
+                    *self = Self::Captured(node);
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        /// The node the probe captured, always leaving it idle.
+        pub(crate) fn take(&mut self) -> Option<u64> {
+            match std::mem::take(self) {
+                Self::Captured(node) => Some(node),
+                Self::Idle | Self::Armed => None,
+            }
+        }
+    }
+
+    /// The probed node's answer as the delegate reads it: `[description,
+    /// androidId, label, ..]`, the description empty when the node has none.
+    /// `None` when the node has neither.
+    pub(crate) fn probe_reply(
+        description: Option<&str>,
+        actions: &[(i32, String)],
+    ) -> Option<Vec<String>> {
+        if description.is_none() && actions.is_empty() {
+            return None;
+        }
+        let pairs = actions
+            .iter()
+            .flat_map(|(id, label)| [id.to_string(), label.clone()]);
+        Some(
+            std::iter::once(description.unwrap_or_default().to_owned())
+                .chain(pairs)
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{NodeProbe, probe_reply};
+        use crate::node_descriptions::NodeDescriptions;
+
+        fn actions() -> Vec<(i32, String)> {
+            vec![(70, "Delete".to_owned()), (71, "Archive".to_owned())]
+        }
+
+        #[test]
+        fn an_armed_probe_captures_a_focus_request_and_does_not_enqueue() {
+            let mut probe = NodeProbe::default();
+            assert!(probe.arm(true, false));
+            assert!(probe.capture(Some(5)), "captured, so not enqueued");
+            assert_eq!(probe, NodeProbe::Captured(5));
+            assert!(!probe.capture(Some(6)), "one probe captures one request");
+            assert_eq!(probe.take(), Some(5));
+        }
+
+        #[test]
+        fn an_idle_probe_leaves_focus_to_be_enqueued() {
+            let mut probe = NodeProbe::default();
+            assert!(!probe.capture(Some(5)));
+            assert_eq!(probe, NodeProbe::Idle);
+        }
+
+        #[test]
+        fn an_armed_probe_ignores_any_other_request() {
+            let mut probe = NodeProbe::default();
+            assert!(probe.arm(true, true));
+            assert!(!probe.capture(None));
+            assert_eq!(probe, NodeProbe::Armed);
+        }
+
+        #[test]
+        fn take_resets_the_probe() {
+            let mut probe = NodeProbe::default();
+            assert!(probe.arm(true, false));
+            assert!(probe.capture(Some(5)));
+            let _ = probe.take();
+            assert_eq!(probe, NodeProbe::Idle);
+            assert!(!probe.capture(Some(5)), "the next Focus is a real one");
+            // An armed probe that captured nothing is reset too.
+            assert!(probe.arm(true, false));
+            assert_eq!(probe.take(), None);
+            assert_eq!(probe, NodeProbe::Idle);
+        }
+
+        #[test]
+        fn a_stale_take_returns_nothing() {
+            let mut probe = NodeProbe::default();
+            assert_eq!(probe.take(), None);
+            assert!(probe.arm(false, true));
+            assert!(probe.capture(Some(5)));
+            assert_eq!(probe.take(), Some(5));
+            assert_eq!(probe.take(), None);
+        }
+
+        #[test]
+        fn one_probe_yields_the_actions_and_the_description_of_its_node() {
+            let mut descriptions = NodeDescriptions::default();
+            descriptions.replace_all([(5, Some("Sign in first")), (6, Some("Other"))]);
+            let mut probe = NodeProbe::default();
+            assert!(probe.arm(true, !descriptions.is_empty()));
+            assert!(probe.capture(Some(5)));
+            let node = probe.take().expect("captured");
+            assert_eq!(
+                probe_reply(descriptions.get(node), &actions()),
+                Some(
+                    ["Sign in first", "70", "Delete", "71", "Archive"]
+                        .map(str::to_owned)
+                        .to_vec()
+                )
+            );
+        }
+
+        #[test]
+        fn a_reply_carries_whichever_of_the_two_the_node_has() {
+            assert_eq!(
+                probe_reply(Some("Sign in first"), &[]),
+                Some(vec!["Sign in first".to_owned()])
+            );
+            assert_eq!(
+                probe_reply(None, &actions()[..1]),
+                Some(["", "70", "Delete"].map(str::to_owned).to_vec())
+            );
+            assert_eq!(probe_reply(None, &[]), None);
+        }
+
+        #[test]
+        fn a_tree_with_only_descriptions_or_only_actions_arms() {
+            for (custom, described) in [(false, true), (true, false)] {
+                let mut probe = NodeProbe::default();
+                assert!(probe.arm(custom, described));
+                assert_eq!(probe, NodeProbe::Armed);
+            }
+        }
+
+        #[test]
+        fn a_tree_with_neither_does_not_arm() {
+            let mut probe = NodeProbe::default();
+            assert!(!probe.arm(false, false));
+            assert_eq!(probe, NodeProbe::Idle);
+            assert!(!probe.capture(Some(5)), "Focus is enqueued as usual");
+        }
+    }
+}
+
 // The logger level: the `debug.frust.log` property, else the build's default — the parser is
 // host-tested; the property read inside it is Android-only.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -406,12 +584,11 @@ pub mod __jni {
 /// timeline's `expectedPresentationTimeNanos − frameTimeNanos` (API 33+, the
 /// one signal only the JVM side can read) into the scroll-sync tail — additive
 /// and optional, `0`/never-called leaves the platform-view release path
-/// gate-only. Three more carry accessibility custom actions, which the
-/// pinned accesskit_android does not list: `nativeA11yArmCustomActions`,
-/// `nativeA11yTakeCustomActions` and `nativeA11yPerformCustomAction`, called by
-/// the vendored `Delegate.java` through `FrustSurfaceView`. The same delegate
-/// calls two natives of its own, `armDescriptionProbe` and `takeDescription`
-/// (in [`jni_glue`], not stamped out here), to expose a node's description.
+/// gate-only. Three more carry accessibility custom actions and node
+/// descriptions, neither of which the pinned accesskit_android publishes:
+/// `nativeA11yArmCustomActions`, `nativeA11yTakeCustomActions` and
+/// `nativeA11yPerformCustomAction`, called by the vendored `Delegate.java`
+/// through `FrustSurfaceView`.
 /// `nativeInit` also
 /// initializes the process-wide [`frust_reactive::ReactiveRuntime`] (see
 /// [`jni_glue::native_init`]) before the state factory runs, so a `State`'s own
@@ -829,9 +1006,9 @@ macro_rules! android_app {
             $crate::jni_glue::native_init_accessibility(env, handle, view)
         }
 
-        /// JNI `nativeA11yArmCustomActions`: arm the custom-action probe the
-        /// vendored accessibility delegate runs per node. `false` when no node
-        /// offers a custom action, so the delegate skips the probe.
+        /// JNI `nativeA11yArmCustomActions`: arm the probe the vendored
+        /// accessibility delegate runs per node. `false` when no node has a
+        /// custom action or a description, so the delegate skips the probe.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeA11yArmCustomActions<'local>(
             _env: $crate::__jni::EnvUnowned<'local>,
@@ -841,8 +1018,8 @@ macro_rules! android_app {
             $crate::jni_glue::native_a11y_arm_custom_actions(handle)
         }
 
-        /// JNI `nativeA11yTakeCustomActions`: the probed node's custom actions
-        /// as `[androidId, label, ..]`, or `null`.
+        /// JNI `nativeA11yTakeCustomActions`: the probed node's description and
+        /// custom actions as `[description, androidId, label, ..]`, or `null`.
         #[unsafe(no_mangle)]
         pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeA11yTakeCustomActions<'local>(
             env: $crate::__jni::EnvUnowned<'local>,
