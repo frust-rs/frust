@@ -259,6 +259,7 @@
 					"-framework",
 					UIKit,
 				);
+				FRUST_DISPLAY_NAME = Frustbench;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.frustbench";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -297,6 +298,7 @@
 					"-framework",
 					UIKit,
 				);
+				FRUST_DISPLAY_NAME = Frustbench;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.frustbench";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -336,6 +338,7 @@
 					"-framework",
 					UIKit,
 				);
+				FRUST_DISPLAY_NAME = Frustbench;
 				PRODUCT_BUNDLE_IDENTIFIER = "it.f0x.frustbench";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

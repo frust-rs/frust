@@ -566,9 +566,9 @@ mod tests {
     use super::*;
     use crate::build_args::BuildArgs;
     use crate::cli::BuildFlags;
+    use crate::commands::test_support::{unique_project_dir, write_locked_app};
     use frust_drive::process::{FakeProcessRunner, Output};
     use std::fs;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// An env lookup that knows no variable at all — no `CARGO_TARGET_DIR` —
     /// so a desktop-lane test's fixture binary path is never shadowed by
@@ -582,15 +582,9 @@ mod tests {
         }
     }
 
-    fn unique_project_dir(tag: &str) -> std::path::PathBuf {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "frust-cli-build-test-{tag}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// A [`unique_project_dir`] holding a `frust.toml`.
+    fn frust_project_dir(tag: &str) -> std::path::PathBuf {
+        let dir = unique_project_dir(tag);
         fs::write(
             dir.join("frust.toml"),
             "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n",
@@ -600,14 +594,14 @@ mod tests {
     }
 
     fn android_project_dir(tag: &str) -> std::path::PathBuf {
-        let dir = unique_project_dir(tag);
+        let dir = frust_project_dir(tag);
         fs::create_dir_all(dir.join("android")).unwrap();
         fs::write(dir.join("android/gradlew"), "#!/bin/sh\n").unwrap();
         dir
     }
 
     fn ios_project_dir(tag: &str) -> std::path::PathBuf {
-        let dir = unique_project_dir(tag);
+        let dir = frust_project_dir(tag);
         fs::create_dir_all(dir.join("ios/Runner.xcodeproj")).unwrap();
         dir
     }
@@ -615,20 +609,7 @@ mod tests {
     /// An Android project whose lockfile resolves `frust-ui` at `version`.
     fn locked_project_dir(tag: &str, version: &str) -> std::path::PathBuf {
         let dir = android_project_dir(tag);
-        fs::write(
-            dir.join("Cargo.toml"),
-            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
-             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.join("Cargo.lock"),
-            format!(
-                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
-                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-            ),
-        )
-        .unwrap();
+        write_locked_app(&dir, version);
         dir
     }
 
@@ -676,7 +657,7 @@ mod tests {
     /// flavor, not the base one; an unflavored build names the base.
     #[test]
     fn the_build_banner_names_the_flavored_identity() {
-        let dir = unique_project_dir("banner-flavor");
+        let dir = frust_project_dir("banner-flavor");
         fs::write(
             dir.join("frust.toml"),
             "[app]\nname = \"myapp\"\norg = \"dev.f0x\"\n\n\
@@ -831,7 +812,7 @@ mod tests {
 
     #[test]
     fn build_apk_without_android_dir_errs_before_reaching_the_stub() {
-        let dir = unique_project_dir("apk-no-android-dir");
+        let dir = frust_project_dir("apk-no-android-dir");
         let runner = FakeProcessRunner::new();
         let target = BuildTarget::Apk {
             build: BuildFlags::default(),
@@ -909,7 +890,7 @@ mod tests {
 
     #[test]
     fn build_refuses_debug_signed_on_every_target_but_apk() {
-        let dir = unique_project_dir("debug-signed-refused");
+        let dir = frust_project_dir("debug-signed-refused");
         let runner = FakeProcessRunner::new();
         let build = || debug_signed_flags(true);
         let targets = [
@@ -1086,7 +1067,7 @@ mod tests {
             eprintln!("no desktop bundle target for this OS — skipping");
             return;
         };
-        let dir = unique_project_dir("desktop-own-host");
+        let dir = frust_project_dir("desktop-own-host");
         let runner = FakeProcessRunner::new().with(
             RELEASE_BUILD,
             Output {
@@ -1115,7 +1096,7 @@ mod tests {
             eprintln!("no desktop bundle target for this OS — skipping");
             return;
         };
-        let dir = unique_project_dir("desktop-features-rejected");
+        let dir = frust_project_dir("desktop-features-rejected");
         let runner = FakeProcessRunner::new();
         let flags = BuildFlags {
             features: vec!["perf-trace".to_string()],
@@ -1446,7 +1427,7 @@ mod tests {
             DesktopBundleTarget::Windows => DesktopBundleTarget::Linux,
             DesktopBundleTarget::Linux => DesktopBundleTarget::Macos,
         };
-        let dir = unique_project_dir("desktop-foreign-host");
+        let dir = frust_project_dir("desktop-foreign-host");
         let runner = FakeProcessRunner::new();
         let err = run_in(&runner, &dir, desktop_target_for(foreign)).unwrap_err();
         assert!(err.to_string().contains("host-locked"), "{err}");
@@ -1464,7 +1445,7 @@ mod tests {
             eprintln!("no desktop bundle target for this OS — skipping");
             return;
         };
-        let dir = unique_project_dir("desktop-installer-tool-missing");
+        let dir = frust_project_dir("desktop-installer-tool-missing");
         let binary_name = if host == DesktopBundleTarget::Windows {
             "myapp.exe"
         } else {
@@ -1516,7 +1497,7 @@ mod tests {
     /// proving `run_in` dispatches into it rather than stopping earlier.
     #[test]
     fn build_web_reaches_the_web_build_pipeline() {
-        let dir = unique_project_dir("web-stub");
+        let dir = frust_project_dir("web-stub");
         let runner = FakeProcessRunner::new();
         let target = BuildTarget::Web {
             build: BuildFlags::default(),
@@ -1532,7 +1513,7 @@ mod tests {
     /// ([`reject_unplumbed_features`]'s own doc comment).
     #[test]
     fn build_web_rejects_features_passthrough() {
-        let dir = unique_project_dir("web-features-rejected");
+        let dir = frust_project_dir("web-features-rejected");
         let runner = FakeProcessRunner::new();
         let target = BuildTarget::Web {
             build: BuildFlags {

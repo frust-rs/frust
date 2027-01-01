@@ -48,20 +48,8 @@ pub fn run_in(runner: &dyn ProcessRunner, project_dir: &Path) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::test_support::unique_project_dir;
     use frust_drive::process::{FakeProcessRunner, Output};
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    fn unique_project_dir(tag: &str) -> std::path::PathBuf {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "frust-cli-clean-test-{tag}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn write_manifest(dir: &Path) {
         std::fs::write(dir.join("frust.toml"), "[app]\nname = \"x\"\norg = \"y\"\n").unwrap();
