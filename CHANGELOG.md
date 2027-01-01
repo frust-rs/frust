@@ -96,7 +96,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `PhotoError::Unsupported`.
 - `frust`: `set_status_bar_style`, `status_bar_style` and `StatusBarStyle` (`FollowTheme`,
   `LightIcons`, `DarkIcons`) choose the colour of the status bar's icons on Android and iOS, apart
-  from the theme's brightness; desktop and web ignore it. Checked on an Android phone with a dark theme, not on iOS.
+  from the theme's brightness; desktop and web ignore it. Checked on an Android phone with a dark
+  theme, not on iOS.
 
 ### Changed
 
