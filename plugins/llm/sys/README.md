@@ -1,7 +1,7 @@
 # frust-llm-sys
 
 Raw Rust bindings to [llama.cpp](https://github.com/ggml-org/llama.cpp) and `mtmd`, its vision
-library. `build.rs` compiles both from a pinned git submodule into static archives. The bindings are
+library, with the `mtmd-helper.h` functions. `build.rs` compiles both from a pinned git submodule into static archives. The bindings are
 unsafe C functions; a safe API belongs in a crate above this one.
 
 The crate lives in the standalone workspace at `plugins/llm`, which the root workspace excludes, so

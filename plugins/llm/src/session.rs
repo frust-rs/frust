@@ -7,13 +7,20 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::ffi::{Context, ContextParams, Evaluated, Grammar, Sampler};
+use crate::ffi::{
+    Checkpoint, Chunk, Context, ContextParams, Evaluated, Grammar, ImageChunk, Projector, Sampler,
+};
+use crate::image::RgbImage;
 use crate::model::default_threads;
-use crate::text::{StopMatcher, Utf8Assembler, common_prefix};
-use crate::{ChatMessage, LlmError, LlmModel, Sampling, schema};
+use crate::sequence::{Piece, Sequence};
+use crate::text::{StopMatcher, Utf8Assembler};
+use crate::{ChatMessage, IMAGE_MARKER, ImageInput, LlmError, LlmModel, Sampling, schema};
 
 /// The most prompt tokens evaluated in one step.
 const INGEST_TOKENS: usize = 256;
+
+/// The batch size for a model that needs all tokens of an image in one batch. It costs memory.
+const WHOLE_IMAGE_TOKENS: usize = 1024;
 
 /// How a session's context is created.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +67,10 @@ pub enum Constraint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub prompt: Prompt,
+    /// The images the prompt's text refers to, in order: it holds one [`IMAGE_MARKER`] for each,
+    /// and text after the last. Needs a model from
+    /// [`LlmModel::load_with_projector`](crate::LlmModel::load_with_projector).
+    pub images: Vec<ImageInput>,
     pub sampling: Sampling,
     pub max_tokens: usize,
     /// The output ends before the first of these. Empty strings are ignored.
@@ -68,10 +79,11 @@ pub struct Request {
 }
 
 impl Request {
-    /// A request with default sampling, at most 512 tokens and no constraint.
+    /// A request with no images, default sampling, at most 512 tokens and no constraint.
     pub fn new(prompt: Prompt) -> Self {
         Self {
             prompt,
+            images: Vec::new(),
             sampling: Sampling::default(),
             max_tokens: 512,
             stop: Vec::new(),
@@ -111,17 +123,24 @@ pub enum StopReason {
 #[non_exhaustive]
 pub struct Stats {
     pub stop_reason: StopReason,
-    /// `reused_tokens` plus `evaluated_tokens`.
+    /// `reused_tokens` plus `evaluated_tokens`. All three count images too.
     pub prompt_tokens: usize,
     /// Prompt tokens already in the context from the previous request.
     pub reused_tokens: usize,
     /// Prompt tokens this request evaluated.
     pub evaluated_tokens: usize,
+    /// Images in the prompt, reused ones included.
+    pub images: usize,
+    /// Prompt tokens that stand for images, reused ones included.
+    pub image_tokens: usize,
+    /// Encoding the images that were not reused, without evaluating the result. It is part of
+    /// `prompt_time`. Scaling the images is in neither, only in `time_to_first_token`.
+    pub image_encode_time: Duration,
     /// Output tokens, without the end token.
     pub generated_tokens: usize,
     /// From the call to [`Session::generate`], so waiting for earlier requests counts.
     pub time_to_first_token: Option<Duration>,
-    /// Evaluating the prompt.
+    /// Evaluating the prompt, and encoding its images.
     pub prompt_time: Duration,
     /// From the evaluated prompt to the end.
     pub generation_time: Duration,
@@ -170,13 +189,16 @@ struct Job {
 /// only what follows the prefix both share, so resending a conversation with a new turn is cheap.
 /// Put the changing part of a prompt last. The kept prefix shrinks or is lost when:
 ///
-/// - the new prompt differs earlier: everything from the first different token is dropped;
+/// - the new prompt differs earlier: everything from the first different token or image is dropped.
+///   Images are compared by a hash of their pixels;
 /// - a template or the tokeniser renders the earlier reply differently from the generated tokens;
-/// - the model's memory cannot drop a tail (recurrent and some sliding-window models): all of it
-///   is evaluated again;
+/// - the model's memory cannot drop a tail (recurrent, hybrid and some sliding-window models): all
+///   of it is evaluated again. But recurrent and hybrid models keep the text before the first
+///   image, through a saved copy of their state;
 /// - the session is dropped. Sessions do not share a prefix.
 ///
-/// A cancelled request keeps the part that was evaluated.
+/// A cancelled request keeps the part that was evaluated. Cancelling also stops the image encoder
+/// between its steps, but not the scaling of an image before it.
 pub struct Session {
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
@@ -269,8 +291,46 @@ enum Outcome {
 struct Engine {
     model: LlmModel,
     context: Context,
-    /// The tokens in the context's memory, from position 0.
-    kept: Vec<i32>,
+    /// What is in the context's memory.
+    kept: Sequence,
+    /// The state of a recurrent model before the first image, with the number of kept pieces it
+    /// covers. They are all still kept.
+    checkpoint: Option<(usize, Checkpoint)>,
+}
+
+/// A tokenised prompt: its pieces, and a chunk for each image piece in order.
+struct Ingest<'a> {
+    pieces: Sequence,
+    images: Vec<ImageChunk<'a>>,
+}
+
+impl<'a> Ingest<'a> {
+    fn new(chunks: impl Iterator<Item = Result<Chunk<'a>, LlmError>>) -> Result<Self, LlmError> {
+        let mut ingest = Self {
+            pieces: Sequence::default(),
+            images: Vec::new(),
+        };
+        for chunk in chunks {
+            match chunk? {
+                Chunk::Text(tokens) => ingest.pieces.extend_tokens(tokens),
+                Chunk::Image(image) => {
+                    ingest.pieces.push(Piece::Image {
+                        id: image.id.clone(),
+                        tokens: image.tokens,
+                        positions: image.positions,
+                    });
+                    ingest.images.push(image);
+                }
+            }
+        }
+        match ingest.pieces.pieces().last() {
+            None => Err(LlmError::EmptyPrompt),
+            Some(Piece::Image { .. }) => Err(LlmError::Image(
+                "the prompt must have text after the last image".to_owned(),
+            )),
+            Some(Piece::Token(_)) => Ok(ingest),
+        }
+    }
 }
 
 impl Engine {
@@ -278,11 +338,19 @@ impl Engine {
         if model.inner().has_encoder() {
             return Err(LlmError::NotGenerative);
         }
+        let whole_images = model
+            .projector()
+            .is_some_and(|projector| projector.needs_whole_images());
+        let batch = if whole_images {
+            WHOLE_IMAGE_TOKENS
+        } else {
+            INGEST_TOKENS
+        };
         let context = Context::new(
             Arc::clone(model.inner()),
             &ContextParams {
                 tokens: options.context_tokens.max(1),
-                batch: INGEST_TOKENS as u32,
+                batch: batch as u32,
                 threads: options
                     .threads
                     .map_or_else(default_threads, |threads| i32::from(threads.max(1))),
@@ -296,7 +364,8 @@ impl Engine {
         Ok(Self {
             model,
             context,
-            kept: Vec::new(),
+            kept: Sequence::default(),
+            checkpoint: None,
         })
     }
 
@@ -346,16 +415,28 @@ impl Engine {
             Prompt::Text(text) => text.clone(),
             Prompt::Chat(messages) => self.model.render_chat(messages)?,
         };
-        let prompt = model.tokenize(&text, true, true)?;
+        let projector = self.projector_for(&text, request.images.len())?;
+        let (tokens, chunks);
+        let prompt = match &projector {
+            None => {
+                tokens = model.tokenize(&text, true, true)?;
+                Ingest::new(std::iter::once(Ok(Chunk::Text(&tokens))))?
+            }
+            Some(projector) => {
+                let images = request.images.iter().map(RgbImage::new);
+                let images = images.collect::<Result<Vec<_>, _>>()?;
+                chunks = projector.tokenize(&text, &images)?;
+                Ingest::new(chunks.iter())?
+            }
+        };
         self.context.set_abort_flag(Arc::clone(cancelled));
 
         let started = Instant::now();
-        let reused = self.keep_prefix(&prompt)?;
-        for chunk in prompt[reused..].chunks(INGEST_TOKENS) {
-            if is_cancelled() || self.evaluate(chunk)? == Evaluated::Aborted {
-                return Ok(Outcome::Cancelled);
-            }
-        }
+        let reused = self.keep_prefix(&prompt.pieces)?;
+        let image_encode_time = match self.ingest(&prompt, projector.as_deref(), cancelled)? {
+            Some(time) => time,
+            None => return Ok(Outcome::Cancelled),
+        };
         let prompt_time = started.elapsed();
 
         let generating = Instant::now();
@@ -389,7 +470,7 @@ impl Engine {
             if sampler.grammar_finished() {
                 break StopReason::GrammarComplete;
             }
-            if self.kept.len() >= self.context.capacity() {
+            if self.kept.tokens() >= self.context.capacity() {
                 break StopReason::ContextFull;
             }
             // The last token of a full request needs no evaluation: nothing is sampled after it.
@@ -412,9 +493,12 @@ impl Engine {
         }
         Ok(Outcome::Done(Stats {
             stop_reason,
-            prompt_tokens: prompt.len(),
+            prompt_tokens: prompt.pieces.tokens(),
             reused_tokens: reused,
-            evaluated_tokens: prompt.len() - reused,
+            evaluated_tokens: prompt.pieces.tokens() - reused,
+            images: request.images.len(),
+            image_tokens: prompt.images.iter().map(|image| image.tokens).sum(),
+            image_encode_time,
             generated_tokens: generated,
             time_to_first_token: first_token,
             prompt_time,
@@ -422,43 +506,145 @@ impl Engine {
         }))
     }
 
+    /// The projector for a prompt with images; `None` for one without.
+    fn projector_for(&self, text: &str, images: usize) -> Result<Option<Arc<Projector>>, LlmError> {
+        let markers = text.matches(IMAGE_MARKER).count();
+        if markers == 0 && images == 0 {
+            return Ok(None);
+        }
+        let projector = self.model.projector().ok_or(LlmError::NoProjector)?;
+        if markers != images {
+            return Err(LlmError::Image(format!(
+                "the prompt has {markers} image markers, and the request {images} images"
+            )));
+        }
+        Ok(Some(Arc::clone(projector)))
+    }
+
     /// Drops everything after the prefix the prompt shares with the context and returns its
-    /// length. At least the prompt's last token is left to evaluate: sampling needs its output.
-    fn keep_prefix(&mut self, prompt: &[i32]) -> Result<usize, LlmError> {
-        let Some(last) = prompt.len().checked_sub(1) else {
-            return Err(LlmError::EmptyPrompt);
-        };
-        if prompt.len() >= self.context.capacity() {
+    /// length in tokens. At least the prompt's last token is left to evaluate: sampling needs its
+    /// output.
+    fn keep_prefix(&mut self, prompt: &Sequence) -> Result<usize, LlmError> {
+        if prompt.tokens() >= self.context.capacity() {
             return Err(LlmError::PromptTooLong {
-                tokens: prompt.len(),
+                tokens: prompt.tokens(),
                 context: self.context.capacity(),
             });
         }
-        self.truncate(common_prefix(&self.kept, prompt).min(last));
-        Ok(self.kept.len())
+        let last = prompt.pieces().len().saturating_sub(1);
+        self.truncate(self.kept.common_prefix(prompt).min(last));
+        Ok(self.kept.tokens())
+    }
+
+    /// Evaluates what the prompt has after the kept pieces. Returns the time spent encoding images,
+    /// or `None` when the request was cancelled.
+    fn ingest(
+        &mut self,
+        prompt: &Ingest<'_>,
+        projector: Option<&Projector>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Option<Duration>, LlmError> {
+        let pieces = prompt.pieces.pieces();
+        let is_image = |piece: &Piece| matches!(piece, Piece::Image { .. });
+        let mut images = prompt.images.iter();
+        let mut encode_time = Duration::ZERO;
+        let mut next = self.kept.pieces().len();
+        for _ in pieces[..next].iter().filter(|piece| is_image(piece)) {
+            images.next();
+        }
+        let mut tokens = Vec::with_capacity(INGEST_TOKENS);
+        while next < pieces.len() {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            tokens.clear();
+            tokens.extend(pieces[next..].iter().take(INGEST_TOKENS).map_while(
+                |piece| match piece {
+                    Piece::Token(token) => Some(*token),
+                    Piece::Image { .. } => None,
+                },
+            ));
+            let evaluated = if tokens.is_empty() {
+                let (Some(image), Some(projector)) = (images.next(), projector) else {
+                    unreachable!("every image piece has a chunk, which a projector made");
+                };
+                if !pieces[..next].iter().any(is_image) {
+                    self.save_checkpoint();
+                }
+                let started = Instant::now();
+                let Some(encoded) = projector.encode(image, cancelled)? else {
+                    return Ok(None);
+                };
+                encode_time += started.elapsed();
+                let result = self.context.evaluate_image(&encoded, self.kept.positions());
+                let piece = pieces[next].clone();
+                next += 1;
+                self.settle(result, |kept| kept.push(piece))?
+            } else {
+                next += tokens.len();
+                self.evaluate(&tokens)?
+            };
+            if evaluated == Evaluated::Aborted {
+                return Ok(None);
+            }
+        }
+        Ok(Some(encode_time))
     }
 
     /// Evaluates tokens after the kept ones. When that fails or is aborted, the context holds
-    /// what it held before.
+    /// what it held before, or a shorter prefix when its memory cannot do that.
     fn evaluate(&mut self, tokens: &[i32]) -> Result<Evaluated, LlmError> {
-        let result = self.context.evaluate(tokens, self.kept.len(), false);
+        let result = self.context.evaluate(tokens, self.kept.positions(), false);
+        self.settle(result, |kept| kept.extend_tokens(tokens))
+    }
+
+    /// Records what an evaluation added, or removes what an unfinished one left.
+    fn settle(
+        &mut self,
+        result: Result<Evaluated, LlmError>,
+        add: impl FnOnce(&mut Sequence),
+    ) -> Result<Evaluated, LlmError> {
         if result == Ok(Evaluated::Done) {
-            self.kept.extend_from_slice(tokens);
+            add(&mut self.kept);
         } else {
-            self.truncate(self.kept.len());
+            self.truncate(self.kept.pieces().len());
         }
         result
     }
 
-    /// Makes the context hold exactly the first `length` kept tokens, or none when its memory
-    /// cannot do that.
-    fn truncate(&mut self, length: usize) {
-        let removed = length > 0 && self.context.remove_from(length);
-        if removed && self.context.contiguous_len() == Some(length) {
-            self.kept.truncate(length);
-        } else {
-            self.context.clear();
-            self.kept.clear();
+    /// Saves the state of a recurrent model, so a request with another image can go back to it.
+    fn save_checkpoint(&mut self) {
+        let length = self.kept.pieces().len();
+        let saved = self.checkpoint.as_ref().map(|(length, _)| *length);
+        if length > 0 && saved != Some(length) && self.model.inner().has_recurrent_state() {
+            let checkpoint = self.context.save(self.kept.positions());
+            self.checkpoint = checkpoint.map(|checkpoint| (length, checkpoint));
         }
+    }
+
+    /// Makes the context hold exactly the first `length` kept pieces. When its memory cannot do
+    /// that, it holds those before the checkpoint, or none.
+    fn truncate(&mut self, length: usize) {
+        self.checkpoint.take_if(|(covered, _)| *covered > length);
+        self.kept.truncate(length);
+        let end = self.kept.positions();
+        // Inside an image the memory may report an earlier position than its end.
+        let last = self.kept.pieces().last().map_or(0, Piece::positions);
+        let removed = length > 0 && self.context.remove_from(end);
+        if removed
+            && let Some(held) = self.context.contiguous_len()
+            && (end - last + 1..=end).contains(&held)
+        {
+            return;
+        }
+        if let Some((covered, checkpoint)) = &self.checkpoint
+            && self.context.restore(checkpoint)
+        {
+            self.kept.truncate(*covered);
+            return;
+        }
+        self.context.clear();
+        self.kept.truncate(0);
+        self.checkpoint = None;
     }
 }

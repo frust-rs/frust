@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use frust_llm_sys as sys;
 
-use super::{Model, with_errors};
+use super::{EncodedImage, Model, with_errors};
 use crate::LlmError;
 
 /// What a context is created for.
@@ -29,6 +29,12 @@ pub(crate) enum Evaluated {
     Done,
     /// The abort flag was set. The tokens of the call are not in the context's memory.
     Aborted,
+}
+
+/// A copy of the running state of a recurrent model, see [`Context::save`].
+pub(crate) struct Checkpoint {
+    data: Vec<u8>,
+    positions: usize,
 }
 
 /// A reusable `llama_batch_ext`.
@@ -112,6 +118,11 @@ impl Context {
         !self.memory().is_null()
     }
 
+    #[cfg(test)]
+    pub(super) fn raw(&self) -> *mut sys::llama_context {
+        self.raw.as_ptr()
+    }
+
     fn memory(&self) -> sys::llama_memory_t {
         // SAFETY: the context is alive; the result is null or lives as long as it.
         unsafe { sys::llama_get_memory(self.raw.as_ptr()) }
@@ -161,12 +172,36 @@ impl Context {
         let (code, reason) = with_errors(|| unsafe {
             sys::llama_process(self.raw.as_ptr(), kind, batch.0.as_ptr())
         });
+        self.outcome(code, reason)
+    }
+
+    /// Evaluates an encoded image at position `start`. It yields no output to sample from.
+    pub(crate) fn evaluate_image(
+        &mut self,
+        image: &EncodedImage<'_>,
+        start: usize,
+    ) -> Result<Evaluated, LlmError> {
+        if image.needs_one_batch() && image.tokens() > self.batch_limit {
+            return Err(LlmError::Image(format!(
+                "it has {} tokens, and this model takes at most {} per image here",
+                image.tokens(),
+                self.batch_limit
+            )));
+        }
+        // SAFETY: the context is alive, used by this thread only and, like the projector, created
+        // from the session's model. The batch limit is its batch size and never zero.
+        let (code, reason) =
+            with_errors(|| unsafe { image.evaluate(self.raw, SEQUENCE, start, self.batch_limit) });
+        self.outcome(code, reason)
+    }
+
+    fn outcome(&self, code: i32, reason: String) -> Result<Evaluated, LlmError> {
         match code {
             0 => Ok(Evaluated::Done),
             // An aborted encoder reports a plain error, so the flag decides too.
             2 => Ok(Evaluated::Aborted),
             _ if self.abort.load(Ordering::Relaxed) => Ok(Evaluated::Aborted),
-            code => Err(failed(code, &reason)),
+            code => Err(LlmError::Evaluate { code, reason }),
         }
     }
 
@@ -206,7 +241,8 @@ impl Context {
         !memory.is_null() && unsafe { sys::llama_memory_seq_rm(memory, SEQUENCE, from as i32, -1) }
     }
 
-    /// The number of tokens in memory, when all of them from position 0 are there.
+    /// The position after the last one in memory, when nothing before it is missing. Inside an
+    /// image of a model with two-dimensional positions, it is the image's first position plus one.
     pub(crate) fn contiguous_len(&self) -> Option<usize> {
         let memory = self.memory();
         if memory.is_null() {
@@ -221,9 +257,53 @@ impl Context {
         };
         match (first, last) {
             (-1, _) | (_, -1) => Some(0),
-            (0, last) => usize::try_from(last + 1).ok(),
+            // A recurrent state stands for everything before it.
+            (first, last) if first == 0 || self.model.has_recurrent_state() => {
+                usize::try_from(last + 1).ok()
+            }
             _ => None,
         }
+    }
+
+    /// Copies the running state of a recurrent model, which is all that [`remove_from`] cannot
+    /// undo. `positions` is the end of what the context holds.
+    ///
+    /// [`remove_from`]: Self::remove_from
+    pub(crate) fn save(&mut self, positions: usize) -> Option<Checkpoint> {
+        let flags = sys::LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+        // SAFETY: the context is alive, and llama.cpp writes at most the buffer's length.
+        unsafe {
+            let size = sys::llama_state_seq_get_size_ext(self.raw.as_ptr(), SEQUENCE, flags);
+            let mut data = vec![0; size];
+            let written = sys::llama_state_seq_get_data_ext(
+                self.raw.as_ptr(),
+                data.as_mut_ptr(),
+                size,
+                SEQUENCE,
+                flags,
+            );
+            (size > 0 && written == size).then_some(Checkpoint { data, positions })
+        }
+    }
+
+    /// Goes back to a checkpoint of this context, whose tokens up to there must still be in memory.
+    /// On `false` the memory is in no defined state: clear it.
+    pub(crate) fn restore(&mut self, checkpoint: &Checkpoint) -> bool {
+        let flags = sys::LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+        // SAFETY: the context is alive and the data comes from it; llama.cpp checks the contents
+        // and reads at most the given length.
+        let read = unsafe {
+            sys::llama_state_seq_set_data_ext(
+                self.raw.as_ptr(),
+                checkpoint.data.as_ptr(),
+                checkpoint.data.len(),
+                SEQUENCE,
+                flags,
+            )
+        };
+        read == checkpoint.data.len()
+            && self.remove_from(checkpoint.positions)
+            && self.contiguous_len() == Some(checkpoint.positions)
     }
 
     /// Forgets every token.

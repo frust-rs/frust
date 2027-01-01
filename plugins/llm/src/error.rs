@@ -47,6 +47,12 @@ pub enum LlmError {
     /// The model yields no embedding vector.
     #[error("the model yields no embedding: {0}")]
     Embedding(&'static str),
+    /// The request has images or image markers, and the model was loaded without a projector.
+    #[error("the model was loaded without a projector, so it takes no images")]
+    NoProjector,
+    /// An image is invalid, does not match the markers in the prompt, or could not be encoded.
+    #[error("invalid image input: {0}")]
+    Image(String),
     /// The session's thread could not start or is gone.
     #[error("the session thread is not running: {0}")]
     Thread(String),

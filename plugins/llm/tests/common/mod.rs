@@ -1,5 +1,6 @@
 //! Test models: where they come from, and a downloader that fetches each once into the cargo
 //! target directory.
+#![allow(dead_code, reason = "each test program uses a part")]
 
 use std::fs;
 use std::io::Read;
@@ -47,6 +48,48 @@ pub const EMBEDDING_GEMMA: TestModel = TestModel {
     source: "ggml-org/embeddinggemma-300M-GGUF/resolve/0f741b5a6585bd53aeb15cd1372c56f2a0f65e12/embeddinggemma-300M-Q8_0.gguf",
     size: 333_590_944,
     sha256: "b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63",
+};
+
+pub const VISION: TestModel = TestModel {
+    file: "SmolVLM-500M-Instruct-Q8_0.gguf",
+    source: "ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/72e986006ef53e37cdd3f6d4241c90b0f01df376/SmolVLM-500M-Instruct-Q8_0.gguf",
+    size: 436_806_912,
+    sha256: "9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4",
+};
+
+pub const VISION_PROJECTOR: TestModel = TestModel {
+    file: "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf",
+    source: "ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/72e986006ef53e37cdd3f6d4241c90b0f01df376/mmproj-SmolVLM-500M-Instruct-Q8_0.gguf",
+    size: 108_783_360,
+    sha256: "d1eb8b6b23979205fdf63703ed10f788131a3f812c7b1f72e0119d5d81295150",
+};
+
+pub const QWEN35: TestModel = TestModel {
+    file: "Qwen3.5-0.8B-Q4_0.gguf",
+    source: "ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf",
+    size: 563_036_064,
+    sha256: "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+};
+
+pub const QWEN35_PROJECTOR: TestModel = TestModel {
+    file: "mmproj-Qwen3.5-0.8B-Q8_0.gguf",
+    source: "ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/mmproj-Qwen3.5-0.8B-Q8_0.gguf",
+    size: 115_923_616,
+    sha256: "6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d",
+};
+
+pub const STORIES_MOE: TestModel = TestModel {
+    file: "stories15M_MOE-F16.gguf",
+    source: "ggml-org/stories15M_MOE/resolve/b6dd737497465570b5f5e962dbc9d9454ed1e0eb/stories15M_MOE-F16.gguf",
+    size: 73_466_432,
+    sha256: "1240dfc1957df9f3550dd6c1d9e64b466fc2f452d8bc34bd4e45e1a1e2ca6055",
+};
+
+pub const SHAKESPEARE_LORA: TestModel = TestModel {
+    file: "moe_shakespeare15M.gguf",
+    source: "ggml-org/stories15M_MOE/resolve/b6dd737497465570b5f5e962dbc9d9454ed1e0eb/moe_shakespeare15M.gguf",
+    size: 16_364_896,
+    sha256: "d1e0617d7e10de960639d18a4620ec8c6bb56343f45692830d3634a1a3e1fe1a",
 };
 
 /// Lets one model test run at a time: they measure latencies and use every core.

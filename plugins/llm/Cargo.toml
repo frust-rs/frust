@@ -21,7 +21,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "On-device language models through llama.cpp: streamed text, JSON constrained by a schema, prefix reuse and cancel. Feasibility gate, API unstable."
+description = "On-device language models through llama.cpp: streamed text, image input, JSON constrained by a schema, prefix reuse and cancel. Feasibility gate, API unstable."
 readme = "README.md"
 publish = false
 
@@ -31,8 +31,6 @@ log = "0.4"
 # `preserve_order`: a grammar emits an object's properties in schema order, and the default map
 # sorts them by name.
 serde_json = { version = "1", features = ["preserve_order"] }
-thiserror = "2"
-
-[dev-dependencies]
-# Verifies the downloaded test models.
+# Identifies an image for prefix reuse; the tests also verify the downloaded models with it.
 sha2 = "0.10"
+thiserror = "2"

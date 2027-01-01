@@ -117,6 +117,15 @@ impl Model {
         unsafe { sys::llama_model_has_encoder(self.raw()) }
     }
 
+    /// Whether some layers keep one running state instead of every token. Such a state cannot drop
+    /// its last tokens.
+    pub(crate) fn has_recurrent_state(&self) -> bool {
+        // SAFETY: the model is alive.
+        unsafe {
+            sys::llama_model_is_recurrent(self.raw()) || sys::llama_model_is_hybrid(self.raw())
+        }
+    }
+
     /// A scalar metadata value as text.
     pub(crate) fn metadata(&self, key: &str) -> Option<String> {
         let key = CString::new(key).ok()?;

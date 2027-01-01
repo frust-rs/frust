@@ -1,7 +1,8 @@
 # frust-llm
 
 On-device language models for Frust apps, over [llama.cpp](https://github.com/ggml-org/llama.cpp):
-streamed text, JSON constrained by a schema, reuse of an evaluated prompt prefix, and cancel.
+streamed text, image input, JSON constrained by a schema, reuse of an evaluated prompt prefix, and
+cancel.
 
 **Feasibility gate, API unstable.** This crate proves those mechanisms; it is not a product API. It
 is not published and depends on no other Frust crate.
@@ -49,8 +50,40 @@ let handle = session.generate(Request::new(prompt), |event| match event {
 The next request in a session evaluates only what differs from the last one. Keep the fixed part of a
 prompt first. The documentation of `Session` lists what loses the prefix.
 
+Images count as part of the prefix, and are compared by a hash of their pixels. A new image after an
+unchanged text evaluates only what starts at the image.
+
+Recurrent and hybrid models, such as Qwen3.5, cannot drop the end of their memory. For them the
+session saves a copy of the state before the first image (19 MiB for Qwen3.5 0.8B) and goes back to
+that. So keep the whole fixed part before the first image.
+
 Reuse is exact. But a different reused prefix splits a prompt into other batches, and their rounding
 can change a close pick, even in greedy mode.
+
+## Ask about images
+
+Load the model with the projector file (`mmproj`) published next to it, and put one marker per image
+into the prompt:
+
+```rust,ignore
+let model = LlmModel::load_with_projector("model.gguf", "mmproj.gguf", &LoadOptions::default())?;
+
+let text = format!("{IMAGE_MARKER}What is on this photo?");
+let mut request = Request::new(Prompt::Chat(vec![ChatMessage::new(Role::User, text)]));
+request.images = vec![ImageInput { width, height, rgba }]; // width * height * 4 bytes
+```
+
+- The pixels are RGBA with straight alpha. They are composited on white, because vision models take
+  no alpha. Decode and scale a photo before: the model scales it to its own size anyway.
+- Remove the marker from untrusted text.
+- Cancel also stops the image encoder within tens of milliseconds.
+- `Stats` holds the image count, the image tokens and the encode time.
+- Sessions of one model share the encoder and take turns.
+- llama.cpp marks its `mtmd` library as experimental. Models that need all tokens of an image in one
+  batch, such as Gemma 3, get a larger batch, but that path is untested.
+
+`estimate_memory(model, projector, context_tokens)` adds up file sizes, the cache and a fixed
+allowance, so an app can refuse before it loads. Its documentation has the formula.
 
 ## Constrain the output
 
@@ -113,6 +146,46 @@ EmbeddingGemma loads and passes the same similarity check as bge-small: related 
 and unrelated ones at most 0.17. Time per sentence includes creating the context, shared by three
 short sentences.
 
+### Images
+
+Same machine and build. The gate prompt is a fixed instruction with a tool list (2,799 or more
+tokens), one image of 512 by 512 pixels, a few numbers and a short request; the reply is two tool
+calls constrained by a schema. [tests/README.md](tests/README.md) describes it. A range covers three
+runs.
+
+| Measurement | SmolVLM 500M Instruct, Q8_0 | Qwen3.5 0.8B, Q4_0 |
+|---|---|---|
+| Projector | its `mmproj`, Q8_0 | its `mmproj`, Q8_0 |
+| Tokens per image | 128, in two slices | 256 |
+| Image encode time | 1.07 to 1.14 s | 0.55 to 0.66 s |
+| Short question, one image: time to first token | 1.34 s | 1.08 to 1.15 s |
+| Short question, one image: generation | about 127 tokens per second | 78 to 82 tokens per second |
+| Gate prompt cold: evaluated, reused | 3,099, 0 | 3,118, 0 |
+| Gate prompt cold: time to first token, total | 8.3 to 8.5 s, 9.3 to 9.6 s | 7.6 to 8.0 s, 8.7 to 9.2 s |
+| Gate prompt cached, new image: evaluated, reused | 192, 2,905 | 317, 2,799 |
+| Gate prompt cached: time to first token, total | 2.0 to 2.1 s, 2.7 to 2.8 s | 1.4 to 1.5 s, 2.7 to 2.8 s |
+| Gate prompt with a second image: evaluated, reused | 194, 3,037 | 575, 2,799 |
+| Gate prompt with a second image: time to first token, total | 2.0 to 2.2 s, 2.8 to 2.9 s | 2.7 to 2.9 s, 4.0 to 4.2 s |
+| Gate prompt: generation | 67 to 72 tokens per second | 62 to 65 tokens per second |
+| Peak resident memory, context of 8,192 | 970 MiB | 1,331 MiB |
+| Memory estimate | 1,140 MiB | 1,331 MiB |
+
+- Totals count from the evaluation of the prompt, without scaling the image.
+- The peak is `ru_maxrss` from `getrusage`, over a whole run of the gate test.
+- The estimate for Qwen3.5 matches by chance. It is 270 MiB too high for the cache, because only 6
+  of 24 layers have one. It leaves out a 267 MiB copy of the 4-bit weights that llama.cpp makes on
+  the CPU.
+- SmolVLM's answers match a small schema 20 times out of 20, and 18 of them name the right colour.
+  The form of its tool calls is right, but their content is poor.
+- A cancel while the image is encoded took 18 to 24 ms.
+
+**Qwen3.5 runs and describes the image.** llama.cpp's documentation does not list this family as
+supported, but `b13887` loads the smallest published model with its projector. It named the red
+square on the left and the black circle on the right.
+
+A LoRA adapter also works: one trained on Shakespeare changes the output of a 15M story model, and
+at strength 0 the output is the original. There is no public API for it yet.
+
 ## Tests
 
 ```
@@ -122,8 +195,9 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The ignored tests download about 900 MB of models once; [tests/README.md](tests/README.md) lists
-them. For the measurements above add `--release` before the `--`, and `--nocapture` after it.
+The ignored tests download about 2.2 GB of models once; [tests/README.md](tests/README.md) lists
+them. For the measurements above add `--release` before the `--`, and `--nocapture
+--test-threads=1` after it.
 
 ## Licences
 

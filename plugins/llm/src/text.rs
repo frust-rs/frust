@@ -1,9 +1,4 @@
-//! Pure helpers of the generation loop: text from token bytes, stop strings, common prefixes.
-
-/// The number of leading elements two token sequences share.
-pub(crate) fn common_prefix(a: &[i32], b: &[i32]) -> usize {
-    a.iter().zip(b).take_while(|(a, b)| a == b).count()
-}
+//! Pure helpers of the generation loop: text from token bytes, and stop strings.
 
 /// Joins token bytes into text. One character can span several tokens, so an incomplete tail is
 /// held back. Bytes that can never become a character turn into U+FFFD.
@@ -139,13 +134,5 @@ mod tests {
         let mut matcher = StopMatcher::new(vec!["\u{e9}\u{e9}".into()]);
         assert_eq!(matcher.push("x\u{e9}"), ("x".into(), false));
         assert_eq!(matcher.finish(), "\u{e9}");
-    }
-
-    #[test]
-    fn common_prefix_counts_leading_matches() {
-        assert_eq!(common_prefix(&[1, 2, 3], &[1, 2, 4, 5]), 2);
-        assert_eq!(common_prefix(&[1, 2], &[1, 2, 3]), 2);
-        assert_eq!(common_prefix(&[1], &[2]), 0);
-        assert_eq!(common_prefix(&[], &[2]), 0);
     }
 }

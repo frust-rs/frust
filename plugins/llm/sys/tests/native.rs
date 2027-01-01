@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 /// Every upstream header the bindings are generated from, in the order
 /// `scripts/gen-bindings.sh` hashes them.
-const HEADERS: [&str; 8] = [
+const HEADERS: [&str; 9] = [
     "include/llama.h",
     "ggml/include/ggml.h",
     "ggml/include/ggml-alloc.h",
@@ -18,6 +18,7 @@ const HEADERS: [&str; 8] = [
     "ggml/include/ggml-opt.h",
     "ggml/include/gguf.h",
     "tools/mtmd/mtmd.h",
+    "tools/mtmd/mtmd-helper.h",
 ];
 
 #[test]

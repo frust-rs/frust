@@ -2,75 +2,25 @@
 //! `tests/README.md` lists. Add `--nocapture` for the measurements.
 
 mod common;
+mod support;
 mod validate;
 
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::{BGE_SMALL, EMBEDDING_GEMMA, INSTRUCT, STORIES, TestModel};
 use frust_llm::{
-    ChatMessage, Constraint, Event, Handle, LlmError, LlmModel, LoadOptions, Prompt, Request, Role,
-    Sampling, Session, SessionOptions, Stats, StopReason, schema,
+    ChatMessage, Constraint, Event, LlmError, LlmModel, LoadOptions, Prompt, Request, Role,
+    Sampling, Session, SessionOptions, StopReason, schema,
 };
 use serde_json::Value;
+use support::{finish, greedy, run, session, start};
 
 const SCHEMA: &str = include_str!("fixtures/tool_calls.schema.json");
 const GRAMMAR: &str = include_str!("fixtures/tool_calls.gbnf");
 
 fn load(model: &TestModel) -> LlmModel {
     LlmModel::load(model.path(), &LoadOptions::default()).expect("load the model")
-}
-
-fn session(model: &LlmModel, context_tokens: u32) -> Session {
-    let options = SessionOptions {
-        context_tokens,
-        ..SessionOptions::default()
-    };
-    Session::new(model, &options).expect("start a session")
-}
-
-fn greedy(prompt: impl Into<String>, max_tokens: usize) -> Request {
-    Request {
-        sampling: Sampling::greedy(),
-        max_tokens,
-        ..Request::new(Prompt::Text(prompt.into()))
-    }
-}
-
-fn start(session: &Session, request: Request) -> (Handle, Receiver<Event>) {
-    let (sender, events) = mpsc::channel();
-    let handle = session.generate(request, move |event| {
-        let _ = sender.send(event);
-    });
-    (handle, events)
-}
-
-/// Collects the text and the one final event.
-fn finish(events: &Receiver<Event>) -> (String, Event) {
-    let mut text = String::new();
-    loop {
-        match events
-            .recv_timeout(Duration::from_secs(300))
-            .expect("a final event")
-        {
-            Event::Token(part) => text.push_str(&part),
-            end => {
-                // The sink is dropped after the final event, which closes the channel.
-                assert_eq!(
-                    events.recv_timeout(Duration::from_secs(5)),
-                    Err(mpsc::RecvTimeoutError::Disconnected)
-                );
-                return (text, end);
-            }
-        }
-    }
-}
-
-fn run(session: &Session, request: Request) -> (String, Stats) {
-    match finish(&start(session, request).1) {
-        (text, Event::Done(stats)) => (text, stats),
-        (text, end) => panic!("ended with {end:?} after {text:?}"),
-    }
 }
 
 /// A text of roughly `words` words that never repeats from the start.
@@ -368,6 +318,7 @@ fn tool_request(task: &str, seed: u32, constraint: Constraint) -> Request {
             ChatMessage::new(Role::System, system),
             ChatMessage::new(Role::User, task),
         ]),
+        images: Vec::new(),
         sampling: Sampling {
             seed,
             ..Sampling::default()

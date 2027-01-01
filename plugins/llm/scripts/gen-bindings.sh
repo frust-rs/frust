@@ -20,6 +20,7 @@ HEADERS=(
   ggml/include/ggml-opt.h
   ggml/include/gguf.h
   tools/mtmd/mtmd.h
+  tools/mtmd/mtmd-helper.h
 )
 
 llm="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

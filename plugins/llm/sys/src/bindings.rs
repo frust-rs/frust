@@ -7421,6 +7421,597 @@ unsafe extern "C" {
     pub fn mtmd_test_create_input_chunks() -> *mut mtmd_input_chunks;
 }
 #[repr(C)]
+#[derive(Debug)]
+pub struct mtmd_helper_video {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_video_stream_info {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub n_frames: i32,
+    pub duration: f32,
+    pub stored_width: u32,
+    pub stored_height: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_video_stream_info"]
+        [::core::mem::size_of::<mtmd_helper_video_stream_info>() - 28usize];
+    ["Alignment of mtmd_helper_video_stream_info"]
+        [::core::mem::align_of::<mtmd_helper_video_stream_info>() - 4usize];
+    ["Offset of field: mtmd_helper_video_stream_info::width"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, width) - 0usize];
+    ["Offset of field: mtmd_helper_video_stream_info::height"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, height) - 4usize];
+    ["Offset of field: mtmd_helper_video_stream_info::fps"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, fps) - 8usize];
+    ["Offset of field: mtmd_helper_video_stream_info::n_frames"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, n_frames) - 12usize];
+    ["Offset of field: mtmd_helper_video_stream_info::duration"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, duration) - 16usize];
+    ["Offset of field: mtmd_helper_video_stream_info::stored_width"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, stored_width) - 20usize];
+    ["Offset of field: mtmd_helper_video_stream_info::stored_height"]
+        [::core::mem::offset_of!(mtmd_helper_video_stream_info, stored_height) - 24usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_video_decoder {
+    pub open: ::core::option::Option<
+        unsafe extern "C" fn(
+            user_data: *mut ::core::ffi::c_void,
+            path: *const ::core::ffi::c_char,
+            buf: *const ::core::ffi::c_uchar,
+            len: usize,
+            info: *mut mtmd_helper_video_stream_info,
+        ) -> *mut ::core::ffi::c_void,
+    >,
+    pub start: ::core::option::Option<
+        unsafe extern "C" fn(
+            state: *mut ::core::ffi::c_void,
+            width: u32,
+            height: u32,
+            fps: f32,
+            fps_picked: *mut bool,
+        ) -> bool,
+    >,
+    pub read_frame: ::core::option::Option<
+        unsafe extern "C" fn(
+            state: *mut ::core::ffi::c_void,
+            rgb: *mut ::core::ffi::c_uchar,
+            width: u32,
+            height: u32,
+        ) -> bool,
+    >,
+    pub read_audio: ::core::option::Option<
+        unsafe extern "C" fn(
+            state: *mut ::core::ffi::c_void,
+            sample_rate: ::core::ffi::c_int,
+            n_samples: *mut usize,
+        ) -> *const f32,
+    >,
+    pub close: ::core::option::Option<unsafe extern "C" fn(state: *mut ::core::ffi::c_void)>,
+    pub user_data: *mut ::core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_video_decoder"]
+        [::core::mem::size_of::<mtmd_helper_video_decoder>() - 48usize];
+    ["Alignment of mtmd_helper_video_decoder"]
+        [::core::mem::align_of::<mtmd_helper_video_decoder>() - 8usize];
+    ["Offset of field: mtmd_helper_video_decoder::open"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, open) - 0usize];
+    ["Offset of field: mtmd_helper_video_decoder::start"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, start) - 8usize];
+    ["Offset of field: mtmd_helper_video_decoder::read_frame"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, read_frame) - 16usize];
+    ["Offset of field: mtmd_helper_video_decoder::read_audio"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, read_audio) - 24usize];
+    ["Offset of field: mtmd_helper_video_decoder::close"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, close) - 32usize];
+    ["Offset of field: mtmd_helper_video_decoder::user_data"]
+        [::core::mem::offset_of!(mtmd_helper_video_decoder, user_data) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_video_init_params {
+    pub fps_target: f32,
+    pub ffmpeg_bin_dir: *const ::core::ffi::c_char,
+    pub timestamp_interval_ms: i64,
+    pub no_soundtrack: bool,
+    pub decoder: *const mtmd_helper_video_decoder,
+    pub no_pixel_aspect: bool,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_video_init_params"]
+        [::core::mem::size_of::<mtmd_helper_video_init_params>() - 48usize];
+    ["Alignment of mtmd_helper_video_init_params"]
+        [::core::mem::align_of::<mtmd_helper_video_init_params>() - 8usize];
+    ["Offset of field: mtmd_helper_video_init_params::fps_target"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, fps_target) - 0usize];
+    ["Offset of field: mtmd_helper_video_init_params::ffmpeg_bin_dir"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, ffmpeg_bin_dir) - 8usize];
+    ["Offset of field: mtmd_helper_video_init_params::timestamp_interval_ms"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, timestamp_interval_ms) - 16usize];
+    ["Offset of field: mtmd_helper_video_init_params::no_soundtrack"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, no_soundtrack) - 24usize];
+    ["Offset of field: mtmd_helper_video_init_params::decoder"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, decoder) - 32usize];
+    ["Offset of field: mtmd_helper_video_init_params::no_pixel_aspect"]
+        [::core::mem::offset_of!(mtmd_helper_video_init_params, no_pixel_aspect) - 40usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_video_init_params_default() -> mtmd_helper_video_init_params;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_init_opt {
+    pub video_params: mtmd_helper_video_init_params,
+    pub audio_resample_sinc: bool,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_init_opt"][::core::mem::size_of::<mtmd_helper_init_opt>() - 56usize];
+    ["Alignment of mtmd_helper_init_opt"][::core::mem::align_of::<mtmd_helper_init_opt>() - 8usize];
+    ["Offset of field: mtmd_helper_init_opt::video_params"]
+        [::core::mem::offset_of!(mtmd_helper_init_opt, video_params) - 0usize];
+    ["Offset of field: mtmd_helper_init_opt::audio_resample_sinc"]
+        [::core::mem::offset_of!(mtmd_helper_init_opt, audio_resample_sinc) - 48usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_init_opt_default() -> mtmd_helper_init_opt;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_log_set(
+        log_callback: ggml_log_callback,
+        user_data: *mut ::core::ffi::c_void,
+    );
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_bitmap_wrapper {
+    pub bitmap: *mut mtmd_bitmap,
+    pub video_ctx: *mut mtmd_helper_video,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_bitmap_wrapper"]
+        [::core::mem::size_of::<mtmd_helper_bitmap_wrapper>() - 16usize];
+    ["Alignment of mtmd_helper_bitmap_wrapper"]
+        [::core::mem::align_of::<mtmd_helper_bitmap_wrapper>() - 8usize];
+    ["Offset of field: mtmd_helper_bitmap_wrapper::bitmap"]
+        [::core::mem::offset_of!(mtmd_helper_bitmap_wrapper, bitmap) - 0usize];
+    ["Offset of field: mtmd_helper_bitmap_wrapper::video_ctx"]
+        [::core::mem::offset_of!(mtmd_helper_bitmap_wrapper, video_ctx) - 8usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_bitmap_init_from_file(
+        ctx: *const mtmd_context,
+        fname: *const ::core::ffi::c_char,
+        placeholder: bool,
+        opt: mtmd_helper_init_opt,
+    ) -> mtmd_helper_bitmap_wrapper;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_bitmap_init_from_buf(
+        ctx: *const mtmd_context,
+        buf: *const ::core::ffi::c_uchar,
+        len: usize,
+        placeholder: bool,
+        opt: mtmd_helper_init_opt,
+    ) -> mtmd_helper_bitmap_wrapper;
+}
+pub const MTMD_HELPER_MEDIA_TYPE_UNKNOWN: mtmd_helper_media_type = 0;
+pub const MTMD_HELPER_MEDIA_TYPE_IMAGE: mtmd_helper_media_type = 1;
+pub const MTMD_HELPER_MEDIA_TYPE_AUDIO: mtmd_helper_media_type = 2;
+pub const MTMD_HELPER_MEDIA_TYPE_VIDEO: mtmd_helper_media_type = 3;
+pub type mtmd_helper_media_type = ::core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_media_meta {
+    pub type_: mtmd_helper_media_type,
+    pub width: u32,
+    pub height: u32,
+    pub sample_rate: i32,
+    pub duration: f32,
+    pub n_frames: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_media_meta"][::core::mem::size_of::<mtmd_helper_media_meta>() - 24usize];
+    ["Alignment of mtmd_helper_media_meta"]
+        [::core::mem::align_of::<mtmd_helper_media_meta>() - 4usize];
+    ["Offset of field: mtmd_helper_media_meta::type_"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, type_) - 0usize];
+    ["Offset of field: mtmd_helper_media_meta::width"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, width) - 4usize];
+    ["Offset of field: mtmd_helper_media_meta::height"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, height) - 8usize];
+    ["Offset of field: mtmd_helper_media_meta::sample_rate"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, sample_rate) - 12usize];
+    ["Offset of field: mtmd_helper_media_meta::duration"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, duration) - 16usize];
+    ["Offset of field: mtmd_helper_media_meta::n_frames"]
+        [::core::mem::offset_of!(mtmd_helper_media_meta, n_frames) - 20usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_get_media_meta(
+        buf: *const ::core::ffi::c_uchar,
+        len: usize,
+        opt: mtmd_helper_init_opt,
+        out: *mut mtmd_helper_media_meta,
+    ) -> i32;
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct mtmd_helper_resampler {
+    _unused: [u8; 0],
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_resampler_init(rate_in: i32, rate_out: i32) -> *mut mtmd_helper_resampler;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_resampler_free(ctx: *mut mtmd_helper_resampler);
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_resampler_process(
+        ctx: *mut mtmd_helper_resampler,
+        in_: *const f32,
+        n_in: usize,
+        out: *mut *const f32,
+    ) -> i64;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_get_n_tokens(chunks: *const mtmd_input_chunks) -> usize;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_get_n_pos(chunks: *const mtmd_input_chunks) -> llama_pos;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_image_get_decoder_pos(
+        image: *const mtmd_image_tokens,
+        pos_0: llama_pos,
+        out_pos: *mut mtmd_decoder_pos,
+    );
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_eval_chunks(
+        ctx: *mut mtmd_context,
+        lctx: *mut llama_context,
+        chunks: *const mtmd_input_chunks,
+        n_past: llama_pos,
+        seq_id: llama_seq_id,
+        n_batch: i32,
+        logits_last: bool,
+        new_n_past: *mut llama_pos,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_eval_chunk_single(
+        ctx: *mut mtmd_context,
+        lctx: *mut llama_context,
+        chunk: *const mtmd_input_chunk,
+        n_past: llama_pos,
+        seq_id: llama_seq_id,
+        n_batch: i32,
+        logits_last: bool,
+        new_n_past: *mut llama_pos,
+    ) -> i32;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_embd_batch {
+    pub n_tokens: i32,
+    pub embd: *const f32,
+    pub n_embd: i32,
+    pub pos: *const llama_pos,
+    pub n_pos: i32,
+    pub seq_id: llama_seq_id,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_embd_batch"][::core::mem::size_of::<mtmd_helper_embd_batch>() - 40usize];
+    ["Alignment of mtmd_helper_embd_batch"]
+        [::core::mem::align_of::<mtmd_helper_embd_batch>() - 8usize];
+    ["Offset of field: mtmd_helper_embd_batch::n_tokens"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, n_tokens) - 0usize];
+    ["Offset of field: mtmd_helper_embd_batch::embd"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, embd) - 8usize];
+    ["Offset of field: mtmd_helper_embd_batch::n_embd"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, n_embd) - 16usize];
+    ["Offset of field: mtmd_helper_embd_batch::pos"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, pos) - 24usize];
+    ["Offset of field: mtmd_helper_embd_batch::n_pos"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, n_pos) - 32usize];
+    ["Offset of field: mtmd_helper_embd_batch::seq_id"]
+        [::core::mem::offset_of!(mtmd_helper_embd_batch, seq_id) - 36usize];
+};
+pub type mtmd_helper_post_decode_callback = ::core::option::Option<
+    unsafe extern "C" fn(
+        batch: *const mtmd_helper_embd_batch,
+        user_data: *mut ::core::ffi::c_void,
+    ) -> i32,
+>;
+pub type mtmd_helper_post_decode_range_callback = ::core::option::Option<
+    unsafe extern "C" fn(offset: i32, n_tokens: i32, user_data: *mut ::core::ffi::c_void) -> i32,
+>;
+unsafe extern "C" {
+    pub fn mtmd_helper_decode_batch_chunk(
+        ctx: *mut mtmd_context,
+        lctx: *mut llama_context,
+        chunk: *const mtmd_input_chunk,
+        batch: *mut mtmd_batch,
+        n_past: llama_pos,
+        seq_id: llama_seq_id,
+        n_batch: i32,
+        new_n_past: *mut llama_pos,
+        callback: mtmd_helper_post_decode_range_callback,
+        user_data: *mut ::core::ffi::c_void,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_decode_image_chunk(
+        ctx: *mut mtmd_context,
+        lctx: *mut llama_context,
+        chunk: *const mtmd_input_chunk,
+        encoded_embd: *mut f32,
+        n_past: llama_pos,
+        seq_id: llama_seq_id,
+        n_batch: i32,
+        new_n_past: *mut llama_pos,
+        callback: mtmd_helper_post_decode_callback,
+        user_data: *mut ::core::ffi::c_void,
+    ) -> i32;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_video_info {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub n_frames: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_video_info"][::core::mem::size_of::<mtmd_helper_video_info>() - 16usize];
+    ["Alignment of mtmd_helper_video_info"]
+        [::core::mem::align_of::<mtmd_helper_video_info>() - 4usize];
+    ["Offset of field: mtmd_helper_video_info::width"]
+        [::core::mem::offset_of!(mtmd_helper_video_info, width) - 0usize];
+    ["Offset of field: mtmd_helper_video_info::height"]
+        [::core::mem::offset_of!(mtmd_helper_video_info, height) - 4usize];
+    ["Offset of field: mtmd_helper_video_info::fps"]
+        [::core::mem::offset_of!(mtmd_helper_video_info, fps) - 8usize];
+    ["Offset of field: mtmd_helper_video_info::n_frames"]
+        [::core::mem::offset_of!(mtmd_helper_video_info, n_frames) - 12usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_video_init(
+        mctx: *const mtmd_context,
+        path: *const ::core::ffi::c_char,
+        params: mtmd_helper_video_init_params,
+    ) -> *mut mtmd_helper_video;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_video_init_from_buf(
+        mctx: *const mtmd_context,
+        buf: *const ::core::ffi::c_uchar,
+        len: usize,
+        params: mtmd_helper_video_init_params,
+    ) -> *mut mtmd_helper_video;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_video_free(ctx: *mut mtmd_helper_video);
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_video_get_info(ctx: *const mtmd_helper_video) -> mtmd_helper_video_info;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_video_read_next(
+        ctx: *mut mtmd_helper_video,
+        out_bitmap: *mut *mut mtmd_bitmap,
+        out_text: *mut *mut ::core::ffi::c_char,
+    ) -> i32;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_cap {
+    pub chat: bool,
+    pub vision: bool,
+    pub audio: bool,
+    pub video: bool,
+    pub audio_stream: bool,
+    pub audio_duplex: bool,
+    pub text_gen: bool,
+    pub audio_gen: bool,
+    pub audio_gen_spk_ref: bool,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_cap"][::core::mem::size_of::<mtmd_helper_cap>() - 9usize];
+    ["Alignment of mtmd_helper_cap"][::core::mem::align_of::<mtmd_helper_cap>() - 1usize];
+    ["Offset of field: mtmd_helper_cap::chat"]
+        [::core::mem::offset_of!(mtmd_helper_cap, chat) - 0usize];
+    ["Offset of field: mtmd_helper_cap::vision"]
+        [::core::mem::offset_of!(mtmd_helper_cap, vision) - 1usize];
+    ["Offset of field: mtmd_helper_cap::audio"]
+        [::core::mem::offset_of!(mtmd_helper_cap, audio) - 2usize];
+    ["Offset of field: mtmd_helper_cap::video"]
+        [::core::mem::offset_of!(mtmd_helper_cap, video) - 3usize];
+    ["Offset of field: mtmd_helper_cap::audio_stream"]
+        [::core::mem::offset_of!(mtmd_helper_cap, audio_stream) - 4usize];
+    ["Offset of field: mtmd_helper_cap::audio_duplex"]
+        [::core::mem::offset_of!(mtmd_helper_cap, audio_duplex) - 5usize];
+    ["Offset of field: mtmd_helper_cap::text_gen"]
+        [::core::mem::offset_of!(mtmd_helper_cap, text_gen) - 6usize];
+    ["Offset of field: mtmd_helper_cap::audio_gen"]
+        [::core::mem::offset_of!(mtmd_helper_cap, audio_gen) - 7usize];
+    ["Offset of field: mtmd_helper_cap::audio_gen_spk_ref"]
+        [::core::mem::offset_of!(mtmd_helper_cap, audio_gen_spk_ref) - 8usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_get_capabilities(
+        model: *const llama_model,
+        mctx: *const mtmd_context,
+    ) -> mtmd_helper_cap;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_model_can_chat(
+        lctx: *const llama_context,
+        mctx: *const mtmd_context,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_support_video(ctx: *const mtmd_context) -> bool;
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct mtmd_helper_gen_audio {
+    _unused: [u8; 0],
+}
+pub const MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM: mtmd_helper_gen_audio_outtype = 0;
+pub const MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV: mtmd_helper_gen_audio_outtype = 1;
+pub type mtmd_helper_gen_audio_outtype = ::core::ffi::c_uint;
+pub const MTMD_HELPER_GEN_AUDIO_OUT_AUTO: mtmd_helper_gen_audio_out_mode = 0;
+pub const MTMD_HELPER_GEN_AUDIO_OUT_TEXT: mtmd_helper_gen_audio_out_mode = 1;
+pub const MTMD_HELPER_GEN_AUDIO_OUT_AUDIO: mtmd_helper_gen_audio_out_mode = 2;
+pub const MTMD_HELPER_GEN_AUDIO_OUT_MIXED: mtmd_helper_gen_audio_out_mode = 3;
+pub type mtmd_helper_gen_audio_out_mode = ::core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct mtmd_helper_gen_audio_inp {
+    pub stream: bool,
+    pub seq_id: llama_seq_id,
+    pub prompt: *const ::core::ffi::c_char,
+    pub prompt_len: usize,
+    pub n_past: i32,
+    pub out_mode: mtmd_helper_gen_audio_out_mode,
+    pub speaker_ref: *mut mtmd_bitmap,
+    pub speaker_ref_text: *const ::core::ffi::c_char,
+    pub lang: *const ::core::ffi::c_char,
+    pub top_k: i32,
+    pub top_p: f32,
+    pub temp: f32,
+    pub seed: u32,
+    pub speed: f32,
+    pub loudness: f32,
+    pub cfg_scale: f32,
+    pub flow_steps: i32,
+    pub out_type: mtmd_helper_gen_audio_outtype,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of mtmd_helper_gen_audio_inp"]
+        [::core::mem::size_of::<mtmd_helper_gen_audio_inp>() - 96usize];
+    ["Alignment of mtmd_helper_gen_audio_inp"]
+        [::core::mem::align_of::<mtmd_helper_gen_audio_inp>() - 8usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::stream"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, stream) - 0usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::seq_id"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, seq_id) - 4usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::prompt"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, prompt) - 8usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::prompt_len"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, prompt_len) - 16usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::n_past"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, n_past) - 24usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::out_mode"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, out_mode) - 28usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::speaker_ref"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, speaker_ref) - 32usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::speaker_ref_text"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, speaker_ref_text) - 40usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::lang"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, lang) - 48usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::top_k"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, top_k) - 56usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::top_p"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, top_p) - 60usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::temp"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, temp) - 64usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::seed"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, seed) - 68usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::speed"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, speed) - 72usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::loudness"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, loudness) - 76usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::cfg_scale"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, cfg_scale) - 80usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::flow_steps"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, flow_steps) - 84usize];
+    ["Offset of field: mtmd_helper_gen_audio_inp::out_type"]
+        [::core::mem::offset_of!(mtmd_helper_gen_audio_inp, out_type) - 88usize];
+};
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_inp_default() -> mtmd_helper_gen_audio_inp;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_init(
+        lctx: *mut llama_context,
+        mctx: *mut mtmd_context,
+    ) -> *mut mtmd_helper_gen_audio;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_free(ctx: *mut mtmd_helper_gen_audio);
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_reset(ctx: *mut mtmd_helper_gen_audio);
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_max_frames(ctx: *const mtmd_helper_gen_audio) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_set_input(
+        ctx: *mut mtmd_helper_gen_audio,
+        inp: *const mtmd_helper_gen_audio_inp,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_step_prompt(ctx: *mut mtmd_helper_gen_audio, n_batch: i32) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_step_gen(
+        ctx: *mut mtmd_helper_gen_audio,
+        sampled: llama_token,
+        h_state_in: *const f32,
+        h_state_out: *mut *const f32,
+        out_stop: *mut bool,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_next_is_text(ctx: *mut mtmd_helper_gen_audio) -> bool;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_get_logit_bias(
+        ctx: *mut mtmd_helper_gen_audio,
+        n_bias: *mut usize,
+    ) -> *const llama_logit_bias;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_audio_stream_get_logit_bias(
+        mctx: *const mtmd_context,
+        model: *const llama_model,
+        out: *mut llama_logit_bias,
+        n_max: i32,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_get_output(
+        ctx: *mut mtmd_helper_gen_audio,
+        out_sample_rate: *mut i32,
+        out_data: *mut *const ::core::ffi::c_char,
+        out_data_len: *mut usize,
+        out_n_samples: *mut i64,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn mtmd_helper_gen_audio_flush(ctx: *mut mtmd_helper_gen_audio) -> i32;
+}
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ggml_backend_buffer {
     pub _address: u8,

@@ -1,17 +1,16 @@
 //! Tests against the vocabulary-only model files of the submodule: no weights, no network.
 
+use std::ffi::CString;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
-use super::{Context, ContextParams, Evaluated, Grammar, Model};
-use crate::{ChatMessage, LlmError, Role};
+use frust_llm_sys as sys;
+
+use super::{Context, ContextParams, Evaluated, Grammar, Model, Sampler};
+use crate::{ChatMessage, LlmError, Role, Sampling};
 
 #[path = "../../tests/common/mod.rs"]
-#[allow(
-    dead_code,
-    unreachable_pub,
-    reason = "the integration tests use the rest"
-)]
+#[allow(unreachable_pub, reason = "the integration tests are other crates")]
 mod common;
 
 /// A byte-level vocabulary with 150,000 tokens and a chat-style set of control tokens.
@@ -179,4 +178,60 @@ fn a_replaced_tail_leaves_no_trace() {
     };
     // Exact equality needs the same split into batches: another one rounds differently.
     assert!(scores(None) == scores(Some(&old)));
+}
+
+/// Continues the prompt greedily, with an adapter at the given strength or without one.
+fn continue_with(
+    model: &Arc<Model>,
+    adapter: Option<(*mut sys::llama_adapter_lora, f32)>,
+) -> String {
+    let params = ContextParams {
+        tokens: 256,
+        batch: 64,
+        threads: 6,
+        sequences: 1,
+        embeddings: false,
+    };
+    let mut context = Context::new(Arc::clone(model), &params).expect("create a context");
+    if let Some((mut adapter, mut scale)) = adapter {
+        // SAFETY: the context is alive and the adapter belongs to its model; both arrays hold one
+        // element and are copied.
+        let code =
+            unsafe { sys::llama_set_adapters_lora(context.raw(), &mut adapter, 1, &mut scale) };
+        assert_eq!(code, 0);
+    }
+    let prompt = model
+        .tokenize("Look in thy glass", true, false)
+        .expect("tokenise");
+    evaluate_in_chunks(&mut context, &prompt, 64);
+    let mut sampler = Sampler::new(Arc::clone(model), &Sampling::greedy(), None);
+    let mut text = Vec::new();
+    for _ in 0..40 {
+        let token = sampler.sample(&mut context).expect("a token");
+        if model.is_end(token) {
+            break;
+        }
+        model.piece(token, &mut text);
+        evaluate_in_chunks(&mut context, &[token], 64);
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+#[test]
+#[ignore = "downloads 90 MB of models; run `cargo test -- --ignored`"]
+fn a_lora_adapter_changes_the_output() {
+    let _serial = common::serial();
+    let model = Model::load(&common::STORIES_MOE.path(), 0, true, false).expect("load the model");
+    let model = Arc::new(model);
+    let path = common::SHAKESPEARE_LORA.path();
+    let path = CString::new(path.to_str().expect("a UTF-8 path")).expect("no NUL");
+    // SAFETY: the model is alive and no context uses it yet; the path is NUL-terminated. The
+    // adapter is freed with the model.
+    let adapter = unsafe { sys::llama_adapter_lora_init(model.raw(), path.as_ptr()) };
+    assert!(!adapter.is_null(), "the adapter did not load");
+    let plain = continue_with(&model, None);
+    let adapted = continue_with(&model, Some((adapter, 1.0)));
+    eprintln!("without the adapter: {plain:?}\nwith the adapter: {adapted:?}");
+    assert_ne!(adapted, plain);
+    assert_eq!(continue_with(&model, Some((adapter, 0.0))), plain);
 }

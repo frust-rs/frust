@@ -5,6 +5,7 @@
 
 mod context;
 mod model;
+mod mtmd;
 mod sampler;
 
 use std::ffi::{CStr, c_char, c_void};
@@ -15,8 +16,9 @@ use std::thread::{self, ThreadId};
 
 use frust_llm_sys as sys;
 
-pub(crate) use context::{Context, ContextParams, Evaluated};
+pub(crate) use context::{Checkpoint, Context, ContextParams, Evaluated};
 pub(crate) use model::Model;
+pub(crate) use mtmd::{Chunk, EncodedImage, ImageChunk, Projector};
 pub(crate) use sampler::{Grammar, Sampler};
 
 /// The `log` target of llama.cpp's messages.
@@ -34,6 +36,8 @@ fn init_backend() {
         // uses no user data. `Once` makes this the only initialisation, before any other call.
         unsafe {
             sys::llama_log_set(Some(on_log), ptr::null_mut());
+            // Also covers mtmd itself.
+            sys::mtmd_helper_log_set(Some(on_log), ptr::null_mut());
             sys::llama_backend_init();
         }
     });

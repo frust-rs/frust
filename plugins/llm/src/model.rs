@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::ffi::{Context, ContextParams, Evaluated, Model};
+use crate::ffi::{Context, ContextParams, Evaluated, Model, Projector};
 use crate::{ChatMessage, LlmError, chat};
 
 /// How many of a model's layers run on the GPU.
@@ -85,6 +85,7 @@ impl ModelInfo {
 #[derive(Clone)]
 pub struct LlmModel {
     inner: Arc<Model>,
+    projector: Option<Arc<Projector>>,
 }
 
 impl LlmModel {
@@ -98,7 +99,25 @@ impl LlmModel {
         )
         .map(|model| Self {
             inner: Arc::new(model),
+            projector: None,
         })
+    }
+
+    /// Loads a GGUF file and the projector file (`mmproj`) published with it, so requests can hold
+    /// images. Blocks like [`load`](Self::load). The projector runs on the GPU when any layer does.
+    pub fn load_with_projector(
+        model_path: impl AsRef<Path>,
+        projector_path: impl AsRef<Path>,
+        options: &LoadOptions,
+    ) -> Result<Self, LlmError> {
+        let mut model = Self::load(model_path, options)?;
+        model.projector = Some(Arc::new(Projector::load(
+            Arc::clone(&model.inner),
+            projector_path.as_ref(),
+            options.gpu_layers.count() != 0,
+            default_threads(),
+        )?));
+        Ok(model)
     }
 
     /// Describes a GGUF file without loading its weights. Blocks while it reads the vocabulary.
@@ -159,6 +178,10 @@ impl LlmModel {
 
     pub(crate) fn inner(&self) -> &Arc<Model> {
         &self.inner
+    }
+
+    pub(crate) fn projector(&self) -> Option<&Arc<Projector>> {
+        self.projector.as_ref()
     }
 
     /// The prompt text of a conversation: the model's own template, or ChatML when the file has
