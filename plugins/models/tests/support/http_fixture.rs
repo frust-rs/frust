@@ -7,13 +7,15 @@
 //! [`Fixture::hold_next_body`] parks the next file response after its first [`HELD_PREFIX`]
 //! bytes until [`Fixture::release`], so a test can act while a download is mid-transfer;
 //! [`Fixture::hold_next_listing`] parks the next repository listing before it is answered.
+//! [`Fixture::script`] answers the next blob request with a chosen status and headers.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -49,6 +51,8 @@ pub struct Logged {
     pub target: String,
     pub range: Option<String>,
     pub authorization: Option<String>,
+    /// When the request had been read.
+    pub at: Instant,
 }
 
 /// Which response a hold parks.
@@ -76,8 +80,15 @@ struct State {
     ignore_range: AtomicBool,
     hold: Mutex<Hold>,
     hold_changed: Condvar,
+    script: Mutex<VecDeque<Scripted>>,
     hub: OnceLock<String>,
     cdn: OnceLock<String>,
+}
+
+/// One scripted answer.
+struct Scripted {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
 }
 
 /// A running fixture. Its threads live until the test process exits.
@@ -129,6 +140,7 @@ impl Fixture {
             ignore_range: AtomicBool::new(false),
             hold: Mutex::new(Hold::default()),
             hold_changed: Condvar::new(),
+            script: Mutex::new(VecDeque::new()),
             hub: OnceLock::new(),
             cdn: OnceLock::new(),
         });
@@ -141,6 +153,14 @@ impl Fixture {
 
     pub fn file(&self, path: &str) -> &FixtureFile {
         self.state.files.iter().find(|f| f.path == path).unwrap()
+    }
+
+    /// Queues an answer for a `/blobs/` request. Each request takes the oldest one; with none
+    /// left the file is served as usual.
+    pub fn script(&self, status: u16, headers: &[(&'static str, &str)]) {
+        let headers = headers.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
+        let answer = Scripted { status, headers };
+        self.state.script.lock().unwrap().push_back(answer);
     }
 
     /// Makes every file route answer `200` with the whole body, whatever `Range` asked for.
@@ -255,6 +275,7 @@ fn handle(state: &State, server: &'static str, stream: TcpStream) -> std::io::Re
         target: target.clone(),
         range: range.clone(),
         authorization,
+        at: Instant::now(),
     });
     let response = route(state, &target, range.as_deref());
     write_reply(state, stream, response)
@@ -345,6 +366,11 @@ fn route(state: &State, target: &str, range: Option<&str>) -> Reply {
         };
     }
     if let Some(rest) = path.strip_prefix("/blobs/") {
+        if let Some(scripted) = state.script.lock().unwrap().pop_front() {
+            let mut r = reply(scripted.status, "scripted");
+            r.headers = scripted.headers;
+            return r;
+        }
         return match find(rest) {
             Some(f) => serve(state, &f.bytes, range),
             None => reply(404, "no such file"),

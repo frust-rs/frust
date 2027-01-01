@@ -18,7 +18,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use ureq::http::Response;
@@ -538,15 +538,68 @@ pub(crate) fn check_status(response: &mut Response<Body>) -> Result<(), HubError
         403 => HubError::Forbidden,
         404 => HubError::NotFound,
         429 => HubError::RateLimited {
-            retry_after: header(response, "retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs),
+            retry_after: retry_after(response),
         },
         _ => HubError::Status {
             code,
             body_excerpt: excerpt(response),
         },
     })
+}
+
+/// The wait a response's `Retry-After` asks for; `None` when absent or unreadable.
+pub(crate) fn retry_after(response: &Response<Body>) -> Option<Duration> {
+    header(response, "retry-after").and_then(|v| parse_retry_after(&v, SystemTime::now()))
+}
+
+/// Reads a `Retry-After` value: whole seconds (a number too large for `u64` saturates) or an
+/// HTTP date, which gives the time from `now` until then, zero for a date already past.
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let date = UNIX_EPOCH.checked_add(Duration::from_secs(parse_http_date(value)?))?;
+    Some(date.duration_since(now).unwrap_or_default())
+}
+
+/// Seconds since the Unix epoch of an HTTP date in any of the three forms RFC 9110 names:
+/// `Sun, 06 Nov 1994 08:49:37 GMT`, `Sunday, 06-Nov-94 08:49:37 GMT` and
+/// `Sun Nov  6 08:49:37 1994`. The weekday is not checked.
+fn parse_http_date(value: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let fields: Vec<&str> = value.split_ascii_whitespace().collect();
+    let (day, month, year, time) = match fields[..] {
+        [_, day, month, year, time, "GMT"] => (day, month, year.parse::<u64>().ok()?, time),
+        [_, date, time, "GMT"] => {
+            let mut parts = date.split('-');
+            let (day, month) = (parts.next()?, parts.next()?);
+            let year = parts.next()?.parse::<u64>().ok().filter(|y| *y < 100)?;
+            let century = if year < 70 { 2000 } else { 1900 };
+            (day, month, century + year, time)
+        }
+        [_, month, day, time, year] => (day, month, year.parse::<u64>().ok()?, time),
+        _ => return None,
+    };
+    let day = day.parse::<u64>().ok().filter(|d| (1..=31).contains(d))?;
+    let month = MONTHS.iter().position(|m| *m == month)? as u64 + 1;
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let mut clock = time.split(':').map(|part| part.parse::<u64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since the epoch in the proleptic Gregorian calendar, counting years from March.
+    let year = if month <= 2 { year - 1 } else { year };
+    let year_of_era = year % 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = year / 400 * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 fn excerpt(response: &mut Response<Body>) -> String {
@@ -925,6 +978,45 @@ mod tests {
             client.get("https://cdn.example/f", &[], None).err(),
             Some(HubError::InsecureUrl)
         );
+    }
+
+    #[test]
+    fn retry_after_forms() {
+        // 1994-11-06 08:49:37 UTC.
+        const AT: u64 = 784_111_777;
+        let now = UNIX_EPOCH + Duration::from_secs(AT - 90);
+        let parse = |v| parse_retry_after(v, now);
+        assert_eq!(parse(" 7 "), Some(Duration::from_secs(7)));
+        assert_eq!(
+            parse("99999999999999999999999"),
+            Some(Duration::from_secs(u64::MAX))
+        );
+        for date in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(parse(date), Some(Duration::from_secs(90)), "{date}");
+        }
+        assert_eq!(parse("Sat, 05 Nov 1994 08:49:37 GMT"), Some(Duration::ZERO));
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            parse_http_date("Tue, 29 Feb 2028 12:00:00 GMT"),
+            Some(1_835_438_400)
+        );
+        for bad in [
+            "",
+            "-1",
+            "1.5",
+            "soon",
+            "Sun, 06 Nov 1994 08:49:37 CET",
+            "Sun, 32 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 06 Foo 1994 08:49:37 GMT",
+            "Sun, 06 Nov 99999999999 08:49:37 GMT",
+        ] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

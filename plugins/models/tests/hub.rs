@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use frust_models::{
     DownloadEvent, DownloadItem, DownloadRequest, DownloadSink, Downloader, Gated, HubClient,
@@ -756,6 +756,265 @@ fn tree_lists_files_with_sizes_and_lfs_digests() {
         client(&fx).request_for_main(REPO, &["absent.bin"]),
         Err(ModelsError::Hub(HubError::NotFound))
     ));
+}
+
+/// A request for the CDN's blob under `id`, and that id with its first MiB already in the part.
+fn resumable_blob(fx: &Fixture, store: &ModelStore) -> (DownloadRequest, ModelId) {
+    let id = ModelId::new("mirror", "tiny", BLOB).unwrap();
+    let part = store.part_path_for(&id);
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, &fx.file(BLOB).bytes[..MIB as usize]).unwrap();
+    let url = format!("{}/blobs/{BLOB}", fx.cdn);
+    let sha = Some(fx.file(BLOB).sha256.clone());
+    let req = DownloadRequest::from_url(url, id.clone(), sha, Some(3 * MIB)).unwrap();
+    (req, id)
+}
+
+/// `(retry_in_secs, attempt, status)` of every `Waiting` event.
+fn waits(events: &[DownloadEvent]) -> Vec<(u64, u32, u16)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            DownloadEvent::Waiting {
+                retry_in_secs,
+                attempt,
+                status,
+            } => Some((*retry_in_secs, *attempt, *status)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ranges(fx: &Fixture) -> Vec<Option<String>> {
+    fx.log().into_iter().map(|l| l.range).collect()
+}
+
+/// `at` in the `Sun, 06 Nov 1994 08:49:37 GMT` form, truncated to the second.
+fn http_date(at: SystemTime) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let (mut days, clock) = (secs / 86_400, secs % 86_400);
+    let weekday = DAYS[(days % 7) as usize];
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let mut year = 1970;
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let lengths = [
+        31,
+        28 + u64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    format!(
+        "{weekday}, {:02} {} {year} {:02}:{:02}:{:02} GMT",
+        days + 1,
+        MONTHS[month],
+        clock / 3600,
+        clock / 60 % 60,
+        clock % 60
+    )
+}
+
+#[test]
+fn a_size_no_disk_holds_fails_before_any_request() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let id = ModelId::new("mirror", "huge", "model.gguf").unwrap();
+    let size = u64::MAX / 2;
+    let req = DownloadRequest::from_url(format!("{}/blobs/{BLOB}", fx.cdn), id, None, Some(size))
+        .unwrap();
+    let (result, events) = run(&client(&fx), &store, req);
+    assert_stream(&events);
+    match result {
+        Err(ModelsError::NotEnoughSpace { needed, available }) => {
+            assert!(needed > size && available < needed, "{needed} {available}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(fx.log().is_empty(), "{:?}", fx.log());
+}
+
+#[test]
+fn a_429_is_waited_out_and_the_part_resumes() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let (req, _) = resumable_blob(&fx, &store);
+    fx.script(429, &[("Retry-After", "1")]);
+    let (result, events) = run(&client(&fx), &store, req);
+    assert_stream(&events);
+    let models = result.unwrap();
+    assert_eq!(fs::read(&models[0].path).unwrap(), fx.file(BLOB).bytes);
+    assert_eq!(waits(&events), [(1, 1, 429)]);
+    let range = Some("bytes=1048576-".to_owned());
+    assert_eq!(ranges(&fx), [range.clone(), range]);
+    let log = fx.log();
+    assert!(log[1].at - log[0].at >= Duration::from_secs(1));
+}
+
+#[test]
+fn retry_after_as_an_http_date_is_honoured() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let (req, _) = resumable_blob(&fx, &store);
+    let date = http_date(SystemTime::now() + Duration::from_secs(3));
+    fx.script(503, &[("Retry-After", &date)]);
+    let (result, events) = run(&client(&fx), &store, req);
+    result.unwrap();
+    let seen = waits(&events);
+    assert!(matches!(seen[..], [(2..=3, 1, 503)]), "{seen:?}");
+    let log = fx.log();
+    assert!(log[1].at - log[0].at >= Duration::from_millis(1500));
+}
+
+#[test]
+fn six_429s_in_a_row_fail_with_rate_limited() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let (req, id) = resumable_blob(&fx, &store);
+    for _ in 0..6 {
+        // A zero wait is raised to the 1 s floor.
+        fx.script(429, &[("Retry-After", "0")]);
+    }
+    let (result, events) = run(&client(&fx), &store, req);
+    assert_stream(&events);
+    assert!(
+        matches!(
+            result,
+            Err(ModelsError::Hub(HubError::RateLimited { retry_after: Some(d) })) if d.is_zero()
+        ),
+        "{result:?}"
+    );
+    let attempts: Vec<_> = (1..=5).map(|n| (1, n, 429)).collect();
+    assert_eq!(waits(&events), attempts);
+    assert_eq!(fx.log().len(), 6);
+    assert_eq!(store.in_progress(), vec![(id, MIB)]);
+}
+
+#[test]
+fn cancel_during_a_wait_returns_at_once_and_the_part_resumes() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let client = client(&fx);
+    let (req, id) = resumable_blob(&fx, &store);
+    fx.script(429, &[("Retry-After", "999999999")]);
+
+    let (waiting_tx, waiting_rx) = mpsc::channel::<u64>();
+    let waiting_tx = Mutex::new(waiting_tx);
+    let (record, events) = recorder();
+    let sink: DownloadSink = Arc::new(move |e| {
+        if let DownloadEvent::Waiting { retry_in_secs, .. } = &e {
+            waiting_tx.lock().unwrap().send(*retry_in_secs).unwrap();
+        }
+        record(e);
+    });
+    let handle = Downloader::start(&client, &store, req.clone(), sink).unwrap();
+    let announced = waiting_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(announced, 300, "a huge Retry-After is clamped");
+    std::thread::sleep(Duration::from_millis(100));
+    let cancelled_at = Instant::now();
+    handle.cancel();
+    assert!(matches!(handle.wait(), Err(ModelsError::Cancelled)));
+    let took = cancelled_at.elapsed();
+    assert!(took < Duration::from_millis(250), "{took:?}");
+    let events = std::mem::take(&mut *events.lock().unwrap());
+    assert_stream(&events);
+    assert!(matches!(
+        events.last(),
+        Some(DownloadEvent::Cancelled { bytes_kept }) if *bytes_kept == MIB
+    ));
+    assert_eq!(store.in_progress(), vec![(id, MIB)]);
+
+    fx.clear_log();
+    let models = run(&client, &store, req).0.unwrap();
+    assert_eq!(fs::read(&models[0].path).unwrap(), fx.file(BLOB).bytes);
+    assert_eq!(ranges(&fx), [Some("bytes=1048576-".to_owned())]);
+}
+
+#[test]
+fn a_404_is_not_retried() {
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let (req, _) = resumable_blob(&fx, &store);
+    fx.script(404, &[("Retry-After", "1")]);
+    let (result, events) = run(&client(&fx), &store, req);
+    assert!(matches!(result, Err(ModelsError::Hub(HubError::NotFound))));
+    assert!(waits(&events).is_empty());
+    assert_eq!(fx.log().len(), 1);
+}
+
+#[cfg(feature = "frust-api")]
+#[test]
+fn the_tracker_keeps_running_and_shows_the_wait() {
+    use frust::GetUntracked;
+    use frust_models::api::{DownloadState, DownloadTracker};
+
+    let runtime = frust_reactive::ReactiveRuntime::init(Arc::new(|| {}));
+    let until = |what: &str, cond: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !cond() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            runtime.pump_local();
+        }
+    };
+    let fx = Fixture::start();
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let client = client(&fx);
+    let (req, _) = resumable_blob(&fx, &store);
+    let tracker = DownloadTracker::new();
+    assert_eq!(tracker.retry_in().get_untracked(), None);
+
+    fx.script(429, &[("Retry-After", "60")]);
+    tracker.start(&client, &store, req.clone()).unwrap();
+    until("the wait", &|| tracker.retry_in().get_untracked().is_some());
+    assert_eq!(
+        tracker.retry_in().get_untracked(),
+        Some(Duration::from_secs(60))
+    );
+    assert_eq!(tracker.state().get_untracked(), DownloadState::Running);
+    tracker.cancel();
+    until("cancelled", &|| {
+        tracker.state().get_untracked() == DownloadState::Cancelled
+    });
+    assert_eq!(tracker.retry_in().get_untracked(), None);
+
+    fx.script(429, &[("Retry-After", "1")]);
+    tracker.start(&client, &store, req).unwrap();
+    until("the second wait", &|| {
+        tracker.retry_in().get_untracked().is_some()
+    });
+    until("done", &|| {
+        tracker.state().get_untracked() == DownloadState::Done
+    });
+    assert_eq!(tracker.retry_in().get_untracked(), None);
 }
 
 #[test]
