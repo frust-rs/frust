@@ -41,3 +41,10 @@ cargo test -p frust-onnx --test catalog -- --ignored     # every catalog pin sti
   DirectML row is unrun. A face check on a real photograph is owed
   (`onnx-face-detection-unverified`). A `frust plugin add onnx` app with no hand edit has been
   built and started on Android.
+- **By-hand checks, none run** (release build, on an arm64 Android phone):
+  - [ ] `Accelerator::Nnapi` loads at all, and the reported provider is recorded.
+  - [ ] Subject mask, faces and depth, each with CPU and with NNAPI: median of ten warm runs (the
+    example's "Run 10"), first-run time, whether the output matches the CPU output by eye, and the
+    reported provider.
+  - [ ] One download above 2 GB with the phone's disk nearly full.
+  - [ ] The same download with the server answering 429 once.

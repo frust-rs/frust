@@ -53,7 +53,7 @@ model is identified by `namespace/name/path`; for Hugging Face files that is `au
 The file sits at `<root>/<namespace>/<name>/<path>`, and `path` may nest, for example
 `onnx/model.onnx`.
 
-Up to three sidecars sit next to each file:
+Up to four sidecars sit next to each file:
 
 - `<file>.part` is a download in progress. `ModelStore::in_progress` reports its size so a
   download can resume. Finishing renames it to the final name.
@@ -62,10 +62,12 @@ Up to three sidecars sit next to each file:
 - `<file>.frust-meta.json` is the manifest: source (Hub repo and revision, URL, or local import), size,
   optional SHA-256, store time, licence and whether the content was verified. A manifest that
   cannot be parsed is logged and treated as absent.
+- `<file>.frust-verify.json` caches the result of the last hash `ModelStore::verify` made.
 
-Identifier components may not be empty, start with a dot, end in `.part`, `.frust-meta.json` or
-`.part.frust-resume.json` in any ASCII case (the file systems of Apple platforms ignore case), or
-contain `\`, `:` or control characters, so no identifier can name a sidecar or leave the root.
+Identifier components may not be empty, start with a dot, end in `.part`, `.frust-meta.json`,
+`.part.frust-resume.json` or `.frust-verify.json` in any ASCII case (the file systems of Apple
+platforms ignore case), or contain `\`, `:` or control characters, so no identifier can name a
+sidecar or leave the root.
 
 On iOS and macOS the root and every finished file are excluded from device backups, since models
 are large and can be fetched again. This is best effort: a failure is logged and the file still
@@ -81,7 +83,9 @@ The default `hub` feature adds a blocking Hugging Face Hub client and a download
 `default-features = false` to keep only the store; that build has no HTTP or TLS dependencies.
 
 **Which calls block.** `HubClient::search`, `HubClient::files`, `HubClient::request_for`,
-`HubClient::request_for_main` and `DownloadHandle::wait` wait on the network or on a download.
+`HubClient::request_for_main`, `HubClient::bundle_size`, `Downloader::probe_size` and
+`DownloadHandle::wait` wait on the network or on a download, and `ModelStore::verify` and
+`verify_fresh` hash a file.
 Call them on a worker thread (`frust::spawn_blocking` in an app), never in a component's event
 handler or `build`; on Android and Apple (iOS and macOS) a call on the UI thread fails at once with
 `ModelsError::UiThread`. `Downloader::start`, `DownloadHandle::cancel`,
@@ -135,13 +139,15 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   accepted only for loopback addresses. A request may hold several files, for example a model,
   its `config.json` and its `tokenizer.json`; they download in order as one job.
 - **Events.** `Downloader::start` returns at once and runs the job on a `frust-models-dl`
-  thread. The sink sees `Started`, then `Progress` at most every 100 ms or 1 MiB with byte
-  counts summed over the whole bundle, `Verifying` per file, and exactly one of `Done`,
+  thread. The sink sees `Started`, then `Progress` at most every 100 ms or 1 MiB (and when a file
+  completes or a wait ends) with byte counts summed over the whole bundle, `Waiting` before a
+  repeated request, `Verifying` per file, and exactly one of `Done`,
   `Cancelled` or `Error`. The sink runs on that thread: hand events to the UI and return.
   `DownloadHandle::wait` returns the same outcome; a cancelled job returns
   `ModelsError::Cancelled`; it blocks, so call it off the UI thread. Only one job at a time may
   target a given file, and not while an import of it runs (`ModelsError::Busy`).
-- **Resume and verification.** A file already stored with the expected SHA-256 is skipped. An
+- **Resume and verification.** A file already stored with the expected SHA-256 is skipped, on the
+  manifest's word and without re-hashing it ([Checking a stored model](#checking-a-stored-model)). An
   existing `.part` is hashed and the rest requested with `Range`, plus `If-Range` when a
   validator was stored (see below); a server that ignores the range, or that finds the file
   changed, sends the whole file and the download restarts from zero. Each file is hashed while it
@@ -161,8 +167,28 @@ let request = DownloadRequest::from_url("https://example.com/model.onnx", id, So
   `HubClient`'s `Debug` output redacts it, and it is never logged. Gated or private
   repositories answer `HubError::Unauthorized`, with `gated: true` when the terms still need
   accepting on the Hub; a refused token is `HubError::Forbidden`.
-- **Rate limits.** HTTP 429 is `HubError::RateLimited` with the server's `Retry-After`, when it
-  gives one in seconds. Nothing retries automatically.
+- **Rate limits and retry.** A download's file request answered 429 or 503 is repeated by itself,
+  with the same range. The wait is the server's `Retry-After` (seconds or an HTTP date), else 2 s
+  doubling, and each wait is held between 1 s and 300 s. The sink gets
+  `DownloadEvent::Waiting { retry_in_secs, attempt, status }` before each wait, and the sixth such
+  answer for one file fails the download: `HubError::RateLimited` for a 429,
+  `HubError::Status { code: 503, .. }` for a 503. A cancel ends a wait at once and keeps the part.
+  No other request waits and retries: listing calls (`search`, `files`, `bundle_size`,
+  `request_for`), `probe_size` and other error statuses report at the first answer, a 429 as
+  `HubError::RateLimited` with `retry_after`.
+- **Free space.** Before the first file request a job compares the bytes still to fetch, plus the
+  larger of 64 MiB and 1 percent of them, with the free space of the store's volume, and fails with
+  `ModelsError::NotEnoughSpace { needed, available }` when they do not fit. Files already stored and
+  bytes already in a part are not counted (a part recorded for another URL is counted, although it
+  is then discarded and fetched in full). The check is skipped when any file of the request has no
+  declared size (a `from_url` request without one), when nothing is left to fetch, and when the
+  free space cannot be read (a warning is logged once). It reserves nothing, so a volume that fills
+  during the download still fails it with an I/O error.
+- **Size before downloading.** `HubClient::bundle_size(repo, revision, paths)` adds up the sizes
+  the repository listing declares, and `DownloadRequest::total_size()` does the same for a request
+  without touching the network (`None` when any file has no declared size).
+  `Downloader::probe_size(url)` asks a plain URL with `HEAD`, following redirects and sending no
+  token; `None` when the server names no length or refuses `HEAD` (405, 501).
 - **Size limit.** `DownloadRequest::max_bytes` bounds the bundle's total size. It is checked
   against the declared sizes before any request, against the server's announced length, and
   before every write, so a part never grows past it; the part is then deleted and the error is
@@ -199,6 +225,26 @@ level. Such a resume is then protected by the expected SHA-256 alone: with a dig
 file in LFS, or a `from_url` request given one) a spliced file fails the check and its part is
 deleted; without one, only the size check remains.
 
+## Checking a stored model
+
+`ModelStore::verify(id)` (default `hub` feature) compares the stored file with the size and SHA-256
+in its manifest and returns `Verification::Verified`, `Mismatch` (size or digest differs) or
+`Unverifiable` (no recorded digest, or no readable manifest). A model that is not stored is
+`ModelsError::Io` of kind `NotFound`.
+
+`Verified` means the file matched the recorded digest **when it was last hashed**. The result is
+cached in `<file>.frust-verify.json` and returned again, without reading the file, while its size,
+its modification time and the manifest's digest are unchanged, so a change that keeps both size and
+modification time goes unseen until `verify_fresh`, which hashes again. The digest is the one
+recorded at download or import: for a plain `import` or a download without a published digest it is
+the hash of what arrived, so `Verified` is not the manifest's `verified` flag and says nothing
+about who published the file.
+
+Hashing blocks for a time proportional to the file size, cannot be cancelled and holds the id: a
+download, an import or another uncached `verify` of it is `ModelsError::Busy` meanwhile. A download
+that finds the file already stored trusts the manifest, so a caller that needs certainty calls
+`verify` after the download reports completion.
+
 ## Importing a file
 
 `ModelStore::import` copies a local file in. The manifest records the SHA-256 of the copy and
@@ -215,6 +261,16 @@ its files: while a download or another import targets the id, `import` and `impo
 return `ModelsError::Busy` and touch nothing, and a download started during an import is
 `Busy` too. The hold ends on every outcome, a failure or a panic included.
 
+`import_moving` and `import_verified_moving` (the latter needs `hub`) are the same imports, but they
+**consume the source**: after success it is gone. On the store's volume the file is renamed into the
+store, so a large model never takes its space twice; across volumes it is copied and the source then
+removed (a source that cannot be removed is logged and left, and the import still succeeds). A
+symlink source is copied and only the link removed. The source is hashed where it is, before the
+rename, and a digest mismatch leaves it in place. A source that is the stored or partial file of the
+same id is refused. An error leaves the source where it was, but a process killed between the
+rename and the manifest write leaves the file in the store, as a `.part` or as a model without a
+manifest, and not at the source.
+
 ## In a component
 
 With the default `frust-api` feature, `frust_models::api` turns the store and the downloader
@@ -227,7 +283,9 @@ into signals a component's `build` reads.
 - `DownloadTracker::new()` runs one download at a time. `state()` is a
   `ReadSignal<DownloadState>` (`Idle`, `Running`, `Verifying`, `Done`, `Cancelled`,
   `Failed(String)`) and `progress()` a `ReadSignal<DownloadProgress>` with `bytes`, `total`,
-  `bytes_per_sec`, `file_index` and `files`.
+  `bytes_per_sec`, `file_index` and `files`. `retry_in()` is `Some(wait)` while the download
+  waits to repeat a request, and the state stays `Running`; it is the announced length and does
+  not count down.
 - `start_hub(&client, &store, repo, revision, paths)` is the call for an event handler: the
   state is `Running` at once, the repository listing is fetched on `frust::spawn_blocking`, and
   the download then runs on its own thread. A listing that fails or a missing path ends in
@@ -253,6 +311,32 @@ into signals a component's `build` reads.
 `examples/download_component.rs` shows the whole shape in one `Component`: a list of stored
 models, a download button, a cancel button and a progress line. It compiles under
 `cargo test -p frust-models --examples`.
+
+## Large downloads on a phone
+
+The plugin downloads; whether and when to is the app's decision.
+
+1. **Ask first.** Get the size with `HubClient::bundle_size`, `DownloadRequest::total_size` or
+   `Downloader::probe_size` and let the user confirm it.
+2. **Pick the network.** With `frust-connectivity`, start only when `Connectivity::current()` is
+   `Some` path with `expensive == false`. `None` means offline or not yet reported (always, on
+   Linux, Windows and web). No events arrive while the app is in the background, and a change of
+   `expensive` alone is not an event, so read `current()` again when the app returns to the
+   foreground (`frust::AppLifecycleListener`'s `on_resume`). Neither plugin stops a download that
+   is already running when the network changes; call `cancel()` if the app should.
+3. **Hold a long task.** Add `frust-background-task` with its `long-task` feature, call
+   `frust_background_task::install()`, begin a `frust::LongTask` from the user's action and keep it
+   for the life of the download. Run the job with `Downloader::start`, report `set_progress` from
+   its sink, `finish` the task there on the terminal event, and cancel the `DownloadHandle` when
+   `on_change` reports `Stop`. Do not finish it from `DownloadTracker`'s state: signals are written
+   on the UI thread, which is serviced only occasionally in the background. Read `grant()`: a task
+   can get less than `Long`, or nothing (see that plugin's README).
+4. **Resume.** A cancel or a network failure keeps the part file, and the next download of the same
+   request continues from it. A failed size or digest check, or passing `max_bytes`, deletes it.
+
+A download stops when iOS suspends the app without a long-task grant. The plugin provides no
+out-of-process transfer (no `URLSession` background session, no Android `DownloadManager`): when
+the process is gone, so is the download, until the app starts it again.
 
 ## Testing
 
