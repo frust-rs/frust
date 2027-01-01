@@ -1893,7 +1893,7 @@ mod tests {
             "note-simulator",
             IosArtifact::App {
                 simulator: true,
-                codesign: false,
+                codesign: true,
             },
             "xcrun xcodebuild -project",
         );
