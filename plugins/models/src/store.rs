@@ -15,6 +15,8 @@ const PART_SUFFIX: &str = ".part";
 const MANIFEST_SUFFIX: &str = ".frust-meta.json";
 /// Resume sidecar of a partial download: the validator that `If-Range` needs.
 const RESUME_SUFFIX: &str = ".part.frust-resume.json";
+/// Cached result of the last hash of a stored file; present only until the file is replaced.
+const VERIFY_SUFFIX: &str = ".frust-verify.json";
 
 /// Final paths of every file a running download or an import owns.
 static ACTIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -126,7 +128,7 @@ fn now_unix() -> u64 {
 
 /// Lowercase hex SHA-256 of the file at `path`, read in chunks.
 #[cfg(feature = "hub")]
-fn hash_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn hash_file(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut file = fs::File::open(path)?;
@@ -368,6 +370,11 @@ impl ModelStore {
         with_suffix(self.path_for(id), RESUME_SUFFIX)
     }
 
+    /// Where the cached verification of `id` lives.
+    pub(crate) fn verify_path_for(&self, id: &ModelId) -> PathBuf {
+        with_suffix(self.path_for(id), VERIFY_SUFFIX)
+    }
+
     /// Deletes the resume sidecar of `id`. Missing is not an error.
     pub(crate) fn remove_resume(&self, id: &ModelId) {
         if let Err(err) = fs::remove_file(self.resume_path_for(id))
@@ -377,7 +384,7 @@ impl ModelStore {
         }
     }
 
-    fn read_manifest(&self, id: &ModelId) -> Option<ModelManifest> {
+    pub(crate) fn read_manifest(&self, id: &ModelId) -> Option<ModelManifest> {
         let path = self.manifest_path_for(id);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -424,7 +431,10 @@ impl ModelStore {
                 };
                 let Some(rel) = rel.to_str() else { continue };
                 let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
-                if rel.ends_with(MANIFEST_SUFFIX) || rel.ends_with(RESUME_SUFFIX) {
+                if [MANIFEST_SUFFIX, RESUME_SUFFIX, VERIFY_SUFFIX]
+                    .iter()
+                    .any(|suffix| rel.ends_with(suffix))
+                {
                     continue;
                 }
                 let (rel, is_part) = match rel.strip_suffix(PART_SUFFIX) {
@@ -467,13 +477,15 @@ impl ModelStore {
         meta.is_file().then(|| self.local(id.clone(), meta.len()))
     }
 
-    /// Deletes the file, its partial download and its manifest. Missing files are not an error.
+    /// Deletes the file, its partial download, its manifest and its cached verification.
+    /// Missing files are not an error.
     pub fn remove(&self, id: &ModelId) -> Result<(), ModelsError> {
         for path in [
             self.path_for(id),
             self.part_path_for(id),
             self.manifest_path_for(id),
             self.resume_path_for(id),
+            self.verify_path_for(id),
         ] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -763,9 +775,15 @@ impl ModelStore {
         })
     }
 
-    /// Renames the part file of `id` to its final name.
+    /// Renames the part file of `id` to its final name. Every path that replaces a stored file
+    /// comes through here, so the cached verification of the old file is dropped first.
     fn promote(&self, id: &ModelId) -> Result<PathBuf, ModelsError> {
         let path = self.path_for(id);
+        if let Err(err) = fs::remove_file(self.verify_path_for(id))
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
         fs::rename(self.part_path_for(id), &path)?;
         Ok(path)
     }

@@ -31,8 +31,9 @@ pub enum ModelsError {
     #[cfg(feature = "hub")]
     #[error("download cancelled")]
     Cancelled,
-    /// A call that blocks on the network or on a download was made on the platform UI thread
-    /// and refused. Run it on `frust::spawn_blocking` or another worker thread.
+    /// A call that blocks on the network, on a download or on hashing a stored model was made
+    /// on the platform UI thread and refused. Run it on `frust::spawn_blocking` or another
+    /// worker thread.
     #[cfg(feature = "hub")]
     #[error("this call blocks and cannot run on the UI thread")]
     UiThread,

@@ -303,7 +303,11 @@ fn json_model_files_are_models_not_sidecars() {
 
 #[test]
 fn sidecar_suffixes_are_rejected() {
-    for path in ["tokenizer.json.frust-meta.json", "onnx/m.bin.part"] {
+    for path in [
+        "tokenizer.json.frust-meta.json",
+        "onnx/m.bin.part",
+        "onnx/m.bin.frust-verify.json",
+    ] {
         assert!(ModelId::hub("a/b", path).is_err(), "{path}");
     }
 }
