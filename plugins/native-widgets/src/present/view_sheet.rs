@@ -13,8 +13,8 @@
 //! live, so one body slot is enough. Every change is generation-checked and
 //! owes the shell a frame, whose rebuild lets the host follow; the body
 //! builder runs only in the host's build, and nothing here sets a signal.
-//! (The drawn alert the same host mounts has its own slot and does wake the
-//! host through a signal: `drawn`'s module doc.)
+//! (The drawn alert and plain sheet the same host mounts have their own slot
+//! and do wake the host through a signal: `drawn`'s module doc.)
 //!
 //! Request, end and drop semantics, and platform support, are in
 //! `docs/native-widgets/presentations.md` (*Sheets with Frust Content*).
@@ -34,7 +34,7 @@ use kurbo::{Point, Size};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::UnsupportedSheet;
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::drawn;
 use super::{
     Claim, Kind, PresentError, Presentation, SheetHost, SheetOutcome, SheetSender, SheetSpec,
@@ -201,7 +201,7 @@ fn abandon(generation: u64) {
 }
 
 /// Whether a `native_sheet_host` is in the tree.
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn host_placed() -> bool {
     lock_view().host.is_some()
 }
@@ -256,8 +256,9 @@ impl Component for SheetBody {
 }
 
 /// The host view that mounts a native sheet's frust body while the sheet is
-/// live, and draws the alert where no native one exists; place it once, near
-/// the app's root and above its navigator. See [`native_sheet_host`].
+/// live, and draws the alert and the plain sheet where no native one exists;
+/// place it once, near the app's root and above its navigator. See
+/// [`native_sheet_host`].
 pub struct NativeSheetHost<V> {
     child: V,
 }
@@ -278,9 +279,10 @@ pub struct NativeSheetHost<V> {
 /// the host mounts no body.
 ///
 /// On desktop Linux, Windows and web the host also draws `show_native_alert`'s
-/// alert over the whole app; without a host that call resolves
-/// [`PresentError::Unsupported`] there. Android, iOS and macOS show their own
-/// alerts and need no host for them.
+/// alert over the whole app, and there and on macOS `show_native_sheet`'s
+/// sheet; without a host those calls resolve [`PresentError::Unsupported`].
+/// Android and iOS show their own alerts and sheets, and macOS its own alert,
+/// and need no host for them.
 ///
 /// ```ignore
 /// impl Component for Root {
@@ -314,19 +316,19 @@ pub struct NativeSheetHostWidget {
     token: u64,
     child: ChildPod,
     body: Option<MountedBody>,
-    /// The drawn alert, on the targets with no native one.
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-    alert: drawn::Layer,
+    /// The drawn alert and sheet, on the targets with no native one.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    drawn: drawn::Layer,
 }
 
 impl NativeSheetHostWidget {
-    /// Follow both registries: the sheet's body and the drawn alert.
+    /// Follow both registries: the sheet's body and the drawn dialogs.
     fn sync<Outer: 'static>(&mut self, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
         let flags = self.sync_body::<Outer>(ctx);
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let flags = flags | {
             let placed = claim_host(self.token);
-            self.alert.sync::<Outer>(self.token, placed, ctx)
+            self.drawn.sync::<Outer>(self.token, placed, ctx)
         };
         flags
     }
@@ -424,8 +426,8 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
             token,
             child: build_child(&self.child, ctx),
             body: None,
-            #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-            alert: drawn::Layer::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            drawn: drawn::Layer::default(),
         };
         element.sync::<Outer>(ctx);
         element
@@ -444,9 +446,9 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
     fn teardown(&self, element: &mut NativeSheetHostWidget, ctx: &mut BuildCtx<'_>) {
         teardown_child(&self.child, &mut element.child, ctx);
         element.unmount_body::<Outer>(ctx);
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            element.alert.unmount::<Outer>(ctx);
+            element.drawn.unmount::<Outer>(ctx);
             drawn::host_gone(element.token);
         }
         release_host(element.token);
@@ -457,7 +459,7 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
 /// no-op after it (the token is generation-checked).
 impl Drop for NativeSheetHostWidget {
     fn drop(&mut self) {
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         drawn::host_gone(self.token);
         release_host(self.token);
     }
@@ -473,8 +475,8 @@ impl Widget for NativeSheetHostWidget {
             body.pod.layout_child(ctx, &bc.loosen());
             body.pod.set_origin(Point::ZERO);
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        self.alert.layout(ctx);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.drawn.layout(ctx);
         size
     }
 
@@ -484,14 +486,14 @@ impl Widget for NativeSheetHostWidget {
             // Publishes the body's frame; never paints into `scene`.
             body.pod.paint_child(ctx, scene);
         }
-        // Registered last, so the dialog comes after the child's own surfaces.
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        self.alert.paint(ctx);
+        // Registered last, so the dialogs come after the child's own surfaces.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.drawn.paint(ctx);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        if let Some(result) = self.alert.event(ctx, event, &mut self.child) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(result) = self.drawn.event(ctx, event, &mut self.child) {
             return result;
         }
         let Some(body) = &mut self.body else {
@@ -515,9 +517,9 @@ impl Widget for NativeSheetHostWidget {
     }
 
     fn semantics(&self, ctx: &mut SemanticsCtx) {
-        // A drawn alert is modal: nothing beneath it is published.
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        if self.alert.semantics(ctx) {
+        // A drawn dialog is modal: nothing beneath it is published.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.drawn.semantics(ctx) {
             return;
         }
         self.child.semantics_child(ctx);
@@ -531,8 +533,8 @@ impl Widget for NativeSheetHostWidget {
         if let Some(body) = &self.body {
             visitor(&body.pod);
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        self.alert.visit(visitor);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.drawn.visit(visitor);
     }
 }
 

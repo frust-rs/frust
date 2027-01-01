@@ -1,44 +1,52 @@
-//! The Frust-drawn alert: what [`show_alert`](super::show_alert) presents on
-//! the targets with no native alert (desktop Linux, Windows, web), behind the
-//! `frust-api` feature. The app places
-//! [`native_sheet_host`](super::view_sheet::native_sheet_host) once; without
-//! it the call stays [`PresentError::Unsupported`] and one warning is logged.
+//! The Frust-drawn alert and plain sheet: what
+//! [`show_alert`](super::show_alert) and [`show_sheet`](super::show_sheet)
+//! present on the targets with no native one, behind the `frust-api` feature.
+//! The alert is drawn on desktop Linux, Windows and web; the sheet there and on
+//! macOS, which has a native alert and no native sheet. The app places
+//! [`native_sheet_host`](super::view_sheet::native_sheet_host) once; without it
+//! the calls stay [`PresentError::Unsupported`] and one warning of each kind is
+//! logged. A sheet whose body is a frust view is not drawn here.
 //!
 //! # Request and wake
 //!
-//! One process-wide slot ([`DRAWN`], a `Mutex` never held across a callback or
-//! a signal write) holds the pending request and a signal owned by the placed
-//! host. The host reads that signal while the tree is rebuilt, so the shell's
-//! tracked rebuild scope subscribes to it; every request and every resolution
-//! writes it, which dirties that scope and wakes the frame loop on every shell,
-//! the web one included. `frust::texture::request_frame` is called beside it
-//! for the shells that honour an owed frame. Both are legal from an event
-//! handler or a UI-thread task, where requests are made.
+//! One process-wide slot ([`DRAWN`], a `Mutex` never held across a callback, a
+//! signal write or a sender's send or drop) holds the pending sheet, the
+//! pending alert and a signal owned by the placed host. The host reads that
+//! signal while the tree is rebuilt, so the shell's tracked rebuild scope
+//! subscribes to it; every request and every resolution writes it, which
+//! dirties that scope and wakes the frame loop on every shell, the web one
+//! included. `frust::texture::request_frame` is called beside it for the shells
+//! that honour an owed frame. Both are legal from an event handler or a
+//! UI-thread task, where requests are made.
 //!
 //! # The layer
 //!
-//! The host keeps the dialog in a pod of its own beside the app's child and
+//! The host keeps each dialog in a pod of its own beside the app's child and
 //! registers it from its paint as a modal overlay entry, so it draws above the
 //! whole tree and the root gives it what a modal gets: Tab stays on the
-//! dialog's buttons, the page's shortcuts are masked, a declined Escape comes
-//! to it, and focus returns to its previous holder when it closes.
+//! dialog's controls, the page's shortcuts are masked, a declined Escape comes
+//! to it, and focus returns to its previous holder when it closes. The sheet's
+//! entry is registered before the alert's, so an alert over a sheet is drawn
+//! above it; while it is up every input goes to the alert and the sheet is
+//! inert.
 //!
-//! The entry covers nothing until the pointer has moved or pressed once: until
+//! An entry covers nothing until the pointer has moved or pressed once: until
 //! then the pointer travels the main tree to the host, which hands it to the
-//! dialog alone. A hover over the page ends only on such a main-tree pass,
-//! because a pointer consumed by a floated surface leaves the hover link where
-//! it was. From then on the entry covers the window, above any surface the
-//! page floated.
+//! topmost dialog alone. A hover over the page ends only on such a main-tree
+//! pass, because a pointer consumed by a floated surface leaves the hover link
+//! where it was. From then on the entry covers the window, above any surface
+//! the page floated.
 //!
-//! The accessibility tree holds the dialog and not the app's child while the
-//! dialog is up.
+//! The accessibility tree holds the topmost dialog and neither the app's child
+//! nor a sheet under an alert.
 //!
-//! # Behaviour
+//! # The alert
 //!
 //! It answers as the macOS arm does where the two can agree: Escape resolves
 //! the `Cancel`-role action's id (and does nothing without one), `dismiss`
-//! resolves [`AlertOutcome::Dismissed`], and
-//! [`AlertSpec::cancelable`] and [`AlertSpec::anchor`] are not read.
+//! resolves [`AlertOutcome::Dismissed`], the end of the sheet it is over
+//! resolves [`AlertOutcome::Cancelled`], and [`AlertSpec::cancelable`] and
+//! [`AlertSpec::anchor`] are not read.
 //! [`AlertStyle::ActionSheet`](super::AlertStyle::ActionSheet) draws the same
 //! centred dialog as [`AlertStyle::Alert`](super::AlertStyle::Alert).
 //!
@@ -56,25 +64,56 @@
 //!   does not say whether it is a repeat, so that path answers on the release of
 //!   a press that was delivered once.
 //!
+//! # The sheet
+//!
+//! A panel on the bottom edge of the window the host covers, full width up to
+//! [`SHEET_MAX_WIDTH`] and centred beyond it, as tall as its content up to
+//! [`SHEET_MAX_HEIGHT`] of the window, then scrolling. It holds the title, the
+//! message, the image and one button per action row, in that order. A row
+//! [`SheetSpec::on_row_tap`] names calls its listener and leaves the sheet up;
+//! every other row resolves [`SheetOutcome::Action`].
+//!
+//! With [`SheetSpec::dismissible`], Escape and a press on the barrier resolve
+//! [`SheetOutcome::Dismissed`] with [`DismissReason::User`]; without it they do
+//! nothing. `dismiss` resolves [`DismissReason::Programmatic`], and the host
+//! leaving the tree [`SheetOutcome::HostLost`]. Dropping the presentation
+//! leaves the sheet up, as on the native arms: it stays until the user closes
+//! it or a later sheet takes its place.
+//!
+//! Focus starts on an action row by the alert's rule, among the rows that
+//! resolve the sheet; with none of those, on the first event row that is not
+//! destructive (else the first); with no rows, on the panel. Enter and Space
+//! take the focused button only.
+//!
+//! [`SheetSpec::corner_radius`] rounds the panel's top corners and
+//! [`SheetSpec::background`] fills it. Not read: [`SheetSpec::detents`],
+//! [`SheetSpec::selected`], [`SheetSpec::grabber`],
+//! [`SheetSpec::scrolling_expands`], [`SheetSpec::largest_undimmed`],
+//! [`SheetSpec::tint`] and [`SheetSpec::dark`] (the panel and its buttons follow
+//! the app's Frust theme). [`SheetHandle::select_detent`](super::SheetHandle::select_detent)
+//! does nothing and logs once, and [`SheetSpec::on_detent`] is never called. A
+//! drag does not swipe the sheet away.
+//!
 //! # Native controls
 //!
 //! In the default composition mode native controls are drawn above Frust
-//! content. That cannot affect this alert, which is drawn only where no native
-//! alert exists (desktop Linux, Windows, web); anything drawn this way on a
-//! target that composites native controls would sit beneath them.
+//! content. The drawn alert appears only where no native alert exists, but the
+//! drawn sheet also appears on macOS, where it therefore sits under any native
+//! control on screen. A macOS alert is the system's, above the drawn sheet.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use frust::authoring::{
-    Chord, OverlayKey, ShortcutDecl, ShortcutId, ShortcutScope, ThemeTextColor, ThemeTextType,
-    build_child, mark_pending_result_flush, rebuild_child, retire_stale_focus_links, route_event,
-    route_event_single, teardown_child,
+    Chord, CornerRadii, OverlayKey, ShortcutDecl, ShortcutId, ShortcutScope, ThemeTextColor,
+    ThemeTextType, build_child, mark_pending_result_flush, rebuild_child, retire_stale_focus_links,
+    route_event, route_event_single, teardown_child,
 };
 use frust::{
-    ButtonStyle, ButtonView, FocusHandle, Get, GetUntracked, RwSignal, Theme, Update, button,
+    ButtonStyle, ButtonView, CrossAxisAlignment, EdgeInsets, FocusHandle, Get, GetUntracked, Image,
+    ImageSource, MainAxisAlignment, Padding, RwSignal, Theme, Update, button, column, row,
     scroll_view, text,
 };
 use frust_core::accesskit::{Action, Role};
@@ -88,8 +127,9 @@ use kurbo::{Point, Rect, RoundedRect, Shape, Size};
 use peniko::{Brush, Color};
 
 use super::{
-    ActionRole, AlertAction, AlertHost, AlertOutcome, AlertSpec, PresentError, Sender, first_claim,
-    view_sheet,
+    ActionRole, AlertAction, AlertHost, AlertOutcome, AlertSpec, Detent, DismissReason, Kind,
+    PresentError, RowListener, Sender, SheetAction, SheetHost, SheetOutcome, SheetSender,
+    SheetSpec, UnsupportedSheet, first_claim, view_sheet,
 };
 
 /// The dialog panel's widest.
@@ -106,6 +146,10 @@ const ACTION_GAP: f64 = 8.0;
 const SCRIM_ALPHA: f32 = 0.4;
 /// The focus ring's width, and its gap outside the button.
 const RING: f64 = 2.0;
+/// The sheet panel's widest.
+const SHEET_MAX_WIDTH: f64 = 640.0;
+/// The sheet panel's tallest, as a share of the window's height.
+const SHEET_MAX_HEIGHT: f64 = 0.85;
 
 /// The request waiting for an answer.
 struct Request {
@@ -114,15 +158,26 @@ struct Request {
     tx: Sender<AlertOutcome>,
 }
 
+/// The sheet waiting for an answer.
+struct SheetRequest {
+    generation: u64,
+    spec: SheetSpec,
+    /// The image row, decoded; `None` when there is none or it does not decode.
+    image: Option<ImageSource>,
+    tx: SheetSender,
+}
+
 /// The process-wide slot (module doc's *Request and wake*).
 struct Slot {
     request: Option<Request>,
+    sheet: Option<SheetRequest>,
     /// The placed host's token and the signal its rebuild subscribes to.
     wake: Option<(u64, RwSignal<u64>)>,
 }
 
 static DRAWN: Mutex<Slot> = Mutex::new(Slot {
     request: None,
+    sheet: None,
     wake: None,
 });
 
@@ -185,7 +240,55 @@ fn escape(generation: u64) {
     }
 }
 
+/// Take the sheet of `generation` out of the slot, if it is the live one.
+fn take_sheet(generation: u64) -> Option<SheetRequest> {
+    let mut slot = lock();
+    if slot
+        .sheet
+        .as_ref()
+        .is_some_and(|sheet| sheet.generation == generation)
+    {
+        slot.sheet.take()
+    } else {
+        None
+    }
+}
+
+/// Resolve the sheet of `generation` with `outcome`; a no-op when it is no
+/// longer live. The alert over it is cancelled first, by [`SheetSender`].
+fn resolve_sheet(generation: u64, outcome: SheetOutcome) {
+    if let Some(sheet) = take_sheet(generation) {
+        sheet.tx.send(Ok(outcome));
+        wake();
+    }
+}
+
+/// What Escape and a press on the barrier do to a sheet: close a dismissible
+/// one as the user's dismissal.
+fn swipe_away(generation: u64) {
+    let dismissible = lock()
+        .sheet
+        .as_ref()
+        .is_some_and(|sheet| sheet.generation == generation && sheet.spec.dismissible);
+    if dismissible {
+        resolve_sheet(generation, SheetOutcome::Dismissed(DismissReason::User));
+    }
+}
+
+/// A tap on an event row: call its listener while the sheet is still live.
+fn row_tap(generation: u64, listener: &RowListener) {
+    let live = lock()
+        .sheet
+        .as_ref()
+        .is_some_and(|sheet| sheet.generation == generation);
+    // Called unlocked: the listener may request an alert.
+    if live {
+        listener();
+    }
+}
+
 /// The dropped `Presentation`'s hook: take the dialog down.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn abandon(generation: u64) {
     if let Some(request) = take(generation) {
         drop(request);
@@ -193,24 +296,30 @@ fn abandon(generation: u64) {
     }
 }
 
-/// The host `token` is leaving the tree: a dialog it was showing is lost.
+/// The host `token` is leaving the tree: what it was showing is lost. The
+/// sheet goes first, so an alert over it resolves `Cancelled` before it; an
+/// alert on its own resolves `HostLost`.
 pub(super) fn host_gone(token: u64) {
-    let request = {
+    let sheet = {
         let mut slot = lock();
         if !slot.wake.is_some_and(|(owner, _)| owner == token) {
             return;
         }
         slot.wake = None;
-        slot.request.take()
+        slot.sheet.take()
     };
+    if let Some(sheet) = sheet {
+        sheet.tx.send(Ok(SheetOutcome::HostLost));
+    }
+    let request = lock().request.take();
     if let Some(request) = request {
         request.tx.send(Ok(AlertOutcome::HostLost));
     }
 }
 
 /// Called from the placed host's build and rebuild: subscribe the running
-/// tracked scope to the wake signal and answer the request to show.
-fn follow(token: u64) -> Option<(u64, AlertSpec)> {
+/// tracked scope to the wake signal and answer the sheet and the alert to show.
+fn follow(token: u64) -> [Option<(u64, Content)>; 2] {
     let current = lock()
         .wake
         .filter(|(owner, _)| *owner == token)
@@ -223,16 +332,25 @@ fn follow(token: u64) -> Option<(u64, AlertSpec)> {
     });
     // The tracked read; the value itself says nothing.
     let _ = signal.try_get();
-    lock()
-        .request
-        .as_ref()
-        .map(|request| (request.generation, request.spec.clone()))
+    let slot = lock();
+    [
+        slot.sheet.as_ref().map(|sheet| {
+            let content = Content::Sheet(sheet.spec.clone(), sheet.image.clone());
+            (sheet.generation, content)
+        }),
+        slot.request.as_ref().map(|request| {
+            let content = Content::Alert(request.spec.clone());
+            (request.generation, content)
+        }),
+    ]
 }
 
 /// Claimed by the first request refused for want of a host, which warns.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 static NO_HOST_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// The drawn alert arm.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) struct Host;
 
 impl AlertHost for Host {
@@ -267,17 +385,94 @@ impl AlertHost for Host {
     fn dismiss(generation: u64) {
         resolve(generation, AlertOutcome::Dismissed);
     }
+
+    fn cancel(generation: u64) {
+        resolve(generation, AlertOutcome::Cancelled);
+    }
+}
+
+/// Claimed by the first sheet refused for want of a host, which warns.
+static NO_SHEET_HOST_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Claimed by the first `select_detent` on a drawn sheet, which logs.
+static DETENT_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// The drawn sheet arm.
+pub(crate) struct SheetArm;
+
+impl SheetHost for SheetArm {
+    fn show_sheet(spec: SheetSpec, tx: SheetSender, generation: u64) -> Result<(), PresentError> {
+        if spec.hosted_surface.is_some() {
+            return UnsupportedSheet::show_sheet(spec, tx, generation);
+        }
+        if !view_sheet::host_placed() {
+            if first_claim(&NO_SHEET_HOST_WARNED) {
+                log::warn!(
+                    "frust-native-widgets: show_native_sheet resolves to \
+                     PresentError::Unsupported here until a native_sheet_host is placed; place \
+                     it once above the app's navigator to have the sheet drawn"
+                );
+            }
+            return Err(PresentError::Unsupported);
+        }
+        let image =
+            spec.content
+                .image
+                .as_deref()
+                .and_then(|bytes| match ImageSource::decode(bytes) {
+                    Ok(image) => Some(image),
+                    Err(err) => {
+                        log::warn!("frust-native-widgets: the sheet's image is omitted: {err}");
+                        None
+                    }
+                });
+        let displaced = lock().sheet.replace(SheetRequest {
+            generation,
+            spec,
+            image,
+            tx,
+        });
+        // Dropped unlocked: a sender's drop re-enters the slot bookkeeping.
+        drop(displaced);
+        wake();
+        Ok(())
+    }
+
+    fn dismiss(generation: u64) {
+        resolve_sheet(
+            generation,
+            SheetOutcome::Dismissed(DismissReason::Programmatic),
+        );
+    }
+
+    fn select_detent(_generation: u64, detent: Detent) {
+        if first_claim(&DETENT_WARNED) {
+            log::warn!(
+                "frust-native-widgets: select_detent({detent:?}) ignored: the drawn sheet has \
+                 no detents"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The host's half
 // ---------------------------------------------------------------------------
 
+/// What one dialog shows.
+#[derive(Clone)]
+enum Content {
+    Alert(AlertSpec),
+    Sheet(SheetSpec, Option<ImageSource>),
+}
+
 /// The dialog's state boundary: a component over `()`, so the dialog's views
 /// and callbacks are the same whatever the app's state is.
 struct Dialog {
     generation: u64,
-    spec: AlertSpec,
+    content: Content,
+    /// Set while another dialog is above this one.
+    covered: Rc<Cell<bool>>,
 }
 
 impl Component for Dialog {
@@ -286,15 +481,25 @@ impl Component for Dialog {
     fn init(&self) {}
 
     fn build(&self, _state: &mut ()) -> impl View<()> {
-        DialogView {
-            generation: self.generation,
-            spec: self.spec.clone(),
+        let generation = self.generation;
+        match &self.content {
+            Content::Alert(spec) => any::<(), _>(DialogView {
+                generation,
+                spec: spec.clone(),
+            }),
+            Content::Sheet(spec, image) => any::<(), _>(SheetView {
+                generation,
+                spec: spec.clone(),
+                image: image.clone(),
+                covered: Rc::clone(&self.covered),
+            }),
         }
     }
 }
 
-/// The mounted dialog.
+/// A mounted dialog.
 struct Mounted {
+    kind: Kind,
     generation: u64,
     view: ComponentView<Dialog>,
     /// Shared with the overlay registration the root paints.
@@ -302,22 +507,37 @@ struct Mounted {
     key: OverlayKey,
     /// Whether the overlay entry covers the window (module doc's *The layer*).
     covering: bool,
-    /// Whether a gesture the page held as the dialog opened is still running:
+    /// Whether a gesture begun elsewhere as the dialog opened is still running:
     /// its moves hover nothing, so they cannot end the page's hover.
     draining: bool,
+    /// [`Dialog::covered`]: a covered dialog asks for focus only once it is on
+    /// top, where the modal root grants it.
+    covered: Rc<Cell<bool>>,
 }
 
-/// What a `native_sheet_host` widget keeps for the drawn alert.
+impl Mounted {
+    /// What Escape does to this dialog.
+    fn escape(&self) {
+        match self.kind {
+            Kind::Alert => escape(self.generation),
+            Kind::Sheet => swipe_away(self.generation),
+        }
+    }
+}
+
+/// What a `native_sheet_host` widget keeps for the drawn dialogs: a sheet, and
+/// an alert above it.
 #[derive(Default)]
 pub(super) struct Layer {
-    mounted: Option<Mounted>,
+    sheet: Option<Mounted>,
+    alert: Option<Mounted>,
     /// The host's window-space origin as of the last paint.
     origin: Point,
     window: Size,
 }
 
 impl Layer {
-    /// Follow the slot, as the host's build or rebuild: rebuild the mounted
+    /// Follow the slot, as the host's build or rebuild: rebuild each mounted
     /// dialog while its request is live, take it down once it is not, mount a
     /// newly live one. `placed` is whether this host is the placed one.
     pub(super) fn sync<Outer: 'static>(
@@ -326,8 +546,22 @@ impl Layer {
         placed: bool,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        let live = if placed { follow(token) } else { None };
-        if let Some(mounted) = &mut self.mounted
+        let [sheet, alert] = if placed { follow(token) } else { [None, None] };
+        let flags = Self::sync_one::<Outer>(&mut self.sheet, Kind::Sheet, sheet, ctx)
+            | Self::sync_one::<Outer>(&mut self.alert, Kind::Alert, alert, ctx);
+        if let Some(sheet) = &self.sheet {
+            sheet.covered.set(self.alert.is_some());
+        }
+        flags
+    }
+
+    fn sync_one<Outer: 'static>(
+        slot: &mut Option<Mounted>,
+        kind: Kind,
+        live: Option<(u64, Content)>,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        if let Some(mounted) = slot
             && live
                 .as_ref()
                 .is_some_and(|(generation, _)| *generation == mounted.generation)
@@ -336,70 +570,86 @@ impl Layer {
             return rebuild_child::<Outer, _>(&mounted.view, &mounted.view, &mut pod, ctx);
         }
         let mut flags = ChangeFlags::NONE;
-        if self.mounted.is_some() {
-            self.unmount::<Outer>(ctx);
+        if slot.is_some() {
+            Self::unmount_one::<Outer>(slot, ctx);
             flags = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
-        if let Some((generation, spec)) = live {
-            let view = component(Dialog { generation, spec });
+        if let Some((generation, content)) = live {
+            let covered = Rc::new(Cell::new(false));
+            let view = component(Dialog {
+                generation,
+                content,
+                covered: Rc::clone(&covered),
+            });
             let pod = build_child::<Outer, _>(&view, ctx);
-            self.mounted = Some(Mounted {
+            *slot = Some(Mounted {
+                kind,
                 generation,
                 view,
                 pod: Rc::new(RefCell::new(pod)),
                 key: OverlayKey::next(),
                 covering: false,
                 draining: false,
+                covered,
             });
-            // A housekeeping pass on this frame ends a press the child holds.
+            // A housekeeping pass on this frame ends a press held elsewhere.
             mark_pending_result_flush();
             flags = ChangeFlags::LAYOUT | ChangeFlags::PAINT;
         }
         flags
     }
 
-    pub(super) fn unmount<Outer: 'static>(&mut self, ctx: &mut BuildCtx<'_>) {
-        if let Some(mounted) = self.mounted.take() {
+    fn unmount_one<Outer: 'static>(slot: &mut Option<Mounted>, ctx: &mut BuildCtx<'_>) {
+        if let Some(mounted) = slot.take() {
             let mut pod = mounted.pod.borrow_mut();
             teardown_child::<Outer, _>(&mounted.view, &mut pod, ctx);
         }
     }
 
+    pub(super) fn unmount<Outer: 'static>(&mut self, ctx: &mut BuildCtx<'_>) {
+        Self::unmount_one::<Outer>(&mut self.alert, ctx);
+        Self::unmount_one::<Outer>(&mut self.sheet, ctx);
+    }
+
+    /// The mounted dialogs, bottom one first.
+    fn mounted(&self) -> impl Iterator<Item = &Mounted> {
+        self.sheet.iter().chain(&self.alert)
+    }
+
     pub(super) fn layout(&mut self, ctx: &mut LayoutCtx) {
         self.window = ctx.window_size();
-        if let Some(mounted) = &self.mounted {
+        for mounted in self.mounted() {
             let mut pod = mounted.pod.borrow_mut();
             pod.layout_child(ctx, &BoxConstraints::tight(self.window));
             pod.set_origin(Point::ZERO);
         }
     }
 
-    /// Register the dialog above the tree. Called after the child's paint, so
-    /// the entry comes after any surface the child floated.
+    /// Register the dialogs above the tree, the alert last. Called after the
+    /// child's paint, so the entries come after any surface the child floated.
     pub(super) fn paint(&mut self, ctx: &mut PaintCtx) {
         self.origin = ctx.origin();
-        let Some(mounted) = &self.mounted else {
-            return;
-        };
-        let window_rect = if mounted.covering {
-            Rect::from_origin_size(Point::ZERO, self.window)
-        } else {
-            Rect::ZERO
-        };
-        ctx.register_overlay(OverlayEntry {
-            key: mounted.key,
-            band: OverlayBand::Floating,
-            input: OverlayInput::Interactive,
-            outside_tap: OutsideTap::Ignore,
-            keys: OverlayKeys::Modal,
-            window_rect,
-            pod: Rc::clone(&mounted.pod),
-            insets: ctx.window_insets(),
-        });
+        for mounted in self.mounted() {
+            let window_rect = if mounted.covering {
+                Rect::from_origin_size(Point::ZERO, self.window)
+            } else {
+                Rect::ZERO
+            };
+            ctx.register_overlay(OverlayEntry {
+                key: mounted.key,
+                band: OverlayBand::Floating,
+                input: OverlayInput::Interactive,
+                outside_tap: OutsideTap::Ignore,
+                keys: OverlayKeys::Modal,
+                window_rect,
+                pod: Rc::clone(&mounted.pod),
+                insets: ctx.window_insets(),
+            });
+        }
     }
 
-    /// The host's event half while a dialog is up. `None` leaves the event to
-    /// the host's ordinary routing.
+    /// The host's event half while a dialog is up: input goes to the topmost
+    /// one. `None` leaves the event to the host's ordinary routing.
     pub(super) fn event(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -407,15 +657,28 @@ impl Layer {
         child: &mut ChildPod,
     ) -> Option<EventResult> {
         let origin = self.origin.to_vec2();
-        let mounted = self.mounted.as_mut()?;
+        let (mounted, beneath) = match (self.alert.as_mut(), self.sheet.as_mut()) {
+            (Some(alert), sheet) => (alert, sheet),
+            (None, Some(sheet)) => (sheet, None),
+            (None, None) => return None,
+        };
         retire_stale_focus_links([&mut *child]);
         mounted.pod.borrow_mut().retire_stale_focus_link();
-        // A press the page held as the dialog opened ends now.
-        let held = child.is_active();
+        // A press held under the dialog as it opened ends now.
+        let mut held = child.is_active();
         if held {
-            mounted.draining = true;
             child.event_child(ctx, &pointer(PointerPhase::Cancel, Point::ZERO));
             child.set_active(false);
+        }
+        if let Some(beneath) = &beneath {
+            beneath.pod.borrow_mut().retire_stale_focus_link();
+            if beneath.pod.borrow().is_active() {
+                forward(beneath, ctx, &pointer(PointerPhase::Cancel, Point::ZERO));
+                held = true;
+            }
+        }
+        if held {
+            mounted.draining = true;
             ctx.request_redraw();
         }
         match event {
@@ -464,8 +727,9 @@ impl Layer {
             }
             InputEvent::Overlay(overlay) => {
                 let own = overlay.key == mounted.key;
+                let covered = beneath.is_some_and(|sheet| sheet.key == overlay.key);
                 let local = match &overlay.kind {
-                    // Pointer input aimed at any floated surface is the
+                    // Pointer input aimed at any floated surface is the top
                     // dialog's: nothing under it takes input.
                     OverlayEventKind::Pointer(p) => Some(InputEvent::Pointer(*p)),
                     OverlayEventKind::Scroll { position, delta } => Some(InputEvent::Scroll {
@@ -473,6 +737,16 @@ impl Layer {
                         delta: *delta,
                     }),
                     OverlayEventKind::Scale { .. } => return Some(EventResult::Ignored),
+                    // A key aimed at either dialog is the top one's.
+                    OverlayEventKind::Key(key) if own || covered => {
+                        let event = InputEvent::Key(key.clone());
+                        if key_event(mounted, ctx, &event, key) == EventResult::Handled {
+                            ctx.consume_overlay_key();
+                        }
+                        None
+                    }
+                    // Anything else of a covered sheet's goes no further.
+                    _ if covered => return Some(EventResult::Ignored),
                     // Another owner's other events are its own.
                     _ if !own => return None,
                     OverlayEventKind::Shortcut(id) => Some(InputEvent::Shortcut(*id)),
@@ -482,14 +756,7 @@ impl Layer {
                     OverlayEventKind::Semantics(action) => {
                         Some(InputEvent::Semantics(action.clone()))
                     }
-                    OverlayEventKind::Key(key) => {
-                        let event = InputEvent::Key(key.clone());
-                        if key_event(mounted, ctx, &event, key) == EventResult::Handled {
-                            ctx.consume_overlay_key();
-                        }
-                        None
-                    }
-                    OverlayEventKind::OutsideDown => None,
+                    OverlayEventKind::Key(_) | OverlayEventKind::OutsideDown => None,
                 };
                 if let Some(local) = local {
                     forward(mounted, ctx, &local);
@@ -504,6 +771,9 @@ impl Layer {
                 _ => None,
             },
             InputEvent::Housekeeping => {
+                if let Some(beneath) = &beneath {
+                    forward(beneath, ctx, event);
+                }
                 forward(mounted, ctx, event);
                 None
             }
@@ -513,10 +783,10 @@ impl Layer {
         }
     }
 
-    /// Publish the dialog when one is up, answering `true`: the caller then
-    /// publishes nothing of what lies beneath.
+    /// Publish the topmost dialog when one is up, answering `true`: the caller
+    /// then publishes nothing of what lies beneath.
     pub(super) fn semantics(&self, ctx: &mut SemanticsCtx) -> bool {
-        let Some(mounted) = &self.mounted else {
+        let Some(mounted) = self.alert.as_ref().or(self.sheet.as_ref()) else {
             return false;
         };
         if let Ok(pod) = mounted.pod.try_borrow() {
@@ -526,10 +796,10 @@ impl Layer {
     }
 
     pub(super) fn visit(&self, visitor: &mut dyn FnMut(&ChildPod)) {
-        if let Some(mounted) = &self.mounted
-            && let Ok(pod) = mounted.pod.try_borrow()
-        {
-            visitor(&pod);
+        for mounted in self.mounted() {
+            if let Ok(pod) = mounted.pod.try_borrow() {
+                visitor(&pod);
+            }
         }
     }
 }
@@ -585,7 +855,7 @@ fn key_event(
 ) -> EventResult {
     if key.modifiers == Modifiers::default() && key.key == Key::Named(NamedKey::Escape) {
         if !key.repeat {
-            escape(mounted.generation);
+            mounted.escape();
             ctx.request_redraw();
         }
         // Consumed either way: Escape must not go back a page beneath.
@@ -677,6 +947,7 @@ impl DialogView {
                 label: action.label.clone(),
                 style: style_of(action.role, default == Some(index)),
                 initial_focus: index == focused,
+                covered: Rc::default(),
                 choose: Arc::new(move || resolve(generation, AlertOutcome::Action(id.clone()))),
             }));
         }
@@ -836,8 +1107,7 @@ impl Widget for DialogWidget {
     fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
         let theme = theme_or_neutral(Theme::from_paint_ctx(ctx));
         let scheme = theme.scheme();
-        let [r, g, b, a] = scheme.scrim.components;
-        let scrim = Color::new([r, g, b, if a < 1.0 { a } else { SCRIM_ALPHA }]);
+        let scrim = scrim_of(theme);
         let fill = scheme.surface_container_high;
         let radius =
             frust::ShapeScale::resolve(theme.shape.large, self.panel.width(), self.panel.height());
@@ -940,6 +1210,269 @@ impl Widget for DialogWidget {
     }
 }
 
+/// The index of the action row focus starts on (module doc's *The sheet*):
+/// among the rows that resolve the sheet by the alert's rule, else the first
+/// event row that destroys nothing, else the first. `None` without rows.
+fn sheet_focus(spec: &SheetSpec) -> Option<usize> {
+    let actions = &spec.content.actions;
+    let outcomes: Vec<(usize, &SheetAction)> = actions
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| spec.row_listener(*index).is_none())
+        .collect();
+    let first = |wanted: fn(ActionRole) -> bool| {
+        outcomes
+            .iter()
+            .find(|(_, action)| wanted(action.role))
+            .map(|(index, _)| *index)
+    };
+    first(|role| role == ActionRole::Default)
+        .or_else(|| first(|role| role == ActionRole::Cancel))
+        .or_else(|| first(|role| role != ActionRole::Destructive))
+        .or_else(|| outcomes.first().map(|(index, _)| *index))
+        .or_else(|| {
+            actions
+                .iter()
+                .position(|action| action.role != ActionRole::Destructive)
+        })
+        .or_else(|| (!actions.is_empty()).then_some(0))
+}
+
+/// The barrier and the sheet's panel over the whole window.
+#[derive(Clone)]
+struct SheetView {
+    generation: u64,
+    spec: SheetSpec,
+    image: Option<ImageSource>,
+    covered: Rc<Cell<bool>>,
+}
+
+impl SheetView {
+    /// The scrolling content: the title, the message, the image and one button
+    /// per action row, each when present.
+    fn body(&self) -> AnyView<()> {
+        let content = &self.spec.content;
+        let mut rows = column::<()>()
+            .gap(GAP)
+            .cross_axis(CrossAxisAlignment::Stretch);
+        if let Some(title) = content.title.as_ref().filter(|title| !title.is_empty()) {
+            rows = rows.child(
+                text(title.clone())
+                    .themed_role(ThemeTextColor::OnSurface)
+                    .themed_type(ThemeTextType::TitleLarge),
+            );
+        }
+        if let Some(message) = content.message.as_ref().filter(|text| !text.is_empty()) {
+            rows = rows.child(
+                text(message.clone())
+                    .themed_role(ThemeTextColor::OnSurfaceVariant)
+                    .themed_type(ThemeTextType::BodyMedium),
+            );
+        }
+        if let Some(image) = &self.image {
+            // A row gives the image its natural size, up to the width.
+            rows = rows.child(
+                row::<()>()
+                    .main_axis(MainAxisAlignment::Center)
+                    .child(Image(image.clone())),
+            );
+        }
+        let default = content
+            .actions
+            .iter()
+            .position(|action| action.role == ActionRole::Default);
+        let focused = sheet_focus(&self.spec);
+        let generation = self.generation;
+        for (index, action) in content.actions.iter().enumerate() {
+            let choose: Arc<dyn Fn() + Send + Sync> = match self.spec.row_listener(index) {
+                Some(listener) => Arc::new(move || row_tap(generation, &listener)),
+                None => {
+                    let id = action.id.clone();
+                    Arc::new(move || {
+                        resolve_sheet(generation, SheetOutcome::Action(id.clone()));
+                    })
+                }
+            };
+            rows = rows.child(ActionView {
+                label: action.label.clone(),
+                style: style_of(action.role, default == Some(index)),
+                initial_focus: focused == Some(index),
+                covered: Rc::clone(&self.covered),
+                choose,
+            });
+        }
+        any::<(), _>(scroll_view(Padding(EdgeInsets::all(PADDING), rows)).shrink_wrap(true))
+    }
+}
+
+struct SheetWidget {
+    generation: u64,
+    title: String,
+    corner_radius: Option<f64>,
+    background: Option<u32>,
+    body: ChildPod,
+    panel: Rect,
+    /// The panel's own focus, for a sheet with no button to start on.
+    focus: Option<FocusHandle>,
+    requested: bool,
+    covered: Rc<Cell<bool>>,
+}
+
+impl View<()> for SheetView {
+    type Element = SheetWidget;
+
+    fn build(&self, ctx: &mut BuildCtx<'_>) -> SheetWidget {
+        SheetWidget {
+            generation: self.generation,
+            title: self.spec.content.title.clone().unwrap_or_default(),
+            corner_radius: self.spec.corner_radius,
+            background: self.spec.background,
+            body: build_child::<(), _>(&self.body(), ctx),
+            panel: Rect::ZERO,
+            focus: sheet_focus(&self.spec).is_none().then(FocusHandle::new),
+            requested: false,
+            covered: Rc::clone(&self.covered),
+        }
+    }
+
+    fn rebuild(
+        &self,
+        prev: &Self,
+        element: &mut SheetWidget,
+        ctx: &mut BuildCtx<'_>,
+    ) -> ChangeFlags {
+        rebuild_child::<(), _>(&prev.body(), &self.body(), &mut element.body, ctx)
+    }
+
+    fn teardown(&self, element: &mut SheetWidget, ctx: &mut BuildCtx<'_>) {
+        teardown_child::<(), _>(&self.body(), &mut element.body, ctx);
+    }
+}
+
+impl Widget for SheetWidget {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let window = bc.max();
+        let insets = ctx.window_insets();
+        let (pad, keyboard) = (insets.view_padding, insets.view_insets);
+        let left = pad.left.max(keyboard.left);
+        let right = pad.right.max(keyboard.right);
+        let top = pad.top.max(keyboard.top);
+        let bottom = (window.height - keyboard.bottom).max(0.0);
+        // The panel reaches the window's edge; its content stays clear of it.
+        let clearance = (pad.bottom - keyboard.bottom).max(0.0);
+        let safe = (window.width - left - right).max(0.0);
+        let width = safe.min(SHEET_MAX_WIDTH);
+        let tallest = (window.height * SHEET_MAX_HEIGHT)
+            .min(bottom - top)
+            .max(0.0);
+        let size = self.body.layout_child(
+            ctx,
+            &BoxConstraints::new(
+                Size::new(width, 0.0),
+                Size::new(width, (tallest - clearance).max(0.0)),
+            ),
+        );
+        let height = size.height + clearance;
+        let origin = Point::new(left + (safe - width) / 2.0, bottom - height);
+        self.body.set_origin(origin);
+        self.panel = Rect::from_origin_size(origin, Size::new(width, height));
+        window
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        let theme = theme_or_neutral(Theme::from_paint_ctx(ctx));
+        let scheme = theme.scheme();
+        let fill = self
+            .background
+            .map_or(scheme.surface_container_high, |argb| {
+                let [a, r, g, b] = argb.to_be_bytes();
+                Color::from_rgba8(r, g, b, a)
+            });
+        let radius = frust::ShapeScale::resolve(
+            self.corner_radius.unwrap_or(theme.shape.large),
+            self.panel.width(),
+            self.panel.height(),
+        );
+        scene.fill_rect(ctx.origin(), ctx.size(), scrim_of(theme));
+        scene.fill_rounded_rect_radii(
+            ctx.origin() + self.panel.origin().to_vec2(),
+            self.panel.size(),
+            CornerRadii {
+                top_left: radius,
+                top_right: radius,
+                bottom_right: 0.0,
+                bottom_left: 0.0,
+            },
+            fill,
+        );
+        if let Some(handle) = &self.focus {
+            ctx.bind_focus_handle(handle);
+            if !self.requested && !self.covered.get() {
+                self.requested = true;
+                handle.request();
+            }
+        }
+        self.body.paint_child(ctx, scene);
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        // A held Enter or Space answers nothing.
+        if let InputEvent::Key(key) = event
+            && key.repeat
+            && is_activation_key(key)
+        {
+            return EventResult::Handled;
+        }
+        if let InputEvent::Pointer(p) = event
+            && p.phase == PointerPhase::Down
+            && p.button == PointerButton::Primary
+            && !self.panel.contains(p.position)
+        {
+            swipe_away(self.generation);
+            ctx.request_redraw();
+            return EventResult::Handled;
+        }
+        let result = route_event_single(&mut self.body, ctx, event);
+        match event {
+            InputEvent::Pointer(_) | InputEvent::Scroll { .. } => EventResult::Handled,
+            _ => result,
+        }
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        // The pod sits at the window's origin, so the panel is window space.
+        let panel = self.panel;
+        ctx.push_container(
+            Role::Dialog,
+            |node| {
+                node.set_modal();
+                node.set_label(self.title.as_str());
+                node.set_bounds(frust_core::accesskit::Rect {
+                    x0: panel.x0,
+                    y0: panel.y0,
+                    x1: panel.x1,
+                    y1: panel.y1,
+                });
+            },
+            |ctx| self.body.semantics_child(ctx),
+        );
+    }
+
+    fn is_focusable(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.body);
+    }
+}
+
+/// The barrier's colour: the theme's scrim, made translucent when opaque.
+fn scrim_of(theme: &Theme) -> Color {
+    let [r, g, b, a] = theme.scheme().scrim.components;
+    Color::new([r, g, b, if a < 1.0 { a } else { SCRIM_ALPHA }])
+}
+
 /// The theme the layer paints from: the threaded one, else the neutral floor.
 fn theme_or_neutral(theme: Option<&Theme>) -> &Theme {
     static NEUTRAL: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
@@ -955,6 +1488,8 @@ struct ActionView {
     style: ButtonStyle,
     /// Whether focus moves here as the dialog opens.
     initial_focus: bool,
+    /// Set while another dialog is above this one's.
+    covered: Rc<Cell<bool>>,
     choose: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -970,6 +1505,7 @@ struct ActionWidget {
     label: String,
     focus: Option<FocusHandle>,
     requested: bool,
+    covered: Rc<Cell<bool>>,
     choose: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -982,6 +1518,7 @@ impl View<()> for ActionView {
             label: self.label.clone(),
             focus: self.initial_focus.then(FocusHandle::new),
             requested: false,
+            covered: Rc::clone(&self.covered),
             choose: Arc::clone(&self.choose),
         }
     }
@@ -1014,7 +1551,7 @@ impl Widget for ActionWidget {
             // Bound from the overlay's paint, where the modal focus walk can
             // reach the stop; asked for once.
             ctx.bind_focus_handle(handle);
-            if !self.requested {
+            if !self.requested && !self.covered.get() {
                 self.requested = true;
                 handle.request();
             }
@@ -1087,8 +1624,8 @@ impl Widget for ActionWidget {
     fn visit_focus_children(&self, _visitor: &mut dyn FnMut(&ChildPod)) {}
 }
 
-/// Test seams: empty the slot, and read the request and the wake count.
-#[cfg(test)]
+/// Test seams: empty the slot, and read the requests and the wake count.
+#[cfg(all(test, not(target_os = "macos")))]
 pub(crate) mod test_support {
     #[cfg(feature = "test-support")]
     use frust::GetUntracked;
@@ -1097,11 +1634,19 @@ pub(crate) mod test_support {
 
     /// Forget any request and host signal.
     pub(crate) fn reset() {
-        let (request, _) = {
+        let (sheet, request) = {
             let mut slot = lock();
-            (slot.request.take(), slot.wake.take())
+            slot.wake = None;
+            (slot.sheet.take(), slot.request.take())
         };
+        // Unlocked, the sheet first: its sender cancels the alert over it.
+        drop(sheet);
         drop(request);
+    }
+
+    /// The sheet generation waiting to be answered.
+    pub(crate) fn pending_sheet() -> Option<u64> {
+        lock().sheet.as_ref().map(|sheet| sheet.generation)
     }
 
     /// The generation waiting to be answered.
@@ -1117,14 +1662,18 @@ pub(crate) mod test_support {
     }
 }
 
-#[cfg(test)]
+// The alert tests drive the drawn arm through `show_alert`, which is AppKit's
+// on macOS.
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
 
-    use super::test_support::{pending, reset};
+    use super::test_support::{pending, pending_sheet, reset};
     use super::*;
-    use crate::present::{Presentation, show_alert, test_support::serialize};
+    use crate::present::{
+        Presentation, SheetContent, show_alert, show_sheet, show_sheet_on, test_support::serialize,
+    };
 
     /// Run `f` with the slots and the host registry to itself.
     pub(super) fn isolated<R>(f: impl FnOnce() -> R) -> R {
@@ -1137,9 +1686,7 @@ mod tests {
         result
     }
 
-    fn poll(
-        presentation: &mut Presentation<AlertOutcome>,
-    ) -> Poll<Result<AlertOutcome, PresentError>> {
+    fn poll<T>(presentation: &mut Presentation<T>) -> Poll<Result<T, PresentError>> {
         Pin::new(presentation).poll(&mut Context::from_waker(Waker::noop()))
     }
 
@@ -1217,6 +1764,121 @@ mod tests {
         });
     }
 
+    fn sheet() -> SheetSpec {
+        SheetSpec::new(SheetContent::new().with_title("Share draft").with_action(
+            "copy",
+            "Copy link",
+            ActionRole::Default,
+        ))
+    }
+
+    #[test]
+    fn with_no_host_placed_a_sheet_stays_unsupported() {
+        isolated(|| {
+            for _ in 0..2 {
+                let mut refused = show_sheet(sheet());
+                assert_eq!(refused.sheet_handle(), None);
+                assert_eq!(
+                    poll(&mut refused),
+                    Poll::Ready(Err(PresentError::Unsupported))
+                );
+                assert_eq!(pending_sheet(), None);
+            }
+            assert!(
+                !first_claim(&NO_SHEET_HOST_WARNED),
+                "the call claimed the warning"
+            );
+        });
+    }
+
+    #[test]
+    fn a_second_sheet_is_busy_and_a_dropped_one_gives_way_to_the_next() {
+        isolated(|| {
+            view_sheet::test_support::place_host();
+            let first = show_sheet(sheet());
+            let first_generation = first.handle().expect("accepted").generation;
+            let mut second = show_sheet(sheet());
+            assert_eq!(poll(&mut second), Poll::Ready(Err(PresentError::Busy)));
+            assert_eq!(pending_sheet(), Some(first_generation));
+
+            // Dropping frees the slot and leaves the sheet up, as on a phone.
+            drop(first);
+            assert!(crate::present::live_since().is_none());
+            assert_eq!(pending_sheet(), Some(first_generation));
+
+            let next = show_sheet(sheet());
+            assert_eq!(
+                pending_sheet(),
+                next.handle().map(|handle| handle.generation),
+                "the next sheet takes its place"
+            );
+        });
+    }
+
+    #[test]
+    fn a_view_sheet_is_not_drawn() {
+        isolated(|| {
+            view_sheet::test_support::place_host();
+            let mut spec = SheetSpec::new(SheetContent::new().with_title("t"));
+            spec.hosted_surface = Some(1);
+            let mut refused = show_sheet_on::<SheetArm>(spec);
+            assert_eq!(
+                poll(&mut refused),
+                Poll::Ready(Err(PresentError::Unsupported))
+            );
+            assert_eq!(pending_sheet(), None);
+        });
+    }
+
+    #[test]
+    fn select_detent_on_a_drawn_sheet_does_nothing_and_logs_once() {
+        isolated(|| {
+            view_sheet::test_support::place_host();
+            let mut presentation = show_sheet(sheet());
+            let handle = presentation.sheet_handle().expect("accepted");
+            handle.select_detent(Detent::Large);
+            assert!(!first_claim(&DETENT_WARNED), "the call claimed the log");
+            handle.select_detent(Detent::Medium);
+            assert_eq!(poll(&mut presentation), Poll::Pending);
+        });
+    }
+
+    #[test]
+    fn a_cancelled_alert_resolves_cancelled() {
+        isolated(|| {
+            view_sheet::test_support::place_host();
+            let mut alert = show_alert(spec());
+            <Host as AlertHost>::cancel(alert.handle().expect("accepted").generation);
+            assert_eq!(poll(&mut alert), Poll::Ready(Ok(AlertOutcome::Cancelled)));
+        });
+    }
+
+    #[test]
+    fn sheet_focus_prefers_a_row_that_resolves_and_destroys_nothing() {
+        use ActionRole::{Cancel, Default, Destructive};
+        let sheet = |roles: &[ActionRole], events: &[usize]| {
+            let content = roles
+                .iter()
+                .enumerate()
+                .fold(SheetContent::new().with_title("t"), |content, (i, role)| {
+                    content.with_action(i.to_string(), "row", *role)
+                });
+            events.iter().fold(SheetSpec::new(content), |spec, i| {
+                spec.on_row_tap(i.to_string(), || {})
+            })
+        };
+        assert_eq!(sheet_focus(&sheet(&[Cancel, Default], &[])), Some(1));
+        assert_eq!(sheet_focus(&sheet(&[Destructive, Cancel], &[])), Some(1));
+        assert_eq!(sheet_focus(&sheet(&[Destructive], &[])), Some(0));
+        assert_eq!(sheet_focus(&sheet(&[Default, Cancel], &[0])), Some(1));
+        assert_eq!(
+            sheet_focus(&sheet(&[Destructive, Default], &[0, 1])),
+            Some(1)
+        );
+        assert_eq!(sheet_focus(&sheet(&[Destructive], &[0])), Some(0));
+        assert_eq!(sheet_focus(&sheet(&[], &[])), None);
+    }
+
     #[test]
     fn roles_map_onto_button_styles_and_the_first_default_role_is_the_default() {
         assert_eq!(style_of(ActionRole::Default, true), ButtonStyle::Primary);
@@ -1234,7 +1896,7 @@ mod tests {
 }
 
 /// The dialog mounted under a real `native_sheet_host`, driven headlessly.
-#[cfg(all(test, feature = "test-support"))]
+#[cfg(all(test, feature = "test-support", not(target_os = "macos")))]
 mod app_tests {
     use std::cell::Cell;
     use std::pin::Pin;
@@ -1777,5 +2439,547 @@ mod app_tests {
             drop(tester);
             assert_eq!(poll(&mut alert), Poll::Ready(Ok(AlertOutcome::HostLost)));
         });
+    }
+
+    /// The drawn sheet, alone and under an alert.
+    mod sheet {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use frust::authoring::ScrollDelta;
+
+        use super::super::test_support::pending_sheet;
+        use super::*;
+        use crate::present::{SheetContent, SheetHandle, show_sheet};
+
+        /// A 40 by 60 grey PNG.
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x3c, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x9b, 0xdb, 0x6f, 0xb7, 0x00, 0x00, 0x00, 0x33, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0xed, 0xcd, 0x01, 0x09, 0x00, 0x00, 0x0c, 0x03, 0xa0, 0x45, 0x5f, 0xf4, 0xc5,
+            0x38, 0x07, 0x2d, 0x60, 0x7a, 0x24, 0x62, 0xb1, 0x58, 0x2c, 0x16, 0x8b, 0xc5, 0x62,
+            0xb1, 0x58, 0x2c, 0x16, 0x8b, 0xc5, 0x62, 0xb1, 0x58, 0x2c, 0x16, 0x8b, 0xc5, 0x62,
+            0xb1, 0xf8, 0x53, 0x3c, 0xac, 0x0a, 0x10, 0xd3, 0xa9, 0x81, 0x7c, 0xd2, 0x00, 0x00,
+            0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+
+        type Taps = Arc<AtomicU32>;
+
+        /// A title, a message, an event row and two rows that resolve.
+        fn three_rows(taps: &Taps) -> SheetSpec {
+            let taps = Arc::clone(taps);
+            SheetSpec::new(
+                SheetContent::new()
+                    .with_title("Share draft")
+                    .with_message("Pick where it goes.")
+                    .with_action("rename", "Rename", ActionRole::Default)
+                    .with_action("copy", "Copy link", ActionRole::Default)
+                    .with_action("delete", "Delete", ActionRole::Destructive),
+            )
+            .on_row_tap("rename", move || {
+                taps.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
+        fn plain() -> SheetSpec {
+            three_rows(&Taps::default())
+        }
+
+        fn poll_sheet(
+            presentation: &mut Presentation<SheetOutcome>,
+        ) -> Poll<Result<SheetOutcome, PresentError>> {
+            Pin::new(presentation).poll(&mut Context::from_waker(Waker::noop()))
+        }
+
+        fn action(id: &str) -> Poll<Result<SheetOutcome, PresentError>> {
+            Poll::Ready(Ok(SheetOutcome::Action(id.into())))
+        }
+
+        fn dismissed(reason: DismissReason) -> Poll<Result<SheetOutcome, PresentError>> {
+            Poll::Ready(Ok(SheetOutcome::Dismissed(reason)))
+        }
+
+        fn sheet_up<V: View<App>>(tester: &Tester<App, V>) -> bool {
+            !tester.find(&find::role(Role::Dialog)).is_empty()
+        }
+
+        fn open<V: View<App>>(
+            tester: &mut Tester<App, V>,
+            spec: SheetSpec,
+        ) -> Presentation<SheetOutcome> {
+            let sheet = show_sheet(spec);
+            assert!(
+                sheet.sheet_handle().is_some(),
+                "accepted under a placed host"
+            );
+            tester.pump_and_settle();
+            sheet
+        }
+
+        fn handle(sheet: &Presentation<SheetOutcome>) -> SheetHandle {
+            sheet.sheet_handle().expect("accepted")
+        }
+
+        fn button_named(label: &str) -> frust::testing::Finder {
+            find::label(Role::Button, label)
+        }
+
+        /// A point on the barrier above every sheet these tests open.
+        const BARRIER: Point = Point::new(5.0, 5.0);
+
+        #[test]
+        fn a_sheet_opens_an_event_row_stays_and_a_row_resolves() {
+            isolated(|| {
+                let mut tester = tester();
+                let woken = wakes().expect("the host subscribed at its build");
+                let taps = Taps::default();
+                let mut sheet = show_sheet(three_rows(&taps));
+                assert_eq!(wakes(), Some(woken + 1), "the request wakes the host");
+                tester.pump_and_settle();
+
+                let update = tester.semantics();
+                let (_, dialog) = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == Role::Dialog)
+                    .expect("the dialog node");
+                assert!(dialog.is_modal());
+                assert_eq!(dialog.label(), Some("Share draft"));
+                assert!(tester.find(&button_named("Page")).is_empty());
+                let first = tester.bounds(&button_named("Rename"));
+                let last = tester.bounds(&button_named("Delete"));
+                assert!(first.y1 <= last.y0, "spec order: {first:?} {last:?}");
+                assert!(
+                    SIZE.height - last.y1 <= PADDING + 1.0,
+                    "on the bottom edge: {last:?}"
+                );
+                assert!((first.width() - (SIZE.width - 2.0 * PADDING)).abs() < 1.0);
+
+                tester.tap(button_named("Rename"));
+                tester.pump_and_settle();
+                assert_eq!(taps.load(Ordering::SeqCst), 1);
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                assert!(sheet_up(&tester), "an event row leaves the sheet up");
+
+                tester.tap(button_named("Copy link"));
+                assert_eq!(poll_sheet(&mut sheet), action("copy"));
+                assert_eq!(wakes(), Some(woken + 2), "the resolution wakes it too");
+                tester.pump_and_settle();
+                assert!(!sheet_up(&tester));
+                tester.get_semantics(&button_named("Page"));
+            });
+        }
+
+        #[test]
+        fn escape_and_the_barrier_close_a_dismissible_sheet_as_the_user() {
+            isolated(|| {
+                let mut tester = tester();
+                let mut sheet = open(&mut tester, plain());
+                tester.key("Escape");
+                assert_eq!(poll_sheet(&mut sheet), dismissed(DismissReason::User));
+                tester.pump_and_settle();
+
+                let mut sheet = open(&mut tester, plain());
+                tester.tap(BARRIER);
+                assert_eq!(poll_sheet(&mut sheet), dismissed(DismissReason::User));
+                tester.pump_and_settle();
+                assert!(!sheet_up(&tester));
+                assert_eq!(tester.state().presses, 0);
+            });
+        }
+
+        #[test]
+        fn a_sheet_that_is_not_dismissible_ignores_escape_and_the_barrier() {
+            isolated(|| {
+                let mut tester = tester();
+                let page = tester.bounds(&button_named("Page")).center();
+                let mut sheet = open(&mut tester, plain().with_dismissible(false));
+                assert!(tester.key("Escape").handled, "consumed all the same");
+                // Twice: through the main tree, then through the covering entry.
+                for _ in 0..2 {
+                    tester.tap(page);
+                    tester.pump_and_settle();
+                }
+                tester.key("Escape");
+                tester.pump_and_settle();
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                assert!(sheet_up(&tester));
+                assert_eq!(tester.state().presses, 0);
+            });
+        }
+
+        #[test]
+        fn dismiss_is_programmatic_and_a_dropped_sheet_stays_until_the_user_closes_it() {
+            isolated(|| {
+                let mut tester = tester();
+                let mut sheet = open(&mut tester, plain());
+                handle(&sheet).dismiss();
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    dismissed(DismissReason::Programmatic)
+                );
+                tester.pump_and_settle();
+                assert!(!sheet_up(&tester));
+
+                let sheet = open(&mut tester, plain());
+                drop(sheet);
+                tester.pump_and_settle();
+                assert!(sheet_up(&tester));
+                tester.key("Escape");
+                tester.pump_and_settle();
+                assert!(!sheet_up(&tester));
+                assert_eq!(pending_sheet(), None);
+
+                drop(open(&mut tester, plain()));
+                let next = SheetSpec::new(SheetContent::new().with_title("Next"));
+                let _next = open(&mut tester, next);
+                assert!(tester.find(&button_named("Rename")).is_empty());
+                assert!(sheet_up(&tester));
+            });
+        }
+
+        #[test]
+        fn a_host_removed_or_a_tree_dropped_resolves_the_sheet_host_lost() {
+            isolated(|| {
+                let mut tree = tester();
+                let mut sheet = open(&mut tree, plain());
+                tree.state_mut().no_host = true;
+                tree.pump_and_settle();
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    Poll::Ready(Ok(SheetOutcome::HostLost))
+                );
+                assert!(!sheet_up(&tree));
+                assert_eq!(pending_sheet(), None);
+                drop(tree);
+
+                let mut tree = tester();
+                let mut sheet = open(&mut tree, plain());
+                drop(tree);
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    Poll::Ready(Ok(SheetOutcome::HostLost))
+                );
+            });
+        }
+
+        #[test]
+        fn a_sheet_taller_than_the_window_clamps_and_scrolls() {
+            isolated(|| {
+                let size = Size::new(300.0, 300.0);
+                let mut tester = Tester::new(App::default(), app, size);
+                tester.pump_and_settle();
+                let spec = SheetSpec::new(
+                    SheetContent::new()
+                        .with_title("Terms")
+                        .with_message("a long line of text. ".repeat(40))
+                        .with_action("a", "First", ActionRole::Default)
+                        .with_action("b", "Second", ActionRole::Default)
+                        .with_action("c", "Third", ActionRole::Cancel),
+                );
+                let mut sheet = open(&mut tester, spec);
+                let last = tester.bounds(&button_named("Third"));
+                assert!(last.y0 >= size.height, "below the fold: {last:?}");
+                let top = size.height * (1.0 - SHEET_MAX_HEIGHT);
+                tester.tap(Point::new(5.0, top - 2.0));
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    dismissed(DismissReason::User),
+                    "above the clamped panel is barrier"
+                );
+                tester.pump_and_settle();
+
+                let spec = SheetSpec::new(
+                    SheetContent::new()
+                        .with_message("a long line of text. ".repeat(40))
+                        .with_action("c", "Third", ActionRole::Cancel),
+                );
+                let mut sheet = open(&mut tester, spec);
+                let middle = Point::new(size.width / 2.0, size.height / 2.0);
+                tester.scroll_at(middle, ScrollDelta::Pixels(0.0, 5000.0));
+                tester.pump_and_settle();
+                let last = tester.bounds(&button_named("Third"));
+                assert!(last.y1 <= size.height, "scrolled into view: {last:?}");
+                tester.tap(button_named("Third"));
+                assert_eq!(poll_sheet(&mut sheet), action("c"));
+            });
+        }
+
+        #[test]
+        fn an_image_takes_a_row_and_one_that_does_not_decode_is_omitted() {
+            isolated(|| {
+                let mut tester = tester();
+                let content = || {
+                    SheetContent::new()
+                        .with_title("t")
+                        .with_action("ok", "OK", ActionRole::Default)
+                };
+                let panel_top = |tester: &Tester<_, _>| tester.bounds(&find::role(Role::Dialog)).y0;
+                let sheet = open(&mut tester, SheetSpec::new(content()));
+                let without = panel_top(&tester);
+                handle(&sheet).dismiss();
+                tester.pump_and_settle();
+
+                let sheet = open(
+                    &mut tester,
+                    SheetSpec::new(content().with_image(PNG.to_vec())),
+                );
+                let with = panel_top(&tester);
+                assert!(
+                    (without - with - (60.0 + GAP)).abs() < 1.0,
+                    "{without} {with}"
+                );
+                handle(&sheet).dismiss();
+                tester.pump_and_settle();
+
+                let _sheet = open(
+                    &mut tester,
+                    SheetSpec::new(content().with_image(vec![1, 2, 3])),
+                );
+                assert!((panel_top(&tester) - without).abs() < 1.0);
+            });
+        }
+
+        #[test]
+        fn focus_starts_on_a_resolving_row_and_tab_stays_in_the_sheet() {
+            isolated(|| {
+                let mut tester = tester();
+                let mut sheet = open(&mut tester, plain());
+                assert_eq!(focused(&tester).as_deref(), Some("Copy link"));
+                for label in ["Delete", "Rename", "Copy link"] {
+                    tester.key("Tab");
+                    tester.pump_and_settle();
+                    assert_eq!(focused(&tester).as_deref(), Some(label));
+                }
+                tester.key("Enter");
+                assert_eq!(poll_sheet(&mut sheet), action("copy"));
+            });
+        }
+
+        #[test]
+        fn a_held_enter_does_not_answer_the_sheet() {
+            isolated(|| {
+                let mut tester = tester();
+                tester.key_down("Enter");
+                let mut sheet = open(&mut tester, plain());
+                tester.key_repeat("Enter");
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                tester.key_up("Enter");
+                tester.key("Enter");
+                assert_eq!(poll_sheet(&mut sheet), action("copy"));
+            });
+        }
+
+        #[test]
+        fn page_focus_rests_under_a_sheet_with_no_rows_and_returns() {
+            isolated(|| {
+                let mut tester = tester();
+                let frames = |tester: &mut Tester<_, _>| {
+                    for _ in 0..3 {
+                        tester.pump(FRAME);
+                    }
+                };
+                tester.state().focus.request();
+                frames(&mut tester);
+                assert_eq!(focused(&tester).as_deref(), Some("Name"));
+
+                let spec = SheetSpec::new(SheetContent::new().with_message("Saved."));
+                let _sheet = show_sheet(spec);
+                frames(&mut tester);
+                assert!(sheet_up(&tester));
+                assert_ne!(focused(&tester).as_deref(), Some("Name"));
+                tester.key("F2");
+                assert_eq!(tester.state().shortcut, 0, "masked by the sheet");
+                tester.key("x");
+                assert_eq!(tester.state().value, "");
+                tester.key("Escape");
+                frames(&mut tester);
+                assert!(!sheet_up(&tester));
+                assert_eq!(focused(&tester).as_deref(), Some("Name"));
+            });
+        }
+
+        /// The sheet, then an alert over it once the sheet is on screen.
+        fn stacked<V: View<App>>(
+            tester: &mut Tester<App, V>,
+            taps: &Taps,
+        ) -> (Presentation<SheetOutcome>, Presentation<AlertOutcome>) {
+            let sheet = open(tester, three_rows(taps));
+            let alert = present(tester, two());
+            (sheet, alert)
+        }
+
+        #[test]
+        fn an_alert_over_a_sheet_is_above_it_and_the_sheet_is_inert() {
+            isolated(|| {
+                let mut tester = tester();
+                let taps = Taps::default();
+                // Before the sheet covers the window, and after it does.
+                for hover_first in [false, true] {
+                    let mut sheet = open(&mut tester, three_rows(&taps));
+                    let row = tester.bounds(&button_named("Rename")).center();
+                    let last = tester.bounds(&button_named("Delete")).center();
+                    if hover_first {
+                        tester.hover(BARRIER);
+                        tester.pump_and_settle();
+                    }
+                    let mut alert = present(&mut tester, two());
+                    assert!(shown(&tester));
+                    assert!(!sheet_up(&tester), "only the alert is published");
+                    assert_eq!(focused(&tester).as_deref(), Some("Keep"));
+
+                    for label in ["Delete", "Keep"] {
+                        tester.key("Tab");
+                        tester.pump_and_settle();
+                        assert_eq!(focused(&tester).as_deref(), Some(label), "contained");
+                    }
+                    // The bottom row lies under the barrier: its press is Escape.
+                    tester.tap(last);
+                    assert_eq!(poll(&mut alert), answered("keep"));
+                    assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                    tester.pump_and_settle();
+                    assert!(!shown(&tester));
+                    assert!(sheet_up(&tester));
+                    assert_eq!(focused(&tester).as_deref(), Some("Copy link"));
+
+                    let before = taps.load(Ordering::SeqCst);
+                    tester.tap(row);
+                    assert_eq!(taps.load(Ordering::SeqCst), before + 1, "interactive again");
+                    tester.tap(button_named("Delete"));
+                    assert_eq!(poll_sheet(&mut sheet), action("delete"));
+                    tester.pump_and_settle();
+                }
+            });
+        }
+
+        #[test]
+        fn escape_and_the_alerts_buttons_answer_the_alert_alone() {
+            isolated(|| {
+                let mut tester = tester();
+                let (mut sheet, mut alert) = stacked(&mut tester, &Taps::default());
+                tester.key("Escape");
+                assert_eq!(poll(&mut alert), answered("keep"));
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                tester.pump_and_settle();
+
+                let mut alert = present(&mut tester, two());
+                tester.tap(button_named("Delete"));
+                assert_eq!(poll(&mut alert), answered("delete"));
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+                tester.pump_and_settle();
+                assert!(sheet_up(&tester));
+            });
+        }
+
+        #[test]
+        fn a_row_asks_for_confirmation_with_an_alert_above_its_sheet() {
+            isolated(|| {
+                let mut tester = tester();
+                let asked = Arc::new(std::sync::Mutex::new(None));
+                let slot = Arc::clone(&asked);
+                let spec = plain().on_row_tap("delete", move || {
+                    *slot.lock().expect("unpoisoned") = Some(show_alert(two()));
+                });
+                let mut sheet = open(&mut tester, spec);
+                tester.tap(button_named("Delete"));
+                tester.pump_and_settle();
+                assert!(shown(&tester));
+                let mut alert = asked.lock().expect("unpoisoned").take().expect("asked");
+                tester.tap(button_named("Delete"));
+                assert_eq!(poll(&mut alert), answered("delete"));
+                assert_eq!(poll_sheet(&mut sheet), Poll::Pending);
+            });
+        }
+
+        #[test]
+        fn an_alert_requested_with_its_sheet_takes_focus_and_hands_it_on() {
+            isolated(|| {
+                let mut tester = tester();
+                let _sheet = show_sheet(plain());
+                let mut alert = present(&mut tester, two());
+                assert_eq!(focused(&tester).as_deref(), Some("Keep"));
+                tester.key("Escape");
+                assert_eq!(poll(&mut alert), answered("keep"));
+                tester.pump_and_settle();
+                assert!(sheet_up(&tester));
+                assert_eq!(focused(&tester).as_deref(), Some("Copy link"));
+            });
+        }
+
+        #[test]
+        fn a_sheet_ending_under_an_alert_cancels_it() {
+            isolated(|| {
+                let mut tree = tester();
+                let (mut sheet, mut alert) = stacked(&mut tree, &Taps::default());
+                handle(&sheet).dismiss();
+                assert_eq!(poll(&mut alert), Poll::Ready(Ok(AlertOutcome::Cancelled)));
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    dismissed(DismissReason::Programmatic)
+                );
+                tree.pump_and_settle();
+                assert!(!shown(&tree) && !sheet_up(&tree));
+                tree.get_semantics(&button_named("Page"));
+
+                let (mut sheet, mut alert) = stacked(&mut tree, &Taps::default());
+                tree.state_mut().no_host = true;
+                tree.pump_and_settle();
+                assert_eq!(poll(&mut alert), Poll::Ready(Ok(AlertOutcome::Cancelled)));
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    Poll::Ready(Ok(SheetOutcome::HostLost))
+                );
+                assert_eq!(pending(), None);
+                drop(tree);
+
+                let mut tree = tester();
+                let (mut sheet, mut alert) = stacked(&mut tree, &Taps::default());
+                drop(tree);
+                assert_eq!(poll(&mut alert), Poll::Ready(Ok(AlertOutcome::Cancelled)));
+                assert_eq!(
+                    poll_sheet(&mut sheet),
+                    Poll::Ready(Ok(SheetOutcome::HostLost))
+                );
+            });
+        }
+
+        #[test]
+        fn page_focus_returns_when_a_sheet_and_its_alert_close_together() {
+            isolated(|| {
+                let mut tester = tester();
+                let frames = |tester: &mut Tester<_, _>| {
+                    for _ in 0..3 {
+                        tester.pump(FRAME);
+                    }
+                };
+                tester.state().focus.request();
+                frames(&mut tester);
+
+                let sheet = show_sheet(plain());
+                frames(&mut tester);
+                let _alert = show_alert(two());
+                frames(&mut tester);
+                handle(&sheet).dismiss();
+                frames(&mut tester);
+                assert!(!shown(&tester) && !sheet_up(&tester));
+                assert_eq!(focused(&tester).as_deref(), Some("Name"));
+            });
+        }
+
+        #[test]
+        fn a_press_the_sheet_held_is_cancelled_as_the_alert_opens() {
+            isolated(|| {
+                let mut tester = tester();
+                let taps = Taps::default();
+                let _sheet = open(&mut tester, three_rows(&taps));
+                let row = tester.bounds(&button_named("Rename")).center();
+                let held = tester.press(row);
+                let _alert = present(&mut tester, two());
+                tester.up(held);
+                tester.pump_and_settle();
+                assert_eq!(taps.load(Ordering::SeqCst), 0);
+            });
+        }
     }
 }
