@@ -18,7 +18,7 @@
 //!
 //! # Byte ceiling and memory
 //!
-//! The buffer refuses to grow past [`MAX_ORIGINAL_BYTES`] (256 MiB): the chunk that would pass it
+//! The buffer refuses to grow past [`MAX_FILE_BYTES`] (256 MiB): the chunk that would pass it
 //! cancels the request (`cancelDataRequest:`), frees what was buffered and answers
 //! [`PhotoError::InvalidRequest`]. Its room grows by doubling, capped at the ceiling, so the
 //! buffer's capacity is at most twice the bytes received; while it grows the allocator can
@@ -74,8 +74,9 @@ use objc2_photos::{
 };
 
 use super::lock;
+use crate::apple_auxiliary::MAX_FILE_BYTES;
 use crate::metadata::transfer::{Event, Received, Timing, wait_for_completion};
-use crate::{AssetId, AuxiliaryImage, ExifData, MetadataOptions, PhotoError};
+use crate::{AssetId, AuxiliaryImages, ExifData, MetadataOptions, PhotoError};
 
 /// How often a blocked read looks for a cancel.
 const POLL: Duration = Duration::from_millis(100);
@@ -83,11 +84,6 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a read may go without a chunk or its completion before it is cancelled: the
 /// thumbnail request's backstop. A download that keeps delivering chunks never reaches it.
 const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The most bytes a read buffers: 256 MiB. That admits every ordinary original, a 48 MP ProRAW
-/// DNG (typically 75 MB or more) and large imported camera RAW files included, while refusing
-/// an original that has no business being held in memory whole for its EXIF.
-const MAX_ORIGINAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// `PHPhotosErrorDomain`. The bindings' `PHError` feature is off, so the codes below are spelled
 /// here from `PHError.h`.
@@ -122,7 +118,7 @@ pub(crate) fn asset_metadata(
 pub(crate) fn auxiliary_images(
     id: &AssetId,
     options: &MetadataOptions,
-) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+) -> Result<AuxiliaryImages, PhotoError> {
     if MainThreadMarker::new().is_some() {
         return Err(PhotoError::UiThread);
     }
@@ -130,7 +126,7 @@ pub(crate) fn auxiliary_images(
         let asset = fetch_asset(id)?;
         // SAFETY: read-only getter of a live `PHAsset`.
         if unsafe { asset.mediaType() } != PHAssetMediaType::Image {
-            return Ok(Vec::new());
+            return Ok(AuxiliaryImages::default());
         }
         let resource = resource_of(&asset, choose_original)?;
         let bytes = read_resource(&resource, options)?;
@@ -215,7 +211,7 @@ fn read_resource(
     resource: &PHAssetResource,
     options: &MetadataOptions,
 ) -> Result<Vec<u8>, PhotoError> {
-    let received = Arc::new(Mutex::new(Received::with_limit(MAX_ORIGINAL_BYTES)));
+    let received = Arc::new(Mutex::new(Received::with_limit(MAX_FILE_BYTES)));
     let (tx, rx) = mpsc::channel();
 
     // SAFETY: `new` and the setter are plain messages to the fresh options object.
@@ -371,7 +367,7 @@ mod tests {
     fn the_deadline_and_the_ceiling_are_as_documented() {
         assert_eq!(INACTIVITY_TIMEOUT, Duration::from_secs(30));
         assert!(POLL < INACTIVITY_TIMEOUT);
-        assert_eq!(MAX_ORIGINAL_BYTES, 256 << 20);
-        assert!(isize::try_from(MAX_ORIGINAL_BYTES).is_ok());
+        assert_eq!(MAX_FILE_BYTES, 256 << 20);
+        assert!(isize::try_from(MAX_FILE_BYTES).is_ok());
     }
 }

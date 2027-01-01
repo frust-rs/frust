@@ -68,6 +68,9 @@ mod apple_auxiliary;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[cfg_attr(not(any(feature = "decode", feature = "library")), allow(dead_code))]
 mod apple_decode;
+// What the test modules of the two ImageIO readers above share.
+#[cfg(all(test, any(target_os = "ios", target_os = "macos")))]
+mod apple_test_support;
 // The iOS change feed's pure half (the sentinel, the batch merge, the error mapping) has no Photos
 // dependency, so the host compiles it for its tests; on iOS `apple` declares the whole module.
 #[cfg(all(test, feature = "library", not(target_os = "ios")))]
@@ -106,7 +109,10 @@ mod pixels;
 #[cfg_attr(not(feature = "library"), allow(dead_code))]
 mod thumb_cache;
 
-pub use auxiliary::{AuxiliaryFormat, AuxiliaryImage, AuxiliaryKind, SemanticMatteKind};
+pub use auxiliary::{
+    AuxiliaryFormat, AuxiliaryImage, AuxiliaryImages, AuxiliaryKind, MAX_PLANE_BYTES,
+    MAX_TOTAL_PLANE_BYTES, SemanticMatteKind, SkipReason, SkippedAuxiliary,
+};
 pub use cancel::CancelToken;
 pub use changes::{ChangeSubscription, ChangeToken, LibraryChanges};
 pub use decode::{DecodeOptions, DecodedImage, ImageColorSpace};
@@ -647,12 +653,18 @@ impl PhotoLibrary {
     /// Blocks; needs the `library` feature and photo access. iOS only: Android, desktop and web
     /// return [`PhotoError::Unsupported`].
     ///
-    /// An empty `Vec` means the original carries none, a video included; that is not an error.
+    /// An empty [`AuxiliaryImages::images`] with an empty [`AuxiliaryImages::skipped`] means the
+    /// original carries none, a video included; that is not an error. A non-empty `skipped` means
+    /// planes were present and are not returned, each with its kind and a [`SkipReason`]: a
+    /// sample layout this crate does not know, a plane that cannot be read as described, or one
+    /// over [`MAX_PLANE_BYTES`] or past [`MAX_TOTAL_PLANE_BYTES`] for the call. Those ceilings
+    /// bound what this crate copies and returns, not what ImageIO uses to decode a plane.
+    ///
     /// Nothing is rendered, upsampled or estimated when a plane is absent. Each plane is returned
     /// as stored: smaller than the photo, unrotated (see [`AuxiliaryImage`]), and in the file's
     /// own sample layout. A disparity plane holds one over distance, in the units its metadata
     /// gives. Which iPhone captures carry which planes is Apple's behaviour and not promised
-    /// here. A plane in a sample layout this crate does not know is logged and left out.
+    /// here.
     ///
     /// The errors, the UI-thread refusal, the cancel, the network option, the deadline, the
     /// size ceiling and the memory cost of the read are those of
@@ -665,7 +677,7 @@ impl PhotoLibrary {
     pub fn auxiliary_images(
         id: &AssetId,
         options: &MetadataOptions,
-    ) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+    ) -> Result<AuxiliaryImages, PhotoError> {
         #[cfg(feature = "library")]
         {
             if options.is_cancelled() {
@@ -682,8 +694,9 @@ impl PhotoLibrary {
 
     /// The auxiliary images stored in a file the app already holds, such as a picked copy or an
     /// export. Blocks; needs no feature and no photo access. What is returned follows
-    /// [`auxiliary_images`](Self::auxiliary_images), and an empty `Vec` means the file carries
-    /// none.
+    /// [`auxiliary_images`](Self::auxiliary_images), ceilings included: an empty
+    /// [`AuxiliaryImages::images`] with an empty [`AuxiliaryImages::skipped`] means the file
+    /// carries none, and a non-empty `skipped` means planes were present and are not returned.
     ///
     /// iOS and macOS read it with ImageIO; every other platform returns
     /// [`PhotoError::Unsupported`] (on Android an app reads the XMP and appended images of a
@@ -701,7 +714,7 @@ impl PhotoLibrary {
     pub fn auxiliary_images_in_file(
         path: &std::path::Path,
         options: &MetadataOptions,
-    ) -> Result<Vec<AuxiliaryImage>, PhotoError> {
+    ) -> Result<AuxiliaryImages, PhotoError> {
         if options.is_cancelled() {
             return Err(PhotoError::Cancelled);
         }

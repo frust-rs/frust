@@ -91,14 +91,14 @@ pub(crate) fn asset_metadata(
 pub(crate) fn auxiliary_images(
     _id: &crate::AssetId,
     _options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     Err(PhotoError::Unsupported)
 }
 
 pub(crate) fn auxiliary_images_in_file(
     _path: &std::path::Path,
     _options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     Err(PhotoError::Unsupported)
 }
 

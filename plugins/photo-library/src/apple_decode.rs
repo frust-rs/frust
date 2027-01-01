@@ -619,6 +619,7 @@ pub(crate) fn sub_dictionary(dict: &Properties, key: &CFString) -> Option<CFReta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apple_test_support::{TempFile, rerun_without_dyld_library_path};
     #[cfg(feature = "decode")]
     use crate::cancel::CancelToken;
     use objc2_core_foundation::CFURL;
@@ -628,7 +629,7 @@ mod tests {
         CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorSpace, CGImage,
         CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceSRGB,
     };
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     // Encoding is test-only: the fixtures are written by ImageIO itself, so no binary file
     // lives in the repository.
@@ -648,48 +649,6 @@ mod tests {
         fn CGImageDestinationFinalize(idst: &CFType) -> bool;
 
         static kCGImagePropertyTIFFDateTime: &'static CFString;
-    }
-
-    /// ImageIO loads its private codecs by leaf name through `DYLD_LIBRARY_PATH`, so a directory
-    /// there holding `libpng`/`libjpeg` (Homebrew's `lib`, for one) replaces them and the first
-    /// decode dies with `SIGBUS`. When the variable is set, run test `name` again in a child
-    /// process without it and report its outcome; `true` means the child ran it.
-    fn rerun_without_dyld_library_path(name: &str) -> bool {
-        if std::env::var_os("DYLD_LIBRARY_PATH").is_none_or(|v| v.is_empty()) {
-            return false;
-        }
-        let module = module_path!();
-        let module = module.split_once("::").map_or(module, |(_, rest)| rest);
-        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                &format!("{module}::{name}"),
-                "--exact",
-                "--quiet",
-                "--test-threads",
-                "1",
-            ])
-            .env_remove("DYLD_LIBRARY_PATH")
-            .status()
-            .expect("rerun the test");
-        assert!(status.success(), "{name} failed in the child process");
-        true
-    }
-
-    struct TempFile(PathBuf);
-
-    impl TempFile {
-        fn new(tag: &str, ext: &str) -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "frust-photo-apple-decode-{tag}-{}.{ext}",
-                std::process::id()
-            )))
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
     }
 
     /// A `width x height` image whose premultiplied RGBA8 pixels come from `pixel(x, y)`, in
@@ -834,7 +793,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn jpeg_is_capped_oriented_and_carries_exif() {
-        if rerun_without_dyld_library_path("jpeg_is_capped_oriented_and_carries_exif") {
+        if rerun_without_dyld_library_path!("jpeg_is_capped_oriented_and_carries_exif") {
             return;
         }
         let file = TempFile::new("orient", "jpg");
@@ -873,7 +832,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn jpeg_without_orientation_keeps_its_shape_and_never_upscales() {
-        if rerun_without_dyld_library_path(
+        if rerun_without_dyld_library_path!(
             "jpeg_without_orientation_keeps_its_shape_and_never_upscales",
         ) {
             return;
@@ -895,7 +854,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn png_keeps_straight_alpha() {
-        if rerun_without_dyld_library_path("png_keeps_straight_alpha") {
+        if rerun_without_dyld_library_path!("png_keeps_straight_alpha") {
             return;
         }
         let file = TempFile::new("alpha", "png");
@@ -914,7 +873,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn wide_gamut_png_stays_in_display_p3_unless_srgb_is_asked() {
-        if rerun_without_dyld_library_path(
+        if rerun_without_dyld_library_path!(
             "wide_gamut_png_stays_in_display_p3_unless_srgb_is_asked",
         ) {
             return;
@@ -939,7 +898,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn heic_decodes_when_the_system_can_encode_it() {
-        if rerun_without_dyld_library_path("heic_decodes_when_the_system_can_encode_it") {
+        if rerun_without_dyld_library_path!("heic_decodes_when_the_system_can_encode_it") {
             return;
         }
         let file = TempFile::new("heic", "heic");
@@ -955,7 +914,7 @@ mod tests {
     #[cfg(feature = "decode")]
     #[test]
     fn truncated_and_foreign_files_are_decode_errors() {
-        if rerun_without_dyld_library_path("truncated_and_foreign_files_are_decode_errors") {
+        if rerun_without_dyld_library_path!("truncated_and_foreign_files_are_decode_errors") {
             return;
         }
         // Each cut keeps at most a fifth of the file, so it ends inside the headers.
@@ -1014,7 +973,7 @@ mod tests {
     /// The in-memory entry point reads the same fields the decoder does, from the bytes alone.
     #[test]
     fn in_memory_bytes_carry_the_same_exif_as_the_file() {
-        if rerun_without_dyld_library_path("in_memory_bytes_carry_the_same_exif_as_the_file") {
+        if rerun_without_dyld_library_path!("in_memory_bytes_carry_the_same_exif_as_the_file") {
             return;
         }
         let file = TempFile::new("bytes-exif", "jpg");
@@ -1054,7 +1013,7 @@ mod tests {
 
     #[test]
     fn in_memory_bytes_without_exif_are_empty_and_foreign_bytes_are_errors() {
-        if rerun_without_dyld_library_path(
+        if rerun_without_dyld_library_path!(
             "in_memory_bytes_without_exif_are_empty_and_foreign_bytes_are_errors",
         ) {
             return;

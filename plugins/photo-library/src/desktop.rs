@@ -185,7 +185,7 @@ pub(crate) fn asset_metadata(
 pub(crate) fn auxiliary_images(
     _id: &crate::AssetId,
     _options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     Err(PhotoError::Unsupported)
 }
 
@@ -193,7 +193,7 @@ pub(crate) fn auxiliary_images(
 pub(crate) fn auxiliary_images_in_file(
     path: &std::path::Path,
     options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     crate::apple_auxiliary::images_in_file(path, options)
 }
 
@@ -201,7 +201,7 @@ pub(crate) fn auxiliary_images_in_file(
 pub(crate) fn auxiliary_images_in_file(
     _path: &std::path::Path,
     _options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     Err(PhotoError::Unsupported)
 }
 
