@@ -79,7 +79,7 @@ Files per topic directory (`ls docs/<dir> | wc -l`):
 | `development` | 10 | `standards` | 14 |
 | `devtools` | 4 | `testing` | 11 |
 | `limitations` | 34 | `tui` | 7 |
-| `native-widgets` | 7 | `widgets` | 20 |
+| `native-widgets` | 8 | `widgets` | 20 |
 | `performance` | 6 | | |
 
 ## Doc Units

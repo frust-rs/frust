@@ -73,9 +73,10 @@
 //! [`Detent::Content`]'s resolver measures the row stack at the sheet's width
 //! and adds the top and bottom insets; UIKit adds the bottom safe area to a
 //! detent's value itself. Every layout pass measures again and, when the
-//! height moved (a rotation, a width or text-size change), invalidates the
-//! detents so UIKit asks anew. A sheet with a frust body has no content height
-//! and presents medium instead.
+//! height moved, invalidates the detents so UIKit asks anew. Every font in the
+//! measured stack is a fixed point size, so only a rotation or a width change
+//! can move the height. A sheet with a frust body has no content height and
+//! presents medium instead.
 //!
 //! # iPad in regular width ignores detents
 //!
@@ -611,7 +612,7 @@ impl LiveSheet {
                 pending_dismiss: Cell::new(false),
                 rows: OnceCell::new(),
                 presenter_width: Cell::new(0.0),
-                content_height: Cell::new(None),
+                told_height: Cell::new(None),
                 body: spec.hosted_surface.map(|surface| SheetBody {
                     surface,
                     container: OnceCell::new(),
@@ -866,7 +867,7 @@ fn content_view(
         let label = wrapping_label(mtm, message);
         set_label_font(&label, &UIFont::systemFontOfSize(17.0));
         set_label_text_color(&label, &UIColor::secondaryLabelColor());
-        give_way(&label, MESSAGE_COMPRESSION);
+        set_compression_resistance(&label, MESSAGE_COMPRESSION);
         stack.addArrangedSubview(&label);
     }
     if let Some(bytes) = content.image.as_deref() {
@@ -875,7 +876,7 @@ fn content_view(
                 let view = UIImageView::initWithImage(UIImageView::alloc(mtm), Some(&image));
                 view.setContentMode(UIViewContentMode::ScaleAspectFit);
                 view.setClipsToBounds(true);
-                give_way(&view, IMAGE_COMPRESSION);
+                set_compression_resistance(&view, IMAGE_COMPRESSION);
                 constraints.push(
                     view.heightAnchor()
                         .constraintLessThanOrEqualToConstant(IMAGE_MAX_HEIGHT),
@@ -905,7 +906,7 @@ fn content_view(
                 UIControlEvents::TouchUpInside,
             );
         }
-        give_way(&button, PRIORITY_REQUIRED);
+        set_compression_resistance(&button, PRIORITY_REQUIRED);
         constraints.push(
             button
                 .heightAnchor()
@@ -968,8 +969,8 @@ fn action_button(mtm: MainThreadMarker, title: &str, role: ActionRole) -> Retain
 }
 
 /// Set how hard `view` resists being squeezed vertically (module doc's
-/// *Mapping*).
-fn give_way(view: &UIView, priority: f32) {
+/// *Mapping*). At [`PRIORITY_REQUIRED`] the view never gives way.
+fn set_compression_resistance(view: &UIView, priority: f32) {
     view.setContentCompressionResistancePriority_forAxis(
         priority,
         UILayoutConstraintAxis::Vertical,
@@ -1089,8 +1090,10 @@ struct SheetIvars {
     /// The presenting view's width, measured at until the sheet's view has
     /// one.
     presenter_width: Cell<CGFloat>,
-    /// The height the content-sized detent's resolver last measured.
-    content_height: Cell<Option<CGFloat>>,
+    /// The content-sized detent's height last handed to UIKit: what its
+    /// resolver returned, or what `remeasure_content` wrote before invalidating
+    /// the detents.
+    told_height: Cell<Option<CGFloat>>,
     /// The frust body, for a spec carrying a hosted surface.
     body: Option<SheetBody>,
 }
@@ -1311,7 +1314,7 @@ impl FrustNativeSheetController {
     /// [`Self::content_height`], remembered as what UIKit was last told.
     fn resolve_content_height(&self) -> Option<CGFloat> {
         let height = self.content_height();
-        self.ivars().content_height.set(height);
+        self.ivars().told_height.set(height);
         height
     }
 
@@ -1331,14 +1334,14 @@ impl FrustNativeSheetController {
             return;
         };
         if ivars
-            .content_height
+            .told_height
             .get()
             .is_some_and(|told| (told - height).abs() <= HEIGHT_TOLERANCE)
         {
             return;
         }
         // Recorded before invalidating, so a pass that re-enters settles.
-        ivars.content_height.set(Some(height));
+        ivars.told_height.set(Some(height));
         if let Some(sheet) = self.sheetPresentationController() {
             sheet.invalidateDetents();
         }

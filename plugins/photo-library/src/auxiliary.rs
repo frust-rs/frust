@@ -52,7 +52,7 @@ pub enum SkipReason {
     /// The plane is in a sample layout this crate does not return (see [`AuxiliaryFormat`]).
     UnsupportedFormat,
     /// The plane cannot be read as described: its description or its samples are missing, or they
-    /// do not agree with each other.
+    /// do not agree with each other. It also covers a plane whose buffer could not be allocated.
     Malformed,
     /// The plane is over [`MAX_PLANE_BYTES`], or would take the call past
     /// [`MAX_TOTAL_PLANE_BYTES`].

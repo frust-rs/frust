@@ -83,6 +83,9 @@ cargo check --target x86_64-pc-windows-gnu \
 cargo check --target aarch64-apple-darwin \
   -p frust-ui -p frust-shell-macos -p frust-shell-windows -p frust-shell-linux
 cargo check --target aarch64-apple-darwin -p frust-native-widgets --features demo-components
+# macOS-only local gate (run on a macOS host; CI does not run it): the AppKit arm without
+# default features.
+cargo clippy -p frust-native-widgets --no-default-features --all-targets -- -D warnings
 
 # Linux: the standard `cargo check --workspace` gate above is native and green on a Linux
 # host; on a macOS host run it inside the containerized recipe below instead — a bare Mac

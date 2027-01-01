@@ -44,10 +44,8 @@ Read when: adding or touching `unsafe` in a plugin crate, or changing `backgroun
   `msg_send!` calls, `new_unchecked()` and the security-scoped bookmark resolve; its `android`
   holds JNI `#[unsafe(no_mangle)]` exports. `frust-connectivity`'s `apple` backend — the
   `nw_path_monitor_*` `extern` block and path reads (`SAFETY`-noted), and JNI exports on
-  Android. `frust-device-info`'s `apple` (`sysctl`, `os_proc_available_memory`; the hand-declared
-  Objective-C runtime externs `objc_getClass`, `sel_registerName` and `objc_msgSend`, the empty
-  `extern` block that links Foundation, and the `objc_msgSend` transmutes and sends to
-  `NSProcessInfo`) and `windows` (`GlobalMemoryStatusEx`) reads.
+  Android. `frust-device-info`'s `apple` (the `sysctlbyname` calls and, on iOS, the hand-declared
+  `os_proc_available_memory` `extern` and its call) and `windows` (`GlobalMemoryStatusEx`) reads.
 - `frust-url-launcher`'s `apple` backend (`new_unchecked()`, one `openURL:` call; `desktop`:
   `ShellExecuteW`) and `frust-haptics`'s (`new_unchecked()`).
 - `frust-models`' `apple` module — one `SAFETY`-noted `setResourceValue_forKey_error` (backup

@@ -1797,6 +1797,124 @@ mod tests {
         assert!(!other.contains("note: signing failed:"), "{other}");
     }
 
+    /// `xcodebuild`'s error line for a bundle identifier with no profile.
+    const NO_PROFILE_LINE: &str = "error: No profiles for 'com.example.app' were found";
+
+    /// Builds `artifact` with every `xcodebuild` invocation succeeding except
+    /// those starting with `failing`, which print [`NO_PROFILE_LINE`]; returns
+    /// the error and the last command run, which names the step that failed.
+    fn provisioning_failure(tag: &str, artifact: IosArtifact, failing: &str) -> (String, String) {
+        use crate::native_libs::ios::test_support::RecordingRunner;
+        let dir = temp_project(tag);
+        fs::write(
+            dir.join("frust.toml"),
+            "[app]\nname = \"app\"\norg = \"com.example\"\n",
+        )
+        .unwrap();
+        let runner = RecordingRunner::new(
+            base_runner()
+                .with(
+                    "security find-identity -v -p codesigning",
+                    ok(r#"  1) H "Apple Development: Ada (TEAMID1234)""#),
+                )
+                .with("xcrun xcodebuild -project", ok("Build succeeded"))
+                .with("xcrun xcodebuild -exportArchive", ok("Export succeeded"))
+                .with(
+                    failing,
+                    Output {
+                        success: false,
+                        stdout: NO_PROFILE_LINE.to_string(),
+                        stderr: String::new(),
+                    },
+                ),
+        );
+        let message = build_with_env(
+            &runner,
+            &FakeEnv::new(),
+            &dir,
+            &info(BuildMode::Release),
+            &artifact,
+            NO_EXTRA,
+            &mut |_| {},
+        )
+        .expect_err("a failing xcodebuild fails the build")
+        .to_string();
+        let last = runner.calls().pop().expect("a recorded command");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(message.contains(NO_PROFILE_LINE), "{message}");
+        (message, last)
+    }
+
+    fn ipa() -> IosArtifact {
+        IosArtifact::Ipa {
+            export_method: "debugging".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_signed_device_build_failure_carries_the_signing_note() {
+        let (message, last) = provisioning_failure(
+            "note-device",
+            IosArtifact::App {
+                simulator: false,
+                codesign: true,
+            },
+            "xcrun xcodebuild -project",
+        );
+        assert!(last.ends_with(" build"), "{last}");
+        assert!(message.contains("note: signing failed:"), "{message}");
+        assert!(message.contains("--no-codesign"), "{message}");
+    }
+
+    #[test]
+    fn an_ipa_archive_failure_carries_the_signing_note() {
+        let (message, last) =
+            provisioning_failure("note-archive", ipa(), "xcrun xcodebuild -project");
+        assert!(last.ends_with(" archive"), "{last}");
+        assert!(message.contains("note: signing failed:"), "{message}");
+        assert!(!message.contains("--no-codesign"), "{message}");
+    }
+
+    #[test]
+    fn an_ipa_export_failure_carries_the_signing_note() {
+        let (message, last) =
+            provisioning_failure("note-export", ipa(), "xcrun xcodebuild -exportArchive");
+        assert!(
+            last.starts_with("xcrun xcodebuild -exportArchive"),
+            "{last}"
+        );
+        assert!(message.contains("note: signing failed:"), "{message}");
+        assert!(!message.contains("--no-codesign"), "{message}");
+    }
+
+    #[test]
+    fn a_simulator_build_failure_carries_no_signing_note() {
+        let (message, last) = provisioning_failure(
+            "note-simulator",
+            IosArtifact::App {
+                simulator: true,
+                codesign: true,
+            },
+            "xcrun xcodebuild -project",
+        );
+        assert!(last.contains("-sdk iphonesimulator"), "{last}");
+        assert!(!message.contains("note: signing failed:"), "{message}");
+    }
+
+    #[test]
+    fn an_unsigned_device_build_failure_carries_no_signing_note() {
+        let (message, last) = provisioning_failure(
+            "note-unsigned",
+            IosArtifact::App {
+                simulator: false,
+                codesign: false,
+            },
+            "xcrun xcodebuild -project",
+        );
+        assert!(last.contains("CODE_SIGNING_ALLOWED=NO"), "{last}");
+        assert!(!message.contains("note: signing failed:"), "{message}");
+    }
+
     /// Standard base64 decode of a `FRUST_FEATURES` value, test-only (the
     /// drive never decodes; the template's run-script does).
     fn decode_csv_for_test(encoded: &str) -> String {
