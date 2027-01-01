@@ -40,10 +40,21 @@
 //! resolves [`AlertOutcome::Dismissed`], and
 //! [`AlertSpec::cancelable`] and [`AlertSpec::anchor`] are not read.
 //! [`AlertStyle::ActionSheet`](super::AlertStyle::ActionSheet) draws the same
-//! centred dialog as [`AlertStyle::Alert`](super::AlertStyle::Alert). Unlike
-//! the macOS arm, a press on the barrier behaves as Escape, and the default
-//! action (the one Enter takes and focus starts on) is the first with
-//! [`ActionRole::Default`].
+//! centred dialog as [`AlertStyle::Alert`](super::AlertStyle::Alert).
+//!
+//! It differs from the macOS arm, which gives Return to the first button added
+//! (to none when that is the `Cancel` one), in these:
+//!
+//! - A press on the barrier behaves as Escape.
+//! - The default action is the first with [`ActionRole::Default`].
+//! - Focus starts on the default action; without one, on the `Cancel`-role
+//!   action; without that, on the first action that is not
+//!   [`ActionRole::Destructive`]; else on the first.
+//! - Enter and Space take the focused button, whichever it is. Enter takes the
+//!   default action also while no button is focused; a held or repeated Enter
+//!   takes nothing. With no button focused the key arrives as a shortcut, which
+//!   does not say whether it is a repeat, so that path answers on the release of
+//!   a press that was delivered once.
 //!
 //! # Native controls
 //!
@@ -218,6 +229,9 @@ fn follow(token: u64) -> Option<(u64, AlertSpec)> {
         .map(|request| (request.generation, request.spec.clone()))
 }
 
+/// Claimed by the first request refused for want of a host, which warns.
+static NO_HOST_WARNED: AtomicBool = AtomicBool::new(false);
+
 /// The drawn alert arm.
 pub(crate) struct Host;
 
@@ -230,8 +244,7 @@ impl AlertHost for Host {
         generation: u64,
     ) -> Result<(), PresentError> {
         if !view_sheet::host_placed() {
-            static WARNED: AtomicBool = AtomicBool::new(false);
-            if first_claim(&WARNED) {
+            if first_claim(&NO_HOST_WARNED) {
                 log::warn!(
                     "frust-native-widgets: show_native_alert resolves to \
                      PresentError::Unsupported here until a native_sheet_host is placed; place \
@@ -551,34 +564,38 @@ fn forward(mounted: &Mounted, ctx: &mut EventCtx<'_>, event: &InputEvent) -> Eve
     result
 }
 
+/// Whether `key` is a bare Enter or Space, repeated or not.
+fn is_activation_key(key: &KeyEvent) -> bool {
+    let pressed = match &key.key {
+        Key::Named(named) => *named == NamedKey::Enter,
+        Key::Character(text) => text == " ",
+    };
+    pressed && key.modifiers == Modifiers::default()
+}
+
 /// A key while the dialog is up. Escape is answered here, so it works with no
-/// button focused; a held Enter or Space is swallowed, so the press that opened
-/// the dialog cannot answer it; everything else goes to the focused button.
+/// button focused; everything else goes to the dialog while it holds focus,
+/// which swallows a held Enter or Space, so the press that opened the dialog
+/// cannot answer it. Without focus such a repeat is swallowed here.
 fn key_event(
     mounted: &Mounted,
     ctx: &mut EventCtx<'_>,
     event: &InputEvent,
     key: &KeyEvent,
 ) -> EventResult {
-    if key.modifiers == Modifiers::default() {
-        if key.key == Key::Named(NamedKey::Escape) {
-            if !key.repeat {
-                escape(mounted.generation);
-                ctx.request_redraw();
-            }
-            // Consumed either way: Escape must not go back a page beneath.
-            return EventResult::Handled;
+    if key.modifiers == Modifiers::default() && key.key == Key::Named(NamedKey::Escape) {
+        if !key.repeat {
+            escape(mounted.generation);
+            ctx.request_redraw();
         }
-        let activates = match &key.key {
-            Key::Named(named) => *named == NamedKey::Enter,
-            Key::Character(text) => text == " ",
-        };
-        if activates && key.repeat {
-            return EventResult::Handled;
-        }
+        // Consumed either way: Escape must not go back a page beneath.
+        return EventResult::Handled;
     }
     if mounted.pod.borrow().holds_live_focus() {
         forward(mounted, ctx, event)
+    } else if key.repeat && is_activation_key(key) {
+        // Nothing of the dialog's has focus: a held key goes no further.
+        EventResult::Handled
     } else {
         EventResult::Ignored
     }
@@ -593,6 +610,23 @@ fn default_action(actions: &[AlertAction]) -> Option<usize> {
     actions
         .iter()
         .position(|action| action.role == ActionRole::Default)
+}
+
+/// The index of the action focus starts on: the default one, else the `Cancel`
+/// one, else the first that destroys nothing, else the first.
+fn initial_focus(actions: &[AlertAction]) -> usize {
+    default_action(actions)
+        .or_else(|| {
+            actions
+                .iter()
+                .position(|action| action.role == ActionRole::Cancel)
+        })
+        .or_else(|| {
+            actions
+                .iter()
+                .position(|action| action.role != ActionRole::Destructive)
+        })
+        .unwrap_or(0)
 }
 
 /// The baseline button style of one action.
@@ -635,7 +669,7 @@ impl DialogView {
             ));
         }
         let default = default_action(&self.spec.actions);
-        let focused = default.unwrap_or(0);
+        let focused = initial_focus(&self.spec.actions);
         let generation = self.generation;
         for (index, action) in self.spec.actions.iter().enumerate() {
             let id = action.id.clone();
@@ -660,6 +694,19 @@ struct DialogWidget {
     panel: Rect,
     /// Enter with no button focused: the default action, if the spec has one.
     enter: Option<(ShortcutId, String, String)>,
+    /// The press of that shortcut now running.
+    press: EnterPress,
+}
+
+/// How often the running Enter press has reached the shortcut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum EnterPress {
+    #[default]
+    None,
+    /// Once: its release takes the default action.
+    Once,
+    /// Again, so it is held: its release takes nothing.
+    Held,
 }
 
 impl View<()> for DialogView {
@@ -681,6 +728,7 @@ impl View<()> for DialogView {
                 let action = &self.spec.actions[index];
                 (ShortcutId::next(), action.id.clone(), action.label.clone())
             }),
+            press: EnterPress::None,
         }
     }
 
@@ -815,13 +863,35 @@ impl Widget for DialogWidget {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
-        if let InputEvent::Shortcut(pressed) = event
-            && let Some((id, action, _)) = &self.enter
-            && pressed == id
+        // A held Enter or Space answers nothing, and an Enter that repeats
+        // after focus has arrived is still the press the shortcut counted.
+        if let InputEvent::Key(key) = event
+            && key.repeat
+            && is_activation_key(key)
         {
-            resolve(self.generation, AlertOutcome::Action(action.clone()));
-            ctx.request_redraw();
+            if key.key == Key::Named(NamedKey::Enter) && self.press == EnterPress::Once {
+                self.press = EnterPress::Held;
+            }
             return EventResult::Handled;
+        }
+        if let Some((id, action, _)) = &self.enter {
+            match event {
+                InputEvent::Shortcut(pressed) if pressed == id => {
+                    self.press = match self.press {
+                        EnterPress::None => EnterPress::Once,
+                        _ => EnterPress::Held,
+                    };
+                    return EventResult::Handled;
+                }
+                InputEvent::ShortcutReleased(released) if released == id => {
+                    if std::mem::take(&mut self.press) == EnterPress::Once {
+                        resolve(self.generation, AlertOutcome::Action(action.clone()));
+                        ctx.request_redraw();
+                    }
+                    return EventResult::Handled;
+                }
+                _ => {}
+            }
         }
         if let InputEvent::Pointer(p) = event
             && p.phase == PointerPhase::Down
@@ -1091,6 +1161,10 @@ mod tests {
                 );
                 assert_eq!(pending(), None);
             }
+            assert!(
+                !first_claim(&NO_HOST_WARNED),
+                "the call claimed the warning"
+            );
         });
     }
 
@@ -1155,6 +1229,7 @@ mod tests {
         assert_eq!(default_action(&spec().actions), None);
         let spec = spec().with_action("ok", "OK", ActionRole::Default);
         assert_eq!(default_action(&spec.actions), Some(2));
+        assert_eq!(initial_focus(&spec.actions), 2);
     }
 }
 
@@ -1376,11 +1451,150 @@ mod app_tests {
     }
 
     #[test]
-    fn with_no_default_action_focus_starts_on_the_first() {
+    fn with_no_default_action_focus_starts_on_cancel_then_on_the_least_harmful() {
+        use ActionRole::{Cancel, Destructive};
         isolated(|| {
             let mut tester = tester();
-            let _alert = present(&mut tester, two());
-            assert_eq!(focused(&tester).as_deref(), Some("Keep"));
+            // The spec's actions, and the one focus starts on (and Enter takes).
+            let cases: [(&[(&str, ActionRole)], &str); 4] = [
+                (&[("Wipe", Destructive), ("Keep", Cancel)], "Keep"),
+                (&[("Keep", Cancel), ("Wipe", Destructive)], "Keep"),
+                (&[("Wipe", Destructive), ("Burn", Destructive)], "Wipe"),
+                (&[("Wipe", Destructive)], "Wipe"),
+            ];
+            for (actions, expected) in cases {
+                let spec = actions
+                    .iter()
+                    .fold(AlertSpec::new("t", "m"), |spec, (label, role)| {
+                        spec.with_action(*label, *label, *role)
+                    });
+                let mut alert = present(&mut tester, spec);
+                assert_eq!(focused(&tester).as_deref(), Some(expected), "{actions:?}");
+                tester.key("Enter");
+                assert_eq!(poll(&mut alert), answered(expected), "{actions:?}");
+                tester.pump_and_settle();
+            }
+        });
+    }
+
+    /// Tab from the default action to `label`, then press `chord`.
+    fn activate_after_tab(
+        other: ActionRole,
+        chord: &str,
+    ) -> Poll<Result<AlertOutcome, PresentError>> {
+        let mut tester = tester();
+        let spec = AlertSpec::new("t", "m")
+            .with_action("ok", "OK", ActionRole::Default)
+            .with_action("other", "Other", other);
+        let mut alert = present(&mut tester, spec);
+        tester.key("Tab");
+        tester.pump_and_settle();
+        assert_eq!(focused(&tester).as_deref(), Some("Other"));
+        tester.key(chord);
+        poll(&mut alert)
+    }
+
+    #[test]
+    fn enter_and_space_take_the_focused_cancel_action_over_the_default() {
+        isolated(|| {
+            for chord in ["Enter", "Space"] {
+                assert_eq!(
+                    activate_after_tab(ActionRole::Cancel, chord),
+                    answered("other"),
+                    "{chord}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn enter_and_space_take_the_focused_destructive_action_over_the_default() {
+        isolated(|| {
+            for chord in ["Enter", "Space"] {
+                assert_eq!(
+                    activate_after_tab(ActionRole::Destructive, chord),
+                    answered("other"),
+                    "{chord}"
+                );
+            }
+        });
+    }
+
+    /// The host under a `column`, which passes a key on only along a focus
+    /// link: with nothing focused, Enter reaches the dialog as its shortcut.
+    fn nested_tester() -> Tester<App, impl View<App>> {
+        let mut tester = Tester::new(
+            App::default(),
+            |state: &mut App| column().child(native_sheet_host(page(state))),
+            SIZE,
+        );
+        tester.pump_and_settle();
+        tester
+    }
+
+    fn only_ok() -> AlertSpec {
+        AlertSpec::new("t", "m").with_action("ok", "OK", ActionRole::Default)
+    }
+
+    #[test]
+    fn a_fresh_enter_with_no_button_focused_takes_the_default() {
+        isolated(|| {
+            let mut tester = nested_tester();
+            let mut alert = show_alert(only_ok());
+            tester.pump(FRAME);
+            assert_eq!(focused(&tester), None);
+            tester.key("Enter");
+            assert_eq!(poll(&mut alert), answered("ok"));
+        });
+    }
+
+    #[test]
+    fn a_repeated_enter_with_no_button_focused_does_not_answer() {
+        isolated(|| {
+            let mut tester = nested_tester();
+            let mut alert = show_alert(only_ok());
+            tester.pump(FRAME);
+            tester.key_down("Enter");
+            tester.key_repeat("Enter");
+            tester.key_repeat("Enter");
+            tester.key_up("Enter");
+            assert_eq!(poll(&mut alert), Poll::Pending);
+        });
+    }
+
+    #[test]
+    fn an_enter_held_since_before_the_dialog_does_not_answer() {
+        isolated(|| {
+            let mut tester = nested_tester();
+            tester.key_down("Enter");
+            let mut alert = show_alert(only_ok());
+            tester.pump(FRAME);
+            tester.key_repeat("Enter");
+            assert_eq!(poll(&mut alert), Poll::Pending, "the repeat");
+            tester.pump_and_settle();
+            assert_eq!(focused(&tester).as_deref(), Some("OK"));
+            tester.key_repeat("Enter");
+            tester.key_up("Enter");
+            assert_eq!(poll(&mut alert), Poll::Pending, "the release");
+        });
+    }
+
+    #[test]
+    fn tab_and_shift_tab_wrap_between_the_first_and_the_last_action() {
+        isolated(|| {
+            let mut tester = tester();
+            let spec = AlertSpec::new("t", "m")
+                .with_action("a", "First", ActionRole::Default)
+                .with_action("b", "Middle", ActionRole::Default)
+                .with_action("c", "Last", ActionRole::Cancel);
+            let _alert = present(&mut tester, spec);
+            assert_eq!(focused(&tester).as_deref(), Some("First"));
+            tester.key("Shift+Tab");
+            tester.pump_and_settle();
+            assert_eq!(focused(&tester).as_deref(), Some("Last"), "wraps back");
+            tester.key("Tab");
+            tester.pump_and_settle();
+            assert_eq!(focused(&tester).as_deref(), Some("First"), "wraps on");
         });
     }
 
