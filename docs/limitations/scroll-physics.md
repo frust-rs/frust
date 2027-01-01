@@ -355,11 +355,11 @@ could be checked on a phone before a widget fixes them.
 
 ### `scroll-physics-cross-axis-drag-hold-gaps` — scroll surfaces and pan detectors do not hold off a cross-axis scroll surface
 
-**Observed**: a recognised vertical or horizontal `GestureDetector` drag holds off the scroll surfaces across its axis, as does a started drag of the core slider and of the Material, shadcn and beUI sliders (`DragHoldTrack`). Nothing else raises that hold. A nested scroll surface that has taken its own drag (a vertical list inside a horizontal pager) can still lose the press to the outer surface on cross-axis drift. A pan recogniser raises no hold. One `Move` that crosses both the surface's slop and the child's is the surface's. The Material time picker dial and the beUI disclosure have not been checked.
+**Observed**: a recognised vertical or horizontal `GestureDetector` drag holds off the scroll surfaces across its axis, as does a started drag of the core slider and of the Material, shadcn and beUI sliders (`DragHoldTrack`). A ring drag of the Material time picker dial holds the surfaces of both axes once it passes the slop, though a drag that starts along a surface's own axis is still taken. Nothing else raises that hold. A nested scroll surface that has taken its own drag (a vertical list inside a horizontal pager) can still lose the press to the outer surface on cross-axis drift. A pan recogniser raises no hold. One `Move` that crosses both the surface's slop and the child's is the surface's. The beUI disclosure has not been checked.
 
 **Applies to**: nested scroll surfaces on different axes and pan detectors inside a scroll surface. Not run on a device.
 
-**Why accepted**: the hold is limited to a detector's axis drag and a slider's drag; raising it from scroll surfaces would change which drags scroll in existing apps.
+**Why accepted**: the hold is limited to a detector's axis drag, a slider's drag and the time picker dial's; raising it from scroll surfaces would change which drags scroll in existing apps.
 
 **Trigger for removal**: scroll surfaces raise the hold for the drags they own.
 

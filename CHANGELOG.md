@@ -96,7 +96,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `PhotoError::Unsupported`.
 - `frust`: `set_status_bar_style`, `status_bar_style` and `StatusBarStyle` (`FollowTheme`,
   `LightIcons`, `DarkIcons`) choose the colour of the status bar's icons on Android and iOS, apart
-  from the theme's brightness; desktop and web ignore it. Checked on an Android phone, not on iOS.
+  from the theme's brightness; desktop and web ignore it. Checked on an Android phone with a dark
+  theme, not on iOS.
 
 ### Changed
 
@@ -165,9 +166,15 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
   `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
   `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
-- Android and iOS: a native control on a tab that was just hidden no longer stays drawn over the new
-  tab until the next input. Checked on an Android phone; the iOS shell has the same change and has
-  not been checked on a device.
+- Android and iOS: a native control that stops being painted without being torn down (one on a tab
+  that was just hidden, for example) no longer stays drawn until the next input. Checked on an
+  Android phone; the iOS shell has the same change and has not been checked on a device.
+- `frust-core`: a view rebuilt as a different type whose new build panics no longer has its old
+  widget torn down twice. This covers an `AnyView` type swap, in unwinding builds only; an `Either`
+  arm swap can still see a second, contained teardown.
+- `frust-material`: the time picker dial now keeps a drag inside a scroll view once the drag has
+  passed the touch slop. A drag that first crosses the slop along the scroll view's own axis is
+  still the scroll view's.
 
 ## 0.6.11 — 2026-12-29
 

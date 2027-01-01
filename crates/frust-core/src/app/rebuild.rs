@@ -471,9 +471,10 @@ impl<State: 'static, V: View<State>> RenderRoot<State, V> {
     /// Run the kept view's `teardown` on the old root, then drop the pod whatever that did. Finals
     /// the teardown queued are dropped unrun: the app's state is no longer driven.
     ///
-    /// The failed diff may have torn part of this tree down already (an [`AnyView`] type swap tears
-    /// the old widget down before building the new one), and the root cannot tell, so a widget can
-    /// see a second `teardown`; a panic from it is contained like any other.
+    /// An [`AnyView`] type swap whose build panics leaves a placeholder in the slot, so the old
+    /// widget is not torn down again. An `Either` arm swap, or other parts of this tree the failed
+    /// diff already tore down, can still see a second `teardown`; a panic from it is contained like
+    /// any other.
     ///
     /// [`AnyView`]: crate::view::AnyView
     fn drop_old_tree(&mut self, prev_view: Option<V>) {

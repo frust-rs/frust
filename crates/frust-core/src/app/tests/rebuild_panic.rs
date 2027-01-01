@@ -724,7 +724,7 @@ fn a_panic_dropping_the_notices_unrun_finals_keeps_the_notice() {
     assert_eq!(painted_after_panic(&mut State::new(Fault::None)), ["shown"]);
 }
 
-/// The first root type under [`AnyView`]; its teardown panics if it ever runs a second time.
+/// The first root type under [`AnyView`]; counts every call to its teardown.
 struct Swapped {
     teardowns: Rc<Cell<u32>>,
 }
@@ -739,7 +739,6 @@ impl View<bool> for Swapped {
     }
     fn teardown(&self, _el: &mut Notice, _ctx: &mut BuildCtx<'_>) {
         self.teardowns.set(self.teardowns.get() + 1);
-        assert!(self.teardowns.get() == 1, "torn down twice");
     }
 }
 
@@ -780,6 +779,11 @@ fn a_type_swap_that_panics_still_ends_with_the_notice() {
 
     let cleaned = catch_unwind(AssertUnwindSafe(|| root.rebuild(&mut build, &mut swap)));
     assert_eq!(cleaned.ok(), Some(repaint_flags()), "nothing escapes");
+    assert_eq!(
+        teardowns.get(),
+        1,
+        "the clean-up did not tear it down again"
+    );
     assert_eq!(root.tree().roots(), vec![root.root_id().unwrap()]);
     root.layout(WINDOW);
     let mut scene = RecordingScene::default();

@@ -127,26 +127,6 @@ fn ios_bundle_name_line(project_dir: &Path) -> Option<String> {
     frust_drive::doctor::check_ios_bundle_name(project_dir).map(|found| found.line())
 }
 
-/// Writes into `dir` a `Cargo.toml` and a lockfile resolving `frust-ui` at
-/// `version`: the app fixture of the version-warning tests.
-#[cfg(test)]
-pub(super) fn write_locked_app(dir: &Path, version: &str) {
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
-         frust = { package = \"frust-ui\", version = \"0.6\" }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("Cargo.lock"),
-        format!(
-            "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
-             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-        ),
-    )
-    .unwrap();
-}
-
 /// Hands `on_line` the one warning `frust build` and `frust run` print before
 /// a lane starts when the app's `frust-ui` is another version than this CLI.
 /// Silent when the versions match or cannot be compared.
@@ -265,6 +245,7 @@ fn print_web_results(preflight: &WebPreflight, verbose: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::test_support::write_locked_app;
     use frust_drive::doctor::EnvLookup;
     use frust_drive::process::{FakeProcessRunner, Output};
     use std::path::PathBuf;

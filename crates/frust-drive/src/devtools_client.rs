@@ -1805,6 +1805,7 @@ mod tests {
     fn an_oversized_line_is_refused_rather_than_buffered_unbounded() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let _server = thread::spawn(move || {
             let Ok((stream, _)) = listener.accept() else {
                 return;
@@ -1821,9 +1822,9 @@ mod tests {
                     break;
                 }
             }
-            // Hold the connection open so the client side isn't racing this
-            // thread's exit/close while it's still consuming the flood.
-            thread::sleep(Duration::from_millis(200));
+            // Hold the connection open until the test is over, so the only
+            // thing that can end the client's reader is its own line cap.
+            let _ = done_rx.recv();
         });
 
         let client_stream = TcpStream::connect(addr).unwrap();
@@ -1842,20 +1843,16 @@ mod tests {
             run_reader_loop(reader_stream, pending, frame_stats, reader_close_reason)
         });
 
-        let start = Instant::now();
         // The reader thread must give up on this connection rather than
         // buffer the peer's line forever: the pending sender is dropped, so
         // the receiving end disconnects instead of ever getting a
-        // `Response`.
-        let recv_err = rx.recv_timeout(Duration::from_secs(5)).unwrap_err();
+        // `Response`. The peer never closes, so a reader without the cap
+        // runs out this wait, which is long enough for a loaded machine to
+        // read the whole flood.
+        let recv_err = rx.recv_timeout(Duration::from_secs(60)).unwrap_err();
         assert!(
             matches!(recv_err, mpsc::RecvTimeoutError::Disconnected),
             "expected the pending sender to be dropped once the line-length cap trips, got: {recv_err:?}"
-        );
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "an oversized line should be refused promptly rather than buffered indefinitely, took {:?}",
-            start.elapsed()
         );
 
         let reason = close_reason
@@ -1870,6 +1867,7 @@ mod tests {
 
         drop(client_stream);
         let _ = reader.join();
+        drop(done_tx);
     }
 
     #[test]
@@ -2384,17 +2382,20 @@ mod tests {
 
     #[test]
     fn apply_patch_outlives_a_short_connection_timeout() {
+        const SHORT: Duration = Duration::from_millis(200);
         let mut script = hot_script();
         script.applies.push_back(ApplyReply::Delayed(
             Duration::from_millis(600),
             outcome(true, 1),
         ));
         let server = test_server::spawn(script);
-        let client =
-            DevtoolsClient::connect(server.addr, Duration::from_millis(200), Some(FAKE_TOKEN))
-                .unwrap();
+        let mut client = DevtoolsClient::connect(server.addr, SHORT, Some(FAKE_TOKEN)).unwrap();
+        // The requests leading up to the one under test wait long enough for
+        // a loaded machine; `apply_patch` runs under the short timeout.
+        client.timeout = Duration::from_secs(60);
         client.handshake().unwrap();
         client.upload_patch(1, b"abc").unwrap();
+        client.timeout = SHORT;
         assert_eq!(
             client.apply_patch(&apply_params(1, 3)).unwrap(),
             outcome(true, 1)
