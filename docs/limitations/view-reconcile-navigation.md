@@ -166,7 +166,7 @@ apps rely on to leave nothing below a finished flow.
 
 ### `android-a11y-description-unheard` — a hint and a live region have not been heard on a device
 
-**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description; a node with a hint and no label or text of its own gets the hint as its whole content description; and a live region with a hint exposes "label, hint".
+**Observed**: on Android the node info carries the description (a semantics `hint`), but what TalkBack and VoiceOver speak for a hint or a live region has not been heard on a device. On Android a node returned by `findFocus` carries no description. Changed in the delegate, not yet observed on a device: live regions, and parents with no label or text, no longer get the hint.
 
 **Applies to**: apps that set `semantics(..).hint(..)` or `.live(..)`.
 
@@ -176,7 +176,7 @@ apps rely on to leave nothing below a finished flow.
 
 **Trigger for removal**: a spoken pass on both platforms, and an adapter release that publishes the description.
 
-**Evidence**: `Delegate.java` (`descriptionAsHint`, `describedName`, `findFocus`); node-info dumps on a Pixel 5 (Android 14); [manual-tests-android.md](../shells/manual-tests-android.md).
+**Evidence**: `Delegate.java` (`descriptionAsHint`, `describedName`, `findFocus`); node info on a OnePlus 9 (Android 15); [manual-tests-android.md](../shells/manual-tests-android.md).
 
 ### `secondary-contact-walk-overlay-fallback` — a captor inside a floated overlay surface is reached through the ordinary-delivery fallback, re-admitting ancestor visibility of the other contact
 

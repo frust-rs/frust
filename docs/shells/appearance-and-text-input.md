@@ -47,14 +47,19 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   Increment or Decrement and a numeric value: published as `AXValue`, that string leaves VoiceOver
   sending no decrement, so VoiceOver speaks such a control as a percent of its range. On Android the
   vendored accesskit delegate (four frust patches: `labelAsText`, `valueAsState`,
-  `descriptionAsHint`, `CustomActionHost`) bridges custom actions, which accesskit_android
-  lists none of: the host view arms it, a Focus probe on the node records which node it names, and
-  the host returns the actions TalkBack lists; picking one reaches
-  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`. It bridges descriptions
-  too: the shell keeps each published node's description by node id, replaced on every publish, and
-  the delegate finds the node with the same Focus probe (natives `armDescriptionProbe` and
-  `takeDescription`). A text field gets the description as hint text, and any other node gets it
-  appended to its content description after ", ".
+  `descriptionAsHint`, `CustomActionHost`) bridges custom actions and descriptions (semantics
+  hints), neither of which accesskit_android publishes. One Focus probe per node yields both:
+  `armCustomActions` arms the host view, the probe records which node it names, and
+  `takeCustomActions` returns `[description or "", id, label, ..]` (natives, all on
+  `FrustSurfaceView`: `nativeA11yArmCustomActions`, `nativeA11yTakeCustomActions` and the hosted
+  twins `nativeHostedA11yArmCustomActions`, `nativeHostedA11yTakeCustomActions`). The shell keeps
+  each published node's description by node id, replaced on every publish. No probe is sent when
+  the tree has neither custom actions nor descriptions. Picking a listed action reaches
+  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`. For a description, the
+  first rule that applies wins: an empty one changes nothing; a text field gets it as hint text; a
+  live region is left unchanged; a node with no content description and no text, but with children,
+  is left unchanged; any other node gets it appended to its name after ", ", or alone when it has
+  no name.
   The pinned Android, macOS, Windows and AT-SPI adapters derive a radio's checked state only from
   `toggled`, so the Android and desktop tree builds
   (`frust_shell_common::publish_radio_selection_as_checked`) set `toggled` from `selected` on a
