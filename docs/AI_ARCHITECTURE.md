@@ -10,8 +10,9 @@ index; each subject lives in a topic file under `docs/ai/`.
 
 ## Module Structure
 
-- [models.md](ai/models.md) — `store`, `hub`, `download`, `apple`, `api` of `frust-models`.
-- [onnx.md](ai/onnx.md) — `session`, `accelerator`, `worker`, `cache`, `image`, `catalog`, `vision`, `api` of `frust-onnx`.
+- [models.md](ai/models.md) — `store`, `verify`, `hub`, `download`, `apple`, `api` of `frust-models`.
+- [onnx.md](ai/onnx.md) — `session`, `accelerator`, `untrusted`, `worker`, `cache`, `image`, `catalog`,
+  `vision`, `api` of `frust-onnx`.
 
 ## Platform Status
 

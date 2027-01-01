@@ -3,6 +3,7 @@
 //! `frust::testing::Tester` (no GPU, no window) over a model store in a scratch directory; no
 //! test touches the network.
 
+use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -12,6 +13,7 @@ use frust::accesskit::Role;
 use frust::kurbo::Size;
 use frust::testing::{Tester, TesterOptions, find};
 use frust::{View, component};
+use frust_onnx::Accelerator;
 use frust_onnx::catalog::VISION_CATALOG;
 use onnxvision::{ModelsScreen, OnnxVisionApp, Services, VisionScreen};
 
@@ -138,4 +140,32 @@ fn every_vision_action_is_disabled_while_its_model_is_missing() {
     // The photo sources stay available.
     assert!(!disabled(&tester, "Sample"));
     assert!(!disabled(&tester, "Pick photo"));
+}
+
+#[test]
+fn the_accelerator_choice_hides_nnapi_off_android() {
+    frust_material::install();
+    // Opened inside the closure, on the thread the tester made the UI thread; kept to read back.
+    let opened: Rc<OnceCell<Rc<Services>>> = Rc::default();
+    let keep = Rc::clone(&opened);
+    let mut tester = Tester::new_with(PHONE, &TesterOptions::default(), move || {
+        let shared = services();
+        let _ = keep.set(Rc::clone(&shared));
+        ((), move |_: &mut ()| {
+            component(VisionScreen {
+                services: Rc::clone(&shared),
+            })
+        })
+    });
+    let services = opened.get().expect("the tester built the screen");
+    let choice = |label| find::label(Role::Button, label);
+    assert_eq!(tester.find(&choice("Auto")).len(), 1);
+    assert_eq!(tester.find(&choice("CPU")).len(), 1);
+    // This test runs on a desktop host.
+    assert!(tester.find(&choice("NNAPI")).is_empty());
+    assert_eq!(services.models.accelerator(), Accelerator::Auto);
+    tester.tap(choice("CPU"));
+    assert_eq!(services.models.accelerator(), Accelerator::Cpu);
+    // No task is shown yet, and none has a model: nothing to time.
+    assert!(disabled(&tester, "Run 10"));
 }

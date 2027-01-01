@@ -3,7 +3,8 @@
 //! `frust-models` is the one place model files live. It lays files out under the app data
 //! directory, keeps a sidecar manifest beside each, and lists, imports and removes them. With
 //! the default `hub` feature it also searches the Hugging Face Hub and downloads Hub files or
-//! any HTTPS URL into the store, resumably and verified, on its own thread. It does no
+//! any HTTPS URL into the store, resumably and verified, on its own thread, and re-checks a
+//! stored file against its recorded digest ([`ModelStore::verify`]). It does no
 //! inference and knows no model format. See the README for the on-disk layout.
 //!
 //! The default `frust-api` feature adds [`api`]: signals for the stored models and for one
@@ -19,6 +20,8 @@ mod error;
 mod hub;
 mod id;
 mod store;
+#[cfg(feature = "hub")]
+mod verify;
 
 #[cfg(feature = "hub")]
 pub use download::{
@@ -31,3 +34,5 @@ pub use error::ModelsError;
 pub use hub::{Gated, HUB_URL, HubClient, HubFile, HubModel, HubSort, SearchOptions};
 pub use id::ModelId;
 pub use store::{LocalModel, ModelManifest, ModelSource, ModelStore};
+#[cfg(feature = "hub")]
+pub use verify::Verification;

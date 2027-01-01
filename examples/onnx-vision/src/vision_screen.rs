@@ -1,9 +1,12 @@
 //! The Vision screen: a photo (the bundled sample or a picked one), the three tasks driven by
-//! `VisionHandle`, their overlays and the status line.
+//! `VisionHandle`, their overlays and the status line. The accelerator choice applies to the next
+//! model load, and "Run 10" times the shown task ten times over, for comparing accelerators on a
+//! device.
 
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use frust::authoring::{PaintCtx, PaintScene};
 use frust::kurbo::{Point, Rect, Size};
@@ -11,10 +14,10 @@ use frust::{
     Color, Component, EdgeInsets, Get, ImageSource, Padding, RwSignal, Set, View, canvas, column,
     spawn_blocking, spawn_local, text, wrap,
 };
-use frust_material::{filled_button, outlined_button, tonal_button};
+use frust_material::{filled_button, filter_chip, outlined_button, tonal_button};
 use frust_onnx::api::VisionStatus;
 use frust_onnx::catalog::{VISION_CATALOG, VisionTask};
-use frust_onnx::{Face, Plane};
+use frust_onnx::{Accelerator, Face, OnnxError, Plane, Provider, RgbaView, VisionModels};
 
 use crate::format::{task_label, timing_line};
 use crate::imaging::{self, Rgba};
@@ -92,6 +95,24 @@ struct Overlay {
     image: ImageSource,
 }
 
+/// How many runs "Run 10" times.
+const RUNS: usize = 10;
+
+/// Where "Run 10" is.
+#[derive(Clone)]
+enum Bench {
+    /// Not asked for, or made stale by a newer request or accelerator.
+    None,
+    /// The ten runs are under way.
+    Running(VisionTask),
+    /// The runs ended: the status line for that task on that photo.
+    Done {
+        task: VisionTask,
+        generation: u64,
+        line: String,
+    },
+}
+
 /// The Vision screen's retained state.
 pub struct VisionState {
     services: Rc<Services>,
@@ -107,6 +128,64 @@ pub struct VisionState {
     faces_for: u64,
     mask: RwSignal<Option<Overlay>>,
     depth: RwSignal<Option<Overlay>>,
+    bench: RwSignal<Bench>,
+}
+
+impl VisionState {
+    /// Whether a request or "Run 10" is under way.
+    fn busy(&self) -> bool {
+        matches!(
+            self.services.vision.status().get(),
+            VisionStatus::Running(_)
+        ) || matches!(self.bench.get(), Bench::Running(_))
+    }
+}
+
+/// The middle of `times` (the mean of the middle two for an even count); zero when empty.
+fn median(times: &[Duration]) -> Duration {
+    let mut sorted = times.to_vec();
+    sorted.sort_unstable();
+    let upper = sorted.len() / 2;
+    match sorted.get(upper) {
+        Some(&high) if sorted.len().is_multiple_of(2) => (sorted[upper - 1] + high) / 2,
+        Some(&middle) => middle,
+        None => Duration::ZERO,
+    }
+}
+
+/// Runs `task` on `photo` [`RUNS`] times, one after another, and words the median, the first run
+/// and the provider. Blocking: call it off the UI thread.
+fn run_ten(models: &VisionModels, task: VisionTask, photo: &Photo) -> Result<String, OnnxError> {
+    let image = RgbaView::new(photo.width, photo.height, &photo.pixels)?;
+    let loads = models.cache().load_count();
+    let mut times = Vec::with_capacity(RUNS);
+    let mut loaded = false;
+    for run in 0..RUNS {
+        let started = Instant::now();
+        match task {
+            VisionTask::Segmentation => drop(models.segment_subject(image)?),
+            VisionTask::FaceDetection => drop(models.detect_faces(image, None)?),
+            VisionTask::Depth => drop(models.estimate_depth(image)?),
+        }
+        times.push(started.elapsed());
+        if run == 0 {
+            loaded = models.cache().load_count() != loads;
+        }
+    }
+    let provider = models
+        .loaded_provider(task)
+        .map_or_else(|| "an unknown provider".to_owned(), |p| p.to_string());
+    let loaded = if loaded {
+        " (includes loading the model)"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "{}: median {} ms of {RUNS} runs, first {} ms{loaded} on {provider}",
+        task_label(task),
+        median(&times).as_millis(),
+        times.first().map_or(0, Duration::as_millis),
+    ))
 }
 
 fn slot(task: VisionTask) -> usize {
@@ -192,6 +271,7 @@ impl Component for VisionScreen {
             faces_for: 0,
             mask: RwSignal::new(None),
             depth: RwSignal::new(None),
+            bench: RwSignal::new(Bench::None),
         }
     }
 
@@ -284,8 +364,22 @@ impl Component for VisionScreen {
         .expand()
         .repaint_key(key);
 
-        let running = matches!(status, VisionStatus::Running(_));
+        let bench = state.bench.get();
+        let busy = matches!(status, VisionStatus::Running(_)) || matches!(bench, Bench::Running(_));
+        // "Run 10"'s line stands for the task and photo it timed, over the handle's last run.
+        let timed = match &bench {
+            Bench::Done {
+                task,
+                generation: of,
+                line,
+            } if shown.task() == Some(*task) && *of == generation => Some(line.clone()),
+            _ => None,
+        };
         let mut status_line = match &status {
+            _ if let Bench::Running(task) = bench => {
+                format!("Running {} {RUNS} times...", task_label(task))
+            }
+            _ if let Some(line) = timed => line,
             VisionStatus::Running(task) => format!("Running {}...", task_label(*task)),
             VisionStatus::Failed(message) => format!("Failed: {message}"),
             // The shown result's run: the handle reports each task's provider and time.
@@ -337,13 +431,14 @@ impl Component for VisionScreen {
         for model in VISION_CATALOG {
             let task = model.task;
             let installed = Services::installed(&stored, task);
-            let enabled = installed && photo.is_some() && !running;
+            let enabled = installed && photo.is_some() && !busy;
             actions = actions.child(
                 filled_button(task_label(task), move |s: &mut VisionState| {
                     let Some(photo) = s.photo.get() else {
                         return;
                     };
                     s.requested[slot(task)] = photo.generation;
+                    s.bench.set(Bench::None);
                     let vision = &s.services.vision;
                     let (pixels, w, h) = (photo.pixels, photo.width, photo.height);
                     s.show = match task {
@@ -372,6 +467,60 @@ impl Component for VisionScreen {
             }
         }
 
+        // Only what this build can run; a change drops the loaded sessions, so the next run of a
+        // task loads its model on the new choice.
+        let chosen = services.models.accelerator();
+        let mut measure = wrap().spacing(8.0).run_spacing(8.0);
+        for (label, accelerator) in [
+            ("Auto", Accelerator::Auto),
+            ("CPU", Accelerator::Cpu),
+            ("NNAPI", Accelerator::Nnapi),
+        ] {
+            if accelerator == Accelerator::Nnapi && !Provider::Nnapi.is_compiled_in() {
+                continue;
+            }
+            measure = measure.child(filter_chip(
+                label,
+                chosen == accelerator,
+                move |s: &mut VisionState, _| {
+                    if !s.busy() && accelerator != s.services.models.accelerator() {
+                        s.services.models.set_accelerator(accelerator);
+                        s.bench.set(Bench::None);
+                    }
+                },
+            ));
+        }
+        let can_time = shown
+            .task()
+            .is_some_and(|task| Services::installed(&stored, task))
+            && photo.is_some()
+            && !busy;
+        let run_10 = outlined_button("Run 10", |s: &mut VisionState| {
+            let (Some(task), Some(photo)) = (s.show.task(), s.photo.get()) else {
+                return;
+            };
+            if s.busy() {
+                return;
+            }
+            let (models, bench) = (Arc::clone(&s.services.models), s.bench);
+            bench.set(Bench::Running(task));
+            spawn_local(async move {
+                let generation = photo.generation;
+                let line = match spawn_blocking(move || run_ten(&models, task, &photo)).await {
+                    Ok(Ok(line)) => line,
+                    Ok(Err(err)) => format!("Failed: {err}"),
+                    Err(err) => format!("Failed: {err}"),
+                };
+                bench.set(Bench::Done {
+                    task,
+                    generation,
+                    line,
+                });
+            });
+        })
+        .enabled(can_time);
+        let measure = measure.child(run_10);
+
         Padding(
             EdgeInsets::all(12.0),
             column()
@@ -381,7 +530,27 @@ impl Component for VisionScreen {
                 .child(text(status_line))
                 .child(sources)
                 .child(actions)
+                .child(measure)
                 .child(hints),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_median_is_the_middle_of_the_sorted_times() {
+        let ms =
+            |n: &[u64]| -> Vec<Duration> { n.iter().copied().map(Duration::from_millis).collect() };
+        assert_eq!(median(&[]), Duration::ZERO);
+        assert_eq!(median(&ms(&[7])), Duration::from_millis(7));
+        assert_eq!(median(&ms(&[9, 1, 5])), Duration::from_millis(5));
+        // A slow first run does not move the median of the ten.
+        assert_eq!(
+            median(&ms(&[900, 10, 12, 11, 13, 10, 12, 11, 13, 10])),
+            Duration::from_micros(11_500)
+        );
     }
 }

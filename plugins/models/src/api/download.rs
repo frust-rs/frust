@@ -1,6 +1,7 @@
 //! [`DownloadTracker`]: one download's progress as signals.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use frust::{ReadSignal, RwSignal, Set, spawn_blocking};
 
@@ -20,7 +21,8 @@ use crate::store::ModelStore;
 /// 1. The first state is [`Running`](Self::Running), published before the call returns.
 /// 2. Then [`Verifying`](Self::Verifying) and `Running` may alternate: `Verifying` at most once
 ///    per file of the bundle, while that file is checked, and `Running` again when the next
-///    file starts. A file already stored is skipped and publishes nothing.
+///    file starts. A file already stored is skipped and publishes nothing. A wait before a
+///    request is repeated is `Running` too; [`DownloadTracker::retry_in`] tells it apart.
 /// 3. Exactly one terminal state, [`Done`](Self::Done), [`Cancelled`](Self::Cancelled) or
 ///    [`Failed`](Self::Failed), comes last. Nothing follows it until the next start.
 ///
@@ -102,6 +104,7 @@ pub struct DownloadTracker {
 enum Update {
     State(DownloadState),
     Progress(DownloadProgress),
+    RetryIn(Option<Duration>),
     /// The linked list's rescan, written before the `Done` that follows it.
     List(Scan),
 }
@@ -111,9 +114,11 @@ enum Update {
 struct Publisher {
     state: RwSignal<DownloadState>,
     progress: RwSignal<DownloadProgress>,
+    retry_in: RwSignal<Option<Duration>>,
     /// Read handles made once beside the writable signals, so an accessor allocates nothing.
     state_read: ReadSignal<DownloadState>,
     progress_read: ReadSignal<DownloadProgress>,
+    retry_in_read: ReadSignal<Option<Duration>>,
     observer: Option<StateObserver>,
     list: Option<ModelList>,
     inner: Arc<Mutex<Inner>>,
@@ -132,6 +137,8 @@ struct Inner {
     files: usize,
     /// The last state queued, kept here so the download thread never reads the signal.
     published: DownloadState,
+    /// The last wait queued.
+    retry_in: Option<Duration>,
 }
 
 impl Publisher {
@@ -149,6 +156,15 @@ impl Publisher {
         inner.published = state;
     }
 
+    /// Queues `retry_in` unless it is the last one queued. Called with the lock held.
+    fn publish_retry_in(&self, inner: &mut Inner, retry_in: Option<Duration>) {
+        if inner.retry_in == retry_in {
+            return;
+        }
+        self.outbox.push(Update::RetryIn(retry_in));
+        inner.retry_in = retry_in;
+    }
+
     /// Marks a download of `files` files as started: fresh progress and `Running`.
     fn begin(&self, inner: &mut Inner, files: usize) {
         inner.active = true;
@@ -159,6 +175,7 @@ impl Publisher {
             files,
             ..DownloadProgress::default()
         }));
+        self.publish_retry_in(inner, None);
         self.publish(inner, DownloadState::Running);
     }
 
@@ -186,6 +203,7 @@ impl Publisher {
                 }
             }
             Update::Progress(progress) => self.progress.set(progress),
+            Update::RetryIn(retry_in) => self.retry_in.set(retry_in),
             Update::List(scan) => {
                 if let Some(list) = &self.list {
                     list.apply(scan);
@@ -195,6 +213,7 @@ impl Publisher {
     }
 
     fn finish(&self, inner: &mut Inner, terminal: DownloadState) {
+        self.publish_retry_in(inner, None);
         self.publish(inner, terminal);
         inner.active = false;
         inner.cancel_requested = false;
@@ -218,12 +237,15 @@ impl DownloadTracker {
     pub fn new() -> Self {
         let state = RwSignal::new(DownloadState::Idle);
         let progress = RwSignal::new(DownloadProgress::default());
+        let retry_in = RwSignal::new(None);
         Self {
             publisher: Publisher {
                 state,
                 progress,
+                retry_in,
                 state_read: state.read_only(),
                 progress_read: progress.read_only(),
+                retry_in_read: retry_in.read_only(),
                 observer: None,
                 list: None,
                 inner: Arc::default(),
@@ -258,6 +280,13 @@ impl DownloadTracker {
     /// same signal and is cheap to call from `build`.
     pub fn progress(&self) -> ReadSignal<DownloadProgress> {
         self.publisher.progress_read
+    }
+
+    /// `Some` while the download waits to repeat a request the server answered `429` or
+    /// `503`: the length of that wait, as announced when it began (it does not count down).
+    /// `None` otherwise. Every call returns the same signal and is cheap to call from `build`.
+    pub fn retry_in(&self) -> ReadSignal<Option<Duration>> {
+        self.publisher.retry_in_read
     }
 
     /// Downloads `paths` from the Hub `repo` at `revision`, returning at once. The state is
@@ -368,6 +397,10 @@ impl DownloadTracker {
                 _ => None,
             };
             let mut inner = publisher.lock();
+            // Any other event means the wait is over.
+            if !matches!(event, DownloadEvent::Waiting { .. }) {
+                publisher.publish_retry_in(&mut inner, None);
+            }
             match event {
                 DownloadEvent::Started { total, files, .. } => {
                     inner.files = files;
@@ -391,6 +424,11 @@ impl DownloadTracker {
                         file_index,
                         files: inner.files,
                     }));
+                    publisher.publish(&mut inner, DownloadState::Running);
+                }
+                DownloadEvent::Waiting { retry_in_secs, .. } => {
+                    let wait = Duration::from_secs(retry_in_secs);
+                    publisher.publish_retry_in(&mut inner, Some(wait));
                     publisher.publish(&mut inner, DownloadState::Running);
                 }
                 DownloadEvent::Verifying { .. } => {
@@ -421,9 +459,11 @@ mod tests {
     fn accessors_return_the_same_signal_on_every_call() {
         let tracker = DownloadTracker::new();
         let (state, progress) = (tracker.state(), tracker.progress());
+        let retry_in = tracker.retry_in();
         for _ in 0..1000 {
             assert!(tracker.state() == state);
             assert!(tracker.progress() == progress);
+            assert!(tracker.retry_in() == retry_in);
         }
     }
 }

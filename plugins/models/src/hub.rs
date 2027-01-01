@@ -18,7 +18,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use ureq::http::Response;
@@ -248,9 +248,9 @@ pub struct HubFile {
 
 /// Blocking Hub client. Cheap to clone; clones share one connection pool.
 ///
-/// [`search`](Self::search), [`files`](Self::files), [`request_for`](Self::request_for) and
-/// [`request_for_main`](Self::request_for_main) wait on the network: call them from a worker
-/// thread such as `frust::spawn_blocking`, never from a component's handler or `build`. On iOS
+/// [`search`](Self::search), [`files`](Self::files), [`bundle_size`](Self::bundle_size),
+/// [`request_for`](Self::request_for) and [`request_for_main`](Self::request_for_main) wait on
+/// the network: call them from a worker thread such as `frust::spawn_blocking`, never from a component's handler or `build`. On iOS
 /// and macOS a call on the main thread fails with [`ModelsError::UiThread`].
 /// `DownloadTracker::start_hub` in `frust_models::api` is the non-blocking path for a component.
 #[derive(Clone)]
@@ -344,6 +344,44 @@ impl HubClient {
     /// [`HubError::CrossOriginPage`]. Blocks on the network; see the type's documentation for
     /// the UI-thread rule.
     pub fn files(&self, repo: &str, revision: &str) -> Result<Vec<HubFile>, ModelsError> {
+        let entries = self.tree(repo, revision)?;
+        Ok(entries
+            .into_iter()
+            .filter_map(RawTreeEntry::into_file)
+            .collect())
+    }
+
+    /// The total size in bytes of `paths` in `repo` at `revision`, as the repository listing
+    /// declares them, so an app can show how big a download is before starting it. A path named
+    /// twice counts twice. A path missing from the listing is [`HubError::NotFound`], and one
+    /// listed without a size is [`HubError::Json`].
+    ///
+    /// Blocks on the listing request and refuses the UI thread like [`HubClient::files`].
+    pub fn bundle_size(
+        &self,
+        repo: &str,
+        revision: &str,
+        paths: &[&str],
+    ) -> Result<u64, ModelsError> {
+        let entries = self.tree(repo, revision)?;
+        let mut total = 0u64;
+        for path in paths {
+            let entry = entries
+                .iter()
+                .find(|e| e.is_file() && e.path == *path)
+                .ok_or(HubError::NotFound)?;
+            let size = entry
+                .declared_size()
+                .ok_or_else(|| HubError::Json(format!("no size listed for {path}")))?;
+            total = total
+                .checked_add(size)
+                .ok_or_else(|| HubError::Json("listed sizes overflow".into()))?;
+        }
+        Ok(total)
+    }
+
+    /// Every entry of the listing of `repo` at `revision`, following its pagination.
+    fn tree(&self, repo: &str, revision: &str) -> Result<Vec<RawTreeEntry>, ModelsError> {
         refuse_ui_thread()?;
         check_repo(repo)?;
         let mut url = Some(format!(
@@ -352,7 +390,7 @@ impl HubClient {
             encode_segment(revision)
         ));
         let mut query = vec![("recursive", "true".to_owned())];
-        let mut files = Vec::new();
+        let mut entries = Vec::new();
         let mut pages = 0;
         while let Some(next) = url.take() {
             pages += 1;
@@ -362,7 +400,7 @@ impl HubClient {
             let (body, link) = self.get_json(&next, &query)?;
             query.clear();
             let raw: Vec<RawTreeEntry> = parse_json(&body)?;
-            files.extend(raw.into_iter().filter_map(RawTreeEntry::into_file));
+            entries.extend(raw);
             url = link.as_deref().and_then(next_link);
             if let Some(next) = &url
                 && !self.same_origin_as_base(next)
@@ -370,7 +408,7 @@ impl HubClient {
                 return Err(HubError::CrossOriginPage.into());
             }
         }
-        Ok(files)
+        Ok(entries)
     }
 
     /// The download URL of `path` in `repo` at `revision`.
@@ -424,6 +462,25 @@ impl HubClient {
         range_from: Option<u64>,
         if_range: Option<(&str, &str)>,
     ) -> Result<(Response<Body>, String), HubError> {
+        self.follow(Method::Get, url, query, range_from, if_range)
+    }
+
+    /// [`get`](Self::get) as a `HEAD`: the same URL, redirect and token rules, no body.
+    pub(crate) fn head(&self, url: &str) -> Result<Response<Body>, HubError> {
+        self.follow(Method::Head, url, &[], None, None)
+            .map(|(response, _)| response)
+    }
+
+    /// The redirect loop behind [`get_with_validator`](Self::get_with_validator) and
+    /// [`head`](Self::head).
+    fn follow(
+        &self,
+        method: Method,
+        url: &str,
+        query: &[(&str, String)],
+        range_from: Option<u64>,
+        if_range: Option<(&str, &str)>,
+    ) -> Result<(Response<Body>, String), HubError> {
         if self.token.is_some() {
             check_url(&self.base_url)?;
         }
@@ -440,7 +497,7 @@ impl HubClient {
                 .filter(|(origin, _)| Origin::parse(&current).is_some_and(|o| o.key() == *origin))
                 .map(|(_, value)| value);
             validator_sent |= validator.is_some();
-            let response = self.send(&current, query, range_from, validator, attach)?;
+            let response = self.send(method, &current, query, range_from, validator, attach)?;
             let Some(location) = redirect_location(&response) else {
                 let origin = Origin::parse(&current).map(|o| o.key()).unwrap_or_default();
                 if let Some((stored, _)) = if_range
@@ -466,13 +523,18 @@ impl HubClient {
     /// this hop; the caller decides, from the request's first URL and this hop's origin.
     fn send(
         &self,
+        method: Method,
         url: &str,
         query: &[(&str, String)],
         range_from: Option<u64>,
         if_range: Option<&str>,
         attach: bool,
     ) -> Result<Response<Body>, HubError> {
-        let mut request = self.agent.get(url);
+        let mut request = match method {
+            Method::Get => self.agent.get(url),
+            // `identity`: the length asked for is the file's, not a compressed body's.
+            Method::Head => self.agent.head(url).header("Accept-Encoding", "identity"),
+        };
         for (key, value) in query {
             request = request.query(*key, value);
         }
@@ -510,6 +572,13 @@ impl HubClient {
     }
 }
 
+/// The request methods this client sends.
+#[derive(Debug, Clone, Copy)]
+enum Method {
+    Get,
+    Head,
+}
+
 /// The `Location` of a redirect response; `None` for any other response.
 fn redirect_location(response: &Response<Body>) -> Option<String> {
     matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
@@ -538,15 +607,68 @@ pub(crate) fn check_status(response: &mut Response<Body>) -> Result<(), HubError
         403 => HubError::Forbidden,
         404 => HubError::NotFound,
         429 => HubError::RateLimited {
-            retry_after: header(response, "retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs),
+            retry_after: retry_after(response),
         },
         _ => HubError::Status {
             code,
             body_excerpt: excerpt(response),
         },
     })
+}
+
+/// The wait a response's `Retry-After` asks for; `None` when absent or unreadable.
+pub(crate) fn retry_after(response: &Response<Body>) -> Option<Duration> {
+    header(response, "retry-after").and_then(|v| parse_retry_after(&v, SystemTime::now()))
+}
+
+/// Reads a `Retry-After` value: whole seconds (a number too large for `u64` saturates) or an
+/// HTTP date, which gives the time from `now` until then, zero for a date already past.
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let date = UNIX_EPOCH.checked_add(Duration::from_secs(parse_http_date(value)?))?;
+    Some(date.duration_since(now).unwrap_or_default())
+}
+
+/// Seconds since the Unix epoch of an HTTP date in any of the three forms RFC 9110 names:
+/// `Sun, 06 Nov 1994 08:49:37 GMT`, `Sunday, 06-Nov-94 08:49:37 GMT` and
+/// `Sun Nov  6 08:49:37 1994`. The weekday is not checked.
+fn parse_http_date(value: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let fields: Vec<&str> = value.split_ascii_whitespace().collect();
+    let (day, month, year, time) = match fields[..] {
+        [_, day, month, year, time, "GMT"] => (day, month, year.parse::<u64>().ok()?, time),
+        [_, date, time, "GMT"] => {
+            let mut parts = date.split('-');
+            let (day, month) = (parts.next()?, parts.next()?);
+            let year = parts.next()?.parse::<u64>().ok().filter(|y| *y < 100)?;
+            let century = if year < 70 { 2000 } else { 1900 };
+            (day, month, century + year, time)
+        }
+        [_, month, day, time, year] => (day, month, year.parse::<u64>().ok()?, time),
+        _ => return None,
+    };
+    let day = day.parse::<u64>().ok().filter(|d| (1..=31).contains(d))?;
+    let month = MONTHS.iter().position(|m| *m == month)? as u64 + 1;
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let mut clock = time.split(':').map(|part| part.parse::<u64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since the epoch in the proleptic Gregorian calendar, counting years from March.
+    let year = if month <= 2 { year - 1 } else { year };
+    let year_of_era = year % 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = year / 400 * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 fn excerpt(response: &mut Response<Body>) -> String {
@@ -706,8 +828,7 @@ struct RawTreeEntry {
     #[serde(rename = "type", default)]
     kind: Option<String>,
     path: String,
-    #[serde(default)]
-    size: u64,
+    size: Option<u64>,
     lfs: Option<RawLfs>,
 }
 
@@ -718,11 +839,20 @@ struct RawLfs {
 }
 
 impl RawTreeEntry {
+    fn is_file(&self) -> bool {
+        self.kind.as_deref().is_none_or(|k| k == "file")
+    }
+
+    /// The content's size: the LFS object's, else the entry's own.
+    fn declared_size(&self) -> Option<u64> {
+        self.lfs.as_ref().and_then(|l| l.size).or(self.size)
+    }
+
     fn into_file(self) -> Option<HubFile> {
-        if self.kind.as_deref().is_some_and(|k| k != "file") {
+        if !self.is_file() {
             return None;
         }
-        let size = self.lfs.as_ref().and_then(|l| l.size).unwrap_or(self.size);
+        let size = self.declared_size().unwrap_or(0);
         Some(HubFile {
             path: self.path,
             size,
@@ -925,6 +1055,45 @@ mod tests {
             client.get("https://cdn.example/f", &[], None).err(),
             Some(HubError::InsecureUrl)
         );
+    }
+
+    #[test]
+    fn retry_after_forms() {
+        // 1994-11-06 08:49:37 UTC.
+        const AT: u64 = 784_111_777;
+        let now = UNIX_EPOCH + Duration::from_secs(AT - 90);
+        let parse = |v| parse_retry_after(v, now);
+        assert_eq!(parse(" 7 "), Some(Duration::from_secs(7)));
+        assert_eq!(
+            parse("99999999999999999999999"),
+            Some(Duration::from_secs(u64::MAX))
+        );
+        for date in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(parse(date), Some(Duration::from_secs(90)), "{date}");
+        }
+        assert_eq!(parse("Sat, 05 Nov 1994 08:49:37 GMT"), Some(Duration::ZERO));
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            parse_http_date("Tue, 29 Feb 2028 12:00:00 GMT"),
+            Some(1_835_438_400)
+        );
+        for bad in [
+            "",
+            "-1",
+            "1.5",
+            "soon",
+            "Sun, 06 Nov 1994 08:49:37 CET",
+            "Sun, 32 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 06 Foo 1994 08:49:37 GMT",
+            "Sun, 06 Nov 99999999999 08:49:37 GMT",
+        ] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

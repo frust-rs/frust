@@ -8,6 +8,13 @@
 //! and the part is promoted with [`ModelStore::finalize_file`]. A cancel keeps the part for a
 //! later resume; a size or digest mismatch deletes it.
 //!
+//! Before the first file request the job compares what is left to fetch, plus a margin, with
+//! the free space of the store's volume and fails with [`ModelsError::NotEnoughSpace`] when it
+//! does not fit; a request with a file of unknown size is not checked. A file request answered
+//! `429` or `503` is repeated, with the same range, after the wait `Retry-After` asks for (else
+//! 2 s, doubling), held between 1 s and 300 s and announced as [`DownloadEvent::Waiting`]. The
+//! sixth such answer for one file fails the download.
+//!
 //! A part file also gets a small resume sidecar holding the strong `ETag` (else the
 //! `Last-Modified`) of the response that began it, or of the first `206` that extended a part
 //! without one, with the URL and the origin that answered. A resume sends it as `If-Range` to
@@ -24,10 +31,10 @@
 //! while it runs.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,13 +44,53 @@ use ureq::Body;
 use ureq::http::Response;
 
 use crate::error::{HubError, ModelsError};
-use crate::hub::{HubClient, check_status, check_url, header, refuse_ui_thread};
+use crate::hub::{HubClient, check_status, check_url, header, refuse_ui_thread, retry_after};
 use crate::id::ModelId;
 use crate::store::{Claim, LocalModel, ModelManifest, ModelSource, ModelStore};
 
 const CHUNK: usize = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const PROGRESS_BYTES: u64 = 1024 * 1024;
+/// The least free space kept on top of the bytes to fetch; 1 percent of them when larger.
+const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
+/// `429` and `503` answers one file takes before the download fails.
+const MAX_THROTTLED: u32 = 6;
+/// How often a back-off wait looks for a cancel.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+/// What a job takes from its host and its clock, so a test can stand in for both.
+#[derive(Debug, Clone, Copy)]
+struct Tuning {
+    /// Free bytes on the volume holding a path.
+    available_bytes: fn(&Path) -> io::Result<u64>,
+    /// The first wait when the server names none.
+    base_delay: Duration,
+    min_wait: Duration,
+    max_wait: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            available_bytes: frust_paths::available_bytes,
+            base_delay: Duration::from_secs(2),
+            min_wait: Duration::from_secs(1),
+            max_wait: Duration::from_secs(300),
+        }
+    }
+}
+
+impl Tuning {
+    /// The wait before repeating a request that has been throttled `throttled` times.
+    fn wait_for(&self, retry_after: Option<Duration>, throttled: u32) -> Duration {
+        retry_after
+            .unwrap_or_else(|| {
+                let doublings = throttled.saturating_sub(1).min(31);
+                self.base_delay.saturating_mul(1 << doublings)
+            })
+            .clamp(self.min_wait, self.max_wait)
+    }
+}
 
 /// Receives the events of one download; see the module's sink contract.
 pub type DownloadSink = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
@@ -81,6 +128,9 @@ pub struct DownloadRequest {
 impl DownloadRequest {
     /// A single-file download of any URL. Only `https://` is accepted, or `http://` when the
     /// host is a loopback address; anything else is [`HubError::InsecureUrl`].
+    ///
+    /// Without a `size` the download is not checked against the free space before it starts,
+    /// as for any request holding a file of unknown size; a full disk then fails it midway.
     pub fn from_url(
         url: impl Into<String>,
         id: ModelId,
@@ -102,6 +152,14 @@ impl DownloadRequest {
             verified,
             max_bytes: None,
         })
+    }
+
+    /// The declared size of the whole bundle in bytes, to show before a download starts.
+    /// `None` when any file has no declared size (or the sizes overflow).
+    pub fn total_size(&self) -> Option<u64> {
+        self.items
+            .iter()
+            .try_fold(0u64, |total, item| total.checked_add(item.size?))
     }
 }
 
@@ -169,7 +227,8 @@ pub enum DownloadEvent {
         /// Number of files.
         files: usize,
     },
-    /// Bytes on disk so far. Sent at most every 100 ms or 1 MiB, and when a file completes.
+    /// Bytes on disk so far. Sent at most every 100 ms or 1 MiB, when a file completes and
+    /// when a wait ends.
     Progress {
         /// Bytes on disk.
         bytes: u64,
@@ -179,6 +238,15 @@ pub enum DownloadEvent {
         bytes_per_sec: u64,
         /// Index of the file being fetched.
         file_index: usize,
+    },
+    /// The server answered `429` or `503`; the file is requested again after this wait.
+    Waiting {
+        /// The wait in seconds, rounded up.
+        retry_in_secs: u64,
+        /// How many such answers this file has had, from 1.
+        attempt: u32,
+        /// The HTTP status, 429 or 503.
+        status: u16,
     },
     /// A file was received and is being checked.
     Verifying {
@@ -202,6 +270,29 @@ pub enum DownloadEvent {
 pub struct Downloader;
 
 impl Downloader {
+    /// The size of the file at `url` before downloading it, from one `HEAD` request's
+    /// `Content-Length`. `None` when the server names no length or refuses `HEAD` (`405`,
+    /// `501`); any other error status is a [`HubError`].
+    ///
+    /// The URL and its redirects follow the rules of a download ([`DownloadItem::url`]). No
+    /// token is sent. Blocks on the network and refuses the UI thread like
+    /// [`HubClient::files`].
+    pub fn probe_size(url: &str) -> Result<Option<u64>, ModelsError> {
+        refuse_ui_thread()?;
+        check_url(url)?;
+        let mut response = HubClient::new()?.head(url)?;
+        let code = response.status().as_u16();
+        if matches!(code, 405 | 501) {
+            return Ok(None);
+        }
+        check_status(&mut response)?;
+        Ok((200..300)
+            .contains(&code)
+            .then(|| header(&response, "content-length"))
+            .flatten()
+            .and_then(|v| v.trim().parse().ok()))
+    }
+
     /// Starts `request` on a new `frust-models-dl` thread and returns at once.
     ///
     /// Fails with [`ModelsError::Busy`] when another download or an import already targets one
@@ -212,6 +303,16 @@ impl Downloader {
         store: &ModelStore,
         request: DownloadRequest,
         sink: DownloadSink,
+    ) -> Result<DownloadHandle, ModelsError> {
+        Self::start_with(client, store, request, sink, Tuning::default())
+    }
+
+    fn start_with(
+        client: &HubClient,
+        store: &ModelStore,
+        request: DownloadRequest,
+        sink: DownloadSink,
+        tuning: Tuning,
     ) -> Result<DownloadHandle, ModelsError> {
         for item in &request.items {
             check_url(&item.url)?;
@@ -228,6 +329,7 @@ impl Downloader {
             request,
             sink,
             cancel: cancel.clone(),
+            tuning,
         };
         let thread = std::thread::Builder::new()
             .name("frust-models-dl".into())
@@ -253,7 +355,8 @@ impl std::fmt::Debug for DownloadHandle {
 }
 
 impl DownloadHandle {
-    /// Asks the download to stop at the next chunk. Partial files are kept.
+    /// Asks the download to stop at the next chunk, or at once when it waits to repeat a
+    /// request. Partial files are kept.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -308,6 +411,7 @@ struct Job {
     request: DownloadRequest,
     sink: DownloadSink,
     cancel: Arc<AtomicBool>,
+    tuning: Tuning,
 }
 
 fn now_unix() -> u64 {
@@ -501,6 +605,7 @@ impl Job {
             files: items.len(),
         });
         self.check_known_total(p)?;
+        self.check_free_space(&reused)?;
         let mut models = Vec::with_capacity(items.len());
         for (index, (item, stored)) in items.iter().zip(reused).enumerate() {
             match stored {
@@ -518,6 +623,39 @@ impl Job {
                 actual: p.known_total(),
             }),
             _ => Ok(()),
+        }
+    }
+
+    /// Fails when the store's volume cannot take what is left to fetch. `stored` marks the
+    /// files that are reused. Nothing is checked when a size is unknown or nothing is left, and
+    /// a volume that cannot be asked does not block the download.
+    fn check_free_space(&self, stored: &[Option<LocalModel>]) -> Result<(), ModelsError> {
+        let mut remaining = 0u64;
+        for (item, stored) in self.request.items.iter().zip(stored) {
+            let Some(size) = item.size else {
+                return Ok(());
+            };
+            if stored.is_none() {
+                let left = size.saturating_sub(self.usable_part_len(item));
+                remaining = remaining.saturating_add(left);
+            }
+        }
+        if remaining == 0 {
+            return Ok(());
+        }
+        let needed = remaining.saturating_add(SPACE_MARGIN.max(remaining.div_ceil(100)));
+        match (self.tuning.available_bytes)(self.store.root()) {
+            Ok(available) if needed > available => {
+                Err(ModelsError::NotEnoughSpace { needed, available })
+            }
+            Ok(_) => Ok(()),
+            Err(err) => {
+                static LOGGED: Once = Once::new();
+                LOGGED.call_once(|| {
+                    log::warn!("cannot read the free space, downloading without the check: {err}");
+                });
+                Ok(())
+            }
         }
     }
 
@@ -662,6 +800,7 @@ impl Job {
         p: &mut Progress,
     ) -> Result<(), ModelsError> {
         let PartState { file, hasher, len } = part;
+        let mut throttled = 0;
         for attempt in 1..=2 {
             let range_from = (*len > 0).then_some(*len);
             let if_range = resume
@@ -669,8 +808,7 @@ impl Job {
                 .filter(|_| range_from.is_some())
                 .map(|r| (r.origin.as_str(), r.validator.as_str()));
             let (mut response, origin) =
-                self.client
-                    .get_with_validator(&item.url, &[], range_from, if_range)?;
+                self.request_file(index, item, range_from, if_range, &mut throttled, p)?;
             let code = response.status().as_u16();
             let range = header(&response, "content-range").map(|v| content_range(&v));
             let total = match (code, range_from) {
@@ -736,6 +874,57 @@ impl Job {
             return self.copy_body(index, response, file, hasher, len, p);
         }
         Err(unexpected(0, "no usable response"))
+    }
+
+    /// Sends the file request and repeats it, unchanged, while the server answers `429` or
+    /// `503`. `throttled` counts those answers over the whole file; at [`MAX_THROTTLED`] the
+    /// answer is returned for the caller to fail with.
+    fn request_file(
+        &self,
+        index: usize,
+        item: &DownloadItem,
+        range_from: Option<u64>,
+        if_range: Option<(&str, &str)>,
+        throttled: &mut u32,
+        p: &mut Progress,
+    ) -> Result<(Response<Body>, String), ModelsError> {
+        loop {
+            let (response, origin) =
+                self.client
+                    .get_with_validator(&item.url, &[], range_from, if_range)?;
+            let status = response.status().as_u16();
+            if !matches!(status, 429 | 503) {
+                return Ok((response, origin));
+            }
+            *throttled += 1;
+            if *throttled >= MAX_THROTTLED {
+                return Ok((response, origin));
+            }
+            let wait = self.tuning.wait_for(retry_after(&response), *throttled);
+            // The connection is not held through the wait.
+            drop(response);
+            (self.sink)(DownloadEvent::Waiting {
+                retry_in_secs: wait.as_secs() + u64::from(wait.subsec_nanos() > 0),
+                attempt: *throttled,
+                status,
+            });
+            self.wait_unless_cancelled(wait)?;
+            self.report_progress(p, index);
+        }
+    }
+
+    fn wait_unless_cancelled(&self, wait: Duration) -> Result<(), ModelsError> {
+        let started = Instant::now();
+        loop {
+            if self.is_cancelled() {
+                return Err(ModelsError::Cancelled);
+            }
+            let left = wait.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(CANCEL_POLL));
+        }
     }
 
     /// What the resume sidecar of `item` says about its part file. An unreadable record is
@@ -835,9 +1024,13 @@ impl Job {
         let now = Instant::now();
         let due = now.duration_since(p.last_emit) >= PROGRESS_INTERVAL
             || p.bytes.saturating_sub(p.last_bytes) >= PROGRESS_BYTES;
-        if !(due || (file_done && p.bytes != p.last_bytes)) {
-            return;
+        if due || (file_done && p.bytes != p.last_bytes) {
+            self.report_progress(p, index);
         }
+    }
+
+    fn report_progress(&self, p: &mut Progress, index: usize) {
+        let now = Instant::now();
         let elapsed = now.duration_since(p.started).as_secs_f64();
         let bytes_per_sec = if elapsed > 0.0 {
             (p.transferred as f64 / elapsed) as u64
@@ -862,6 +1055,12 @@ fn unexpected(code: u16, why: &str) -> ModelsError {
     }
     .into()
 }
+
+/// The integration tests' loopback server, for the tests here that need a crate-private seam.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/http_fixture.rs"]
+mod http_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -890,6 +1089,211 @@ mod tests {
             Err(HubError::InsecureUrl)
         );
         assert_eq!(check_url("file:///etc/passwd"), Err(HubError::InsecureUrl));
+    }
+
+    #[test]
+    fn waits_double_and_are_clamped() {
+        let tuning = Tuning::default();
+        let secs = Duration::from_secs;
+        let waits: Vec<_> = (1..=5).map(|n| tuning.wait_for(None, n)).collect();
+        assert_eq!(waits, [secs(2), secs(4), secs(8), secs(16), secs(32)]);
+        assert_eq!(tuning.wait_for(Some(Duration::ZERO), 1), secs(1));
+        assert_eq!(tuning.wait_for(Some(secs(7)), 4), secs(7));
+        assert_eq!(tuning.wait_for(Some(secs(u64::MAX)), 1), secs(300));
+        assert_eq!(tuning.wait_for(None, u32::MAX), secs(300));
+    }
+
+    mod limits {
+        use super::super::http_fixture::{BLOB, Fixture};
+        use super::*;
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicUsize;
+
+        const MIB: u64 = 1024 * 1024;
+
+        struct Temp(PathBuf);
+
+        impl Temp {
+            fn new() -> Self {
+                static COUNTER: AtomicUsize = AtomicUsize::new(0);
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir()
+                    .join(format!("frust-models-limits-{}-{n}", std::process::id()));
+                fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+
+            fn store(&self) -> ModelStore {
+                ModelStore::with_root(self.0.clone()).unwrap()
+            }
+        }
+
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn id() -> ModelId {
+            "mirror/tiny/model.gguf".parse().unwrap()
+        }
+
+        fn request(fx: &Fixture, size: Option<u64>) -> DownloadRequest {
+            DownloadRequest::from_url(format!("{}/blobs/{BLOB}", fx.cdn), id(), None, size).unwrap()
+        }
+
+        fn stage_part(store: &ModelStore, bytes: &[u8]) {
+            let part = store.part_path_for(&id());
+            fs::create_dir_all(part.parent().unwrap()).unwrap();
+            fs::write(part, bytes).unwrap();
+        }
+
+        fn run(
+            store: &ModelStore,
+            request: DownloadRequest,
+            tuning: Tuning,
+        ) -> (Result<Vec<LocalModel>, ModelsError>, Vec<DownloadEvent>) {
+            let events: Arc<Mutex<Vec<DownloadEvent>>> = Arc::default();
+            let record = events.clone();
+            let sink: DownloadSink = Arc::new(move |e| record.lock().unwrap().push(e));
+            let client = HubClient::new().unwrap();
+            let result = Downloader::start_with(&client, store, request, sink, tuning)
+                .unwrap()
+                .wait();
+            let events = std::mem::take(&mut *events.lock().unwrap());
+            (result, events)
+        }
+
+        fn with_space(available_bytes: fn(&Path) -> io::Result<u64>) -> Tuning {
+            Tuning {
+                available_bytes,
+                ..Tuning::default()
+            }
+        }
+
+        fn no_space(_: &Path) -> io::Result<u64> {
+            Ok(0)
+        }
+
+        /// 2 MiB and the margin.
+        fn room_for_two_mib(_: &Path) -> io::Result<u64> {
+            Ok(2 * MIB + SPACE_MARGIN)
+        }
+
+        fn unanswerable(_: &Path) -> io::Result<u64> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        #[test]
+        fn a_download_that_cannot_fit_fails_before_any_request() {
+            let fx = Fixture::start();
+            let tmp = Temp::new();
+            let store = tmp.store();
+            let req = request(&fx, Some(3 * MIB));
+            let (result, events) = run(&store, req, with_space(room_for_two_mib));
+            let expected = (3 * MIB + SPACE_MARGIN, 2 * MIB + SPACE_MARGIN);
+            assert!(matches!(
+                result,
+                Err(ModelsError::NotEnoughSpace { needed, available })
+                    if (needed, available) == expected
+            ));
+            assert!(matches!(
+                events.last(),
+                Some(DownloadEvent::Error(ModelsError::NotEnoughSpace { needed, available }))
+                    if (*needed, *available) == expected
+            ));
+            assert!(fx.log().is_empty(), "{:?}", fx.log());
+            let text = result.unwrap_err().to_string();
+            assert!(text.contains(&expected.0.to_string()), "{text}");
+            assert!(text.contains(&expected.1.to_string()), "{text}");
+        }
+
+        #[test]
+        fn a_resumed_download_needs_only_the_remaining_bytes() {
+            let fx = Fixture::start();
+            let tmp = Temp::new();
+            let store = tmp.store();
+            stage_part(&store, &fx.file(BLOB).bytes[..MIB as usize]);
+            let req = request(&fx, Some(3 * MIB));
+            let (result, _) = run(&store, req, with_space(room_for_two_mib));
+            let models = result.unwrap();
+            assert_eq!(fs::read(&models[0].path).unwrap(), fx.file(BLOB).bytes);
+
+            // A stored file needs nothing, whatever the volume says.
+            let req = request(&fx, Some(3 * MIB));
+            run(&store, req, with_space(no_space)).0.unwrap();
+        }
+
+        #[test]
+        fn an_unknown_size_or_an_unanswerable_volume_skips_the_check() {
+            let fx = Fixture::start();
+            let tmp = Temp::new();
+            let store = tmp.store();
+            run(&store, request(&fx, None), with_space(no_space))
+                .0
+                .unwrap();
+            store.remove(&id()).unwrap();
+            let req = request(&fx, Some(3 * MIB));
+            run(&store, req, with_space(unanswerable)).0.unwrap();
+        }
+
+        fn quick() -> Tuning {
+            Tuning {
+                base_delay: Duration::from_millis(200),
+                min_wait: Duration::from_millis(1),
+                ..Tuning::default()
+            }
+        }
+
+        fn waits(events: &[DownloadEvent]) -> Vec<(u32, u16)> {
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    DownloadEvent::Waiting {
+                        attempt, status, ..
+                    } => Some((*attempt, *status)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_503_without_retry_after_waits_longer_each_time() {
+            let fx = Fixture::start();
+            let tmp = Temp::new();
+            fx.script(503, &[]);
+            fx.script(503, &[]);
+            let (result, events) = run(&tmp.store(), request(&fx, None), quick());
+            result.unwrap();
+            assert_eq!(waits(&events), [(1, 503), (2, 503)]);
+            let at: Vec<_> = fx.log().iter().map(|l| l.at).collect();
+            assert_eq!(at.len(), 3);
+            let (first, second) = (at[1] - at[0], at[2] - at[1]);
+            assert!(first >= Duration::from_millis(200), "{first:?}");
+            assert!(second >= Duration::from_millis(400), "{second:?}");
+            assert!(second > first, "{first:?} then {second:?}");
+        }
+
+        #[test]
+        fn the_sixth_503_fails_with_the_status_error() {
+            let fx = Fixture::start();
+            let tmp = Temp::new();
+            for _ in 0..6 {
+                fx.script(503, &[]);
+            }
+            let tuning = Tuning {
+                base_delay: Duration::from_millis(1),
+                ..quick()
+            };
+            let (result, events) = run(&tmp.store(), request(&fx, None), tuning);
+            assert!(matches!(
+                result,
+                Err(ModelsError::Hub(HubError::Status { code: 503, .. }))
+            ));
+            assert_eq!(waits(&events).len(), 5);
+            assert_eq!(fx.log().len(), 6);
+        }
     }
 
     mod resume {

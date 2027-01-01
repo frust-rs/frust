@@ -68,6 +68,20 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   tint instead of the secondary label colour.
   Migration: no code change; redo any screenshot baseline of a sheet, and check that the sheet's
   `tint` reads well as a button fill.
+- `frust-models`: a download now retries a 429 or 503 by itself before reporting the error. The file
+  request is repeated with the same range after the server's `Retry-After`, or 2 s doubling, each
+  wait held between 1 s and 300 s, and the sixth such answer for one file fails with the same error
+  as before. While it waits the job stays busy and sends `DownloadEvent::Waiting`.
+  `HubError::RateLimited::retry_after` is now also filled from a date-valued `Retry-After`, on
+  listing calls too, which are still not retried.
+  Migration: code that retried these errors itself should drop that, or count the waits against its
+  own limit; call `DownloadHandle::cancel` to give up sooner.
+- `frust-models`: a download whose files all have a declared size now fails before its first file
+  request with `ModelsError::NotEnoughSpace` when the bytes left to fetch, plus the larger of 64 MiB
+  and 1 percent, exceed the volume's free space, including where they alone would have fitted.
+  Migration: handle it as a full disk, and keep that margin free.
+- `frust-models`: a `ModelId` component ending in `.frust-verify.json` is now refused.
+  Migration: rename such a file before using it as a model.
 
 ### Added
 
@@ -144,6 +158,29 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   was not run, and neither was run on Linux, Windows or in a browser.
 - `frust-native-widgets`: `NativeSheetHost::drawn_presentations` turns the drawn alert and plain
   sheet off (on by default). View sheets are unaffected, and it does nothing on Android and iOS.
+- `frust-models`: `ModelStore::import_moving` and `import_verified_moving` import a file and consume
+  the source, renaming it on the store's volume instead of copying it.
+- `frust-models`: `ModelStore::verify` and `verify_fresh`, with `Verification` (`Verified`,
+  `Unverifiable`, `Mismatch`), re-check a stored file against its manifest; `verify` caches the
+  result by size and modification time.
+- `frust-models`: `HubClient::bundle_size`, `DownloadRequest::total_size` and
+  `Downloader::probe_size` give a download's size before it starts.
+- `frust-models`: `ModelsError::NotEnoughSpace`, `DownloadEvent::Waiting` and
+  `DownloadTracker::retry_in` (see Breaking).
+- `frust-onnx`: `SessionOptions::with_untrusted` (field `untrusted`) with `UntrustedLimits`, and
+  `OnnxError::TooLarge` and `DeadlineExceeded`, limit a model's size, tensor sizes and run time on
+  the CPU. A model that references external data is refused with `OnnxError::Load`. It is not a
+  sandbox (see the plugin README).
+- `frust-onnx`: `VisionModels::require_verified` and `VisionHandle::require_verified` (off by
+  default), with `OnnxError::ModelMismatch` and `ModelUnverifiable`.
+- `frust-onnx`: `Accelerator::Nnapi` and `Provider::Nnapi` (arm64 Android, only when asked for,
+  unmeasured; NNAPI is deprecated from Android 15), and `VisionModels::accelerator` and
+  `set_accelerator`.
+- `frust-onnx`: `VisionModels::segment_subject_raw` and `RawPlane` give the subject plane before it
+  is rescaled, with the model output's extremes.
+- `frust-onnx`: `VisionCancel`, the `segment_subject_with`, `segment_subject_raw_with`,
+  `estimate_depth_with` and `detect_faces_with` variants, and `VisionHandle::cancel`. A cancel takes
+  effect at a node boundary.
 
 ### Changed
 
