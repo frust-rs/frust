@@ -152,7 +152,8 @@
 //! names no drag-specific role — wrapping the child as its one accesskit
 //! child. The label names a noun this source *is*, never a verb `Click`
 //! might not perform: `"Draggable"` while idle, with a short description
-//! (`"Press Enter to lift"`) naming the keyboard chord; `"Dragging"` while a
+//! (`"Press Enter to lift"`) naming the keyboard chord, published on every
+//! target but Android and iOS; `"Dragging"` while a
 //! *pointer* session is in flight; `"Drop"` while this source's own
 //! *keyboard* session is live — the one state in which `Click` really does
 //! drop it. The richer surface the lift/cycle/drop verbs above would ideally
@@ -255,6 +256,16 @@ const PLACEHOLDER_FILL: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0x14);
 /// [`SourceFeedback::Placeholder`]'s corner radius with no theme threaded;
 /// themed, it uses the shape scale's `small` radius.
 const PLACEHOLDER_RADIUS: f64 = 8.0;
+
+/// The idle source's description, naming the keyboard chord that lifts it.
+const LIFT_HINT: &str = "Press Enter to lift";
+
+/// The description a drag source publishes. A touch platform gets none, since
+/// a hardware keyboard is not the expected way to lift there, and neither does
+/// a source with a session in flight.
+fn lift_hint(touch_platform: bool, dragging: bool) -> Option<&'static str> {
+    (!touch_platform && !dragging).then_some(LIFT_HINT)
+}
 
 /// How a press on a [`draggable()`] becomes a drag. See the [module
 /// docs](self#initiation).
@@ -1207,13 +1218,15 @@ impl<State: 'static, T: 'static> Widget for DraggableWidget<State, T> {
         } else {
             "Draggable"
         };
+        let touch_platform = cfg!(any(target_os = "android", target_os = "ios"));
+        let hint = lift_hint(touch_platform, dragging);
         ctx.push_container(
             Role::Button,
             |node| {
                 node.add_action(Action::Click);
                 node.set_label(label);
-                if !dragging {
-                    node.set_description("Press Enter to lift");
+                if let Some(hint) = hint {
+                    node.set_description(hint);
                 }
             },
             |ctx| self.child.borrow().semantics_child(ctx),
@@ -2400,6 +2413,14 @@ mod tests {
             Some("Drop"),
             "a live keyboard session labels Click honestly: it drops"
         );
+    }
+
+    #[test]
+    fn the_lift_hint_is_published_only_for_an_idle_source_off_touch_platforms() {
+        assert_eq!(lift_hint(true, false), None);
+        assert_eq!(lift_hint(false, false), Some("Press Enter to lift"));
+        assert_eq!(lift_hint(true, true), None);
+        assert_eq!(lift_hint(false, true), None);
     }
 
     /// Where `perform_accessibility_action`'s `Action::Click` synthesizes its

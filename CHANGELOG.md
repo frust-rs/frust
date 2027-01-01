@@ -27,9 +27,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   query field, with or without Shift, so they do not move the caret or select there. The left and
   right arrows still do.
 - Android: a semantics `hint` is now exposed to assistive technology. A text field gets it as hint
-  text, and any other node gets ", <hint>" appended to its content description (the hint alone when
-  the node has no label or text). A UI test that matches a content description exactly must match
-  the label as a prefix or include the hint. What TalkBack speaks was not heard on a device.
+  text. A node that is itself a live region is left unchanged (a node inside one keeps its hint), and
+  so is a node with children and no label or text of its own. Any other node gets ", <hint>"
+  appended to its content description (the hint alone when the node has no label or text). A UI
+  test that matches a content description exactly must match the label as a prefix or include the
+  hint. What TalkBack speaks was not heard on a device.
+- `frust-widgets`: a drag source no longer publishes the hint "Press Enter to lift" on Android and
+  iOS. Other targets still publish it.
+  Migration: a UI test on those targets that expects that description on a drag source drops it.
 - `frust-widgets`: once a `GestureDetector`'s vertical or horizontal drag is recognised, enclosing
   scroll surfaces on the other axis are held off until the press ends. Before, drift past the
   scroll's slop took the press and cancelled the drag. This affects a press where a child's vertical
