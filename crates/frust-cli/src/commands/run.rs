@@ -96,7 +96,8 @@ fn run_in_with_hooks(
 
 /// [`run_in_with_hooks`] for the project at `project_dir`, with the sink for
 /// the CLI-version warning injected so a test can read it. The warning comes
-/// once, after the flag checks and before any lane.
+/// once, after the flag checks and before any lane. Several attached Android
+/// devices are asked about on the process's own terminal.
 #[allow(clippy::too_many_arguments)]
 fn run_in_project(
     runner: &dyn ProcessRunner,
@@ -109,6 +110,52 @@ fn run_in_project(
     hooks: RunHooks,
     project_dir: &Path,
     on_note: &mut dyn FnMut(&str),
+) -> Result<u8> {
+    run_in_terminal(
+        runner,
+        build_args,
+        device_id,
+        watch,
+        no_hot,
+        verbose,
+        no_open,
+        hooks,
+        project_dir,
+        on_note,
+        Terminal {
+            interactive: android_run::stdout_is_tty(),
+            // A reader of its own, not a `StdinLock`: nothing stays locked
+            // once the answer is read.
+            input: &mut std::io::BufReader::new(std::io::stdin()),
+            out: &mut std::io::stdout(),
+        },
+    )
+}
+
+/// What the device prompt reads and writes.
+struct Terminal<'a> {
+    /// Whether there is someone to ask; otherwise the devices are listed.
+    interactive: bool,
+    /// Where the answer comes from.
+    input: &'a mut dyn BufRead,
+    /// Where the device list and the question go.
+    out: &'a mut dyn Write,
+}
+
+/// [`run_in_project`] with the device prompt's [`Terminal`] injected.
+#[allow(clippy::too_many_arguments)]
+fn run_in_terminal(
+    runner: &dyn ProcessRunner,
+    build_args: BuildFlags,
+    device_id: Option<String>,
+    watch: bool,
+    no_hot: bool,
+    verbose: bool,
+    no_open: bool,
+    hooks: RunHooks,
+    project_dir: &Path,
+    on_note: &mut dyn FnMut(&str),
+    terminal: Terminal<'_>,
 ) -> Result<u8> {
     // `--watch -d web` has no watch loop at all (the browser lane serves
     // files; nothing relaunches it), so it is refused up front, before
@@ -236,14 +283,24 @@ fn run_in_project(
             &extra_features,
             debug_signed,
         ),
-        DeviceSelection::Ambiguous(candidates) => select_from_prompt(
-            runner,
-            project_dir,
-            &candidates,
-            &info,
-            &extra_features,
-            debug_signed,
-        ),
+        DeviceSelection::Ambiguous(candidates) => {
+            let Terminal {
+                interactive,
+                input,
+                out,
+            } = terminal;
+            match select_from_prompt(&candidates, interactive, input, out)? {
+                Some(device) => run_on_device(
+                    runner,
+                    project_dir,
+                    device,
+                    &info,
+                    &extra_features,
+                    debug_signed,
+                ),
+                None => Ok(1),
+            }
+        }
         DeviceSelection::Error(message) => bail!(message),
     }
 }
@@ -2405,44 +2462,41 @@ fn relaunch_loop(
     relaunch_loop_with(relauncher, &tick_rx, debounce, current, on_line)
 }
 
-fn select_from_prompt(
-    runner: &dyn ProcessRunner,
-    project_dir: &Path,
-    candidates: &[Device],
-    info: &BuildInfo,
-    extra_features: &[String],
-    debug_signed: bool,
-) -> Result<u8> {
-    if !android_run::stdout_is_tty() {
-        println!("Multiple Android devices connected; pass -d <id> to select one:");
+/// Asks which of several Android devices to run on. Without an interactive
+/// terminal it lists them, names `-d`, and answers `None`. An answer that
+/// names no listed device is an error; the question is not repeated.
+fn select_from_prompt<'a>(
+    candidates: &'a [Device],
+    interactive: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<Option<&'a Device>> {
+    const WRITING: &str = "writing the device prompt";
+    if !interactive {
+        writeln!(
+            out,
+            "Multiple Android devices connected; pass -d <id> to select one:"
+        )
+        .context(WRITING)?;
         for device in candidates {
-            println!("  {} ({})", device.name, device.id);
+            writeln!(out, "  {} ({})", device.name, device.id).context(WRITING)?;
         }
-        return Ok(1);
+        return Ok(None);
     }
 
     for (i, device) in candidates.iter().enumerate() {
-        println!("{}. {} ({})", i + 1, device.name, device.id);
+        writeln!(out, "{}. {} ({})", i + 1, device.name, device.id).context(WRITING)?;
     }
-    print!("Select a device [1-{}]: ", candidates.len());
-    std::io::stdout().flush().ok();
+    write!(out, "Select a device [1-{}]: ", candidates.len()).context(WRITING)?;
+    out.flush().ok();
 
-    let mut input = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut input)
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
         .context("reading device selection")?;
-    let index = android_run::parse_prompt_selection(&input, candidates.len())
+    let index = android_run::parse_prompt_selection(&answer, candidates.len())
         .map_err(|err| anyhow::anyhow!(err))?;
-
-    run_on_device(
-        runner,
-        project_dir,
-        &candidates[index],
-        info,
-        extra_features,
-        debug_signed,
-    )
+    Ok(Some(&candidates[index]))
 }
 
 /// Drives the full, mode/flavor-aware Android pipeline on `device` —
@@ -4216,7 +4270,7 @@ mod tests {
     /// A project whose lockfile resolves `frust-ui` at `version`.
     fn project_locked_at(tag: &str, version: &str) -> std::path::PathBuf {
         let dir = wiring_project(tag);
-        super::super::doctor::write_locked_app(&dir, version);
+        crate::commands::test_support::write_locked_app(&dir, version);
         dir
     }
 
@@ -4299,6 +4353,140 @@ mod tests {
                 assert_eq!(runner.recorded_cwd(), Some(dir.clone()));
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- several Android devices ----------------------------------------
+
+    /// A runner whose `adb devices -l` lists two devices.
+    fn adb_lists_two_androids() -> FakeProcessRunner {
+        FakeProcessRunner::new().with(
+            "adb devices -l",
+            Output {
+                success: true,
+                stdout: "List of devices attached\n\
+                         FAKE-ONE  device product:fake model:First_Phone device:fake transport_id:1\n\
+                         FAKE-TWO  device product:fake model:Second_Phone device:fake transport_id:2\n"
+                    .to_string(),
+                stderr: String::new(),
+            },
+        )
+    }
+
+    fn two_androids() -> Vec<Device> {
+        [("FAKE-ONE", "First Phone"), ("FAKE-TWO", "Second Phone")]
+            .map(|(id, name)| Device {
+                id: id.to_string(),
+                name: name.to_string(),
+                ..fake_android()
+            })
+            .to_vec()
+    }
+
+    /// `frust run` with no `-d` for the project at `dir`, its prompt reading
+    /// `answer`: the run's result and what the prompt printed.
+    fn run_prompted(
+        runner: &FakeProcessRunner,
+        dir: &Path,
+        interactive: bool,
+        answer: &str,
+    ) -> (Result<u8>, String) {
+        let mut input = answer.as_bytes();
+        let mut out = Vec::new();
+        let result = run_in_terminal(
+            runner,
+            BuildFlags::default(),
+            None,
+            false,
+            false,
+            false,
+            false,
+            RunHooks::fake(),
+            dir,
+            &mut |_| {},
+            Terminal {
+                interactive,
+                input: &mut input,
+                out: &mut out,
+            },
+        );
+        (result, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_non_interactive_run_lists_the_devices_and_exits_1() {
+        let dir = wiring_project("prompt-list");
+        let (result, out) = run_prompted(&adb_lists_two_androids(), &dir, false, "2\n");
+        assert_eq!(result.unwrap(), 1);
+        assert_eq!(
+            out,
+            "Multiple Android devices connected; pass -d <id> to select one:\n  \
+             First Phone (FAKE-ONE)\n  Second Phone (FAKE-TWO)\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_to_the_device_prompt_selects_that_device() {
+        let devices = two_androids();
+        for (answer, expected) in [("1\n", 0), ("2\n", 1), (" 2 ", 1)] {
+            let mut out = Vec::new();
+            let chosen =
+                select_from_prompt(&devices, true, &mut answer.as_bytes(), &mut out).unwrap();
+            assert_eq!(chosen, Some(&devices[expected]), "{answer:?}");
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "1. First Phone (FAKE-ONE)\n2. Second Phone (FAKE-TWO)\n\
+                 Select a device [1-2]: "
+            );
+        }
+    }
+
+    /// One question, no retry: anything but a listed number ends the run, a
+    /// closed input included.
+    #[test]
+    fn an_invalid_answer_to_the_device_prompt_is_an_error() {
+        let dir = wiring_project("prompt-invalid");
+        for (answer, message) in [
+            ("two\n", "`two` is not a number"),
+            ("0\n", "enter a number between 1 and 2"),
+            ("3\n", "enter a number between 1 and 2"),
+            ("3\n1\n", "enter a number between 1 and 2"),
+            ("", "`` is not a number"),
+        ] {
+            let (result, _) = run_prompted(&adb_lists_two_androids(), &dir, true, answer);
+            assert_eq!(result.unwrap_err().to_string(), message, "{answer:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The device picked at the prompt runs the project the command was
+    /// given: its Android wiring is the one refreshed, and its missing
+    /// `frust.toml` is what stops the pipeline.
+    #[test]
+    fn the_device_prompt_runs_the_project_directory() {
+        let dir = wiring_project("prompt-project-dir");
+        let shell = dir.join("shells/frust-shell-android");
+        std::fs::create_dir_all(shell.join(platform_wiring::ANDROID_EMBEDDING_REL)).unwrap();
+        let manifest = shell.join("Cargo.toml").display().to_string();
+        let runner = adb_lists_two_androids().with(
+            metadata_key(&dir),
+            Output {
+                success: true,
+                stdout: format!(
+                    r#"{{"packages":[{{"name":"frust-shell-android","manifest_path":"{}"}}]}}"#,
+                    manifest.replace('\\', "\\\\")
+                ),
+                stderr: String::new(),
+            },
+        );
+
+        let (result, _) = run_prompted(&runner, &dir, true, "2\n");
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("frust.toml"), "{err}");
+        let properties = std::fs::read_to_string(dir.join("android/gradle.properties")).unwrap();
+        assert!(!properties.contains("unresolved"), "{properties}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

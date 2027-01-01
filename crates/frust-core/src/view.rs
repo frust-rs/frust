@@ -10,9 +10,12 @@
 
 use std::any::Any;
 
+use kurbo::Size;
+
 use crate::event::EventCtx;
 use crate::finals::FinalCallbacks;
-use crate::widget::Widget;
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCtx, PaintCtx, PaintScene, Widget};
 
 /// Bitflags describing what work a [`View::rebuild`] pass invalidated; combine with `|`.
 ///
@@ -232,6 +235,17 @@ pub trait View<State: 'static>: 'static {
     fn message(&self, _element: &mut Self::Element, _state: &mut State) {}
 }
 
+/// Holds an [`AnyView`] slot while a type swap builds the replacement: zero size, draws nothing.
+struct SwapPlaceholder;
+
+impl Widget for SwapPlaceholder {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::ZERO)
+    }
+
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+}
+
 /// Object-safe mirror of [`View`], the erased backing of [`AnyView`]; `as_any` lets a rebuild downcast the previous view.
 trait ErasedView<State: 'static>: 'static {
     fn dyn_build(&self, ctx: &mut BuildCtx<'_>) -> Box<dyn Widget>;
@@ -267,7 +281,12 @@ impl<State: 'static, V: View<State>> ErasedView<State> for V {
                 .expect("erased element type matches its originating view");
             self.rebuild(prev, element, ctx)
         } else {
+            // The old widget is torn down first: a replacement may claim in `build` what the
+            // old view gives up in `teardown`. The placeholder is there for a build that
+            // panics: the old view is kept and may be torn down again on this slot, where
+            // `dyn_teardown` finds another element type and does nothing.
             prev.dyn_teardown(element, ctx);
+            *element = Box::new(SwapPlaceholder);
             *element = self.dyn_build(ctx);
             ChangeFlags::LAYOUT | ChangeFlags::PAINT
         }
@@ -591,6 +610,82 @@ mod tests {
         assert_eq!(torn.get(), 1, "old view should be torn down exactly once");
         assert!((*element).downcast_mut::<WidgetB>().is_some());
         assert!((*element).downcast_mut::<WidgetA>().is_none());
+    }
+
+    /// Logs `build <tag>` and `teardown <tag>`; `T` makes the two view types distinct.
+    struct Logged<const T: char>(Rc<std::cell::RefCell<Vec<String>>>);
+    impl<const T: char> View<()> for Logged<T> {
+        type Element = WidgetB;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> WidgetB {
+            self.0.borrow_mut().push(format!("build {T}"));
+            WidgetB
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut WidgetB,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+        fn teardown(&self, _element: &mut WidgetB, _ctx: &mut BuildCtx<'_>) {
+            self.0.borrow_mut().push(format!("teardown {T}"));
+        }
+    }
+
+    #[test]
+    fn any_view_type_swap_tears_the_old_widget_down_before_building_the_new_one() {
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(Logged::<'a'>(Rc::clone(&log)));
+        let mut element = prev.build(&mut ctx);
+        let next = any(Logged::<'b'>(Rc::clone(&log)));
+        next.rebuild(&prev, &mut element, &mut ctx);
+
+        assert_eq!(*log.borrow(), ["build a", "teardown a", "build b"]);
+    }
+
+    /// A view whose build panics.
+    struct BrokenBuild;
+    impl View<()> for BrokenBuild {
+        type Element = WidgetB;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> WidgetB {
+            panic!("the new view broke")
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut WidgetB,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    #[test]
+    fn any_view_type_swap_whose_build_panics_tears_the_old_widget_down_once() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let torn = Rc::new(Cell::new(0));
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(ViewA {
+            n: 7,
+            torn: torn.clone(),
+        });
+        let mut element = prev.build(&mut ctx);
+        let next = any(BrokenBuild);
+        catch_unwind(AssertUnwindSafe(|| {
+            next.rebuild(&prev, &mut element, &mut ctx)
+        }))
+        .expect_err("the new view's build panics");
+        assert_eq!(torn.get(), 1);
+
+        prev.teardown(&mut element, &mut ctx);
+        assert_eq!(torn.get(), 1, "the old widget is gone from the slot");
     }
 
     #[test]

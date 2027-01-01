@@ -9,8 +9,8 @@
 //!
 //! The line is `frust: panic at <file>:<line>:<col> on thread '<name>': <message>`. The message
 //! is the payload when it is a `&str` or `String`, else a fixed placeholder, and it is cut at
-//! [`MAX_PAYLOAD_BYTES`]. The formatting is pure and host-tested; [`install_once`] is called
-//! from `JNI_OnLoad`, right after the logger comes up.
+//! [`frust_shell_common::MAX_PAYLOAD_BYTES`]. The formatting is pure and host-tested;
+//! [`install_once`] is called from `JNI_OnLoad`, right after the logger comes up.
 //!
 //! The hook logs the panic message as well as the location, in every build mode, so a panic
 //! message that embeds user data reaches the device log; apps should not put secrets in panic
@@ -21,46 +21,13 @@ use std::any::Any;
 use std::panic::{self, PanicHookInfo};
 use std::sync::Once;
 
-/// The longest payload kept; a longer one is cut on a char boundary and marked.
-pub(crate) const MAX_PAYLOAD_BYTES: usize = 1024;
-
-/// Stands in for a payload that is neither `&str` nor `String`.
-pub(crate) const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
+use frust_shell_common::payload_text;
 
 /// The thread name when the panicking thread has none.
 const UNNAMED_THREAD: &str = "<unnamed>";
 
 /// The location text when the panic carries none.
 const UNKNOWN_LOCATION: &str = "<unknown location>";
-
-/// The payload as text: `&str` and `String` verbatim, anything else the placeholder. Newlines and
-/// carriage returns become a literal `\n` and `\r` so the report stays one logcat line, and the
-/// result is truncated.
-fn payload_text(payload: &(dyn Any + Send)) -> String {
-    let raw = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or(NON_STRING_PAYLOAD);
-    let mut out = String::with_capacity(raw.len().min(MAX_PAYLOAD_BYTES) + 16);
-    for ch in raw.chars() {
-        let escape = match ch {
-            '\n' => Some("\\n"),
-            '\r' => Some("\\r"),
-            _ => None,
-        };
-        let add = escape.map_or(ch.len_utf8(), str::len);
-        if out.len() + add > MAX_PAYLOAD_BYTES {
-            out.push_str("...");
-            break;
-        }
-        match escape {
-            Some(escape) => out.push_str(escape),
-            None => out.push(ch),
-        }
-    }
-    out
-}
 
 /// The one-line report for a panic.
 pub(crate) fn format_panic(
@@ -111,6 +78,7 @@ pub(crate) fn install_once() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frust_shell_common::{MAX_PAYLOAD_BYTES, NON_STRING_PAYLOAD};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

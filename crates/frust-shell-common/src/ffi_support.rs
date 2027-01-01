@@ -14,6 +14,8 @@ use frust_core::insets::{
 };
 use kurbo::Size;
 
+use crate::AppTree;
+
 /// Sanitize a raw density (e.g. a JNI `jfloat`) into a scale safe to divide or
 /// multiply by: finite and strictly positive, else the `1.0` fallback.
 ///
@@ -390,19 +392,25 @@ impl WindowMetricsPublisher {
 
 /// The longest panic message logged; a longer one is cut on a char boundary and
 /// marked with `...`.
-const MAX_PAYLOAD_BYTES: usize = 1024;
+///
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
+pub const MAX_PAYLOAD_BYTES: usize = 1024;
 
 /// Stands in for a payload that is neither `&str` nor `String`.
-const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
+///
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
+pub const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
 
 /// A caught panic's payload as one line of text: `&str` and `String` verbatim,
 /// anything else a placeholder, newlines and carriage returns turned into a
-/// literal `\n` and `\r`, cut at [`MAX_PAYLOAD_BYTES`].
+/// literal `\n` and `\r`, cut at [`MAX_PAYLOAD_BYTES`] and then marked with
+/// `...`.
 ///
-/// The twin is `payload_text` in `frust-shell-android`'s `panic_hook.rs`, which
-/// compiles on the host, where that shell does not depend on this crate; change
-/// both together.
-fn payload_text(payload: &(dyn Any + Send)) -> String {
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
+pub fn payload_text(payload: &(dyn Any + Send)) -> String {
     let raw = payload
         .downcast_ref::<&str>()
         .copied()
@@ -457,22 +465,18 @@ pub fn guard<T>(what: &str, default: T, f: impl FnOnce() -> T) -> T {
 /// Without this the unwind would drop the poisoned root together with the
 /// half-built handle, no frame would ever run, and the screen would stay blank.
 ///
-/// `rebuild` drives `app`; `poisoned` then tells whether `app`'s root recorded
-/// the failure (`RenderRoot::rebuild_failure`). A contained panic is logged once
-/// at `error`, its payload as text by [`guard`]'s rule. A panic that did not
-/// poison the root is resumed unlogged, for the [`guard`] around the entry
-/// point. Under `panic = "abort"` nothing is caught.
-pub fn contain_first_rebuild<A: ?Sized>(
-    app: &mut A,
-    rebuild: impl FnOnce(&mut A),
-    poisoned: impl FnOnce(&A) -> bool,
-) {
+/// [`AppTree::rebuild`] drives `app`; [`AppTree::rebuild_failure`] then tells
+/// whether its root recorded the failure. A contained panic is logged once at
+/// `error`, its payload as text by [`payload_text`]. A panic that did not poison
+/// the root is resumed unlogged, for the [`guard`] around the entry point. Under
+/// `panic = "abort"` nothing is caught.
+pub fn contain_first_rebuild(app: &mut dyn AppTree) {
     // Unwind safety: a poisoned root is never diffed again, only torn down, and
     // any other half-updated state goes with the unwind that is resumed here.
-    let Err(payload) = catch_unwind(AssertUnwindSafe(|| rebuild(app))) else {
+    let Err(payload) = catch_unwind(AssertUnwindSafe(|| app.rebuild())) else {
         return;
     };
-    if !poisoned(app) {
+    if app.rebuild_failure().is_none() {
         resume_unwind(payload);
     }
     let message = payload_text(&*payload);
@@ -1218,27 +1222,140 @@ mod tests {
         );
     }
 
-    /// Stands in for an app tree: whether its root is poisoned, and its rebuilds.
+    /// What a [`FakeApp`]'s rebuild does.
     #[derive(Default)]
-    struct FakeApp {
-        poisoned: bool,
-        rebuilds: usize,
+    enum FakeRebuild {
+        #[default]
+        Succeeds,
+        /// Records a failure on the tree, then panics.
+        PoisonsAndPanics,
+        /// Panics with the root left healthy.
+        Panics,
     }
 
-    fn first_rebuild(app: &mut FakeApp, rebuild: impl FnOnce(&mut FakeApp)) {
-        contain_first_rebuild(app, rebuild, |app| app.poisoned);
+    /// Stands in for an app tree: what its rebuild does, how often it ran, and
+    /// the failure its root recorded. Only those two methods are reachable.
+    #[derive(Default)]
+    struct FakeApp {
+        on_rebuild: FakeRebuild,
+        rebuilds: usize,
+        failure: Option<frust_core::RebuildFailure>,
+    }
+
+    impl FakeApp {
+        fn new(on_rebuild: FakeRebuild) -> Self {
+            Self {
+                on_rebuild,
+                ..Self::default()
+            }
+        }
+    }
+
+    impl AppTree for FakeApp {
+        fn rebuild(&mut self) {
+            self.rebuilds += 1;
+            match self.on_rebuild {
+                FakeRebuild::Succeeds => {}
+                FakeRebuild::PoisonsAndPanics => {
+                    self.failure = Some(frust_core::RebuildFailure {
+                        message: "the page broke".to_string(),
+                        during: frust_core::RebuildStage::Build,
+                    });
+                    panic!("the page broke");
+                }
+                FakeRebuild::Panics => panic!("not the root"),
+            }
+        }
+        fn rebuild_failure(&self) -> Option<&frust_core::RebuildFailure> {
+            self.failure.as_ref()
+        }
+        fn take_change_flags(&mut self) -> frust_core::view::ChangeFlags {
+            unimplemented!()
+        }
+        fn has_pending_change_flags(&self) -> bool {
+            unimplemented!()
+        }
+        fn repaint_pending(&self) -> bool {
+            unimplemented!()
+        }
+        fn is_pointer_captured(&self) -> bool {
+            unimplemented!()
+        }
+        fn is_focus_active(&self) -> bool {
+            unimplemented!()
+        }
+        fn focus_ime_generation(&self) -> u64 {
+            unimplemented!()
+        }
+        fn focus_epoch(&self) -> u64 {
+            unimplemented!()
+        }
+        fn layout(&mut self, _: Size, _: &mut dyn Any) {
+            unimplemented!()
+        }
+        fn paint(
+            &mut self,
+            _: &mut dyn frust_core::PaintScene,
+            _: frust_core::anim::FrameTime,
+        ) -> frust_core::PaintOutcome {
+            unimplemented!()
+        }
+        fn event(&mut self, _: &frust_core::event::InputEvent) -> frust_core::event::EventOutcome {
+            unimplemented!()
+        }
+        fn ime_apply(
+            &mut self,
+            _: frust_core::event::EditingState,
+        ) -> frust_core::event::EventOutcome {
+            unimplemented!()
+        }
+        fn ime_state(&self) -> Option<frust_core::event::ImeState> {
+            unimplemented!()
+        }
+        fn set_modifiers(&mut self, _: frust_core::Modifiers) -> bool {
+            unimplemented!()
+        }
+        fn set_platform_text_input(&mut self, _: frust_core::event::PlatformTextInput) {
+            unimplemented!()
+        }
+        fn key_left_to_platform(&self) -> bool {
+            unimplemented!()
+        }
+        fn cancel_held_keys(&mut self) -> frust_core::event::EventOutcome {
+            unimplemented!()
+        }
+        fn take_clipboard_write(&mut self) -> Option<String> {
+            unimplemented!()
+        }
+        fn take_paste_request(&mut self) -> bool {
+            unimplemented!()
+        }
+        fn set_theme(&mut self, _: Box<dyn Any>) {
+            unimplemented!()
+        }
+        fn semantics(&mut self) -> frust_core::SemanticsUpdate {
+            unimplemented!()
+        }
+        fn semantics_generation(&self) -> u64 {
+            unimplemented!()
+        }
+        fn semantics_if_changed(&mut self, _: u64) -> Option<frust_core::SemanticsUpdate> {
+            unimplemented!()
+        }
+        fn perform_accessibility_action(
+            &mut self,
+            _: u64,
+            _: frust_core::accesskit::Action,
+            _: Option<frust_core::accesskit::ActionData>,
+        ) -> frust_core::event::EventOutcome {
+            unimplemented!()
+        }
     }
 
     #[test]
     fn a_first_rebuild_that_poisoned_the_root_returns_and_logs_once() {
-        let mut app = FakeApp::default();
-        let lines = logged_by(|| {
-            first_rebuild(&mut app, |app| {
-                app.rebuilds += 1;
-                app.poisoned = true;
-                panic!("the page broke");
-            });
-        });
+        let mut app = FakeApp::new(FakeRebuild::PoisonsAndPanics);
+        let lines = logged_by(|| contain_first_rebuild(&mut app));
         assert_eq!(app.rebuilds, 1);
         assert_eq!(
             lines,
@@ -1253,11 +1370,11 @@ mod tests {
 
     #[test]
     fn a_first_rebuild_that_panicked_without_poisoning_re_raises_its_payload() {
-        let mut app = FakeApp::default();
+        let mut app = FakeApp::new(FakeRebuild::Panics);
         let mut raised = None;
         let lines = logged_by(|| {
             raised = catch_unwind(AssertUnwindSafe(|| {
-                first_rebuild(&mut app, |_| panic!("not the root"));
+                contain_first_rebuild(&mut app);
             }))
             .err();
         });
@@ -1269,7 +1386,7 @@ mod tests {
     #[test]
     fn a_first_rebuild_that_does_not_panic_is_untouched() {
         let mut app = FakeApp::default();
-        let lines = logged_by(|| first_rebuild(&mut app, |app| app.rebuilds += 1));
+        let lines = logged_by(|| contain_first_rebuild(&mut app));
         assert_eq!(app.rebuilds, 1);
         assert!(lines.is_empty());
     }
@@ -1320,11 +1437,7 @@ mod tests {
             assert!(!*panics, "the page broke");
             EmptyView
         });
-        contain_first_rebuild(
-            app.as_mut(),
-            |app| app.rebuild(),
-            |app| app.rebuild_failure().is_some(),
-        );
+        contain_first_rebuild(app.as_mut());
         app
     }
 

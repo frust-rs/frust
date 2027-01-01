@@ -25,11 +25,10 @@ Read when: adding an animation, reading a frame time, requesting frames, or hono
 - **An animation controller advances during paint, not on a timer.** A widget holds an
   `anim::AnimationController`, calls `advance(ctx.frame_time())` once per paint and, while it
   returns `true`, calls `PaintCtx::request_frame()`. **A layout-affecting animation calls
-  `request_layout()` instead** (implies `request_frame`) — reserve bare `request_frame` for a
-  paint-only animation, or the mobile intra-frame layout skip leaves it unresized
-  ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s frame-pipeline data flow). A bare request
-  is unpaced and also marks the layout path to the root dirty, so each such frame relays out that
-  path before painting; a loop with no endpoint, or a full-surface effect, uses
+  `request_layout()` instead** (implies `request_frame`), which states that the next layout must
+  run ([SHELLS_ARCHITECTURE.md](../SHELLS_ARCHITECTURE.md)'s frame-pipeline data flow). A bare
+  request is unpaced and also marks the layout path to the root dirty, so each such frame relays
+  out that path before painting; a loop with no endpoint, or a full-surface effect, uses
   `request_frame_paced` / `request_frame_paced_at` or `shader_view` (unless `.unpaced(true)`), which
   owe no layout pass.
 

@@ -737,11 +737,7 @@ impl AndroidAppHandle {
         }
         // A panic in the first build keeps the handle, for the first frame to
         // show the notice; the steps below need no built tree.
-        contain_first_rebuild(
-            app.as_mut(),
-            |app| app.rebuild(),
-            |app| app.rebuild_failure().is_some(),
-        );
+        contain_first_rebuild(app.as_mut());
         let mut executor = executor;
         executor.record_first_rebuild();
         // Seed the resume-warmup window so the first handful of frames run
