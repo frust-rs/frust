@@ -148,18 +148,33 @@ fn patch_applies_the_three_steps_in_order() {
 }
 
 #[test]
-fn a_field_gets_hint_text_and_any_other_node_a_longer_content_description() {
+fn a_field_gets_hint_text_and_only_a_named_or_childless_still_node_is_described() {
     let delegate = code(DELEGATE);
     let step = block(
         &delegate,
         "private static AccessibilityNodeInfo descriptionAsHint(",
     );
-    assert_has(
+    let empty = at(step, "description == null || description.isEmpty()");
+    let editable = at(
         step,
-        "if (info.isEditable()) { info.setHintText(description); } else { \
-         info.setContentDescription( describedName(info.getContentDescription(), \
-         info.getText(), description)); }",
+        "if (info.isEditable()) { info.setHintText(description); return info; }",
     );
+    let live = at(
+        step,
+        "if (info.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) { return info; }",
+    );
+    let children = at(
+        step,
+        "if (TextUtils.isEmpty(label) && TextUtils.isEmpty(text) && \
+         info.getChildCount() > 0) { return info; }",
+    );
+    let describe = at(
+        step,
+        "info.setContentDescription(describedName(label, text, description));",
+    );
+    assert!(empty < editable && editable < live && live < children && children < describe);
+    assert_has(step, "CharSequence label = info.getContentDescription();");
+    assert_has(step, "CharSequence text = info.getText();");
     let name = block(&delegate, "static String describedName(");
     assert_has(
         name,

@@ -10,9 +10,9 @@
 // class at runtime via `env.find_class("dev/accesskit/android/Delegate")` and
 // registers its native methods dynamically, so the package and class name
 // (`dev.accesskit.android.Delegate`) are load-bearing — do not rename or move.
-// The `embedded-dex` Cargo feature is deliberately NOT used (it needs API 26's
-// InMemoryDexClassLoader, above the generated project's minSdk 24), so the class
-// ships as source compiled into the app instead. Release/profile builds enable
+// The `embedded-dex` Cargo feature is deliberately NOT used, so the class ships
+// as source compiled into the app instead, and may call any API up to the
+// embedding's minSdk 29 unguarded. Release/profile builds enable
 // R8 minification + resource shrinking; the generated
 // `android/app/proguard-rules.pro` keeps `dev.accesskit.android.**` whole for
 // exactly this dynamic-lookup reason — see that file's comments.
@@ -21,6 +21,7 @@ package dev.accesskit.android;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -100,15 +101,28 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         return info;
     }
 
-    // frust patch (not upstream). The adapter publishes no node description (a
-    // semantics hint), so a screen reader is never told it. Expose it as
-    // Flutter's Android bridge does: a text field gets it as its hint text, and
-    // any other node gets it at the end of its content description, after ", ".
-    // A text field's content description already carries its label, so the hint
-    // text is the description alone. This step runs last: `labelAsText` acts
-    // only on a node whose text is null and moves its content description, and
-    // `valueAsState` moves a value to the state description, so only after both
-    // is it settled which of the two names the node.
+    /**
+     * frust patch (not upstream). The adapter publishes no node description (a
+     * semantics hint), so a screen reader is never told it. This adds it. The
+     * first rule that applies wins:
+     *
+     * <ol>
+     *   <li>An empty or null description changes nothing.
+     *   <li>A text field gets it as its hint text. Its content description
+     *       already carries its label, so the hint text is the description alone.
+     *   <li>A live region is left unchanged: its spoken text is its label.
+     *   <li>A node with no content description and no text, but with children, is
+     *       left unchanged: a content description would replace what a screen
+     *       reader derives from the children.
+     *   <li>Any other node gets it at the end of its content description, after
+     *       ", ", or alone if the node has no name.
+     * </ol>
+     *
+     * This step runs last: {@code labelAsText} acts only on a node whose text is
+     * null and moves its content description, and {@code valueAsState} moves a
+     * value to the state description, so only after both is it settled which of
+     * the two names the node.
+     */
     private static AccessibilityNodeInfo descriptionAsHint(
             AccessibilityNodeInfo info, String description) {
         if (info == null || description == null || description.isEmpty()) {
@@ -116,10 +130,17 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         }
         if (info.isEditable()) {
             info.setHintText(description);
-        } else {
-            info.setContentDescription(
-                    describedName(info.getContentDescription(), info.getText(), description));
+            return info;
         }
+        if (info.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) {
+            return info;
+        }
+        CharSequence label = info.getContentDescription();
+        CharSequence text = info.getText();
+        if (TextUtils.isEmpty(label) && TextUtils.isEmpty(text) && info.getChildCount() > 0) {
+            return info;
+        }
+        info.setContentDescription(describedName(label, text, description));
         return info;
     }
 
