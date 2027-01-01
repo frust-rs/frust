@@ -280,6 +280,8 @@
 //! fling's: every frame the tween moves the position, and the frame it lands
 //! on, owes the next frame's `Housekeeping` flush, so an app observing
 //! through `on_scroll` hears the whole tween with no input event to carry it.
+//! A release fling, spring or settle owes that flush only on the frame it
+//! comes to rest, so the at-rest position is heard too.
 //! See [`crate::scroll_controller`] for the handle's side of the contract.
 
 //!
@@ -920,8 +922,12 @@ impl<State: 'static> ScrollView<State> {
     /// wheel), and — one event late — for fling/settle motion driven at paint
     /// time (the paint pass carries no [`EventCtx`], so the notification is
     /// recorded and delivered on the next event, the same controlled-component
-    /// convention the interactive widgets follow). A `Cancel` clears any pending
-    /// notification without firing it.
+    /// convention the interactive widgets follow). When a fling, spring-back or
+    /// settle runs to its end, the at-rest position is delivered on the next
+    /// frame with no input needed. A press that interrupts the motion is
+    /// different: if it halts a bounce past an edge and never drags, the return
+    /// to range is not delivered. A `Cancel` clears any pending notification
+    /// without firing it.
     pub fn on_scroll<F: Fn(&mut State, ScrollInfo) + 'static>(mut self, callback: F) -> Self {
         self.on_scroll = Some(Rc::new(callback));
         self
@@ -5877,6 +5883,176 @@ mod controller_tests {
             }),
             "and where it landed"
         );
+    }
+
+    // --- The at-rest notification after post-release motion. ---
+
+    type Log = Rc<RefCell<Vec<ScrollInfo>>>;
+
+    /// A scroll view observed through `on_scroll`, driven only through a
+    /// `RenderRoot`: frames and pointer events, nothing else.
+    struct Observed {
+        root: RenderRoot<(), ScrollView<()>>,
+        controller: ScrollController,
+        log: Log,
+        physics: Rc<dyn ScrollPhysics>,
+        content: f64,
+        now: u64,
+    }
+
+    impl Observed {
+        fn new(physics: Rc<dyn ScrollPhysics>, content: f64) -> Self {
+            let mut observed = Self {
+                root: RenderRoot::new(),
+                controller: ScrollController::new(),
+                log: Log::default(),
+                physics,
+                content,
+                now: 0,
+            };
+            observed.frame();
+            observed
+        }
+
+        /// One 16 ms frame; whether paint asked for another.
+        fn frame(&mut self) -> bool {
+            let (controller, log) = (self.controller.clone(), Rc::clone(&self.log));
+            let (physics, content) = (Rc::clone(&self.physics), self.content);
+            let mut logic = move |_: &mut ()| {
+                let sink = Rc::clone(&log);
+                let mut view = scroll_view(leaf(200.0, content))
+                    .on_scroll(move |_: &mut (), info| sink.borrow_mut().push(info))
+                    .controller(controller.clone());
+                view.physics = Some(Rc::clone(&physics));
+                view
+            };
+            self.root.rebuild(&mut logic, &mut ());
+            self.root.layout(VIEWPORT);
+            self.now += 16;
+            self.root
+                .paint(
+                    &mut RecordingScene::default(),
+                    FrameTime::from_nanos(self.now * 1_000_000),
+                )
+                .needs_frame
+        }
+
+        fn send(&mut self, phase: PointerPhase, y: f64) {
+            self.root.event(&mut (), &pointer(phase, y));
+            self.frame();
+        }
+
+        fn drag(&mut self, from: f64, to: f64) {
+            self.send(PointerPhase::Down, from);
+            self.send(PointerPhase::Move, (from + to) / 2.0);
+            self.send(PointerPhase::Move, to);
+        }
+
+        fn run_to_idle(&mut self) {
+            for _ in 0..2_000 {
+                if !self.frame() {
+                    return;
+                }
+            }
+            panic!("the surface never went idle");
+        }
+
+        fn heard(&self) -> usize {
+            self.log.borrow().len()
+        }
+
+        /// Pump to idle and assert the one notification that adds is the
+        /// at-rest one, and that an idle surface stays silent and idle.
+        fn assert_one_at_rest_delivery(&mut self, since: usize) {
+            self.run_to_idle();
+            assert_eq!(self.heard(), since + 1, "{:?}", self.log.borrow());
+            let last = *self.log.borrow().last().unwrap();
+            assert_eq!(last.overscroll, 0.0);
+            assert_eq!(last.offset, self.controller.offset());
+            for _ in 0..5 {
+                assert!(!self.frame(), "an idle surface asks for no frame");
+            }
+            assert_eq!(self.heard(), since + 1);
+        }
+    }
+
+    fn release_physics() -> [Rc<dyn ScrollPhysics>; 3] {
+        [
+            Rc::new(RubberBand::new()),
+            Rc::new(Bouncing::new()),
+            Rc::new(crate::physics::parity::Clamping::new()),
+        ]
+    }
+
+    #[test]
+    fn on_scroll_hears_an_overscroll_settle_come_to_rest_without_input() {
+        for physics in release_physics().into_iter().take(2) {
+            let mut o = Observed::new(physics, CONTENT_H);
+            o.drag(10.0, 95.0);
+            o.send(PointerPhase::Up, 95.0);
+            let released = o.heard();
+            let mid = *o.log.borrow().last().unwrap();
+            assert!(mid.overscroll < 0.0, "released past the top: {mid:?}");
+            o.assert_one_at_rest_delivery(released);
+            assert_eq!(o.log.borrow().last().unwrap().offset, 0.0);
+        }
+    }
+
+    #[test]
+    fn on_scroll_hears_a_fling_come_to_rest_without_input() {
+        for physics in release_physics() {
+            let mut o = Observed::new(physics, 100_000.0);
+            o.drag(90.0, 30.0);
+            o.root.event(&mut (), &pointer(PointerPhase::Up, 30.0));
+            let released = o.heard();
+            let at_release = o.controller.offset();
+            o.assert_one_at_rest_delivery(released);
+            assert!(o.controller.offset() > at_release, "the release flung");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_drag_delivers_nothing_and_the_next_settle_ends_with_one_delivery() {
+        let mut o = Observed::new(Rc::new(RubberBand::new()), CONTENT_H);
+        o.drag(10.0, 95.0);
+        let before = o.heard();
+        o.send(PointerPhase::Cancel, 95.0);
+        o.run_to_idle();
+        assert_eq!(o.heard(), before, "nothing for the cancelled gesture");
+
+        o.drag(10.0, 95.0);
+        o.send(PointerPhase::Up, 95.0);
+        let released = o.heard();
+        o.assert_one_at_rest_delivery(released);
+    }
+
+    #[test]
+    fn a_fling_that_outlives_a_cancel_still_delivers_where_it_rests() {
+        // The legacy fling is the one motion a `Cancel` leaves running.
+        let mut o = Observed::new(Rc::new(RubberBand::new()), 100_000.0);
+        o.drag(90.0, 30.0);
+        o.send(PointerPhase::Up, 30.0);
+        o.frame();
+        let before = o.heard();
+        o.send(PointerPhase::Cancel, 30.0);
+        assert_eq!(o.heard(), before, "the Cancel itself fires nothing");
+        o.assert_one_at_rest_delivery(before);
+    }
+
+    #[test]
+    fn an_animate_to_still_delivers_once_per_moving_frame() {
+        let mut o = Observed::new(Rc::new(RubberBand::new()), CONTENT_H);
+        o.controller.animate_to(
+            320.0,
+            AnimateTo {
+                duration_ms: 64.0,
+                curve: Curve::Linear,
+            },
+        );
+        for _ in 0..12 {
+            o.frame();
+        }
+        assert_eq!(o.heard(), 4, "{:?}", o.log.borrow());
     }
 }
 

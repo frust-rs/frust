@@ -42,6 +42,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   unchanged: a surface on the drag's own axis, a pan recogniser, and one move that crosses both
   slops, which the scroll surface still takes. Code that relied on the scroll taking over should use
   a pan recogniser (`on_pan_update`), which holds nothing off.
+- `frust-widgets`: `scroll_view` and `custom_scroll_view` now call `on_scroll` once more when the
+  fling, spring-back or settle a release started comes to rest, with the at-rest position
+  (`overscroll` 0), on the next frame and without waiting for input. An `on_scroll` handler that
+  assumed it only ran during input now also runs after each settle.
+  Migration: a handler that must act only on movement should ignore a call whose position equals
+  the last one it saw.
+- `frust-beui`: `pull_to_refresh` now calls `on_refresh` when a pull shown through `overscroll(..)`
+  is released at or past the threshold. Before, that route never refreshed. The release must be an
+  `Up` ending a press during which the overscroll went further past the top, while the container is
+  enabled and not already refreshing; a `Cancel` never refreshes. The surface reporting the
+  overscroll must be inside the container.
+  Migration: an app that already starts its own refresh when such a pull is released should drop
+  that, or it refreshes twice.
 
 ### Added
 
@@ -180,6 +193,11 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-material`: the time picker dial now keeps a drag inside a scroll view once the drag has
   passed the touch slop. A drag that first crosses the slop along the scroll view's own axis is
   still the scroll view's.
+- `frust-beui`: a `pull_to_refresh` pull fed by `overscroll(..)` could stay on screen after the
+  finger lifted when no later input arrived. The scroll surface now reports where it comes to rest.
+- `frust-beui`: the command palette's list now exposes scroll actions to assistive technology. It
+  publishes its offset and range, offers `ScrollDown` and `ScrollUp` when it can move that way (a
+  page step), and each row offers `ScrollIntoView`. The highlight does not move.
 
 ## 0.6.11 — 2026-12-29
 

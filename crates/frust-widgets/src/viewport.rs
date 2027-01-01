@@ -258,8 +258,11 @@ impl<State: 'static> CustomScrollView<State> {
 
     /// Observe scroll position changes — the same contract as
     /// [`ScrollView::on_scroll`](crate::ScrollView::on_scroll): fired on each
-    /// input-driven change, one event late for paint-driven motion, and
-    /// flushed on the next frame for a controller jump or tween.
+    /// input-driven change, one event late for paint-driven motion, flushed on
+    /// the next frame once a fling, spring-back or settle runs to its end, and
+    /// flushed on the next frame for a controller jump or tween. A press that
+    /// halts a bounce past an edge and never drags gets no delivery for the
+    /// return to range.
     pub fn on_scroll<F: Fn(&mut State, ScrollInfo) + 'static>(mut self, callback: F) -> Self {
         self.on_scroll = Some(Rc::new(callback));
         self
@@ -1623,5 +1626,58 @@ mod tests {
         controller.scroll_to_item(ChildKey::new(10usize), ItemAlignment::End, false);
         rig.frame(16);
         assert_eq!(rig.offset(), 600.0);
+    }
+
+    #[test]
+    fn on_scroll_hears_a_fling_come_to_rest_without_input() {
+        let controller = crate::ScrollController::new();
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<ScrollInfo>::new()));
+        let mut logic = {
+            let (controller, log) = (controller.clone(), log.clone());
+            move |_: &mut ()| {
+                let sink = log.clone();
+                custom_scroll_view((leaf(400.0, 100_000.0),))
+                    .controller(controller.clone())
+                    .on_scroll(move |_: &mut (), info| sink.borrow_mut().push(info))
+            }
+        };
+        let mut root = mount(&mut logic);
+        let mut now = 0u64;
+        let mut frame = |root: &mut RenderRoot<(), CustomScrollView<()>>| {
+            root.rebuild(&mut logic, &mut ());
+            root.layout(WINDOW);
+            now += 16;
+            root.paint(
+                &mut RecordingScene::default(),
+                FrameTime::from_nanos(now * 1_000_000),
+            )
+            .needs_frame
+        };
+        let pointer = |phase, y: f64| {
+            InputEvent::Pointer(frust_core::PointerEvent {
+                phase,
+                position: Point::new(10.0, y),
+                button: frust_core::PointerButton::Primary,
+            })
+        };
+        use frust_core::PointerPhase::{Down, Move, Up};
+        frame(&mut root);
+        for (phase, y) in [(Down, 400.0), (Move, 340.0), (Move, 280.0)] {
+            root.event(&mut (), &pointer(phase, y));
+            frame(&mut root);
+        }
+        root.event(&mut (), &pointer(Up, 280.0));
+        let released = log.borrow().len();
+        let at_release = controller.offset();
+        let settled = (0..2_000).any(|_| !frame(&mut root));
+        assert!(settled, "the surface never went idle");
+        assert!(controller.offset() > at_release, "the release flung");
+        assert_eq!(log.borrow().len(), released + 1, "{:?}", log.borrow());
+        let last = *log.borrow().last().unwrap();
+        assert_eq!((last.offset, last.overscroll), (controller.offset(), 0.0));
+        for _ in 0..5 {
+            assert!(!frame(&mut root), "an idle surface asks for no frame");
+        }
+        assert_eq!(log.borrow().len(), released + 1);
     }
 }

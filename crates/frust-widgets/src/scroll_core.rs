@@ -55,8 +55,13 @@
 //! it raises [`frust_core::mark_pending_result_flush`] and the very next
 //! frame's `Housekeeping` event delivers it — a programmatic move has no user
 //! event of its own to ride. A release fling or settle keeps the plain
-//! one-event-late rule: the finger that started it is the event stream it
-//! answers to.
+//! one-event-late rule while it runs: the finger that started it is the event
+//! stream it answers to. The frame it comes to rest on owes the same flush
+//! ([`ScrollSurfaceCore::rest_notify_armed`]), since no further event may ever
+//! arrive, so the rest of a motion that runs to its end is heard. A press that
+//! interrupts one is not covered: its `Down` delivers the pending position and
+//! halts the motion, and if that leaves the surface past an edge and the press
+//! never drags, layout's clamp returns it to range with no `on_scroll`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -332,6 +337,11 @@ pub struct ScrollSurfaceCore {
     /// `Housekeeping` flush (the [module docs](self)' *Programmatic
     /// notifications*). Consumed by [`ScrollSurface::paint_motion`].
     pub(crate) scroll_notify_owed: bool,
+    /// Whether the paint pump has advanced a release fling, spring or settle
+    /// whose rest has not been seen yet. The pass that finds the surface still
+    /// turns it into [`ScrollSurfaceCore::scroll_notify_owed`] if the last
+    /// position is still undelivered.
+    pub(crate) rest_notify_armed: bool,
     /// Whether [`ScrollSurfaceCore::ballistic`] is running a controller
     /// [`ScrollController::animate_to`] tween rather than a release
     /// fling/spring — this surface's own mirror of the attached
@@ -384,6 +394,7 @@ impl Default for ScrollSurfaceCore {
             controller: None,
             laid_out: false,
             scroll_notify_owed: false,
+            rest_notify_armed: false,
             controller_animating: false,
             scrollbar: None,
             implicit_controller: None,
@@ -537,6 +548,16 @@ impl ScrollSurfaceCore {
             && let Some(binding) = self.controller.as_ref()
         {
             binding.set_animating(false);
+        }
+    }
+
+    /// Called once nothing is moving: owe the flush for the at-rest position
+    /// if post-release motion led here and its notification is still pending
+    /// (a `Cancel`, or an event that already delivered it, leaves nothing to
+    /// owe).
+    fn owe_rest_notify(&mut self) {
+        if std::mem::take(&mut self.rest_notify_armed) && self.pending_scroll_notify {
+            self.scroll_notify_owed = true;
         }
     }
 
@@ -1181,7 +1202,9 @@ pub(crate) trait ScrollSurface {
     /// position records a pending `on_scroll` for the next event — and, when
     /// the motion is a controller tween, owes the flush that delivers it on
     /// the very next frame (the [module docs](self)' *Programmatic
-    /// notifications*), including the frame the tween lands on.
+    /// notifications*), including the frame the tween lands on. A release
+    /// fling, spring or settle owes that flush once, on the frame it is found
+    /// at rest.
     ///
     /// The three are mutually exclusive at any one instant — a release picks
     /// one after tearing every one down through
@@ -1192,7 +1215,10 @@ pub(crate) trait ScrollSurface {
     /// taken at all.
     fn pump_fling(&mut self, ctx: &mut PaintCtx) {
         if !self.core().is_moving() {
-            self.core_mut().last_anim = None;
+            let core = self.core_mut();
+            core.last_anim = None;
+            // Motion ended outside this pump (a layout correction, say).
+            core.owe_rest_notify();
             return;
         }
         let now = ctx.frame_time();
@@ -1223,14 +1249,18 @@ pub(crate) trait ScrollSurface {
             if tween {
                 core.scroll_notify_owed = true;
             }
+            core.rest_notify_armed = !tween;
             self.after_motion_frame(tween);
         }
         if self.core().is_moving() {
             ctx.request_frame();
-        } else if dt > 0.0 {
-            // The frame the motion came to rest on: the published tree still holds the
-            // positions of the last frame it was pushed on.
-            frust_core::request_semantics_refresh();
+        } else {
+            self.core_mut().owe_rest_notify();
+            if dt > 0.0 {
+                // The frame the motion came to rest on: the published tree still holds
+                // the positions of the last frame it was pushed on.
+                frust_core::request_semantics_refresh();
+            }
         }
     }
 
