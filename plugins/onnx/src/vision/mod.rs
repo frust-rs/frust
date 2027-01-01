@@ -7,7 +7,9 @@
 //! row for the task, or a custom file given with [`with_model`](VisionModels::with_model)), loads
 //! it through its own [`SessionCache`] and checks the model's inputs and outputs fit the task
 //! before running it. A model that is not in the store is [`OnnxError::ModelMissing`]; nothing
-//! is ever substituted for a missing or failing model.
+//! is ever substituted for a missing or failing model. With
+//! [`require_verified`](VisionModels::require_verified) a model is also checked against its
+//! manifest before it is loaded.
 //!
 //! Every task function is **blocking**: it may load a model and then runs it on the calling
 //! thread. Call it from a worker thread (in a frust app, inside `frust::spawn_blocking`), never
@@ -18,10 +20,13 @@ mod faces;
 mod segment;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use frust_models::{ModelId, ModelStore};
+use frust_models::{ModelId, ModelStore, ModelsError, Verification};
 
 use crate::catalog::{self, VisionModel, VisionTask};
 use crate::image::{ChannelOrder, Normalization, Plane, RgbaView, to_nchw_f32};
@@ -76,6 +81,10 @@ pub struct VisionModels {
     store: ModelStore,
     options: SessionOptions,
     custom: HashMap<VisionTask, ModelId>,
+    require_verified: AtomicBool,
+    /// The cached sessions whose file was verified just before they were loaded. Locked across
+    /// a verify and its load, so two tasks never hash at once and refuse each other as busy.
+    verified: Mutex<Vec<Weak<Session>>>,
 }
 
 /// A task's session with the input it is fed through.
@@ -94,6 +103,8 @@ impl VisionModels {
             store,
             options,
             custom: HashMap::new(),
+            require_verified: AtomicBool::new(false),
+            verified: Mutex::new(Vec::new()),
         }
     }
 
@@ -107,6 +118,35 @@ impl VisionModels {
     pub fn with_model(mut self, task: VisionTask, id: ModelId) -> Self {
         self.custom.insert(task, id);
         self
+    }
+
+    /// With `on`, a model is verified against its manifest ([`ModelStore::verify`]) before its
+    /// session is loaded; off by default.
+    ///
+    /// A file whose size or SHA-256 differs from the manifest's is
+    /// [`OnnxError::ModelMismatch`], and one with no recorded digest (or no readable manifest)
+    /// is [`OnnxError::ModelUnverifiable`]; neither is loaded. A verification that cannot be
+    /// made, as while a download or an import of the model is running, is [`OnnxError::Load`],
+    /// and the next call tries again.
+    ///
+    /// What passing proves is that the file matched its recorded digest **when it was last
+    /// hashed**: the result is cached by the file's size and modification time, so a change that
+    /// keeps both goes unseen. It does not say who wrote the manifest, and it covers the model
+    /// file alone, not external data the model refers to. It costs one hash of the whole file
+    /// the first time and after any change, on the thread that loads the model; a session
+    /// already loaded is not checked again until it has to be reloaded (for example after
+    /// [`cache().clear()`](SessionCache::clear)). A session that was loaded without
+    /// verification (with the option off, or through [`cache`](Self::cache)) is not used while
+    /// it is on: it is verified and loaded again.
+    #[must_use]
+    pub fn require_verified(self, on: bool) -> Self {
+        self.set_require_verified(on);
+        self
+    }
+
+    /// [`require_verified`](Self::require_verified) on models already shared.
+    pub(crate) fn set_require_verified(&self, on: bool) {
+        self.require_verified.store(on, Ordering::SeqCst);
     }
 
     /// The store the models are read from.
@@ -174,7 +214,7 @@ impl VisionModels {
         let Some(local) = self.store.get(&id) else {
             return Err(OnnxError::ModelMissing { key });
         };
-        let session = self.cache.get_or_load(&local.path, &self.options)?;
+        let session = self.session(&id, &key, &local.path)?;
         let fit = image_input(&session, default.input)
             .and_then(|input| outputs_fit(&session).map(|()| input));
         let (input, width, height) = fit.map_err(|reason| {
@@ -187,6 +227,47 @@ impl VisionModels {
             width,
             height,
         })
+    }
+
+    /// The cached or newly loaded session of the model `id` stored at `path`, verified first
+    /// when [`require_verified`](Self::require_verified) is on.
+    fn session(&self, id: &ModelId, key: &str, path: &Path) -> Result<Arc<Session>, OnnxError> {
+        if !self.require_verified.load(Ordering::SeqCst) {
+            return self.cache.get_or_load(path, &self.options);
+        }
+        let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = self.cache.peek(path, &self.options)
+            && verified
+                .iter()
+                .any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(&session)))
+        {
+            return Ok(session);
+        }
+        self.verify(id, key, path)?;
+        // Whatever is cached for the file was not verified: load what was just checked.
+        self.cache.evict(path);
+        let session = self.cache.get_or_load(path, &self.options)?;
+        verified.retain(|known| known.strong_count() > 0);
+        verified.push(Arc::downgrade(&session));
+        Ok(session)
+    }
+
+    /// Fails unless the stored file of `id` is the one its manifest describes.
+    fn verify(&self, id: &ModelId, key: &str, path: &Path) -> Result<(), OnnxError> {
+        let key = || key.to_owned();
+        match self.store.verify(id) {
+            Ok(Verification::Verified) => Ok(()),
+            Ok(Verification::Mismatch) => Err(OnnxError::ModelMismatch { key: key() }),
+            // `Verification` is non-exhaustive: anything but `Verified` refuses the load.
+            Ok(_) => Err(OnnxError::ModelUnverifiable { key: key() }),
+            Err(ModelsError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+                Err(OnnxError::ModelMissing { key: key() })
+            }
+            Err(err) => Err(OnnxError::Load {
+                path: Some(path.to_path_buf()),
+                reason: format!("`{}` could not be verified: {err}", key()),
+            }),
+        }
     }
 
     /// Runs `task` on `image` resized to the model's input with ImageNet statistics (RGB), and

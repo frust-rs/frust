@@ -5,7 +5,7 @@
 
 mod support;
 
-use frust_models::ModelId;
+use frust_models::{ModelId, ModelStore};
 use frust_onnx::catalog::{VISION_CATALOG, VisionTask, by_key};
 use frust_onnx::vision::{YunetLevel, decode_yunet, map_to_image, nms};
 use frust_onnx::{Face, OnnxError, Plane, RgbaView, SessionOptions, VisionModels};
@@ -216,6 +216,132 @@ fn a_custom_model_that_does_not_fit_is_unsupported() {
         );
         assert!(models.cache().is_empty(), "an unfit model is not kept warm");
     }
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// The three ways a stored model can stand against its manifest.
+#[derive(Debug, Clone, Copy)]
+enum Stored {
+    /// Imported with its digest.
+    Intact,
+    /// Imported with its digest, then one byte of the stored file changed.
+    Changed,
+    /// Its manifest records no digest.
+    NoDigest,
+}
+
+/// A store holding the add fixture as `stored` describes. It is not a vision model, so a load
+/// that goes through ends as `Unsupported` after one session load.
+fn fixture_store(tag: &str, stored: Stored) -> (ModelStore, ModelId) {
+    let store = support::empty_store(tag);
+    let id = ModelId::new("local", "fixtures", "add_f32.onnx").unwrap();
+    store.import(&support::add_f32_path(), &id, None).unwrap();
+    match stored {
+        Stored::Intact => {}
+        Stored::Changed => change_one_byte(&store, &id),
+        Stored::NoDigest => {
+            let mut manifest = store.get(&id).unwrap().manifest.unwrap();
+            manifest.sha256 = None;
+            std::fs::write(store.part_path_for(&id), support::add_f32_bytes()).unwrap();
+            store.finalize_file(&id, &manifest).unwrap();
+        }
+    }
+    (store, id)
+}
+
+/// Changes one letter of the producer name, which leaves the model loadable and its size alone.
+fn change_one_byte(store: &ModelStore, id: &ModelId) {
+    let path = store.path_for(id);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let name = b"frust-onnx-fixtures";
+    let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+    bytes[at] = b'g';
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn run_depth(models: &VisionModels) -> OnnxError {
+    let pixels = small_image();
+    let image = RgbaView::new(8, 6, &pixels).unwrap();
+    models.estimate_depth(image).unwrap_err()
+}
+
+fn depth_models(store: &ModelStore, id: &ModelId) -> VisionModels {
+    VisionModels::new(store.clone(), SessionOptions::default())
+        .with_model(VisionTask::Depth, id.clone())
+}
+
+#[test]
+fn a_verified_model_is_loaded_when_verification_is_required() {
+    let (store, id) = fixture_store("verify-intact", Stored::Intact);
+    let models = depth_models(&store, &id).require_verified(true);
+    let err = run_depth(&models);
+    assert!(matches!(err, OnnxError::Unsupported(_)), "{err:?}");
+    assert_eq!(models.cache().load_count(), 1);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[test]
+fn a_changed_model_is_a_mismatch_and_is_not_loaded() {
+    let (store, id) = fixture_store("verify-changed", Stored::Changed);
+    let models = depth_models(&store, &id).require_verified(true);
+    let err = run_depth(&models);
+    assert!(
+        matches!(&err, OnnxError::ModelMismatch { key } if *key == id.to_string()),
+        "{err:?}"
+    );
+    assert_eq!(models.cache().load_count(), 0);
+    assert!(models.cache().is_empty());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[test]
+fn a_model_without_a_digest_is_unverifiable_and_is_not_loaded() {
+    let (store, id) = fixture_store("verify-no-digest", Stored::NoDigest);
+    let models = depth_models(&store, &id).require_verified(true);
+    let err = run_depth(&models);
+    assert!(
+        matches!(&err, OnnxError::ModelUnverifiable { key } if *key == id.to_string()),
+        "{err:?}"
+    );
+    assert_eq!(models.cache().load_count(), 0);
+    assert!(models.cache().is_empty());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[test]
+fn without_required_verification_every_model_is_loaded() {
+    for (tag, stored) in [
+        ("unverified-intact", Stored::Intact),
+        ("unverified-changed", Stored::Changed),
+        ("unverified-no-digest", Stored::NoDigest),
+    ] {
+        let (store, id) = fixture_store(tag, stored);
+        for models in [
+            depth_models(&store, &id),
+            depth_models(&store, &id).require_verified(false),
+        ] {
+            let err = run_depth(&models);
+            assert!(
+                matches!(err, OnnxError::Unsupported(_)),
+                "{stored:?}: {err:?}"
+            );
+            assert_eq!(models.cache().load_count(), 1, "{stored:?}");
+        }
+        let _ = std::fs::remove_dir_all(store.root());
+    }
+}
+
+#[test]
+fn a_session_cached_without_verification_is_not_trusted() {
+    let (store, id) = fixture_store("verify-precached", Stored::Intact);
+    let models = depth_models(&store, &id).require_verified(true);
+    models
+        .cache()
+        .get_or_load(store.path_for(&id), models.options())
+        .unwrap();
+    change_one_byte(&store, &id);
+    let err = run_depth(&models);
+    assert!(matches!(err, OnnxError::ModelMismatch { .. }), "{err:?}");
     let _ = std::fs::remove_dir_all(store.root());
 }
 

@@ -197,7 +197,8 @@ impl std::fmt::Debug for VisionHandle {
 
 impl VisionHandle {
     /// An idle handle over `models`. Keep a clone of the `Arc` to clear its session cache on
-    /// memory pressure ([`VisionModels::cache`]).
+    /// memory pressure ([`VisionModels::cache`]). Options of the models, such as
+    /// [`VisionModels::require_verified`], apply to the handle's requests.
     pub fn new(models: impl Into<Arc<VisionModels>>) -> Self {
         Self::with_backend(Backend::Models(models.into()))
     }
@@ -269,6 +270,20 @@ impl VisionHandle {
             .observer
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(observer));
+        self
+    }
+
+    /// [`VisionModels::require_verified`] for the models this handle runs, so for every holder
+    /// of their `Arc`: with `on`, the worker thread verifies a model against its manifest before
+    /// loading it, and a request for one that does not pass ends as [`VisionStatus::Failed`]
+    /// with [`OnnxError::ModelMismatch`]'s or [`OnnxError::ModelUnverifiable`]'s message. Call it
+    /// before the first request; off by default. See [`VisionModels::require_verified`] for
+    /// what passing proves and what it costs.
+    #[must_use]
+    pub fn require_verified(self, on: bool) -> Self {
+        if let Backend::Models(models) = &self.shared.backend {
+            models.set_require_verified(on);
+        }
         self
     }
 
@@ -550,5 +565,40 @@ mod tests {
             }
         }
         assert!(handle.clone().status() == status);
+    }
+
+    #[test]
+    fn require_verified_reaches_the_models_the_worker_runs() {
+        use frust_models::{ModelId, ModelStore};
+
+        let root =
+            std::env::temp_dir().join(format!("frust-onnx-handle-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = ModelStore::with_root(root.clone()).unwrap();
+        let id = ModelId::new("local", "fixtures", "add_f32.onnx").unwrap();
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/add_f32.onnx");
+        store.import(fixture.as_ref(), &id, None).unwrap();
+        // One more byte than the manifest records.
+        let mut bytes = std::fs::read(store.path_for(&id)).unwrap();
+        bytes.push(0);
+        std::fs::write(store.path_for(&id), bytes).unwrap();
+
+        let models = Arc::new(
+            VisionModels::new(store, crate::SessionOptions::default())
+                .with_model(VisionTask::Depth, id),
+        );
+        let handle = VisionHandle::new(Arc::clone(&models)).require_verified(true);
+        let job = Job {
+            task: VisionTask::Depth,
+            generation: 1,
+            pixels: vec![128; 4].into(),
+            width: 1,
+            height: 1,
+            min_score: None,
+        };
+        let err = handle.shared.run(&job).unwrap_err();
+        assert!(matches!(err, OnnxError::ModelMismatch { .. }), "{err:?}");
+        assert!(models.cache().is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
