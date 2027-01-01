@@ -1,21 +1,22 @@
 //! The presentation arms for every target with no native UI of a kind this
 //! plugin drives: the alert arm off Android/iOS/macOS (desktop Linux,
-//! Windows, web) and the toast arm off Android/iOS (macOS included). Every
+//! Windows, web) in a build without `frust-api` — with it, `drawn` draws the
+//! alert there — and the toast arm off Android/iOS (macOS included). Every
 //! request resolves [`PresentError::Unsupported`] on its first poll, and
 //! nothing is ever live to dismiss. The first request of each kind per process
 //! also logs a warning, so a flow waiting on an answer leaves a trace.
 
 use std::sync::atomic::AtomicBool;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "frust-api")))]
 use super::{AlertHost, AlertOutcome, AlertSpec, Sender};
 use super::{PresentError, ToastSpec, toast::ToastHost, warn_unsupported};
 
 /// The refusing alert host.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "frust-api")))]
 pub(crate) struct Host;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "frust-api")))]
 impl AlertHost for Host {
     fn show_alert(
         _spec: AlertSpec,
@@ -54,7 +55,7 @@ mod tests {
     /// Driven through the host directly rather than `show_alert`, so this
     /// test never touches the process-wide Busy slot `super::super`'s own
     /// serialized tests own.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(feature = "frust-api")))]
     #[test]
     fn every_show_is_refused_unsupported() {
         use super::super::{ActionRole, oneshot};

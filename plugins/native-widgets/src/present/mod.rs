@@ -40,9 +40,11 @@
 //!   [`PresentError::Platform`]), or when the caller drops the
 //!   [`Presentation`]. Dropping the future frees only this module's
 //!   bookkeeping: the platform UI stays up until the user answers it, and
-//!   that answer is discarded. A sheet whose body is a frust view is the one
-//!   exception: dropping its future also dismisses the sheet and unmounts
-//!   the body (`view_sheet`'s module doc).
+//!   that answer is discarded. Two presentations Frust itself draws or fills
+//!   are the exceptions: dropping the future of a sheet whose body is a frust
+//!   view also dismisses the sheet and unmounts the body (`view_sheet`'s
+//!   module doc), and dropping the future of a drawn alert removes the dialog
+//!   (`drawn`).
 //! - **Awaitable anywhere.** [`Presentation`] is a plain [`Future`] with no
 //!   executor dependency: resolution is driven by the platform's main thread,
 //!   so it can be polled from `frust::spawn_local` or any other executor.
@@ -65,7 +67,11 @@
 //!   `dev.frust.nativewidgets.FrustNativePresenter` Kotlin object that
 //!   tracks the resumed `Activity`, its one `nativeOnOutcome` callback and
 //!   the live-presentation guard).
-//! - **Every other target** — `unsupported`: [`PresentError::Unsupported`].
+//! - **Every other target** (desktop Linux, Windows, web) — with the
+//!   `frust-api` feature, `drawn`: a dialog drawn with Frust widgets under the
+//!   app's `native_sheet_host`, answering [`PresentError::Unsupported`] while
+//!   none is placed; without the feature, `unsupported`:
+//!   [`PresentError::Unsupported`].
 //!
 //! `SheetHost` is the sheet seam: **iOS/iPadOS** — `apple_sheet`, a
 //! plugin-owned `UIViewController` subclass presented as a page sheet under
@@ -134,6 +140,11 @@ mod apple_host;
 mod apple_sheet;
 #[cfg(target_os = "ios")]
 mod apple_toast;
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+mod drawn;
 mod toast;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod unsupported;
@@ -146,8 +157,29 @@ use android_alert::Host as PlatformHost;
 use appkit_alert::Host as PlatformHost;
 #[cfg(target_os = "ios")]
 use apple_alert::Host as PlatformHost;
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+use drawn::Host as PlatformHost;
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
 use unsupported::Host as PlatformHost;
+
+// Pinned at compile time, like the view-sheet alias: each coercion only
+// type-checks when the alias names exactly that arm.
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+const _: fn(PlatformHost) -> drawn::Host = |host| host;
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+const _: fn(PlatformHost) -> unsupported::Host = |host| host;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use UnsupportedSheet as SheetPlatformHost;
@@ -968,7 +1000,7 @@ pub struct Presentation<T> {
     /// What dropping an accepted presentation does beyond releasing its slot,
     /// called with its generation; `None` for everything but a sheet whose
     /// body is a frust view, which dismisses the sheet and unmounts the body
-    /// (`view_sheet`).
+    /// (`view_sheet`), and a drawn alert, which removes the dialog (`drawn`).
     abandon: Option<fn(u64)>,
 }
 
@@ -1069,6 +1101,11 @@ impl<T> Future for Presentation<T> {
 /// The platform seam an alert arm implements (selected by `cfg`, see the
 /// module doc's *Platform arms*).
 pub(crate) trait AlertHost {
+    /// What dropping an accepted alert's [`Presentation`] does beyond
+    /// releasing its slot, called with its generation: `None` for every arm
+    /// whose platform UI stays up until the user answers it.
+    const ABANDON: Option<fn(u64)> = None;
+
     /// Present `spec` for presentation `generation`, resolving `tx` exactly
     /// once — later, from the platform's own callback — or return an error
     /// synchronously without having sent anything. Never blocks for the
@@ -1365,9 +1402,13 @@ fn show_alert_on<H: AlertHost>(spec: AlertSpec) -> Presentation<AlertOutcome> {
     if let Err(err) = spec.validate() {
         return Presentation::ready(Err(err));
     }
-    submit(Claim::Alert { cancel: H::cancel }, |tx, generation| {
+    let mut presentation = submit(Claim::Alert { cancel: H::cancel }, |tx, generation| {
         H::show_alert(spec, tx, generation)
-    })
+    });
+    if presentation.handle.is_some() {
+        presentation.abandon = H::ABANDON;
+    }
+    presentation
 }
 
 /// [`dismiss`] for an alert: reaches `H` only while `handle` holds the alert
@@ -1390,6 +1431,12 @@ fn dismiss_any_on<A: AlertHost, S: SheetHost>(handle: &PresentationHandle) {
 }
 
 /// Present a native alert — see the module doc's *The contract*.
+///
+/// On desktop Linux, Windows and web, with the `frust-api` feature, there is no
+/// native alert: the dialog is drawn with Frust under the app's
+/// `native_sheet_host` and resolves the same [`AlertOutcome`]s. While no host is
+/// placed (or without the feature) the call resolves
+/// [`PresentError::Unsupported`].
 ///
 /// The returned [`Presentation`] resolves [`AlertOutcome`] once the user (or
 /// [`dismiss`], or the host going away) ends the alert, or
