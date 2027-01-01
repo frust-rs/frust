@@ -13,7 +13,8 @@ use frust_models::{
 };
 use support::Temp;
 use support::http_fixture::{
-    BLOB, FOREIGN_PAGE_REPO, Fixture, NESTED, OFF_LOOPBACK_HOST, PAGED_REPO, REPO, TOKENIZER,
+    BLOB, FOREIGN_PAGE_REPO, Fixture, NESTED, OFF_LOOPBACK_HOST, PAGED_REPO, REPO, SIZELESS_REPO,
+    TOKENIZER,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -1040,4 +1041,90 @@ fn live_hub_download_matches_the_tree_digest() {
     assert_eq!(manifest.sha256.as_deref(), Some(sha.as_str()));
     assert_eq!(models[0].size_bytes, listed.size);
     assert!(manifest.verified);
+}
+
+#[test]
+fn bundle_size_sums_the_listed_files() {
+    let fx = Fixture::start();
+    let client = client(&fx);
+    assert_eq!(
+        client.bundle_size(REPO, "main", &[BLOB, NESTED]).unwrap(),
+        3 * MIB + 3 * MIB / 2
+    );
+    for paths in [&[BLOB, "absent.bin"][..], &["onnx"][..]] {
+        assert!(
+            matches!(
+                client.bundle_size(REPO, "main", paths),
+                Err(ModelsError::Hub(HubError::NotFound))
+            ),
+            "{paths:?}"
+        );
+    }
+    assert!(matches!(
+        client.bundle_size(SIZELESS_REPO, "main", &[BLOB]),
+        Err(ModelsError::Hub(HubError::Json(_)))
+    ));
+}
+
+#[test]
+fn a_request_totals_its_declared_sizes() {
+    let fx = Fixture::start();
+    let mut req = client(&fx).request_for_main(REPO, &[BLOB, NESTED]).unwrap();
+    assert_eq!(req.total_size(), Some(3 * MIB + 3 * MIB / 2));
+    req.items[1].size = None;
+    assert_eq!(req.total_size(), None);
+}
+
+#[test]
+fn probe_size_reads_content_length_from_one_head() {
+    let fx = Fixture::start();
+    let url = format!("{}/blobs/{BLOB}", fx.cdn);
+    assert_eq!(Downloader::probe_size(&url).unwrap(), Some(3 * MIB));
+    let log = fx.log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].method, "HEAD");
+
+    // Redirects are followed as `HEAD` too.
+    fx.clear_log();
+    let url = format!("{}/{REPO}/resolve/main/{BLOB}", fx.hub);
+    assert_eq!(Downloader::probe_size(&url).unwrap(), Some(3 * MIB));
+    let log = fx.log();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log.iter().all(|l| l.method == "HEAD"), "{log:?}");
+
+    let url = format!("{}/nolength/{BLOB}", fx.hub);
+    assert_eq!(Downloader::probe_size(&url).unwrap(), None);
+}
+
+#[test]
+fn probe_size_is_none_when_head_is_refused() {
+    let fx = Fixture::start();
+    let url = format!("{}/nohead/{BLOB}", fx.hub);
+    assert_eq!(Downloader::probe_size(&url).unwrap(), None);
+    assert_eq!(fx.log()[0].method, "HEAD");
+}
+
+#[test]
+fn probe_size_keeps_the_url_rules_of_a_download() {
+    let fx = Fixture::start();
+    for url in [
+        format!("http://{OFF_LOOPBACK_HOST}/blobs/{BLOB}"),
+        format!("{}/insecure/{BLOB}", fx.hub),
+    ] {
+        assert!(
+            matches!(
+                Downloader::probe_size(&url),
+                Err(ModelsError::Hub(HubError::InsecureUrl))
+            ),
+            "{url}"
+        );
+    }
+    assert!(matches!(
+        Downloader::probe_size(&format!("{}/hops/6/{BLOB}", fx.hub)),
+        Err(ModelsError::Hub(HubError::TooManyRedirects))
+    ));
+    assert!(matches!(
+        Downloader::probe_size(&format!("{}/blobs/absent.bin", fx.hub)),
+        Err(ModelsError::Hub(HubError::NotFound))
+    ));
 }

@@ -153,6 +153,14 @@ impl DownloadRequest {
             max_bytes: None,
         })
     }
+
+    /// The declared size of the whole bundle in bytes, to show before a download starts.
+    /// `None` when any file has no declared size (or the sizes overflow).
+    pub fn total_size(&self) -> Option<u64> {
+        self.items
+            .iter()
+            .try_fold(0u64, |total, item| total.checked_add(item.size?))
+    }
 }
 
 impl HubClient {
@@ -262,6 +270,29 @@ pub enum DownloadEvent {
 pub struct Downloader;
 
 impl Downloader {
+    /// The size of the file at `url` before downloading it, from one `HEAD` request's
+    /// `Content-Length`. `None` when the server names no length or refuses `HEAD` (`405`,
+    /// `501`); any other error status is a [`HubError`].
+    ///
+    /// The URL and its redirects follow the rules of a download ([`DownloadItem::url`]). No
+    /// token is sent. Blocks on the network and refuses the UI thread like
+    /// [`HubClient::files`].
+    pub fn probe_size(url: &str) -> Result<Option<u64>, ModelsError> {
+        refuse_ui_thread()?;
+        check_url(url)?;
+        let mut response = HubClient::new()?.head(url)?;
+        let code = response.status().as_u16();
+        if matches!(code, 405 | 501) {
+            return Ok(None);
+        }
+        check_status(&mut response)?;
+        Ok((200..300)
+            .contains(&code)
+            .then(|| header(&response, "content-length"))
+            .flatten()
+            .and_then(|v| v.trim().parse().ok()))
+    }
+
     /// Starts `request` on a new `frust-models-dl` thread and returns at once.
     ///
     /// Fails with [`ModelsError::Busy`] when another download or an import already targets one

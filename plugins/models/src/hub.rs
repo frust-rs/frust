@@ -248,9 +248,9 @@ pub struct HubFile {
 
 /// Blocking Hub client. Cheap to clone; clones share one connection pool.
 ///
-/// [`search`](Self::search), [`files`](Self::files), [`request_for`](Self::request_for) and
-/// [`request_for_main`](Self::request_for_main) wait on the network: call them from a worker
-/// thread such as `frust::spawn_blocking`, never from a component's handler or `build`. On iOS
+/// [`search`](Self::search), [`files`](Self::files), [`bundle_size`](Self::bundle_size),
+/// [`request_for`](Self::request_for) and [`request_for_main`](Self::request_for_main) wait on
+/// the network: call them from a worker thread such as `frust::spawn_blocking`, never from a component's handler or `build`. On iOS
 /// and macOS a call on the main thread fails with [`ModelsError::UiThread`].
 /// `DownloadTracker::start_hub` in `frust_models::api` is the non-blocking path for a component.
 #[derive(Clone)]
@@ -344,6 +344,44 @@ impl HubClient {
     /// [`HubError::CrossOriginPage`]. Blocks on the network; see the type's documentation for
     /// the UI-thread rule.
     pub fn files(&self, repo: &str, revision: &str) -> Result<Vec<HubFile>, ModelsError> {
+        let entries = self.tree(repo, revision)?;
+        Ok(entries
+            .into_iter()
+            .filter_map(RawTreeEntry::into_file)
+            .collect())
+    }
+
+    /// The total size in bytes of `paths` in `repo` at `revision`, as the repository listing
+    /// declares them, so an app can show how big a download is before starting it. A path named
+    /// twice counts twice. A path missing from the listing is [`HubError::NotFound`], and one
+    /// listed without a size is [`HubError::Json`].
+    ///
+    /// Blocks on the listing request and refuses the UI thread like [`HubClient::files`].
+    pub fn bundle_size(
+        &self,
+        repo: &str,
+        revision: &str,
+        paths: &[&str],
+    ) -> Result<u64, ModelsError> {
+        let entries = self.tree(repo, revision)?;
+        let mut total = 0u64;
+        for path in paths {
+            let entry = entries
+                .iter()
+                .find(|e| e.is_file() && e.path == *path)
+                .ok_or(HubError::NotFound)?;
+            let size = entry
+                .declared_size()
+                .ok_or_else(|| HubError::Json(format!("no size listed for {path}")))?;
+            total = total
+                .checked_add(size)
+                .ok_or_else(|| HubError::Json("listed sizes overflow".into()))?;
+        }
+        Ok(total)
+    }
+
+    /// Every entry of the listing of `repo` at `revision`, following its pagination.
+    fn tree(&self, repo: &str, revision: &str) -> Result<Vec<RawTreeEntry>, ModelsError> {
         refuse_ui_thread()?;
         check_repo(repo)?;
         let mut url = Some(format!(
@@ -352,7 +390,7 @@ impl HubClient {
             encode_segment(revision)
         ));
         let mut query = vec![("recursive", "true".to_owned())];
-        let mut files = Vec::new();
+        let mut entries = Vec::new();
         let mut pages = 0;
         while let Some(next) = url.take() {
             pages += 1;
@@ -362,7 +400,7 @@ impl HubClient {
             let (body, link) = self.get_json(&next, &query)?;
             query.clear();
             let raw: Vec<RawTreeEntry> = parse_json(&body)?;
-            files.extend(raw.into_iter().filter_map(RawTreeEntry::into_file));
+            entries.extend(raw);
             url = link.as_deref().and_then(next_link);
             if let Some(next) = &url
                 && !self.same_origin_as_base(next)
@@ -370,7 +408,7 @@ impl HubClient {
                 return Err(HubError::CrossOriginPage.into());
             }
         }
-        Ok(files)
+        Ok(entries)
     }
 
     /// The download URL of `path` in `repo` at `revision`.
@@ -424,6 +462,25 @@ impl HubClient {
         range_from: Option<u64>,
         if_range: Option<(&str, &str)>,
     ) -> Result<(Response<Body>, String), HubError> {
+        self.follow(Method::Get, url, query, range_from, if_range)
+    }
+
+    /// [`get`](Self::get) as a `HEAD`: the same URL, redirect and token rules, no body.
+    pub(crate) fn head(&self, url: &str) -> Result<Response<Body>, HubError> {
+        self.follow(Method::Head, url, &[], None, None)
+            .map(|(response, _)| response)
+    }
+
+    /// The redirect loop behind [`get_with_validator`](Self::get_with_validator) and
+    /// [`head`](Self::head).
+    fn follow(
+        &self,
+        method: Method,
+        url: &str,
+        query: &[(&str, String)],
+        range_from: Option<u64>,
+        if_range: Option<(&str, &str)>,
+    ) -> Result<(Response<Body>, String), HubError> {
         if self.token.is_some() {
             check_url(&self.base_url)?;
         }
@@ -440,7 +497,7 @@ impl HubClient {
                 .filter(|(origin, _)| Origin::parse(&current).is_some_and(|o| o.key() == *origin))
                 .map(|(_, value)| value);
             validator_sent |= validator.is_some();
-            let response = self.send(&current, query, range_from, validator, attach)?;
+            let response = self.send(method, &current, query, range_from, validator, attach)?;
             let Some(location) = redirect_location(&response) else {
                 let origin = Origin::parse(&current).map(|o| o.key()).unwrap_or_default();
                 if let Some((stored, _)) = if_range
@@ -466,13 +523,18 @@ impl HubClient {
     /// this hop; the caller decides, from the request's first URL and this hop's origin.
     fn send(
         &self,
+        method: Method,
         url: &str,
         query: &[(&str, String)],
         range_from: Option<u64>,
         if_range: Option<&str>,
         attach: bool,
     ) -> Result<Response<Body>, HubError> {
-        let mut request = self.agent.get(url);
+        let mut request = match method {
+            Method::Get => self.agent.get(url),
+            // `identity`: the length asked for is the file's, not a compressed body's.
+            Method::Head => self.agent.head(url).header("Accept-Encoding", "identity"),
+        };
         for (key, value) in query {
             request = request.query(*key, value);
         }
@@ -508,6 +570,13 @@ impl HubClient {
             .map_err(|err| HubError::Transport(err.to_string()))?;
         Ok((body, link))
     }
+}
+
+/// The request methods this client sends.
+#[derive(Debug, Clone, Copy)]
+enum Method {
+    Get,
+    Head,
 }
 
 /// The `Location` of a redirect response; `None` for any other response.
@@ -759,8 +828,7 @@ struct RawTreeEntry {
     #[serde(rename = "type", default)]
     kind: Option<String>,
     path: String,
-    #[serde(default)]
-    size: u64,
+    size: Option<u64>,
     lfs: Option<RawLfs>,
 }
 
@@ -771,11 +839,20 @@ struct RawLfs {
 }
 
 impl RawTreeEntry {
+    fn is_file(&self) -> bool {
+        self.kind.as_deref().is_none_or(|k| k == "file")
+    }
+
+    /// The content's size: the LFS object's, else the entry's own.
+    fn declared_size(&self) -> Option<u64> {
+        self.lfs.as_ref().and_then(|l| l.size).or(self.size)
+    }
+
     fn into_file(self) -> Option<HubFile> {
-        if self.kind.as_deref().is_some_and(|k| k != "file") {
+        if !self.is_file() {
             return None;
         }
-        let size = self.lfs.as_ref().and_then(|l| l.size).unwrap_or(self.size);
+        let size = self.declared_size().unwrap_or(0);
         Some(HubFile {
             path: self.path,
             size,
