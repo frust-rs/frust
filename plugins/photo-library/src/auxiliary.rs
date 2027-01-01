@@ -5,6 +5,60 @@
 
 use std::fmt;
 
+/// The largest plane copied out of a file and returned: 128 MiB of samples
+/// (`bytes_per_row * height`). A larger one is reported in [`AuxiliaryImages::skipped`] as
+/// [`SkipReason::TooLarge`].
+///
+/// This bounds what this crate copies and returns, not what the platform uses to decode the file:
+/// ImageIO has already decoded a plane into its own memory, at its full size, before the size can
+/// be checked. The metadata text ([`AuxiliaryImage::metadata_xmp`]) is not counted.
+pub const MAX_PLANE_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most plane samples one call returns, all of [`AuxiliaryImages::images`] together:
+/// 256 MiB. A plane that would take the total past it is reported in
+/// [`AuxiliaryImages::skipped`] as [`SkipReason::TooLarge`]; planes after it are still returned
+/// when they fit. It bounds the same thing as [`MAX_PLANE_BYTES`], and no more.
+pub const MAX_TOTAL_PLANE_BYTES: usize = 256 * 1024 * 1024;
+
+/// What one file's auxiliary images came to, returned by
+/// [`PhotoLibrary::auxiliary_images`](crate::PhotoLibrary::auxiliary_images) and
+/// [`PhotoLibrary::auxiliary_images_in_file`](crate::PhotoLibrary::auxiliary_images_in_file).
+///
+/// Both lists empty means the file carries none of the kinds this crate reads. A non-empty
+/// `skipped` means planes were present and are not returned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AuxiliaryImages {
+    /// The planes read.
+    pub images: Vec<AuxiliaryImage>,
+    /// The planes the file carries that could not be returned.
+    pub skipped: Vec<SkippedAuxiliary>,
+}
+
+/// A plane the file carries that is not among the returned images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkippedAuxiliary {
+    /// Which plane it is.
+    pub kind: AuxiliaryKind,
+    /// Why it is not returned.
+    pub reason: SkipReason,
+}
+
+/// Why a plane is not returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// The plane is in a sample layout this crate does not return (see [`AuxiliaryFormat`]).
+    UnsupportedFormat,
+    /// The plane cannot be read as described: its description or its samples are missing, or they
+    /// do not agree with each other.
+    Malformed,
+    /// The plane is over [`MAX_PLANE_BYTES`], or would take the call past
+    /// [`MAX_TOTAL_PLANE_BYTES`].
+    TooLarge,
+}
+
 /// Which auxiliary image a plane is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

@@ -208,6 +208,51 @@ impl Invocation<'_> {
     }
 }
 
+/// Which signing step an `xcodebuild` failure came from; it decides the ways
+/// forward a [`signing_failure_note`] offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SigningStep {
+    /// A signed device `build`, which has an unsigned alternative.
+    DeviceBuild,
+    /// The `.ipa` lane's `archive` and `-exportArchive`: both pass
+    /// `-allowProvisioningUpdates`, and an `.ipa` has no unsigned alternative.
+    Ipa,
+}
+
+/// A note for a failed signing step whose `xcodebuild` output names a known
+/// provisioning cause, with the ways forward; `None` when no cause is
+/// recognised. Each phrase is `xcodebuild`'s own error text.
+pub(crate) fn signing_failure_note(output: &str, step: SigningStep) -> Option<String> {
+    let mut causes = Vec::new();
+    if output.contains("No Accounts: Add a new account in Accounts settings") {
+        causes.push("Xcode has no Apple account to create or update a provisioning profile with");
+    }
+    if output.lines().any(|line| {
+        line.contains("Provisioning profile \"") && line.contains(" doesn't include the ")
+    }) {
+        causes.push("the provisioning profile lacks a capability or entitlement the app declares");
+    }
+    if output.contains("No profiles for '") {
+        causes.push("no provisioning profile matches the app's bundle identifier");
+    }
+    if causes.is_empty() {
+        return None;
+    }
+    let unsigned = match step {
+        SigningStep::DeviceBuild => {
+            ", or build unsigned with `frust build ios --no-codesign` (an unsigned app does \
+             not install on a device)"
+        }
+        SigningStep::Ipa => "",
+    };
+    Some(format!(
+        "note: signing failed: {}.\n\
+         Open ios/Runner.xcodeproj in Xcode once, signed in under Settings → Accounts, so it \
+         can try to create or update the profile{unsigned}.",
+        causes.join("; ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +509,50 @@ mod tests {
         assert_eq!(argv[pos + 1], ARCHIVE_PATH);
         // Signing args still present for the archive.
         assert!(argv.iter().any(|a| a == "DEVELOPMENT_TEAM=ABCDE12345"));
+    }
+
+    /// `xcodebuild`'s error lines from signed device builds on a Mac with no
+    /// Xcode account, identifiers replaced.
+    #[test]
+    fn signing_failure_note_names_each_captured_cause() {
+        const NO_ACCOUNTS: &str = "/tmp/app/ios/Runner.xcodeproj: error: No Accounts: Add a new \
+             account in Accounts settings. (in target 'Runner' from project 'Runner')";
+        const NO_PROFILES: &str = "/tmp/app/ios/Runner.xcodeproj: error: No profiles for \
+             'com.example.app' were found: Xcode couldn't find any iOS App Development \
+             provisioning profiles matching 'com.example.app'. (in target 'Runner' from project \
+             'Runner')";
+        const NO_CAPABILITY: &str = "/tmp/app/ios/Runner.xcodeproj: error: Provisioning profile \
+             \"iOS Team Provisioning Profile: *\" doesn't include the Associated Domains \
+             capability. (in target 'Runner' from project 'Runner')";
+
+        let note = signing_failure_note(
+            &format!("{NO_ACCOUNTS}\n{NO_PROFILES}"),
+            SigningStep::DeviceBuild,
+        )
+        .unwrap();
+        assert!(note.contains("no Apple account"), "{note}");
+        assert!(note.contains("bundle identifier"), "{note}");
+        assert!(!note.contains("capability"), "{note}");
+        assert!(note.contains("--no-codesign"), "{note}");
+        assert!(
+            note.contains("Open ios/Runner.xcodeproj in Xcode once"),
+            "{note}"
+        );
+
+        let note = signing_failure_note(NO_CAPABILITY, SigningStep::Ipa).unwrap();
+        assert!(note.contains("capability or entitlement"), "{note}");
+        assert!(!note.contains("no Apple account"), "{note}");
+        assert!(!note.contains("--no-codesign"), "{note}");
+    }
+
+    #[test]
+    fn signing_failure_note_is_silent_on_other_failures() {
+        assert_eq!(
+            signing_failure_note(
+                "error: linking with `cc` failed\n** BUILD FAILED **",
+                SigningStep::DeviceBuild
+            ),
+            None
+        );
     }
 }

@@ -435,16 +435,34 @@ frust::app!(Newest);
 
 `PhotoLibrary::auxiliary_images(&AssetId, &MetadataOptions)` and
 `PhotoLibrary::auxiliary_images_in_file(&Path, &MetadataOptions)` return the auxiliary images a photo
-file carries, as a `Vec<AuxiliaryImage>`: disparity, depth, the portrait effects matte and the
-semantic mattes. An empty `Vec` means the file has none. Both block: run them in `spawn_blocking`.
+file carries, as `AuxiliaryImages { images, skipped }`: disparity, depth, the portrait effects matte
+and the semantic mattes. Both block: run them in `spawn_blocking`.
 
 ```rust,ignore
 use frust_photo_library::{AuxiliaryKind, MetadataOptions, PhotoLibrary};
 
 // Blocking: call off the UI thread. `path` is a picked copy or an export.
 let planes = PhotoLibrary::auxiliary_images_in_file(&path, &MetadataOptions::new())?;
-let disparity = planes.iter().find(|p| p.kind == AuxiliaryKind::Disparity);
+let disparity = planes.images.iter().find(|p| p.kind == AuxiliaryKind::Disparity);
+for missed in &planes.skipped {
+    log::warn!("{:?} not returned: {:?}", missed.kind, missed.reason);
+}
 ```
+
+An empty `images` with an empty `skipped` means the file carries none of these. A non-empty `skipped`
+means planes were present and are not returned, each with its kind and a `SkipReason`:
+
+| `SkipReason` | Meaning |
+|---|---|
+| `UnsupportedFormat` | the plane is in a sample layout this crate does not return |
+| `Malformed` | its description or its samples are missing, or they do not agree with each other |
+| `TooLarge` | over `MAX_PLANE_BYTES`, or would take the call past `MAX_TOTAL_PLANE_BYTES` |
+
+`MAX_PLANE_BYTES` is 128 MiB of samples (`bytes_per_row * height`). `MAX_TOTAL_PLANE_BYTES` is
+256 MiB for all returned planes of one call; planes after a refused one are still returned when they
+fit. Both bound what this crate copies and returns, not what the platform uses to decode the file:
+ImageIO has already decoded a plane into its own memory, at its full size, before the size can be
+checked. The metadata text (`metadata_xmp`) is not counted.
 
 | `AuxiliaryImage` field | Meaning |
 |---|---|
@@ -457,8 +475,7 @@ let disparity = planes.iter().find(|p| p.kind == AuxiliaryKind::Disparity);
 | `metadata_xmp` | the plane's metadata as XMP text, such as calibration, when there is any |
 
 - A plane comes at its stored size and in the main image's unrotated orientation. Nothing is
-  rendered, upsampled, rotated, converted or estimated. A plane in an unknown sample layout is logged
-  and left out.
+  rendered, upsampled, rotated, converted or estimated.
 - `auxiliary_images` is iOS only and needs the `library` feature and photo access. It reads the
   original, never the edited rendition, with the errors, network option and limits of
   `asset_metadata`. Android, desktop and web return `PhotoError::Unsupported`.

@@ -47,7 +47,8 @@ Detail lives in topic files under `docs/shells/`; each opens with its purpose, o
 - [gate-records.md](shells/gate-records.md) — the dated Android and iOS runs. Read when judging what
   has passed.
 - [gate-records-native-views.md](shells/gate-records-native-views.md) — native views after a tab
-  switch and the status-bar icon style on a phone. Read when judging what has been run for either.
+  switch, the status-bar icon style and the native sheet on a phone. Read when judging what has been
+  run for any of them.
 
 ## Clipboard manual test (Android + iOS)
 

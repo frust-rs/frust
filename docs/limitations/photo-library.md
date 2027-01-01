@@ -274,10 +274,24 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 **Applies to**: apps that read depth, disparity or mattes from photos.
 
-**Workaround**: on Android, export the original (`export_original`) and read the Dynamic Depth or `GDepth` data from its XMP and appended images in the app. Treat an empty `Vec` or a missing kind as normal.
+**Workaround**: on Android, export the original (`export_original`) and read the Dynamic Depth or `GDepth` data from its XMP and appended images in the app. Treat an empty `images` with an empty `skipped`, or a missing kind, as normal.
 
 **Why accepted**: ImageIO reads these planes on Apple platforms; the plugin has no reader for the Android formats, and it renders and estimates nothing.
 
 **Trigger for removal**: an Android reader in the plugin, and device checks of the cases listed as not checked.
 
 **Evidence**: `plugins/photo-library/src/apple_auxiliary.rs`; `plugins/photo-library/src/android.rs`, `desktop.rs` and `unsupported.rs` (`auxiliary_images_in_file`); iPhone 13 mini (iOS 27.2) readout through temporary scratch code in the playground.
+
+### `photo-library-auxiliary-decode-memory-unbounded` — ImageIO's own decode of an auxiliary plane is not bounded by the plugin
+
+**Observed**: `MAX_PLANE_BYTES` (128 MiB) and `MAX_TOTAL_PLANE_BYTES` (256 MiB) bound what `auxiliary_images` and `auxiliary_images_in_file` copy and return. ImageIO has already decoded a plane into its own memory, at its full size, before the size can be checked. Measured on macOS 27.3 with a 4096x4096 `Float32` depth plane (64 MiB): the process footprint was about 3 MiB before and about 213 MiB (HEIC) or 196 MiB (JPEG) with the info dictionary held, and it did not drop after release. Allocator caching was not told apart from ImageIO retention.
+
+**Applies to**: iOS and macOS; apps that read auxiliary planes from files they did not make.
+
+**Workaround**: none inside the plugin.
+
+**Why accepted**: ImageIO hands a plane over already decoded, so the plugin can check its size only afterwards.
+
+**Trigger for removal**: a way to bound or learn a plane's decoded size before ImageIO decodes it.
+
+**Evidence**: `plugins/photo-library/src/apple_auxiliary.rs` (module doc, *Memory*); `plugins/photo-library/src/auxiliary.rs` (`MAX_PLANE_BYTES`).

@@ -57,6 +57,7 @@
 use std::marker::PhantomData;
 
 use objc2::MainThreadMarker;
+#[cfg(feature = "frust-api")]
 use objc2_app_kit::NSView;
 
 /// The scoped call context handed to every macOS
@@ -106,6 +107,9 @@ impl NativeCtx<'_, '_> {
     /// paired-delete discipline the Android arm hand-holds is ARC's job here.
     /// Infallible: both arguments are typed, non-nil `NSView`s and the only
     /// main-thread proof needed is already carried by this context.
+    ///
+    /// Its callers are the component widgets, which need `frust-api`.
+    #[cfg(feature = "frust-api")]
     pub(crate) fn add_child(&mut self, parent: &NSView, child: &NSView) {
         parent.addSubview(child);
     }

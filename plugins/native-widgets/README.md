@@ -581,8 +581,8 @@ it (the table above).
 
 The content is a **constrained native schema**, not frust widgets: an
 optional title, an optional message, optional image bytes and up to three
-action rows, stacked top to bottom. On iOS the rows are system buttons
-(`Default` wears the tint, `Destructive` red, `Cancel` the secondary label colour); on Android
+action rows, stacked top to bottom. On iOS `Default` is a filled button in the tint, `Destructive`
+one filled red and `Cancel` a tinted one; on Android
 they are Material buttons (`Default` filled, `Destructive` filled in the error colour, `Cancel`
 outlined). An empty sheet
 is refused `InvalidSpec`, as are more than three actions or a
@@ -634,6 +634,8 @@ native_button("Share").on_press(move || {
 `dismissible: false` (`.with_dismissible(false)`) stops the swipe-down, so
 only a row or `handle.dismiss()` ends the sheet. `Detent::Custom` needs
 iOS 16; on iOS 15 it becomes the nearest of medium/large (logged once).
+`Detent::Content` sizes the sheet to its rows on iOS 16 and later, up to the largest height; it is
+`Medium` on iOS 15, for a Frust body and on Android.
 
 **Event rows.** `SheetSpec::on_row_tap(id, listener)` turns the action row
 `id` into an event: a tap calls `listener` on the UI thread and the sheet

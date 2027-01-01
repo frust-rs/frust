@@ -110,7 +110,8 @@ of `examples/beui-demo` (a Stack-mounted `center_morph_modal`) and `examples/sha
 A gate for the alert and plain sheet Frust draws
 ([drawn-presentations.md](../native-widgets/drawn-presentations.md)). On desktop use the Alerts and
 Sheet pages of `examples/native-widgets-demo`; in a browser, an app that places
-`native_sheet_host` and requests both. Nothing here has been run.
+`native_sheet_host` and requests both. Only the two macOS items have been run; the Linux, Windows
+and browser items have not.
 
 - [ ] UNCHECKED. Linux: the alert and the plain sheet each open in light and dark themes, and a
   button, Escape and a barrier press resolve them as the topic file states.
@@ -118,9 +119,15 @@ Sheet pages of `examples/native-widgets-demo`; in a browser, an app that places
   previous holder on close.
 - [ ] UNCHECKED. Linux: an alert opened from a sheet's event row draws above the sheet, which takes
   no input until the alert resolves.
-- [ ] UNCHECKED. macOS: the plain sheet opens and resolves as above, and the alert stays the native
-  `NSAlert`, above the drawn sheet.
-- [ ] UNCHECKED. macOS: end a drawn sheet (through its handle) while the native alert is over it;
-  the alert closes and resolves `Cancelled` before the sheet's outcome.
+- [x] macOS: the plain sheet opens and resolves as above, and the alert stays the native
+  `NSAlert`, above the drawn sheet. Observed 2027-01-01, macOS 27.3, `ace0f3226`,
+  `examples/native-widgets-demo`, dark theme, synthetic mouse clicks and Escape: the sheet opens,
+  Escape resolves `Dismissed(User)`, focus returns to the trigger, and the `NSAlert` shows above the
+  sheet. Not run: a same-turn `show_native_sheet`, a sheet over native controls,
+  `drawn_presentations(false)`, light theme.
+- [x] macOS: end a drawn sheet (through its handle) while the native alert is over it;
+  the alert closes and resolves `Cancelled` before the sheet's outcome. Observed 2027-01-01, macOS
+  27.3, `ace0f3226`, same run as above: the alert resolved `Cancelled`, then the sheet
+  `Dismissed(Programmatic)`.
 - [ ] UNCHECKED. Windows: the alert and the plain sheet open and resolve as above.
 - [ ] UNCHECKED. A browser: the alert and the plain sheet open and resolve as above.

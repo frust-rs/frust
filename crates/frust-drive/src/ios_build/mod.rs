@@ -30,7 +30,7 @@ use crate::native_libs::{
 };
 use crate::process::{Output, ProcessRunner, tail_lines};
 
-use self::xcodebuild::{Invocation, Signing};
+use self::xcodebuild::{Invocation, Signing, SigningStep};
 
 /// The artifact `frust build ios`/`ipa` requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,7 +277,15 @@ fn build_in_lane(
                 display_name: None,
             }
             .with_identity(identity.as_ref());
-            run_xcodebuild(runner, project_dir, info.mode, &inv.build_argv(), on_line)?;
+            let signing_step = (!*simulator && *codesign).then_some(SigningStep::DeviceBuild);
+            run_xcodebuild(
+                runner,
+                project_dir,
+                info.mode,
+                &inv.build_argv(),
+                signing_step,
+                on_line,
+            )?;
 
             let products = products_dir(project_dir, &sc.configuration, *simulator);
             let app = glob_one(&products, "app").with_context(|| {
@@ -315,7 +323,14 @@ fn build_in_lane(
                 display_name: None,
             }
             .with_identity(identity.as_ref());
-            run_xcodebuild(runner, project_dir, info.mode, &inv.archive_argv(), on_line)?;
+            run_xcodebuild(
+                runner,
+                project_dir,
+                info.mode,
+                &inv.archive_argv(),
+                Some(SigningStep::Ipa),
+                on_line,
+            )?;
             // The archived `.app`; a layout without one is left to the
             // export step to report.
             if let Ok(app) = glob_one(&project_dir.join(ARCHIVED_APPS_DIR), "app") {
@@ -336,6 +351,7 @@ fn build_in_lane(
                 project_dir,
                 info.mode,
                 &export::export_argv(),
+                Some(SigningStep::Ipa),
                 on_line,
             )?;
 
@@ -539,12 +555,14 @@ pub(crate) fn resolve_features_b64_preflighted(
 /// Streams an `xcrun xcodebuild …` invocation, prefixing each line, and turns
 /// a non-zero exit into an error whose message tails both stdout and stderr
 /// (xcodebuild reports most errors on stdout) plus a `frust doctor` hint —
-/// signing errors pass through verbatim.
+/// signing errors pass through verbatim. A `signing_step`'s failure also
+/// carries [`xcodebuild::signing_failure_note`].
 fn run_xcodebuild(
     runner: &dyn ProcessRunner,
     root: &Path,
     mode: BuildMode,
     argv: &[String],
+    signing_step: Option<SigningStep>,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<()> {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -553,16 +571,16 @@ fn run_xcodebuild(
         .run_streaming("xcrun", &refs, Some(root), &[], &mut prefixed)
         .with_context(|| format!("running `xcodebuild` in `{}`", root.display()))?;
     if !out.success {
-        bail!("{}", failure_message(&out, mode));
+        bail!("{}", failure_message(&out, mode, signing_step));
     }
     Ok(())
 }
 
 /// A failed xcodebuild's report: both output tails, the dependency-key hint
 /// when a `mode` build's cargo step named a feature the package does not
-/// contain ([`crate::desktop_run::facade_feature_hint`]), then the doctor
-/// hint.
-fn failure_message(out: &Output, mode: BuildMode) -> String {
+/// contain ([`crate::desktop_run::facade_feature_hint`]), the signing note
+/// for a `signing_step`, then the doctor hint.
+fn failure_message(out: &Output, mode: BuildMode, signing_step: Option<SigningStep>) -> String {
     let stdout_tail = tail_lines(&out.stdout, 50);
     let stderr_tail = tail_lines(&out.stderr, 50);
     let mut message = "`xcodebuild` failed".to_string();
@@ -577,6 +595,13 @@ fn failure_message(out: &Output, mode: BuildMode) -> String {
     {
         message.push('\n');
         message.push_str(hint);
+    }
+    if let Some(step) = signing_step
+        && let Some(note) =
+            xcodebuild::signing_failure_note(&format!("{}\n{}", out.stdout, out.stderr), step)
+    {
+        message.push('\n');
+        message.push_str(&note);
     }
     message.push_str("\nhint: run `frust doctor` to check your Xcode/signing setup.");
     message
@@ -1749,10 +1774,27 @@ mod tests {
                 .to_string(),
             stderr: String::new(),
         };
-        let message = failure_message(&out, BuildMode::Debug);
+        let message = failure_message(&out, BuildMode::Debug, None);
         assert!(message.contains(FacadeKey::hint()), "{message}");
         assert!(message.ends_with("Xcode/signing setup."), "{message}");
-        assert!(!failure_message(&out, BuildMode::Release).contains(FacadeKey::hint()));
+        assert!(!failure_message(&out, BuildMode::Release, None).contains(FacadeKey::hint()));
+    }
+
+    #[test]
+    fn only_a_signing_step_failure_carries_the_signing_note() {
+        let out = Output {
+            success: false,
+            stdout: "error: No profiles for 'com.example.app' were found".to_string(),
+            stderr: String::new(),
+        };
+        let signed = failure_message(&out, BuildMode::Release, Some(SigningStep::DeviceBuild));
+        assert!(signed.contains("note: signing failed:"), "{signed}");
+        assert!(signed.ends_with("Xcode/signing setup."), "{signed}");
+        let ipa = failure_message(&out, BuildMode::Release, Some(SigningStep::Ipa));
+        assert!(ipa.contains("note: signing failed:"), "{ipa}");
+        assert!(!ipa.contains("--no-codesign"), "{ipa}");
+        let other = failure_message(&out, BuildMode::Release, None);
+        assert!(!other.contains("note: signing failed:"), "{other}");
     }
 
     /// Standard base64 decode of a `FRUST_FEATURES` value, test-only (the

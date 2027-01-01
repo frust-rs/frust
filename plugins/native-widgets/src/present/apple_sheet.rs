@@ -13,8 +13,8 @@
 //! | `content.title` | a `UILabel`, bold system 22 pt, wrapping |
 //! | `content.message` | a `UILabel`, system 17 pt, `secondaryLabelColor`, wrapping |
 //! | `content.image` | a `UIImageView` (`imageWithData:`), aspect-fit, at most [`IMAGE_MAX_HEIGHT`] tall; undecodable bytes omit the row (logged) |
-//! | `content.actions[i]` | a system `UIButton` tagged `i`, target-action on the controller; `Default` wears the tint, `Destructive` `systemRedColor`, `Cancel` `secondaryLabelColor` |
-//! | `detents` | `sheetPresentationController.detents`: `mediumDetent` / `largeDetent` / `customDetentWithIdentifier:resolver:` (fraction × `maximumDetentValue`) |
+//! | `content.actions[i]` | a large-size `UIButtonConfiguration` `UIButton` tagged `i`, target-action on the controller; `Default` filled (the tint), `Destructive` filled `systemRedColor`, `Cancel` tinted (the tint) |
+//! | `detents` | `sheetPresentationController.detents`: `mediumDetent` / `largeDetent` / `customDetentWithIdentifier:resolver:` (`Custom`: fraction × `maximumDetentValue`; `Content`: the content's fitting height, at most `maximumDetentValue`) |
 //! | `selected` | `selectedDetentIdentifier` |
 //! | `grabber` | `prefersGrabberVisible` |
 //! | `scrolling_expands` | `prefersScrollingExpandsWhenScrolledToEdge` |
@@ -28,9 +28,11 @@
 //! The rows stack top to bottom inside the safe area, top-aligned (the stack
 //! is pinned at the top and leading/trailing edges, and bounded — not pinned
 //! — at the bottom), so a medium detent shows the head of the content and a
-//! large one the rest. No `platform_view` slot is ever mounted inside the
-//! sheet (`docs/CODE_STANDARDS.md`'s Platform-View Conventions: a presented
-//! controller is not a slot); frust content arrives only as a frust body.
+//! large one the rest. A row stack taller than the sheet is squeezed, the
+//! message and image before the action rows. No `platform_view` slot is ever
+//! mounted inside the sheet (`docs/CODE_STANDARDS.md`'s Platform-View
+//! Conventions: a presented controller is not a slot); frust content arrives
+//! only as a frust body.
 //!
 //! # A frust body
 //!
@@ -63,8 +65,17 @@
 //! (`UISheetPresentationControllerDetent` answering
 //! `customDetentWithIdentifier:resolver:`) before building one. Below 16 a
 //! [`Detent::Custom`] becomes the nearest of medium (`f <= 0.75`) or large
-//! ([`Detent::system_fallback`]), duplicates collapse, and one warning is logged per
-//! process.
+//! and [`Detent::Content`] becomes medium ([`Detent::system_fallback`]),
+//! duplicates collapse, and one warning is logged per process.
+//!
+//! # A content-sized detent
+//!
+//! [`Detent::Content`]'s resolver measures the row stack at the sheet's width
+//! and adds the top and bottom insets; UIKit adds the bottom safe area to a
+//! detent's value itself. Every layout pass measures again and, when the
+//! height moved (a rotation, a width or text-size change), invalidates the
+//! detents so UIKit asks anew. A sheet with a frust body has no content height
+//! and presents medium instead.
 //!
 //! # iPad in regular width ignores detents
 //!
@@ -174,24 +185,27 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send, sel,
 };
-use objc2_core_foundation::CGFloat;
-use objc2_foundation::{NSArray, NSData, NSNotification, NSNotificationCenter, NSString};
+use objc2_core_foundation::{CGFloat, CGSize};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSData, NSDictionary, NSNotification, NSNotificationCenter,
+    NSString,
+};
 use objc2_ui_kit::{
-    NSLayoutConstraint, UIAdaptivePresentationControllerDelegate, UIButton, UIButtonType, UIColor,
-    UIControlEvents, UIControlState, UIFont, UIImage, UIImageView, UILabel, UILayoutConstraintAxis,
-    UIModalPresentationStyle, UIPresentationController, UIResponder,
-    UISceneDidDisconnectNotification, UISheetPresentationController,
-    UISheetPresentationControllerDelegate, UISheetPresentationControllerDetent,
-    UISheetPresentationControllerDetentIdentifierLarge,
+    NSFontAttributeName, NSLayoutConstraint, UIAdaptivePresentationControllerDelegate, UIButton,
+    UIButtonConfiguration, UIButtonConfigurationSize, UIColor, UIControlEvents, UIFont, UIImage,
+    UIImageView, UILabel, UILayoutConstraintAxis, UIModalPresentationStyle,
+    UIPresentationController, UIResponder, UISceneDidDisconnectNotification,
+    UISheetPresentationController, UISheetPresentationControllerDelegate,
+    UISheetPresentationControllerDetent, UISheetPresentationControllerDetentIdentifierLarge,
     UISheetPresentationControllerDetentIdentifierMedium,
     UISheetPresentationControllerDetentInactive,
     UISheetPresentationControllerDetentResolutionContext, UIStackView, UIStackViewAlignment,
@@ -206,7 +220,7 @@ use super::apple_host::{
 use super::hosted_body::{self, BodyLink, BodyTick};
 use super::{
     ActionRole, Detent, DismissReason, PresentError, RowListener, SheetHost, SheetOutcome,
-    SheetSender, SheetSpec, wire,
+    SheetSender, SheetSpec, effective_detent, wire,
 };
 use crate::controls::platform::{set_label_font, set_label_text_color, ui_color};
 
@@ -222,6 +236,18 @@ const SIDE_INSET: CGFloat = 20.0;
 const BOTTOM_INSET: CGFloat = 20.0;
 /// An action row's minimum height — Apple's 44 pt hit target.
 const ACTION_MIN_HEIGHT: CGFloat = 44.0;
+/// Auto Layout's required priority, and its fitting-size one: measure a
+/// stack at a fixed width, as short as its rows allow.
+const PRIORITY_REQUIRED: f32 = 1000.0;
+const PRIORITY_FITTING: f32 = 50.0;
+/// How far below a label's default an image and then the message give way
+/// when the rows are taller than the sheet; the action rows never do.
+const MESSAGE_COMPRESSION: f32 = 749.0;
+const IMAGE_COMPRESSION: f32 = 748.0;
+/// A change in content height smaller than this is rounding, not a change.
+const HEIGHT_TOLERANCE: CGFloat = 0.5;
+/// The identifier of the content-sized detent.
+const CONTENT_IDENTIFIER: &str = "dev.frust.nativewidgets.sheet.content";
 /// The shell class serving hosted surfaces, resolved by name at runtime.
 const VIEW_HOST_CLASS: &std::ffi::CStr = c"FrustViewHost";
 /// Just below required: a sheet too short for the title gives the body a
@@ -311,22 +337,6 @@ fn custom_detents_available() -> bool {
         .responds_to(sel!(customDetentWithIdentifier:resolver:))
 }
 
-/// `detent` as this OS will present it: itself where custom detents exist,
-/// else its [`Detent::system_fallback`] (warning once per process).
-fn effective_detent(detent: Detent, custom_available: bool) -> Detent {
-    if custom_available || !matches!(detent, Detent::Custom(_)) {
-        return detent;
-    }
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if !WARNED.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            "frust-native-widgets: custom sheet detents need iOS 16; substituting the nearest of \
-             medium/large on this OS"
-        );
-    }
-    detent.system_fallback()
-}
-
 /// The identifier UIKit knows `detent` by: the system constants for
 /// medium/large, a stable, fraction-derived name for a custom one.
 fn identifier(detent: Detent) -> Retained<NSString> {
@@ -341,14 +351,16 @@ fn identifier(detent: Detent) -> Retained<NSString> {
             "dev.frust.nativewidgets.sheet.custom.{:016x}",
             fraction.to_bits()
         )),
+        Detent::Content => NSString::from_str(CONTENT_IDENTIFIER),
     }
 }
 
 /// Build the UIKit detent for `detent` (already effective), keeping a custom
-/// detent's resolver block in `resolvers`.
+/// or content-sized detent's resolver block in `resolvers`.
 fn detent_object(
     mtm: MainThreadMarker,
     detent: Detent,
+    controller: &FrustNativeSheetController,
     resolvers: &mut Vec<DetentResolver>,
 ) -> Retained<UISheetPresentationControllerDetent> {
     match detent {
@@ -366,6 +378,38 @@ fn detent_object(
                         // object for the duration of this call.
                         let context = unsafe { context.as_ref() };
                         context.maximumDetentValue() * fraction
+                    }))
+                    // SAFETY: a UIKit constant `CGFloat`, initialized
+                    // before any Rust code runs.
+                    .unwrap_or(unsafe { UISheetPresentationControllerDetentInactive })
+                },
+            );
+            let object = UISheetPresentationControllerDetent::customDetentWithIdentifier_resolver(
+                Some(&identifier(detent)),
+                &resolver,
+                mtm,
+            );
+            resolvers.push(resolver);
+            object
+        }
+        Detent::Content => {
+            // Weak: the controller owns the sheet controller that owns the
+            // detent that owns this block.
+            let controller = Weak::from(controller);
+            let resolver: DetentResolver = RcBlock::new(
+                move |context: NonNull<
+                    ProtocolObject<dyn UISheetPresentationControllerDetentResolutionContext>,
+                >| {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        // SAFETY: as in the `Custom` resolver above.
+                        let context = unsafe { context.as_ref() };
+                        let maximum = context.maximumDetentValue();
+                        match controller.load().and_then(|c| c.resolve_content_height()) {
+                            Some(height) => height.min(maximum),
+                            // Nothing measurable yet: about half, until the
+                            // next layout pass measures again.
+                            None => maximum * 0.5,
+                        }
                     }))
                     // SAFETY: a UIKit constant `CGFloat`, initialized
                     // before any Rust code runs.
@@ -411,6 +455,14 @@ fn present_live(mtm: MainThreadMarker, generation: u64) {
         return;
     };
 
+    // The width a content-sized detent measures at until the sheet's view has
+    // one of its own.
+    if let Some(view) = presenter.view() {
+        live.controller
+            .ivars()
+            .presenter_width
+            .set(view.bounds().size.width);
+    }
     presenter.presentViewController_animated_completion(&live.controller, true, None);
     if live.controller.presentingViewController().is_none() {
         log::warn!(
@@ -535,7 +587,8 @@ impl LiveSheet {
         let custom_available = custom_detents_available();
         let mut detents: Vec<Detent> = Vec::with_capacity(spec.detents.len());
         for detent in &spec.detents {
-            let effective = effective_detent(*detent, custom_available);
+            let effective =
+                effective_detent(*detent, custom_available, spec.hosted_surface.is_some());
             if !detents.contains(&effective) {
                 detents.push(effective);
             }
@@ -556,6 +609,9 @@ impl LiveSheet {
                     .collect(),
                 on_detent: spec.detent_listener(),
                 pending_dismiss: Cell::new(false),
+                rows: OnceCell::new(),
+                presenter_width: Cell::new(0.0),
+                content_height: Cell::new(None),
                 body: spec.hosted_surface.map(|surface| SheetBody {
                     surface,
                     container: OnceCell::new(),
@@ -609,7 +665,11 @@ impl LiveSheet {
     /// Animate to `detent`, if it is one of this sheet's (after the same
     /// availability mapping the spec went through).
     fn select(&self, detent: Detent) {
-        let detent = effective_detent(detent, self.custom_available);
+        let detent = effective_detent(
+            detent,
+            self.custom_available,
+            self.controller.ivars().body.is_some(),
+        );
         let Some((_, name)) = self
             .controller
             .ivars()
@@ -744,15 +804,15 @@ fn configure_sheet(
     }
     let objects: Vec<Retained<UISheetPresentationControllerDetent>> = detents
         .iter()
-        .map(|detent| detent_object(mtm, *detent, resolvers))
+        .map(|detent| detent_object(mtm, *detent, controller, resolvers))
         .collect();
     sheet.setDetents(&NSArray::from_retained_slice(&objects));
     if let Some(selected) = spec.selected {
-        let selected = effective_detent(selected, custom_available);
+        let selected = effective_detent(selected, custom_available, spec.hosted_surface.is_some());
         sheet.setSelectedDetentIdentifier(Some(&identifier(selected)));
     }
     if let Some(undimmed) = spec.largest_undimmed {
-        let undimmed = effective_detent(undimmed, custom_available);
+        let undimmed = effective_detent(undimmed, custom_available, spec.hosted_surface.is_some());
         sheet.setLargestUndimmedDetentIdentifier(Some(&identifier(undimmed)));
     }
     sheet.setPrefersGrabberVisible(spec.grabber);
@@ -806,6 +866,7 @@ fn content_view(
         let label = wrapping_label(mtm, message);
         set_label_font(&label, &UIFont::systemFontOfSize(17.0));
         set_label_text_color(&label, &UIColor::secondaryLabelColor());
+        give_way(&label, MESSAGE_COMPRESSION);
         stack.addArrangedSubview(&label);
     }
     if let Some(bytes) = content.image.as_deref() {
@@ -814,6 +875,7 @@ fn content_view(
                 let view = UIImageView::initWithImage(UIImageView::alloc(mtm), Some(&image));
                 view.setContentMode(UIViewContentMode::ScaleAspectFit);
                 view.setClipsToBounds(true);
+                give_way(&view, IMAGE_COMPRESSION);
                 constraints.push(
                     view.heightAnchor()
                         .constraintLessThanOrEqualToConstant(IMAGE_MAX_HEIGHT),
@@ -827,25 +889,9 @@ fn content_view(
         }
     }
     for (index, action) in content.actions.iter().enumerate() {
-        let button = UIButton::buttonWithType(UIButtonType::System, mtm);
-        button.setTitle_forState(
-            Some(&NSString::from_str(&action.label)),
-            UIControlState::Normal,
-        );
+        let button = action_button(mtm, &action.label, action.role);
         // Spec indices are bounded by `MAX_SHEET_ACTIONS`, so this fits.
         button.setTag(index as isize);
-        match action.role {
-            ActionRole::Default => {}
-            ActionRole::Destructive => button
-                .setTitleColor_forState(Some(&UIColor::systemRedColor()), UIControlState::Normal),
-            ActionRole::Cancel => button.setTitleColor_forState(
-                Some(&UIColor::secondaryLabelColor()),
-                UIControlState::Normal,
-            ),
-        }
-        if let Some(label) = button.titleLabel() {
-            set_label_font(&label, &UIFont::boldSystemFontOfSize(17.0));
-        }
         let receiver: &AnyObject = target;
         // SAFETY: `receiver` is the live sheet controller implementing
         // `frustSheetAction:` (defined below, taking the sender). UIKit
@@ -859,6 +905,7 @@ fn content_view(
                 UIControlEvents::TouchUpInside,
             );
         }
+        give_way(&button, PRIORITY_REQUIRED);
         constraints.push(
             button
                 .heightAnchor()
@@ -883,7 +930,50 @@ fn content_view(
             .constraintGreaterThanOrEqualToAnchor_constant(&stack.bottomAnchor(), BOTTOM_INSET),
     ]);
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&constraints), mtm);
+    let _ = target.ivars().rows.set(stack);
     root
+}
+
+/// An action row's button: a large `UIButtonConfiguration`, filled for a
+/// default or destructive action (the latter in system red) and tinted for a
+/// cancel, with a bold 17 pt title.
+fn action_button(mtm: MainThreadMarker, title: &str, role: ActionRole) -> Retained<UIButton> {
+    let configuration = match role {
+        ActionRole::Default => UIButtonConfiguration::filledButtonConfiguration(mtm),
+        ActionRole::Destructive => {
+            let filled = UIButtonConfiguration::filledButtonConfiguration(mtm);
+            filled.setBaseBackgroundColor(Some(&UIColor::systemRedColor()));
+            filled
+        }
+        ActionRole::Cancel => UIButtonConfiguration::tintedButtonConfiguration(mtm),
+    };
+    configuration.setButtonSize(UIButtonConfigurationSize::Large);
+    let font = UIFont::boldSystemFontOfSize(17.0);
+    let font: &AnyObject = &font;
+    // SAFETY: a UIKit constant `NSString`, initialized before any Rust code
+    // runs.
+    let key = unsafe { NSFontAttributeName };
+    let attributes = NSDictionary::from_slices(&[key], &[font]);
+    // SAFETY: `NSFontAttributeName`'s value is a `UIFont`, which is what the
+    // dictionary holds.
+    let title = unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(title),
+            Some(&attributes),
+        )
+    };
+    configuration.setAttributedTitle(Some(&title));
+    UIButton::buttonWithConfiguration_primaryAction(&configuration, None)
+}
+
+/// Set how hard `view` resists being squeezed vertically (module doc's
+/// *Mapping*).
+fn give_way(view: &UIView, priority: f32) {
+    view.setContentCompressionResistancePriority_forAxis(
+        priority,
+        UILayoutConstraintAxis::Vertical,
+    );
 }
 
 /// A frust-body sheet's root view: the system background, the native title
@@ -993,6 +1083,14 @@ struct SheetIvars {
     /// from `viewDidAppear:`, which UIKit calls again if the swipe is
     /// cancelled (module doc's *Resolution*'s `SheetHandle::dismiss` entry).
     pending_dismiss: Cell<bool>,
+    /// A plain sheet's row stack, set once by [`content_view`]; what a
+    /// content-sized detent measures.
+    rows: OnceCell<Retained<UIStackView>>,
+    /// The presenting view's width, measured at until the sheet's view has
+    /// one.
+    presenter_width: Cell<CGFloat>,
+    /// The height the content-sized detent's resolver last measured.
+    content_height: Cell<Option<CGFloat>>,
     /// The frust body, for a spec carrying a hosted surface.
     body: Option<SheetBody>,
 }
@@ -1144,7 +1242,10 @@ define_class!(
             // SAFETY: forwarding the same argument-less selector to
             // `UIViewController`'s implementation, as an override should.
             let _: () = unsafe { msg_send![super(self), viewDidLayoutSubviews] };
-            guarded("layout", || self.reveal_body());
+            guarded("layout", || {
+                self.reveal_body();
+                self.remeasure_content();
+            });
         }
 
         /// The sheet is back on screen — including a cancelled interactive
@@ -1181,6 +1282,66 @@ impl FrustNativeSheetController {
         // assigned right after), called on a freshly allocated instance
         // whose ivars are already set (the alert delegate's idiom).
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// The content-sized detent's value: the row stack's fitting height at
+    /// the sheet's width plus the top and bottom insets. `None` before there
+    /// is a width to measure at.
+    fn content_height(&self) -> Option<CGFloat> {
+        let rows = self.ivars().rows.get()?;
+        let view = self.view()?;
+        let safe = view.safeAreaInsets();
+        let mut width = view.bounds().size.width;
+        if width <= 0.0 {
+            width = self.ivars().presenter_width.get();
+        }
+        width -= safe.left + safe.right + 2.0 * SIDE_INSET;
+        if width <= 0.0 {
+            return None;
+        }
+        let fitting = rows
+            .systemLayoutSizeFittingSize_withHorizontalFittingPriority_verticalFittingPriority(
+                CGSize { width, height: 0.0 },
+                PRIORITY_REQUIRED,
+                PRIORITY_FITTING,
+            );
+        Some((TOP_INSET + fitting.height + BOTTOM_INSET).ceil())
+    }
+
+    /// [`Self::content_height`], remembered as what UIKit was last told.
+    fn resolve_content_height(&self) -> Option<CGFloat> {
+        let height = self.content_height();
+        self.ivars().content_height.set(height);
+        height
+    }
+
+    /// Have UIKit ask the content-sized detent again when a layout pass finds
+    /// a different height. A no-op for a sheet without one (so also below
+    /// iOS 16, where `invalidateDetents` does not exist).
+    fn remeasure_content(&self) {
+        let ivars = self.ivars();
+        if !ivars
+            .detents
+            .iter()
+            .any(|(detent, _)| *detent == Detent::Content)
+        {
+            return;
+        }
+        let Some(height) = self.content_height() else {
+            return;
+        };
+        if ivars
+            .content_height
+            .get()
+            .is_some_and(|told| (told - height).abs() <= HEIGHT_TOLERANCE)
+        {
+            return;
+        }
+        // Recorded before invalidating, so a pass that re-enters settles.
+        ivars.content_height.set(Some(height));
+        if let Some(sheet) = self.sheetPresentationController() {
+            sheet.invalidateDetents();
+        }
     }
 
     /// Observe the presenting scene's disconnection (→ `HostLost`).

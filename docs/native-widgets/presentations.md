@@ -79,6 +79,8 @@ slot or an outcome.
   `frust-api` or with drawing off, resolves `PresentError::Unsupported` and warns once per kind and
   process.
 
+Row looks and `Detent::Content`: [sheet-actions-and-detents.md](sheet-actions-and-detents.md).
+
 ## Sheets with Frust Content
 
 A native sheet's own content is a title, a message, an image and action rows. A sheet whose body is
@@ -154,7 +156,7 @@ Alternatives:
 | `show_native_sheet` / `show_native_sheet_into` / `show_native_toast` / `show_native_toast_into` | The same two forms for a sheet and a toast |
 | `show_native_sheet_view` / `show_native_sheet_view_into` / `native_sheet_host` | The two forms for a sheet with a frust view body, and the host view that mounts the body |
 | `AlertSpec` (+ `AlertAction` / `ActionRole` / `AlertStyle` / `AnchorRect`) | A native alert's request: title, message, up to three actions, cancelable, centered-alert-vs-action-sheet style, and the popover anchor an iPad action sheet points from |
-| `SheetSpec` (+ `SheetContent` / `SheetAction` / `Detent`) | A native sheet's request: constrained native content (title, message, image, up to three action rows), its detents (`Medium`/`Large`/`Custom(fraction)`), selected detent, grabber, dismissibility, detent listener and `on_row_tap` event rows |
+| `SheetSpec` (+ `SheetContent` / `SheetAction` / `Detent`) | A native sheet's request: constrained native content (title, message, image, up to three action rows), its detents (`Medium`/`Large`/`Custom(fraction)`/`Content`), selected detent, grabber, dismissibility, detent listener and `on_row_tap` event rows |
 | `ToastSpec` (+ `ToastDuration`) / `ToastOutcome` | A toast's request (message, at most one action, `Short`/`Long`/`Custom` duration, the iOS glass flag) and its outcome: `TimedOut`/`Action`/`Dismissed` |
 | `AlertOutcome` / `SheetOutcome` / `DismissReason` | The one terminal outcome: an alert's `Action`/`Cancelled`/`Dismissed`/`HostLost`; a sheet's `Action`/`Dismissed(DismissReason)`/`HostLost`, where `DismissReason` is `User` or `Programmatic` |
 | `PresentError` | Why a presentation could not be shown or complete: `Busy`/`NoHost`/`NoViewHost`/`Unsupported`/`InvalidSpec`/`Platform` |

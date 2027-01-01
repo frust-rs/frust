@@ -123,5 +123,6 @@ row.
 
 ## Checks
 
-Host tests only. Nothing was run in a desktop window or a browser on any platform; the unticked
-items are in [manual-tests-desktop.md](../shells/manual-tests-desktop.md).
+Host tests, plus a dark-theme run of the plain sheet in a macOS window. Nothing was run on Linux,
+Windows or in a browser; the ticked and unticked items are in
+[manual-tests-desktop.md](../shells/manual-tests-desktop.md).

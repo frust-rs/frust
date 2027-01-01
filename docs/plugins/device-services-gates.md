@@ -38,6 +38,10 @@ the playground, on an iPhone 13 mini (iOS 27.2).
 - [x] **iPhone, thermal state:** read `Nominal`, and later `Serious`.
 - [x] **iPhone, low-power mode:** read `false`, and `true` after the mode was switched on.
 - [x] **iPhone, model:** read `"iPhone14,4"`.
+- [x] **iPhone, after the `objc2-foundation` change:** 2027-01-01, iPhone 13 mini, iOS 27.2,
+  `6773c2f34`: `thermal_state()` `Some(Nominal)`, `low_power_mode()` `Some(false)`, model
+  `"iPhone14,4"`. A Mac (macOS 27.3) read `Some(Nominal)` and `Some(false)`, the same values as
+  before the change.
 - [ ] **Android, thermal state:** follows the status-to-state mapping on a phone.
 - [ ] **Android, battery saver:** `low_power_mode()` follows the system switch.
 - [ ] **Android, model:** manufacturer and model match the phone; the SoC fields are filled on API

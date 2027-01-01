@@ -21,6 +21,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [controls-and-components.md](native-widgets/controls-and-components.md) — `runtime`, `controls/`, `events.rs`, `component.rs`, `api/`, the Android, Apple and AppKit arms, `coretext.rs`, `demo.rs`.
 - [presentations.md](native-widgets/presentations.md) — `present/`. Read when changing alerts, sheets or toasts.
   A sheet can also host a frust view as its body (`show_native_sheet_view`, `native_sheet_host`; Android and iOS) — see `plugins/native-widgets/README.md` § Native presentations.
+- [sheet-actions-and-detents.md](native-widgets/sheet-actions-and-detents.md) — sheet action rows by role and `Detent::Content`. Read when changing a sheet's buttons or detents.
 - [drawn-presentations.md](native-widgets/drawn-presentations.md) — `present/drawn.rs`. Read when changing the drawn alert or sheet.
 - [chrome.md](native-widgets/chrome.md) — `chrome/`, `api/scaffold.rs` and the chrome hosts. Read when changing app chrome.
 

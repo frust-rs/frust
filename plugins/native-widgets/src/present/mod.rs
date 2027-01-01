@@ -596,10 +596,11 @@ pub struct SheetAction {
     pub id: String,
     /// The button's visible label.
     pub label: String,
-    /// How the platform styles it: `Default` wears the sheet's tint,
-    /// `Destructive` the system red, `Cancel` the secondary label colour. A
-    /// sheet keeps every row where the spec puts it (unlike an alert, which
-    /// moves its `Cancel` action).
+    /// How the platform styles it: `Default` is a filled button in the
+    /// sheet's tint, `Destructive` one filled in the system (Android: theme
+    /// error) red, `Cancel` a quieter tinted (Android: outlined) one. A sheet
+    /// keeps every row where the spec puts it (unlike an alert, which moves
+    /// its `Cancel` action).
     pub role: ActionRole,
 }
 
@@ -607,7 +608,7 @@ pub struct SheetAction {
 ///
 /// On Android a detent is a `BottomSheetBehavior` state ([`wire::sheet_state`]);
 /// the behavior holds one half-expanded height at a time, so of several
-/// [`Self::Medium`]/[`Self::Custom`] detents the user drags between the
+/// [`Self::Medium`]/[`Self::Custom`]/[`Self::Content`] detents the user drags between the
 /// selected (else smallest) one and the full height, and reaches the others
 /// through [`SheetHandle::select_detent`].
 ///
@@ -629,28 +630,73 @@ pub enum Detent {
     /// (`f <= 0.75`) or [`Self::Large`] and logs once, and
     /// [`SheetSpec::on_detent`] then reports that substitute.
     Custom(f64),
+    /// As tall as the sheet's content: the title, message, image and action
+    /// rows inside the safe area, clamped to the largest height the sheet can
+    /// take (rows past that are squeezed, the action rows last).
+    ///
+    /// Needs iOS 16 (`customDetentWithIdentifier:resolver:`), checked at
+    /// runtime: below it the arm substitutes [`Self::Medium`] and logs once,
+    /// and [`SheetSpec::on_detent`] then reports that substitute. A sheet
+    /// with a frust body has no content height of its own, so it takes the
+    /// same substitute. Android treats it as [`Self::Medium`].
+    Content,
 }
 
 impl Detent {
     /// A [`Self::Custom`] fraction must be finite with `0 < f <= 1`.
     fn is_valid(self) -> bool {
         match self {
-            Self::Medium | Self::Large => true,
+            Self::Medium | Self::Large | Self::Content => true,
             Self::Custom(fraction) => fraction.is_finite() && fraction > 0.0 && fraction <= 1.0,
         }
     }
 
-    /// The system detent a [`Self::Custom`] stands in as where custom
-    /// detents do not exist (iOS 15): the nearest of [`Self::Medium`]
-    /// (`f <= 0.75`, the midpoint between about-half and all) and
-    /// [`Self::Large`]. Every other detent is itself.
+    /// The system detent a [`Self::Custom`] or [`Self::Content`] stands in
+    /// as where custom detents do not exist (iOS 15): for a fraction the
+    /// nearest of [`Self::Medium`] (`f <= 0.75`, the midpoint between
+    /// about-half and all) and [`Self::Large`], for content
+    /// [`Self::Medium`]. Every other detent is itself.
     #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
     pub(crate) fn system_fallback(self) -> Self {
         match self {
             Self::Custom(fraction) if fraction <= 0.75 => Self::Medium,
             Self::Custom(_) => Self::Large,
+            Self::Content => Self::Medium,
             other => other,
         }
+    }
+}
+
+/// `detent` as the iOS arm will present it: itself, except that where custom
+/// detents do not exist (`custom_available` is false) a [`Detent::Custom`] or
+/// [`Detent::Content`] becomes its [`Detent::system_fallback`], and that a
+/// sheet with a frust body (`has_body`, which has no content height to
+/// measure) presents [`Detent::Content`] as [`Detent::Medium`]. Each kind of
+/// substitution warns once per process.
+#[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+pub(crate) fn effective_detent(detent: Detent, custom_available: bool, has_body: bool) -> Detent {
+    static OS_WARNED: AtomicBool = AtomicBool::new(false);
+    static BODY_WARNED: AtomicBool = AtomicBool::new(false);
+    match detent {
+        Detent::Custom(_) | Detent::Content if !custom_available => {
+            if !OS_WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "frust-native-widgets: custom and content-sized sheet detents need iOS 16; \
+                     substituting medium/large on this OS"
+                );
+            }
+            detent.system_fallback()
+        }
+        Detent::Content if has_body => {
+            if !BODY_WARNED.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "frust-native-widgets: a sheet with a frust body cannot size to its content; \
+                     substituting the medium detent"
+                );
+            }
+            Detent::Medium
+        }
+        other => other,
     }
 }
 
@@ -1905,13 +1951,16 @@ pub(crate) mod wire {
     pub(crate) const HALF_RATIO_MIN: f64 = 0.01;
     pub(crate) const HALF_RATIO_MAX: f64 = 0.99;
 
-    /// The detent mapping: `Medium` is half expanded at [`MEDIUM_RATIO`],
+    /// The detent mapping: `Medium` and `Content` are half expanded at
+    /// [`MEDIUM_RATIO`],
     /// `Large` fully expanded, and `Custom(f)` half expanded at `f` clamped
     /// into Material's `(0, 1)` rule — except `f >= 1`, the full height,
     /// which is `Large`'s state.
     pub(crate) fn sheet_state(detent: Detent) -> SheetState {
         match detent {
-            Detent::Medium => SheetState::Half(MEDIUM_RATIO),
+            // Material has no content-sized half state, so `Content` behaves
+            // as `Medium` does.
+            Detent::Medium | Detent::Content => SheetState::Half(MEDIUM_RATIO),
             Detent::Large => SheetState::Full,
             Detent::Custom(fraction) if fraction >= 1.0 => SheetState::Full,
             Detent::Custom(fraction) => {
@@ -3216,6 +3265,53 @@ mod tests {
         assert_eq!(Detent::Custom(1.0).system_fallback(), Detent::Large);
         assert_eq!(Detent::Medium.system_fallback(), Detent::Medium);
         assert_eq!(Detent::Large.system_fallback(), Detent::Large);
+    }
+
+    #[test]
+    fn a_content_detent_validates_and_travels_as_medium() {
+        let spec = sheet_spec()
+            .with_detents([Detent::Content])
+            .with_selected(Detent::Content);
+        assert_eq!(spec.validate(), Ok(()));
+        assert_eq!(
+            wire::sheet_state(Detent::Content),
+            wire::sheet_state(Detent::Medium)
+        );
+        let json = wire::sheet_json(&spec);
+        assert!(
+            json.contains("\"detentCount\":1,\"detent0Full\":false,\"detent0Ratio\":0.5"),
+            "{json}"
+        );
+        assert!(json.contains("\"selected\":0"), "{json}");
+        // The index on the wire names the same detent on the way back.
+        let spec = sheet_spec().with_detents([Detent::Large, Detent::Content]);
+        assert_eq!(wire::initial_detent(&spec), 1);
+        assert_eq!(wire::detent_at(1, &spec.detents), Some(Detent::Content));
+    }
+
+    #[test]
+    fn a_content_detent_falls_back_to_medium_where_it_cannot_be_built() {
+        assert_eq!(
+            effective_detent(Detent::Content, false, false),
+            Detent::Medium
+        );
+        assert_eq!(
+            effective_detent(Detent::Content, true, false),
+            Detent::Content
+        );
+        assert_eq!(
+            effective_detent(Detent::Content, true, true),
+            Detent::Medium
+        );
+        assert_eq!(
+            effective_detent(Detent::Custom(0.9), false, false),
+            Detent::Large
+        );
+        assert_eq!(
+            effective_detent(Detent::Custom(0.9), true, true),
+            Detent::Custom(0.9)
+        );
+        assert_eq!(effective_detent(Detent::Large, false, true), Detent::Large);
     }
 
     #[test]

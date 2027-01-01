@@ -518,7 +518,7 @@ pub(crate) fn decode_file(
 pub(crate) fn auxiliary_images_in_file(
     path: &std::path::Path,
     options: &crate::MetadataOptions,
-) -> Result<Vec<crate::AuxiliaryImage>, PhotoError> {
+) -> Result<crate::AuxiliaryImages, PhotoError> {
     if MainThreadMarker::new().is_some() {
         return Err(PhotoError::UiThread);
     }
