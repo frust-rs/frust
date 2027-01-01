@@ -90,8 +90,9 @@ A `Role::Label` node's value is its text and takes the label's place. The pinned
 every column except Android's description, which the vendored delegate adds
 ([appearance-and-text-input.md](../shells/appearance-and-text-input.md)); the delegate also moves
 the Android value to the state description. An Android node with no label puts its text before the
-hint in the content description, and a leaf with neither gets the hint alone; a live region, and a
-node with children and no label or text of its own, get no hint. On API 29, the lowest
+hint in the content description, and a leaf with neither gets the hint alone; a node that is itself
+a live region, and a node with children and no label or text of its own, get no hint (a node inside
+a live region keeps its own). On API 29, the lowest
 the embedding supports, a node with a label and a value reads "label, hint" and the value stays in
 the text. On macOS the desktop shell clears the text value of a node that steps a number.
 

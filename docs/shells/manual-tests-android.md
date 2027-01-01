@@ -131,6 +131,7 @@ page with these `semantics(..)` wrappers, and the spoken ones a device with Talk
 - [ ] UNCHECKED. An unlabelled wrapper with children and a hint: it gets no content description.
 - [ ] UNCHECKED. A tooltip wrapper around a child: the wrapper gets no content description.
 - [ ] UNCHECKED. A live region with a hint: the content description has no hint.
+- [ ] UNCHECKED. A hinted button inside a live region: its content description is "label, hint".
 - [ ] UNCHECKED. A text field with a hint: the node's hint text is the hint alone.
 - [ ] UNCHECKED. A hosted surface: its nodes show hints and custom actions as the main one does.
 - [ ] UNCHECKED. A disabled button with a hint: TalkBack speaks the label, the state and the hint.
