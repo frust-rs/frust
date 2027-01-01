@@ -74,6 +74,10 @@ slot or an outcome.
   plugin's chrome and the keyboard and below a presented dialog or sheet: Android's `Snackbar` in
   its own `ToastLayer`, iOS's capsule in the key window above the root view controller's view.
 
+  Where a kind has no native arm (an alert on Linux, Windows and web; a sheet or a toast on macOS,
+  Linux, Windows and web) the call resolves to `PresentError::Unsupported`, and the first such
+  request of each kind per process logs a warning.
+
 ## Sheets with Frust Content
 
 A native sheet's own content is a title, a message, an image and action rows. A sheet whose body is
