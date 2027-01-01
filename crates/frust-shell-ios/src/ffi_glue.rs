@@ -3114,6 +3114,24 @@ pub unsafe fn app_is_dark(handle: *mut c_void) -> u8 {
     })
 }
 
+/// `frust_status_bar_icons_are_light`: whether the status bar's icons are to
+/// be light (`1`) or dark (`0`) — the app's `set_status_bar_style` override,
+/// else the theme's brightness. A pure read like [`app_is_dark`], with the
+/// same calling rules. A null or dead handle answers `0`.
+///
+/// # Safety
+///
+/// `handle` must be null or a live handle (see `handle_mut`).
+pub unsafe fn status_bar_icons_are_light(handle: *mut c_void) -> u8 {
+    guard("frust_status_bar_icons_are_light", 0, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => u8::from(app.status_bar_icons_are_light()),
+            None => 0,
+        }
+    })
+}
+
 /// `frust_set_surface_mode`: declare the process-wide translucent-surface
 /// latch — see
 /// `frust_shell_common::surface_mode`'s module docs for the one-way,

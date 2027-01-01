@@ -261,12 +261,17 @@ open class FrustViewController: UIViewController {
     private var homeIndicatorAutoHidden = false
 
     /// The app's resolved theme brightness (`frust_app_is_dark`) as last
-    /// applied by [pollAppBrightness], or `nil` before the first read. Read
-    /// back by [preferredStatusBarStyle] below and pushed to
-    /// `forgeView.keyboardAppearance`. This is the APP's brightness — a theme
+    /// applied by [pollAppBrightness], or `nil` before the first read. Pushed
+    /// to `forgeView.keyboardAppearance`. This is the APP's brightness — a theme
     /// forced with `set_app_theme` included — not the device's
     /// `traitCollection.userInterfaceStyle`.
     private var appIsDark: Bool?
+
+    /// Whether the status bar's icons are to be light
+    /// (`frust_status_bar_icons_are_light`): the app's `set_status_bar_style`
+    /// override, else its theme's brightness. Applied by [pollAppBrightness]
+    /// and read back by [preferredStatusBarStyle]; `nil` before the first read.
+    private var statusBarIconsAreLight: Bool?
 
     /// HID usages of the hardware-key presses a widget handled
     /// (`frust_key` verdict 2): `pressesBegan` kept them from `super`, so their
@@ -2148,12 +2153,13 @@ open class FrustViewController: UIViewController {
     }
 
     /// Per-tick poll of the app's resolved theme brightness
-    /// (`frust_app_is_dark`), applied only when it differs from [appIsDark]:
-    /// stores it, asks UIKit to re-query [preferredStatusBarStyle], and sets
-    /// the keyboard appearance the next raised keyboard uses. The model is
-    /// the Android shell's `pollAppBrightness`: a runtime
-    /// `set_app_theme`/`clear_app_theme` has no UIKit event of its own, so a
-    /// poll is what reaches it.
+    /// (`frust_app_is_dark`) and status-bar icon colour
+    /// (`frust_status_bar_icons_are_light`), each applied only when it changed:
+    /// a new icon colour asks UIKit to re-query [preferredStatusBarStyle], and
+    /// a new brightness sets the keyboard appearance the next raised keyboard
+    /// uses. The model is the Android shell's `pollAppBrightness`: a runtime
+    /// `set_app_theme`/`clear_app_theme`/`set_status_bar_style` has no UIKit
+    /// event of its own, so a poll is what reaches it.
     ///
     /// Deliberately no user-interface-style override on the view or window:
     /// that would rewrite `traitCollection.userInterfaceStyle`, which
@@ -2162,10 +2168,14 @@ open class FrustViewController: UIViewController {
     /// `clear_app_theme()` would not return to the device's appearance.
     private func pollAppBrightness() {
         guard let handle else { return }
+        let iconsLight = frust_status_bar_icons_are_light(handle) != 0
+        if iconsLight != statusBarIconsAreLight {
+            statusBarIconsAreLight = iconsLight
+            setNeedsStatusBarAppearanceUpdate()
+        }
         let dark = frust_app_is_dark(handle) != 0
         guard dark != appIsDark else { return }
         appIsDark = dark
-        setNeedsStatusBarAppearanceUpdate()
         // Not followed by a resign/become cycle (unlike the hint-flag and
         // keyboard-type changes in `syncImeFocus`): a keyboard already on
         // screen keeps its appearance until it is next raised, because
@@ -2177,11 +2187,12 @@ open class FrustViewController: UIViewController {
 
     public override var prefersHomeIndicatorAutoHidden: Bool { homeIndicatorAutoHidden }
 
-    /// Status-bar glyphs that contrast with the app's own theme, not the
-    /// device appearance: dark glyphs over a light app, light glyphs over a
-    /// dark one, and UIKit's default until [pollAppBrightness] first reads it.
+    /// Status-bar glyphs as the app asks for them, not as the device
+    /// appearance would: by default dark glyphs over a light theme and light
+    /// glyphs over a dark one, the app's `set_status_bar_style` choice when it
+    /// made one, and UIKit's default until [pollAppBrightness] first reads it.
     public override var preferredStatusBarStyle: UIStatusBarStyle {
-        switch appIsDark {
+        switch statusBarIconsAreLight ?? appIsDark {
         case .some(true): return .lightContent
         case .some(false): return .darkContent
         case .none: return .default

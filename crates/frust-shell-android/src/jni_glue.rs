@@ -92,15 +92,15 @@ use crate::app::{
     AndroidAppHandle, FrameExecutor, InlineExecutor, PaintedScene, RenderSignals, SplitExecutor,
 };
 use crate::ffi_support::{
-    BridgeKey, EditCommandWire, FRAME_SYNC_ALL_BITS, FrameObservation, FrameSyncLatch,
-    HOSTED_REPORT_WITHDRAWN, ImeJsonHints, ImeJsonState, OnDiskCache, PlatformViewCommandJson,
-    build_ime_state_json, build_platform_view_commands_json, differs_from_on_disk,
-    edit_command_from_code, frame_sync_gating_enabled, hosted_report_from_physical,
-    hosted_surface_command_json, hosted_surface_id_from_jlong, ime_json_with_hosted_surface,
-    load_pipeline_cache, next_pipeline_cache_generation, normalize_ime_indices, on_disk_cache,
-    pipeline_cache_differs, pipeline_cache_path, platform_view_commands_up_to_date,
-    publish_resolved_translucency, spawn_pipeline_cache_writer, write_pipeline_cache_in_order,
-    write_pipeline_cache_recording,
+    BridgeKey, EditCommandWire, FRAME_SYNC_ALL_BITS, FRAME_SYNC_DARK_CHANGED, FrameObservation,
+    FrameSyncLatch, HOSTED_REPORT_WITHDRAWN, ImeJsonHints, ImeJsonState, OnDiskCache,
+    PlatformViewCommandJson, build_ime_state_json, build_platform_view_commands_json,
+    differs_from_on_disk, edit_command_from_code, frame_sync_gating_enabled,
+    hosted_report_from_physical, hosted_surface_command_json, hosted_surface_id_from_jlong,
+    ime_json_with_hosted_surface, load_pipeline_cache, next_pipeline_cache_generation,
+    normalize_ime_indices, on_disk_cache, pipeline_cache_differs, pipeline_cache_path,
+    platform_view_commands_up_to_date, publish_resolved_translucency, spawn_pipeline_cache_writer,
+    write_pipeline_cache_in_order, write_pipeline_cache_recording,
 };
 use crate::overlay_state::{OverlayCutSpec, OverlayLedger, OverlayMode, pair_cuts};
 use crate::warm_up::DeferredWarmUp;
@@ -3117,6 +3117,9 @@ pub fn native_on_destroy(handle: jlong) {
         // is never passed back in.
         drop(unsafe { Box::from_raw(handle as *mut AndroidAppHandle) });
         frame_sync_latch().reset();
+        *STATUS_BAR_ICONS_SERVED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         // The renderer is gone with the handle (the split's render thread was
         // joined by the drop), so nothing can publish after this: leave the
         // process-wide slot EMPTY, or a handle created later in this process (an
@@ -3726,6 +3729,39 @@ pub fn native_app_is_dark(handle: jlong) -> jboolean {
     })
 }
 
+/// The status-bar icon colour Kotlin was last served, by
+/// `nativeStatusBarIconsAreLight` or by a sync that reported a change of it.
+/// Held beside the frame-sync latch because the colour can move while the
+/// app's brightness does not (`frust::set_status_bar_style`).
+static STATUS_BAR_ICONS_SERVED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Record `light` as served, returning whether it differs from the last one.
+fn note_status_bar_icons(light: bool) -> bool {
+    let mut served = STATUS_BAR_ICONS_SERVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    served.replace(light) != Some(light)
+}
+
+/// `nativeStatusBarIconsAreLight`: whether the status bar's icons are to be
+/// light right now (see [`AndroidAppHandle::status_bar_icons_are_light`]).
+/// `FrustSurfaceView` reads it wherever it applies the system bars' icon
+/// appearance. A missing handle answers `false`, as [`native_app_is_dark`]
+/// does.
+pub fn native_status_bar_icons_are_light(handle: jlong) -> jboolean {
+    guard("nativeStatusBarIconsAreLight", false, || {
+        // SAFETY: `handle` is a live handle for this call (see `handle_mut`).
+        match unsafe { handle_mut(handle) } {
+            Some(app) => {
+                let light = app.status_bar_icons_are_light();
+                note_status_bar_icons(light);
+                light
+            }
+            None => false,
+        }
+    })
+}
+
 /// `nativeSetReduceMotion`: apply the platform's reduced-motion accessibility
 /// preference to the active theme's `MotionScheme`, re-publishing it through
 /// both delivery paths — the reduced-motion twin of [`native_set_appearance`].
@@ -4026,10 +4062,11 @@ fn frame_sync_latch() -> std::sync::MutexGuard<'static, FrameSyncLatch> {
 ///
 /// Returns a packed word (the `FRAME_SYNC_*` bits in [`crate::ffi_support`]):
 /// IME surface changed, clipboard write pending, paste request pending,
-/// system-UI generation advanced, app brightness flipped. Kotlin then makes
+/// system-UI generation advanced, app brightness flipped. The brightness bit
+/// also reports a change of the status bar's icon colour. Kotlin then makes
 /// the existing `nativeImeState` / `nativeTakeClipboardWrite` /
-/// `nativeTakePasteRequest` / `nativeSystemUiState` / `nativeAppIsDark` call
-/// only for the bits that are set; those exports are unchanged. The
+/// `nativeTakePasteRequest` / `nativeSystemUiState` / `nativeAppIsDark` +
+/// `nativeStatusBarIconsAreLight` calls only for the bits that are set. The
 /// clipboard slots are one-shot edges, so a value drained here is held and
 /// served by the matching `nativeTake*` call. A missing handle answers `0`.
 ///
@@ -4069,7 +4106,11 @@ pub fn native_frame_sync(handle: jlong) -> jlong {
             system_ui_encoded: frust_shell_common::encoded_state(),
             dark: app.is_dark_theme(),
         };
-        latch.sync(handle, observation)
+        let mut bits = latch.sync(handle, observation);
+        if note_status_bar_icons(app.status_bar_icons_are_light()) {
+            bits |= FRAME_SYNC_DARK_CHANGED;
+        }
+        bits
     })
 }
 
