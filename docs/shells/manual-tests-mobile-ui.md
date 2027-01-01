@@ -187,6 +187,19 @@ temporary scratch line. The iPhone results come from an iPhone 13 mini on iOS 27
 - [ ] UNCHECKED. The root component's build panics after start.
 - [ ] UNCHECKED. All of the above on Android.
 
+## Native views after a tab switch, status-bar icons (iOS)
+
+The iPhone twins of the Android runs in
+[gate-records-native-views.md](gate-records-native-views.md), on
+`examples/native-widgets-demo`.
+
+- [ ] **Tab switch:** UNCHECKED. One tap from Home to Controls leaves no Home native control drawn
+  at 1 s or 5 s. With the Controls native controls in view, a tap on Dialogs leaves none of them
+  drawn, and back on Home the button shows again.
+- [ ] **Status-bar icons:** UNCHECKED. With a temporary toggle calling `set_status_bar_style` under
+  a dark theme: `FollowTheme` shows light icons, `DarkIcons` dark, `LightIcons` light, each on the
+  tap with no theme change, and the keyboard appearance does not change.
+
 ## Accessibility wrapper spoken pass (Android + iOS)
 
 A person-driven check of what a screen reader speaks for `semantics(child)`, `TextView::heading`
