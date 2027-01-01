@@ -1,5 +1,4 @@
-//! Untrusted-model mode: one test per limit `SessionOptions::with_untrusted` claims, and one for
-//! what it says it does not enforce. Fixtures: tests/fixtures/README.md.
+//! Untrusted-model mode: the tests of each limit `SessionOptions::with_untrusted` claims. Fixtures: tests/fixtures/README.md.
 
 mod support;
 
@@ -9,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use frust_onnx::{
-    Accelerator, CoreMlUnits, OnnxError, Provider, RunEvent, RunSink, Session, SessionOptions,
-    Tensor, UntrustedLimits,
+    Accelerator, CoreMlUnits, OnnxError, Optimization, Provider, RunEvent, RunSink, Session,
+    SessionOptions, Tensor, UntrustedLimits,
 };
 use support::{add_f32_bytes, add_f32_path, row};
 
@@ -65,9 +64,13 @@ struct TempFile(PathBuf);
 
 impl TempFile {
     fn new(tag: &str, contents: &[u8]) -> Self {
+        Self::named(tag, "model.onnx", contents)
+    }
+
+    fn named(tag: &str, name: &str, contents: &[u8]) -> Self {
         let dir = std::env::temp_dir().join(format!("frust-onnx-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temp directory");
-        let path = dir.join("model.onnx");
+        let path = dir.join(name);
         std::fs::write(&path, contents).expect("a temp file");
         Self(path)
     }
@@ -181,29 +184,171 @@ fn a_path_that_is_not_a_regular_file_is_refused() {
     }
 }
 
-/// Not a limit but the absence of one: loading from memory does not stop ONNX Runtime from
-/// resolving an external-data reference, it only moves the lookup to the working directory. If
-/// this fails after a runtime update, `with_untrusted` may be able to promise more.
+/// Every model that names `external_data.bin` beside it: by size, then by where in the model the
+/// reference is.
+const BESIDE: [&str; 6] = [
+    "external_data.onnx",
+    "external_data_small.onnx",
+    "external_data_constant.onnx",
+    "external_data_function.onnx",
+    "external_data_subgraph.onnx",
+    "external_data_sparse.onnx",
+];
+const WEIGHTS: &str = "external_data.bin";
+const LEVELS: [Optimization; 3] = [
+    Optimization::Basic,
+    Optimization::Extended,
+    Optimization::All,
+];
+/// In the runtime's message when it looked in the folder the crate gave it, and nowhere else.
+const IN_NO_FOLDER: &str = "frust-onnx-no-external-data";
+/// In the runtime's message when it refused an absolute path as such.
+const ABSOLUTE: &str = "Absolute path not allowed";
+
+fn weights() -> Vec<u8> {
+    std::fs::read(fixture(WEIGHTS)).expect("the weights")
+}
+
+/// The bytes of `external_data_template.onnx` with `location` in place of its placeholder. The
+/// length is part of the format, so the first `/` is repeated to fill it.
+fn model_naming(location: &str) -> Vec<u8> {
+    let placeholder = [b'@'; 255];
+    let mut model = std::fs::read(fixture("external_data_template.onnx")).expect("the template");
+    let padding = "/".repeat(placeholder.len() - location.len() + 1);
+    let location = location.replacen('/', &padding, 1);
+    let at = model
+        .windows(placeholder.len())
+        .position(|window| window == placeholder)
+        .expect("the placeholder");
+    model[at..at + placeholder.len()].copy_from_slice(location.as_bytes());
+    model
+}
+
+/// `model` is refused in untrusted mode at every level, from bytes and from a file, with `why` in
+/// the message: an unrelated failure is not a refusal.
+#[track_caller]
+fn assert_external_data_refused(what: &str, model: &[u8], why: &str) {
+    let tag = format!("external-{:?}", std::thread::current().id());
+    let file = TempFile::new(&tag, model);
+    for level in LEVELS {
+        let options = untrusted(limits()).with_optimization(level);
+        for (from, result) in [
+            (None, Session::from_bytes_with(model, &options)),
+            (Some(&file.0), Session::from_file_with(&file.0, &options)),
+        ] {
+            match result {
+                Err(OnnxError::Load { path, reason }) => {
+                    assert_eq!(path.as_ref(), from);
+                    assert!(reason.contains(why), "{what} at {level:?}: {reason}");
+                }
+                other => panic!("{what} at {level:?}: expected Load, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn assert_reads_weights(session: &Session) {
+    let outputs = session
+        .run_blocking(&[("x", floats(&[1.0, 2.0, 3.0]))])
+        .expect("runs");
+    let joined = outputs[0].1.as_f32().expect("f32");
+    assert_eq!(joined[..3], [1.0, 2.0, 3.0]);
+    assert!(joined.len() > 3 && joined[3..].iter().all(|&value| value == 7.0));
+}
+
+/// The control of the refusals: without the untrusted mode, the file is found.
+#[track_caller]
+fn assert_found_in_normal_mode(what: &str, model: &[u8]) {
+    let session = Session::from_bytes(model).unwrap_or_else(|err| panic!("{what}: {err}"));
+    assert_reads_weights(&session);
+}
+
 #[test]
-fn external_data_in_the_working_directory_is_still_read() {
-    let fixtures = fixture("");
+fn external_data_in_the_working_directory_is_refused() {
     if !in_own_process(
-        "external_data_in_the_working_directory_is_still_read",
-        &fixtures,
+        "external_data_in_the_working_directory_is_refused",
+        &fixture(""),
     ) {
         return;
     }
-    let normal = Session::from_file(fixture("external_data.onnx")).expect("loads from its path");
-    let guarded = load("external_data.onnx", limits()).expect("found in the working directory");
-    for session in [normal, guarded] {
-        let outputs = session
-            .run_blocking(&[("x", floats(&[1.0, 2.0, 3.0]))])
-            .expect("runs");
-        let joined = outputs[0].1.as_f32().expect("f32");
-        assert_eq!(joined[..3], [1.0, 2.0, 3.0]);
-        assert!(joined[3..].iter().all(|&value| value == 7.0));
-        assert_eq!(joined.len(), 3 + 4096);
+    assert!(Path::new(WEIGHTS).is_file(), "in the working directory");
+    for name in BESIDE {
+        let model = std::fs::read(fixture(name)).expect("a fixture");
+        // From memory the small one fails in an optimizer pass in normal mode too.
+        if name != "external_data_small.onnx" {
+            assert_found_in_normal_mode(name, &model);
+        }
+        assert_external_data_refused(name, &model, IN_NO_FOLDER);
     }
+}
+
+#[test]
+fn external_data_beside_the_model_still_loads_in_normal_mode_only() {
+    for level in LEVELS {
+        let normal = SessionOptions::default().with_optimization(level);
+        for name in ["external_data.onnx", "external_data_small.onnx"] {
+            let session = Session::from_file_with(fixture(name), &normal).expect("loads");
+            assert_reads_weights(&session);
+            let guarded = normal.clone().with_untrusted(limits());
+            let result = Session::from_file_with(fixture(name), &guarded);
+            assert!(
+                matches!(result, Err(OnnxError::Load { .. })),
+                "{name} at {level:?}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn external_data_in_a_parent_directory_is_refused() {
+    let file = TempFile::named("parent", WEIGHTS, &weights());
+    let below = file.0.with_file_name("below");
+    std::fs::create_dir_all(&below).expect("a directory");
+    if !in_own_process("external_data_in_a_parent_directory_is_refused", &below) {
+        return;
+    }
+    assert!(Path::new("..").join(WEIGHTS).is_file(), "in the parent");
+    let model = std::fs::read(fixture("external_data_parent.onnx")).expect("a fixture");
+    assert_external_data_refused("a `..` path", &model, IN_NO_FOLDER);
+}
+
+/// The runtime refuses this one in normal mode too.
+#[test]
+fn external_data_at_an_absolute_path_is_refused() {
+    let file = TempFile::named("absolute", WEIGHTS, &weights());
+    let location = file.0.to_str().expect("UTF-8").replace('\\', "/");
+    let model = model_naming(&location);
+    assert_external_data_refused(&location, &model, ABSOLUTE);
+    let normal = Session::from_bytes(&model);
+    assert!(
+        matches!(&normal, Err(OnnxError::Load { reason, .. }) if reason.contains(ABSOLUTE)),
+        "{normal:?}"
+    );
+}
+
+/// The working directory of a mobile app: every file it can read has a relative path, and a `..`
+/// leads nowhere else.
+#[cfg(unix)]
+#[test]
+fn external_data_is_refused_when_the_working_directory_is_the_root() {
+    if !in_own_process(
+        "external_data_is_refused_when_the_working_directory_is_the_root",
+        Path::new("/"),
+    ) {
+        return;
+    }
+    let file = TempFile::named("root", WEIGHTS, &weights());
+    let path = file.0.canonicalize().expect("the weights' real path");
+    let below_root = path.to_str().expect("UTF-8").trim_start_matches('/');
+    for location in [below_root.to_owned(), format!("../{below_root}")] {
+        let model = model_naming(&location);
+        assert_found_in_normal_mode(&location, &model);
+        assert_external_data_refused(&location, &model, IN_NO_FOLDER);
+    }
+    // Out of the folder the crate gives the runtime, and back to the file.
+    let location = format!("../../../{below_root}");
+    assert_external_data_refused(&location, &model_naming(&location), IN_NO_FOLDER);
 }
 
 #[test]

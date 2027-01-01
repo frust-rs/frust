@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ort::session::RunOptions;
+use ort::session::builder::SessionBuilder;
 use ort::value::ValueType;
 
 use crate::{Accelerator, OnnxError, SessionOptions, Tensor, TensorData};
@@ -18,6 +19,21 @@ const THREAD_NAME: &str = "frust-onnx-wdog";
 
 /// The longest deadline kept as given: far enough to never pass, near enough to add to a clock.
 const MAX_DEADLINE: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
+/// ONNX Runtime's session setting for the folder that a model loaded from memory has its external
+/// data in. Left unset, the runtime uses the process's working directory: `/` in a mobile app, so
+/// that a model could name any file the app can read.
+const EXTERNAL_DATA_FOLDER_KEY: &str = "session.model_external_initializers_file_folder_path";
+
+/// The folder given instead: a path that does not exist and that nobody can create, the model and
+/// the rest of the app included, because its parent is a device and not a directory. Unlike an
+/// empty directory of our own it needs no writable location or clean-up, and nothing can be put
+/// in it. The runtime refuses a `..` that leads out of it.
+#[cfg(not(windows))]
+const NO_EXTERNAL_DATA: &str = "/dev/null/frust-onnx-no-external-data";
+/// The same for Windows, where no file name can have a `<` or `>` in it.
+#[cfg(windows)]
+const NO_EXTERNAL_DATA: &str = r"C:\<frust-onnx-no-external-data>";
 
 /// What an untrusted model may take; see [`SessionOptions::with_untrusted`] for what is enforced
 /// and what is not.
@@ -149,6 +165,13 @@ pub(crate) fn accelerator(options: &SessionOptions) -> Result<Accelerator, OnnxE
         )));
     }
     Ok(Accelerator::Cpu)
+}
+
+/// Makes the load fail for a model that keeps tensor data outside its own bytes.
+pub(crate) fn refuse_external_data(builder: SessionBuilder) -> Result<SessionBuilder, String> {
+    builder
+        .with_config_entry(EXTERNAL_DATA_FOLDER_KEY, NO_EXTERNAL_DATA)
+        .map_err(|err| err.to_string())
 }
 
 /// Ends runs at their deadline from one thread per session, started on the first run and joined

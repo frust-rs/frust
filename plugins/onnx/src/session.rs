@@ -144,13 +144,22 @@ impl SessionOptions {
     /// - the model's size, before its file is opened ([`OnnxError::TooLarge`]);
     /// - the CPU provider, whatever [`accelerator`](Self::accelerator) says; as in every mode,
     ///   this crate registers no custom operator library;
+    /// - no external data: a model that keeps tensor data in another file, named by a relative
+    ///   path, a `..` path or an absolute path, is refused at every [`Optimization`] level
+    ///   ([`OnnxError::Load`]), whatever the process's working directory is or holds. That goes
+    ///   for dense and sparse initializers and node attributes, subgraphs and the model's own
+    ///   functions included. The runtime is given, as its external-data folder, a path that cannot
+    ///   exist (below `/dev/null`; on Windows a name the system does not allow), not an empty
+    ///   directory, which something could write to. An absolute path the runtime refuses by
+    ///   itself. Tested on Linux with ONNX Runtime 1.31.0, the release this crate links
+    ///   statically; a library loaded at run time
+    ///   ([`LinkKind::Dynamic`](crate::LinkKind::Dynamic)) that does not know the folder setting
+    ///   would ignore it and read the file;
     /// - the size of each fully static input and output at load, and of each actual one at a run
     ///   (string tensors and non-tensors have no fixed size and are not measured);
     /// - the run deadline, acted on at the next node boundary ([`OnnxError::DeadlineExceeded`]).
     ///
     /// Not enforced:
-    /// - external data: the runtime still reads a file the model names in the process's working
-    ///   directory;
     /// - flaws in the runtime's parser and kernels, and one node that runs for very long;
     /// - the time and memory the load takes, and memory the runtime allocates during a run: an
     ///   output with a dynamic shape is measured only once it exists.
@@ -551,6 +560,9 @@ fn configure(
         .map_err(text)?
         .with_memory_pattern(options.memory_pattern)
         .map_err(text)?;
+    if options.untrusted.is_some() {
+        builder = untrusted::refuse_external_data(builder)?;
+    }
     if accelerator != Accelerator::Cpu {
         builder = accelerator::register(builder, accelerator, from_file)?;
     }
