@@ -299,4 +299,32 @@ Frust theme and does not imitate a platform sheet.
 **Workaround**: do not depend on a detent or a swipe there; give the sheet a row that closes it.
 
 **Evidence**: `plugins/native-widgets/src/present/drawn.rs`'s module doc, *The sheet*, and its
-`SheetArm::select_detent`; host tests only, not run in a desktop window or a browser.
+`SheetArm::select_detent`; host tests, and on macOS one dark-theme window run ([manual-tests-desktop.md](../shells/manual-tests-desktop.md)); not run on Linux, Windows or in a browser.
+
+### `native-sheet-content-detent-android-medium` — `Detent::Content` behaves as `Medium` on Android
+
+**Observed**: on Android a sheet asked for `Detent::Content` rests half expanded, as `Detent::Medium` does; it is not sized to its content. Not run on an Android device.
+
+**Applies to**: `show_native_sheet` and `show_native_sheet_view` on Android.
+
+**Workaround**: use `Detent::Custom(f)` with a fraction that fits the content.
+
+**Why accepted**: Material's bottom sheet has no content-sized half state in the arm's mapping.
+
+**Trigger for removal**: a content-sized state in the Android sheet arm.
+
+**Evidence**: `plugins/native-widgets/src/present/mod.rs` (`wire::sheet_state`); `plugins/native-widgets/src/present/android_sheet.rs`'s module doc, the `detents` row.
+
+### `native-sheet-ground-see-through-ios-27` — a native sheet's ground is see-through on iOS 27.2
+
+**Observed**: on iOS 27.2 the ground of a native sheet is see-through. Seen on an iPhone 13 mini and an iPhone 18 Pro simulator, both with the filled-button change and at the commit before it. Not fixed.
+
+**Applies to**: native sheets on iOS 27.2. Other iOS versions were not checked.
+
+**Workaround**: none verified.
+
+**Why accepted**: not fixed; it was already there before the sheet's buttons and detents changed.
+
+**Trigger for removal**: a sheet ground that is opaque on iOS 27.2.
+
+**Evidence**: (2027-01-01) screenshots of `show_native_sheet` on both devices; commits `3cf537524` and `ace0f3226`.

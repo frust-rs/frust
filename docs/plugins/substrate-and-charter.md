@@ -42,9 +42,10 @@ since `UIPasteboard` is UIKit-only).
 
 This is an architectural charter, not just current practice: a plugin depends on `frust-plugin`
 (plus `frust-paths` where needed) and FFI crates only if it reaches the OS through one, never
-another `frust-*` framework crate (`device-info` takes only `frust-plugin` plus
-`jni`/`libc`/`windows-sys` target rows and reads `/proc/meminfo` itself rather than depending on
-`frust-engine`'s `device_memory_bytes`); and the facade never depends on or re-exports a plugin —
+another `frust-*` framework crate (`device-info` takes only `frust-plugin` and `log` plus
+`jni`/`libc`/`objc2`/`objc2-foundation`/`windows-sys` target rows and reads `/proc/meminfo` itself
+rather than depending on `frust-engine`'s `device_memory_bytes`); and the facade never depends on
+or re-exports a plugin —
 the dependency always runs from an app's own manifest into the plugin, never through the facade. The
 substrate is directional at each meeting point — **shells write platform handles and plugins read
 them; plugins write desktop view factories and desktop shells read them; the iOS shell dispatches

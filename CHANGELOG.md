@@ -61,9 +61,19 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   native one. A view sheet (`show_native_sheet_view`) is still `Unsupported` there.
   Migration: an app that used that error to skip a confirm on desktop now shows one. To keep the
   old behaviour, place the host as `native_sheet_host(child).drawn_presentations(false)`.
+- `frust-native-widgets`: `Detent` has a new variant, `Content`.
+  Migration: code that matches `Detent` exhaustively adds an arm.
+- `frust-native-widgets` (iOS): a native sheet's action rows are now filled buttons (`Default` in
+  the sheet's tint, `Destructive` in system red) and a tinted `Cancel`, which takes the sheet's
+  tint instead of the secondary label colour.
+  Migration: no code change; redo any screenshot baseline of a sheet, and check that the sheet's
+  `tint` reads well as a button fill.
 
 ### Added
 
+- `frust-native-widgets`: `Detent::Content`, a sheet height that follows its content on iOS 16 and
+  later, up to the largest height the sheet can take. Below iOS 16, and for a sheet with a Frust
+  body, it is `Detent::Medium`; Android treats it as `Detent::Medium`.
 - `frust-widgets` and the facade: `authoring::DragHoldTrack` lets a custom widget hold off the
   scroll surfaces across its drag once the drag has passed the touch slop, as `GestureDetector` and
   the sliders do.
@@ -115,9 +125,14 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   permission; Linux, Windows and web answer `None`.
 - `frust-photo-library`: `PhotoLibrary::auxiliary_images` (iOS, `library` feature) and
   `PhotoLibrary::auxiliary_images_in_file` (iOS and macOS) read the depth, disparity, portrait
-  matte and semantic matte planes a photo file carries, as stored, with the new `AuxiliaryImage`,
-  `AuxiliaryKind`, `SemanticMatteKind` and `AuxiliaryFormat`. Other platforms answer
-  `PhotoError::Unsupported`.
+  matte and semantic matte planes a photo file carries, as stored. Both take
+  `&MetadataOptions` after the asset id or path and return
+  `Result<AuxiliaryImages, PhotoError>`: `images` holds the planes read and `skipped` those present
+  but not returned, each with a `SkipReason` (`UnsupportedFormat`, `Malformed`, `TooLarge`). A
+  plane over `MAX_PLANE_BYTES` (128 MiB), or past `MAX_TOTAL_PLANE_BYTES` (256 MiB) for the call,
+  is `TooLarge`; those bound what the crate copies and returns, not ImageIO's own decode. Also new:
+  `AuxiliaryImage`, `AuxiliaryKind`, `SemanticMatteKind`, `AuxiliaryFormat` and
+  `SkippedAuxiliary`. Other platforms answer `PhotoError::Unsupported`.
 - `frust`: `set_status_bar_style`, `status_bar_style` and `StatusBarStyle` (`FollowTheme`,
   `LightIcons`, `DarkIcons`) choose the colour of the status bar's icons on Android and iOS, apart
   from the theme's brightness; desktop and web ignore it. Checked on an Android phone with a dark
@@ -125,12 +140,16 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - `frust-native-widgets`: a Frust-drawn alert (Linux, Windows, web) and plain sheet (macOS, Linux,
   Windows, web) where no native one exists, behind `frust-api` and mounted by `native_sheet_host`.
   They follow the app's theme. The drawn sheet has no detents, and `SheetHandle::select_detent`
-  does nothing on it. Neither has been run in a desktop window or a browser.
+  does nothing on it. The drawn sheet was run in a macOS window (dark theme only); the drawn alert
+  was not run, and neither was run on Linux, Windows or in a browser.
 - `frust-native-widgets`: `NativeSheetHost::drawn_presentations` turns the drawn alert and plain
   sheet off (on by default). View sheets are unaffected, and it does nothing on Android and iOS.
 
 ### Changed
 
+- CLI: a failed signed `frust build ios` or `frust build ipa` now appends a note to the error when
+  `xcodebuild`'s output names a recognised provisioning cause (no Apple account, a profile missing a
+  capability or entitlement, no matching profile), with the way forward.
 - CLI: the version warning of `frust build` and `frust run` is stronger when the CLI and the
   app's `frust-ui` are from different `major.minor` series. A lock version that is not a semantic
   version is reported as unknown and never printed into the suggested install command. A
@@ -191,6 +210,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `key_left_to_platform()` reading the previous key's answer.
 - CLI: the web dev server's port could still be bound for a moment after the server was dropped,
   when another thread was starting a process. The listening socket is shut down before it closes.
+- `frust-native-widgets`: the crate builds on macOS with `--no-default-features`; clippy with
+  warnings denied failed there on dead code.
 - `frust-device-info` (Android): one null or unreadable `Build` field discarded the whole
   `DeviceModel`. Each field is now read on its own.
 - iOS: a new app's bundle name was "Runner" in system prompts. New apps set `CFBundleName` to
