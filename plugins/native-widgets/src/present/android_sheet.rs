@@ -23,7 +23,7 @@
 //! | [`SheetSpec`] | Material |
 //! |---|---|
 //! | `content` | a vertical `LinearLayout` in a `NestedScrollView`: title (`textAppearanceTitleLarge`), message, an `ImageView` decoded with `BitmapFactory` (undecodable bytes omit the row, logged), up to three full-width `MaterialButton` rows — `Default` filled (wearing `tint`), `Destructive` filled in `colorError`, `Cancel` outlined |
-//! | `detents` | [`wire::sheet_state`]: `Medium` → `STATE_HALF_EXPANDED` at `halfExpandedRatio = 0.5`, `Large` → `STATE_EXPANDED`, `Custom(f)` → half expanded at `f` clamped into Material's `(0, 1)` rule (`f = 1` is `Large`); `isFitToContents = false`, `skipCollapsed = true`, the sheet laid out full height so a half state shows the head of the content |
+//! | `detents` | [`wire::sheet_state`]: `Medium` → `STATE_HALF_EXPANDED` at `halfExpandedRatio = 0.5`, `Large` → `STATE_EXPANDED`, `Content` → the same as `Medium` (no content-sized half state), `Custom(f)` → half expanded at `f` clamped into Material's `(0, 1)` rule (`f = 1` is `Large`); `isFitToContents = false`, `skipCollapsed = true`, the sheet laid out full height so a half state shows the head of the content |
 //! | `selected` | the state applied before `show` ([`wire::initial_detent`]) |
 //! | `grabber` | a `BottomSheetDragHandleView` above the content |
 //! | `dismissible` | `setCancelable` (which also gates `isHideable`); `isDraggable` unless the sheet is neither dismissible nor has a second detent |
