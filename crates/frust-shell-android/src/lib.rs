@@ -382,7 +382,9 @@ pub mod __jni {
 /// Kotlin's status-bar icon contrast can follow the APP's resolved theme
 /// (which an app-forced `frust::set_app_theme` override may have pinned away
 /// from the platform's own preference) instead of re-reading
-/// `Configuration.uiMode` directly. `nativeOnDeepLink` delivers a cold-start/running
+/// `Configuration.uiMode` directly. `nativeStatusBarIconsAreLight` answers the
+/// status bar's icon colour alone, which `frust::set_status_bar_style` can set
+/// apart from the theme. `nativeOnDeepLink` delivers a cold-start/running
 /// platform deep link into the process-wide deep-link source.
 /// `nativeInitAccessibility` attaches the accesskit Android
 /// adapter to the host view. Further exports:
@@ -755,6 +757,21 @@ macro_rules! android_app {
             handle: $crate::__jni::jlong,
         ) -> $crate::__jni::jboolean {
             $crate::jni_glue::native_app_is_dark(handle)
+        }
+
+        /// JNI `nativeStatusBarIconsAreLight`: whether the status bar's icons
+        /// are to be light — the app's `frust::set_status_bar_style` override,
+        /// else the theme's brightness. The status bar only; the navigation
+        /// bar follows `nativeAppIsDark`.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn Java_dev_frust_FrustSurfaceView_nativeStatusBarIconsAreLight<
+            'local,
+        >(
+            _env: $crate::__jni::EnvUnowned<'local>,
+            _class: $crate::__jni::JClass<'local>,
+            handle: $crate::__jni::jlong,
+        ) -> $crate::__jni::jboolean {
+            $crate::jni_glue::native_status_bar_icons_are_light(handle)
         }
 
         /// JNI `nativeSetReduceMotion`: apply the platform's reduced-motion

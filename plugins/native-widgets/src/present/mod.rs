@@ -170,7 +170,7 @@ pub(crate) use oneshot::Sender;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -1478,10 +1478,31 @@ pub(crate) trait SheetHost {
     fn select_detent(generation: u64, detent: Detent);
 }
 
+/// `true` for the first caller of `flag`, `false` for every later one.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn first_claim(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::Relaxed)
+}
+
+/// Log that a `kind` of presentation was requested where no native arm exists,
+/// once per `warned` flag: each refusing arm holds its own, so a flow waiting
+/// on an answer leaves one trace per kind per process. `call` names the
+/// app-facing function whose request is refused.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn warn_unsupported(warned: &AtomicBool, kind: &str, call: &str) {
+    if first_claim(warned) {
+        log::warn!(
+            "frust-native-widgets: native {kind} is not available on this platform; {call} \
+             resolves to PresentError::Unsupported"
+        );
+    }
+}
+
 /// The sheet arm of every target without a native sheet (everything but
 /// iOS/iPadOS and Android today — macOS, desktop Linux/Windows, web): every
-/// request resolves [`PresentError::Unsupported`] on its first poll, and
-/// nothing is ever live to dismiss or move.
+/// request resolves [`PresentError::Unsupported`] on its first poll (the first
+/// one per process also logs a warning), and nothing is ever live to dismiss
+/// or move.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub(crate) struct UnsupportedSheet;
 
@@ -1491,6 +1512,8 @@ impl SheetHost for UnsupportedSheet {
         _tx: SheetSender,
         _generation: u64,
     ) -> Result<(), PresentError> {
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        warn_unsupported(&WARNED, "sheet", "show_native_sheet");
         Err(PresentError::Unsupported)
     }
 
@@ -3083,6 +3106,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_warning_is_claimed_once_per_flag() {
+        let (one, other) = (AtomicBool::new(false), AtomicBool::new(false));
+        assert!(first_claim(&one));
+        assert!(!first_claim(&one));
+        assert!(!first_claim(&one));
+        // A second kind's flag is independent of the first's.
+        assert!(first_claim(&other));
+    }
+
+    #[test]
     fn the_unsupported_sheet_arm_refuses_and_frees_the_slot() {
         isolated_sheet(|| {
             let mut refused = show_sheet_on::<UnsupportedSheet>(sheet_spec());
@@ -3092,6 +3125,11 @@ mod tests {
                 Poll::Ready(Err(PresentError::Unsupported))
             );
             assert!(live_since().is_none());
+            // Only the warning is once-only; every later request is refused too.
+            assert_eq!(
+                poll_once(&mut show_sheet_on::<UnsupportedSheet>(sheet_spec())),
+                Poll::Ready(Err(PresentError::Unsupported))
+            );
             // Nothing is ever live on it, so its dismiss/move are no-ops.
             UnsupportedSheet::dismiss(u64::MAX);
             UnsupportedSheet::select_detent(u64::MAX, Detent::Large);

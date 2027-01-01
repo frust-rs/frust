@@ -94,6 +94,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   matte and semantic matte planes a photo file carries, as stored, with the new `AuxiliaryImage`,
   `AuxiliaryKind`, `SemanticMatteKind` and `AuxiliaryFormat`. Other platforms answer
   `PhotoError::Unsupported`.
+- `frust`: `set_status_bar_style`, `status_bar_style` and `StatusBarStyle` (`FollowTheme`,
+  `LightIcons`, `DarkIcons`) choose the colour of the status bar's icons on Android and iOS, apart
+  from the theme's brightness; desktop and web ignore it. Checked on an Android phone, not on iOS.
 
 ### Changed
 
@@ -115,6 +118,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
 - iOS: `frust plugin add photo-library` now links ImageIO for the base plugin, which the
   auxiliary-image reader needs without a Cargo feature. An existing iOS project that uses the
   plugin without its `library` or `decode` feature should re-apply it.
+- `frust-native-widgets`: a native alert, sheet or toast on a platform without one still resolves
+  `PresentError::Unsupported`, and now also logs a warning, once per kind per process.
 
 ### Fixed
 
@@ -160,6 +165,9 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
   `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
   `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
+- Android and iOS: a native control on a tab that was just hidden no longer stays drawn over the new
+  tab until the next input. Checked on an Android phone; the iOS shell has the same change and has
+  not been checked on a device.
 
 ## 0.6.11 — 2026-12-29
 
