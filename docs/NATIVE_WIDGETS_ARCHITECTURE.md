@@ -21,6 +21,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [controls-and-components.md](native-widgets/controls-and-components.md) — `runtime`, `controls/`, `events.rs`, `component.rs`, `api/`, the Android, Apple and AppKit arms, `coretext.rs`, `demo.rs`.
 - [presentations.md](native-widgets/presentations.md) — `present/`. Read when changing alerts, sheets or toasts.
   A sheet can also host a frust view as its body (`show_native_sheet_view`, `native_sheet_host`; Android and iOS) — see `plugins/native-widgets/README.md` § Native presentations.
+- [drawn-presentations.md](native-widgets/drawn-presentations.md) — `present/drawn.rs`. Read when changing the drawn alert or sheet.
 - [chrome.md](native-widgets/chrome.md) — `chrome/`, `api/scaffold.rs` and the chrome hosts. Read when changing app chrome.
 
 ## Layer Dependencies
@@ -32,6 +33,7 @@ Each module is a row in the Module Structure section of the topic file for its s
 - [controls-and-components.md](native-widgets/controls-and-components.md) — create/update/dispose, events, bare tab bar, `NativeComponent`, theme ladder.
 - [chrome.md](native-widgets/chrome.md) — the chrome publish, diff and per-platform realisation.
 - [presentations.md](native-widgets/presentations.md) — the slot, outcome and per-platform alert, sheet and toast flow.
+- [drawn-presentations.md](native-widgets/drawn-presentations.md) — how the host mounts a drawn alert or sheet.
 
 ## Composition
 

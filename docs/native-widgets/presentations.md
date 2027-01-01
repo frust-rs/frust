@@ -11,7 +11,7 @@ slot or an outcome.
 
 | Module | Responsibility |
 |--------|-----------------|
-| `present/mod.rs` | The presentation substrate, platform-independent: `AlertSpec`/`SheetSpec` and their outcome types, `PresentError`, the `Presentation<T>` future and its generation-guarded one-shot channel (`oneshot.rs`), the two process-wide slots (one sheet, one alert above it), `SheetSender` (a sheet's resolver, which cancels the alert over it first), and the `AlertHost`/`SheetHost` seams selected per OS by `cfg` — including `UnsupportedSheet`, the sheet arm of every target other than iOS and Android |
+| `present/mod.rs` | The presentation substrate, platform-independent: `AlertSpec`/`SheetSpec` and their outcome types, `PresentError`, the `Presentation<T>` future and its generation-guarded one-shot channel (`oneshot.rs`), the two process-wide slots (one sheet, one alert above it), `SheetSender` (a sheet's resolver, which cancels the alert over it first), and the `AlertHost`/`SheetHost` seams selected per OS by `cfg` — including `UnsupportedSheet`, the refusing sheet arm |
 | `present/toast.rs` | The toast kind, outside both slots: `ToastSpec`/`ToastDuration`/`ToastOutcome`, the `ToastHost` seam, the single `CURRENT` record a newer toast replaces, and the outcome mapping |
 | `present/apple_host.rs` | Shared by every Apple arm: `on_main` (the main-queue hop), `presenting_anchor` (host discovery — the topmost view controller on iOS, the key/main/first-visible non-sheet window on macOS), the `LIVE` generation-tagged guard, and the `LivePresentation::dismiss(then)` seam that takes down a presentation displaced by a newer request before the newer one presents (`displaced_action` is its pure decision) |
 | `present/apple_alert.rs` / `present/apple_sheet.rs` / `present/apple_toast.rs` | The iOS/iPadOS arms: a `UIAlertController` (an iPad action sheet anchored as a popover), a plugin-owned controller presented as a page sheet under `UISheetPresentationController` (for a view sheet it also places the shell's hosted surface view in a container below the title), and a plugin-owned capsule view in the key window above the root view controller's view |
@@ -20,7 +20,7 @@ slot or an outcome.
 | `present/view_sheet.rs` | The platform-neutral plumbing of a view sheet: the process-wide registry of the placed host and the live body, the `native_sheet_host` view that mounts the body as a hosted surface, and `ViewSheetPlatformHost`, the arm a view sheet presents through (the Android or the iOS sheet arm, else `UnsupportedSheet`) |
 | `present/android_sheet.rs` | The Android sheet arm: a Material `BottomSheetDialog` built by the same `FrustNativePresenter` (`showSheet`/`dismissSheet`/`selectSheetDetent`), resolved through `nativeOnOutcome`; a detent change (`OUTCOME_DETENT`) and an event row's tap (`OUTCOME_ROW`) are non-terminal; for a view sheet it also hosts the body's surface view in the dialog and returns it when the sheet ends |
 | `present/android_toast.rs` | The Android toast arm: a Material `Snackbar` the presenter shows (`showToast`/`dismissToast`, plain statics, so the export set is unchanged) in its own `ToastLayer` above the chrome, anchored above `FrustNativeChrome.toastAnchor` while a bar shows |
-| `present/unsupported.rs` | The alert arm off Android/iOS/macOS (desktop Linux, Windows, web) and the toast arm off Android/iOS (macOS included) |
+| `present/unsupported.rs` | The alert arm off Android/iOS/macOS without `frust-api` (desktop Linux, Windows, web) and the toast arm off Android/iOS (macOS included) |
 
 ## Data Flow
 
@@ -49,7 +49,7 @@ slot or an outcome.
 
   | Platform | Alert dismissal | Alert action mapping | Alert `style`/`anchor` |
   |----------|-----------------|----------------------|------------------------|
-  | macOS | Return → the first action; Escape → the Cancel-role action; no click-away, so a bare `Cancelled` never happens | one `NSAlert` button per action, in spec order | ignored — no action-sheet idiom |
+  | macOS | Return → the first action; Escape → the Cancel-role action; no click-away: `Cancelled` only when a sheet ends | one `NSAlert` button per action, in spec order | ignored — no action-sheet idiom |
   | iOS/iPadOS | `Cancelled` only on an iPad popover's outside tap | UIKit places the Cancel-role action itself | `ActionSheet` on iPad requires `anchor` (`InvalidSpec` without one) |
   | Android | back key / outside tap → `Cancelled`, only when `cancelable` | Cancel → negative, then neutral, then positive; Default/Destructive → positive, then neutral, then negative | ignored — `android.app.AlertDialog` has no action-sheet idiom |
 
@@ -74,9 +74,10 @@ slot or an outcome.
   plugin's chrome and the keyboard and below a presented dialog or sheet: Android's `Snackbar` in
   its own `ToastLayer`, iOS's capsule in the key window above the root view controller's view.
 
-  Where a kind has no native arm (an alert on Linux, Windows and web; a sheet or a toast on macOS,
-  Linux, Windows and web) the call resolves to `PresentError::Unsupported`, and the first such
-  request of each kind per process logs a warning.
+  Where a kind has no native arm, an alert (Linux, Windows, web) and a plain sheet (those and
+  macOS) are [drawn by Frust](drawn-presentations.md); a toast there, or either without a host or
+  `frust-api` or with drawing off, resolves `PresentError::Unsupported` and warns once per kind and
+  process.
 
 ## Sheets with Frust Content
 

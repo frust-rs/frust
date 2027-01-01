@@ -40,9 +40,11 @@
 //!   [`PresentError::Platform`]), or when the caller drops the
 //!   [`Presentation`]. Dropping the future frees only this module's
 //!   bookkeeping: the platform UI stays up until the user answers it, and
-//!   that answer is discarded. A sheet whose body is a frust view is the one
-//!   exception: dropping its future also dismisses the sheet and unmounts
-//!   the body (`view_sheet`'s module doc).
+//!   that answer is discarded, drawn alerts and sheets included. Two sheets
+//!   Frust draws or fills are the exceptions: dropping the future of a sheet
+//!   whose body is a frust view also dismisses the sheet and unmounts the body
+//!   (`view_sheet`'s module doc), and dropping the future of a drawn sheet
+//!   that nothing else could close removes it (`drawn`).
 //! - **Awaitable anywhere.** [`Presentation`] is a plain [`Future`] with no
 //!   executor dependency: resolution is driven by the platform's main thread,
 //!   so it can be polled from `frust::spawn_local` or any other executor.
@@ -65,7 +67,11 @@
 //!   `dev.frust.nativewidgets.FrustNativePresenter` Kotlin object that
 //!   tracks the resumed `Activity`, its one `nativeOnOutcome` callback and
 //!   the live-presentation guard).
-//! - **Every other target** — `unsupported`: [`PresentError::Unsupported`].
+//! - **Every other target** (desktop Linux, Windows, web) — with the
+//!   `frust-api` feature, `drawn`: a dialog drawn with Frust widgets under the
+//!   app's `native_sheet_host`, answering [`PresentError::Unsupported`] while
+//!   none is placed or it draws none; without the feature, `unsupported`:
+//!   [`PresentError::Unsupported`].
 //!
 //! `SheetHost` is the sheet seam: **iOS/iPadOS** — `apple_sheet`, a
 //! plugin-owned `UIViewController` subclass presented as a page sheet under
@@ -73,8 +79,12 @@
 //! **Android** — `android_sheet`, a Material `BottomSheetDialog` built by the
 //! same `FrustNativePresenter` over `android_host`'s plumbing, its detents
 //! mapped onto `BottomSheetBehavior`'s half-expanded/expanded states
-//! ([`wire::sheet_state`]); **every other target** — this module's own
-//! `UnsupportedSheet` ([`PresentError::Unsupported`]).
+//! ([`wire::sheet_state`]); **every other target** (macOS, desktop Linux,
+//! Windows, web) — with the `frust-api` feature, `drawn`: a panel drawn with
+//! Frust widgets under the app's `native_sheet_host`, answering
+//! [`PresentError::Unsupported`] while none is placed or it draws none;
+//! without the feature,
+//! this module's own `UnsupportedSheet` ([`PresentError::Unsupported`]).
 //!
 //! `apple_host` holds what every Apple arm shares: host discovery, the
 //! main-queue hop and the live-presentation guard.
@@ -88,7 +98,7 @@
 //! reads it too (`apple_sheet`'s *A frust body*): the page sheet places the
 //! shell's hosted surface view below its title, following [`hosted_body`]'s
 //! attach and release order. macOS and every other target present a view
-//! sheet through `UnsupportedSheet`.
+//! sheet through `UnsupportedSheet`: only a plain sheet is drawn there.
 //!
 //! # Toasts
 //!
@@ -110,7 +120,9 @@
 //! arm to cancel the alert recorded over it ([`AlertHost::cancel`]). The
 //! Android presenter also takes the alert down first itself, so there the
 //! request finds it already resolved; on iOS UIKit removes an alert with
-//! the controller it was presented from, and the request resolves it.
+//! the controller it was presented from, and the request resolves it. The
+//! drawn alert resolves `Cancelled` too, as does the macOS `NSAlert` over a
+//! drawn sheet, whose window closes on a later main-queue turn.
 
 mod oneshot;
 
@@ -126,6 +138,72 @@ mod android_sheet;
 mod android_toast;
 #[cfg(target_os = "macos")]
 mod appkit_alert;
+// Also built into the host's test binary, where its rules run without AppKit.
+#[cfg(any(target_os = "macos", test))]
+mod cancellable {
+    //! An alert's sender kept where its arm's [`AlertHost::cancel`] can reach
+    //! it from any thread, before or after the alert is on screen. The macOS
+    //! arm's AppKit objects live on the main thread and its show is queued
+    //! there, so neither can be what resolves a cancel on the caller's turn.
+    //!
+    //! [`AlertHost::cancel`]: super::AlertHost::cancel
+
+    use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+    use super::{AlertOutcome, PresentError, Sender};
+
+    type Slot = Mutex<Option<Sender<AlertOutcome>>>;
+
+    /// The senders `cancel` can reach, by generation. Weak: dropping every
+    /// [`Outcome`] drops the sender unsent, which resolves its presentation.
+    static CANCELLABLE: Mutex<Vec<(u64, Weak<Slot>)>> = Mutex::new(Vec::new());
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One alert's sender, consumed by whoever resolves it first.
+    pub(crate) struct Outcome(Arc<Slot>);
+
+    impl Outcome {
+        pub(crate) fn new(generation: u64, tx: Sender<AlertOutcome>) -> Self {
+            let slot = Arc::new(Mutex::new(Some(tx)));
+            let mut all = lock(&CANCELLABLE);
+            all.retain(|(_, slot)| slot.strong_count() > 0);
+            all.push((generation, Arc::downgrade(&slot)));
+            Self(slot)
+        }
+
+        /// Whether nothing has resolved it yet.
+        pub(crate) fn is_pending(&self) -> bool {
+            lock(&self.0).is_some()
+        }
+
+        /// Resolve it with `outcome`; a no-op once resolved.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        pub(crate) fn send(&self, outcome: Result<AlertOutcome, PresentError>) {
+            send(&self.0, outcome);
+        }
+    }
+
+    /// Send on the caller's turn with no lock held.
+    fn send(slot: &Slot, outcome: Result<AlertOutcome, PresentError>) -> bool {
+        let tx = lock(slot).take();
+        tx.map(|tx| tx.send(outcome)).is_some()
+    }
+
+    /// Resolve alert `generation` [`AlertOutcome::Cancelled`] now, freeing its
+    /// slot. `false` when no unresolved sender is held for it.
+    pub(crate) fn cancel(generation: u64) -> bool {
+        let slot = lock(&CANCELLABLE)
+            .iter()
+            .find(|(owner, _)| *owner == generation)
+            .and_then(|(_, slot)| slot.upgrade());
+        slot.is_some_and(|slot| send(&slot, Ok(AlertOutcome::Cancelled)))
+    }
+}
 #[cfg(target_os = "ios")]
 mod apple_alert;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -134,6 +212,11 @@ mod apple_host;
 mod apple_sheet;
 #[cfg(target_os = "ios")]
 mod apple_toast;
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+mod drawn;
 mod toast;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod unsupported;
@@ -146,15 +229,55 @@ use android_alert::Host as PlatformHost;
 use appkit_alert::Host as PlatformHost;
 #[cfg(target_os = "ios")]
 use apple_alert::Host as PlatformHost;
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+use drawn::Host as PlatformHost;
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
 use unsupported::Host as PlatformHost;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+// Pinned at compile time, like the view-sheet alias: each coercion only
+// type-checks when the alias names exactly that arm.
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+const _: fn(PlatformHost) -> drawn::Host = |host| host;
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios", target_os = "macos"))
+))]
+const _: fn(PlatformHost) -> unsupported::Host = |host| host;
+
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
 use UnsupportedSheet as SheetPlatformHost;
 #[cfg(target_os = "android")]
 use android_sheet::Host as SheetPlatformHost;
 #[cfg(target_os = "ios")]
 use apple_sheet::Host as SheetPlatformHost;
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+use drawn::SheetArm as SheetPlatformHost;
+
+#[cfg(all(
+    feature = "frust-api",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const _: fn(SheetPlatformHost) -> drawn::SheetArm = |host| host;
+#[cfg(all(
+    not(feature = "frust-api"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const _: fn(SheetPlatformHost) -> UnsupportedSheet = |host| host;
 
 #[cfg(target_os = "android")]
 use android_toast::Host as ToastPlatformHost;
@@ -883,7 +1006,8 @@ impl SheetHandle {
 
     /// Animate the sheet to `detent` — ignored (logged) when `detent` is not
     /// one of its [`SheetSpec::detents`] or is an invalid
-    /// [`Detent::Custom`]. Not echoed to [`SheetSpec::on_detent`].
+    /// [`Detent::Custom`], and by a drawn sheet, which has no detents. Not
+    /// echoed to [`SheetSpec::on_detent`].
     pub fn select_detent(&self, detent: Detent) {
         select_detent_on::<SheetPlatformHost>(self, detent);
     }
@@ -968,7 +1092,8 @@ pub struct Presentation<T> {
     /// What dropping an accepted presentation does beyond releasing its slot,
     /// called with its generation; `None` for everything but a sheet whose
     /// body is a frust view, which dismisses the sheet and unmounts the body
-    /// (`view_sheet`).
+    /// (`view_sheet`), and a drawn sheet nothing else could close, which
+    /// removes it (`drawn`).
     abandon: Option<fn(u64)>,
 }
 
@@ -1091,9 +1216,8 @@ pub(crate) trait AlertHost {
     /// (module doc's *How an alert follows its sheet*). Must ignore a
     /// generation it is not presenting, like [`Self::dismiss`].
     ///
-    /// The default takes it down as [`Self::dismiss`] does: right only for an
-    /// arm that never presents over a sheet (macOS and the unsupported arm —
-    /// no sheet is ever live there), where it is never called.
+    /// The default takes it down as [`Self::dismiss`] does. It is never called
+    /// on the unsupported arm, where no sheet is ever live.
     fn cancel(generation: u64) {
         Self::dismiss(generation);
     }
@@ -1391,6 +1515,12 @@ fn dismiss_any_on<A: AlertHost, S: SheetHost>(handle: &PresentationHandle) {
 
 /// Present a native alert — see the module doc's *The contract*.
 ///
+/// On desktop Linux, Windows and web, with the `frust-api` feature, there is no
+/// native alert: the dialog is drawn with Frust under the app's
+/// `native_sheet_host` and resolves the same [`AlertOutcome`]s. While no host is
+/// placed, or the placed one has `drawn_presentations(false)` (or without the
+/// feature), the call resolves [`PresentError::Unsupported`].
+///
 /// The returned [`Presentation`] resolves [`AlertOutcome`] once the user (or
 /// [`dismiss`], or the host going away) ends the alert, or
 /// [`PresentError`]: `InvalidSpec` / `Busy` / a synchronous host refusal
@@ -1476,6 +1606,13 @@ pub(crate) trait SheetHost {
     /// [`Detent`]; membership in the spec's detents is the arm's check).
     /// Must ignore a generation it is not presenting.
     fn select_detent(generation: u64, detent: Detent);
+
+    /// What dropping an accepted sheet's [`Presentation`] does beyond
+    /// releasing its slot, called with its generation, for a sheet showing
+    /// `spec`: `None` wherever the sheet can stay up until the user closes it.
+    fn abandon_hook(_spec: &SheetSpec) -> Option<fn(u64)> {
+        None
+    }
 }
 
 /// `true` for the first caller of `flag`, `false` for every later one.
@@ -1498,8 +1635,9 @@ fn warn_unsupported(warned: &AtomicBool, kind: &str, call: &str) {
     }
 }
 
-/// The sheet arm of every target without a native sheet (everything but
-/// iOS/iPadOS and Android today — macOS, desktop Linux/Windows, web): every
+/// The refusing sheet arm: a view sheet on every target without a native sheet
+/// (everything but iOS/iPadOS and Android today — macOS, desktop
+/// Linux/Windows, web), and in a build without `frust-api` every sheet. Every
 /// request resolves [`PresentError::Unsupported`] on its first poll (the first
 /// one per process also logs a warning), and nothing is ever live to dismiss
 /// or move.
@@ -1526,9 +1664,14 @@ fn show_sheet_on<H: SheetHost>(spec: SheetSpec) -> Presentation<SheetOutcome> {
     if let Err(err) = spec.validate() {
         return Presentation::ready(Err(err));
     }
-    submit(Claim::Sheet, |tx, generation| {
+    let abandon = H::abandon_hook(&spec);
+    let mut presentation = submit(Claim::Sheet, |tx, generation| {
         H::show_sheet(spec, SheetSender::new(tx), generation)
-    })
+    });
+    if presentation.handle.is_some() {
+        presentation.abandon = abandon;
+    }
+    presentation
 }
 
 /// Which Busy slot `generation` holds, if either — the stale-handle filter
@@ -1563,9 +1706,14 @@ fn select_detent_on<H: SheetHost>(handle: &SheetHandle, detent: Detent) {
 /// The returned [`Presentation`] resolves [`SheetOutcome`] once the user
 /// (an action row, a swipe-down), [`SheetHandle::dismiss`] or the host going
 /// away ends the sheet, or [`PresentError`]: `InvalidSpec` / `Busy` (a sheet
-/// or an alert is live) / `Unsupported` (every platform but
-/// iOS/iPadOS and Android) on its first poll, or a later `NoHost`/`Platform`
-/// from the arm. [`Presentation::sheet_handle`] names it for
+/// or an alert is live) / `Unsupported` on its first poll, or a later
+/// `NoHost`/`Platform` from the arm.
+///
+/// On macOS, desktop Linux, Windows and web, with the `frust-api` feature,
+/// there is no native sheet: it is drawn with Frust under the app's
+/// `native_sheet_host` and resolves the same [`SheetOutcome`]s. While no host
+/// is placed, or the placed one has `drawn_presentations(false)` (or without
+/// the feature), the call resolves [`PresentError::Unsupported`]. [`Presentation::sheet_handle`] names it for
 /// [`SheetHandle::select_detent`] and [`SheetHandle::dismiss`].
 ///
 /// On iPad in regular width the system shows a centered form sheet and
@@ -3136,8 +3284,8 @@ mod tests {
         });
     }
 
-    /// The public entry point on a host without a sheet arm resolves through
-    /// the unsupported arm.
+    /// The public entry point on a target without a native sheet, with no
+    /// `native_sheet_host` placed (or no `frust-api`), is refused.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn show_sheet_is_unsupported_off_ios_and_android() {
@@ -3255,6 +3403,88 @@ mod tests {
             let mut next = show_sheet_on::<FakeSheetHost>(sheet_spec());
             assert!(next.sheet_handle().is_some());
             assert_eq!(poll_once(&mut next), Poll::Pending);
+        });
+    }
+
+    /// The macOS arm's shape without AppKit: the sender parked where `cancel`
+    /// takes it, and the window's half never run.
+    struct QueuedHost;
+
+    thread_local! {
+        static QUEUED: RefCell<Option<cancellable::Outcome>> = const { RefCell::new(None) };
+    }
+
+    impl AlertHost for QueuedHost {
+        fn show_alert(
+            _spec: AlertSpec,
+            tx: Sender<AlertOutcome>,
+            generation: u64,
+        ) -> Result<(), PresentError> {
+            QUEUED.with(|slot| {
+                *slot.borrow_mut() = Some(cancellable::Outcome::new(generation, tx));
+            });
+            Ok(())
+        }
+
+        fn dismiss(_generation: u64) {}
+
+        fn cancel(generation: u64) {
+            cancellable::cancel(generation);
+        }
+    }
+
+    #[test]
+    fn a_queued_alert_is_cancelled_before_its_sheet_resolves() {
+        isolated_sheet(|| {
+            // The sheet ended on this thread, and on another one.
+            for elsewhere in [false, true] {
+                let order = Arc::new(Mutex::new(Vec::new()));
+                let mut sheet = show_sheet_on::<FakeSheetHost>(sheet_spec());
+                let mut alert = show_alert_on::<QueuedHost>(two_button_spec());
+                let (sheet_waker, alert_waker) =
+                    (order_waker("sheet", &order), order_waker("alert", &order));
+                assert_eq!(poll_with(&mut sheet, &sheet_waker), Poll::Pending);
+                assert_eq!(poll_with(&mut alert, &alert_waker), Poll::Pending);
+
+                if elsewhere {
+                    let (_, tx) = FAKE_SHEET
+                        .with(|fake| fake.borrow_mut().live.take())
+                        .expect("live");
+                    std::thread::spawn(move || tx.send(Ok(SheetOutcome::HostLost)))
+                        .join()
+                        .expect("sent");
+                } else {
+                    assert!(sheet_resolves(Ok(SheetOutcome::HostLost)));
+                }
+
+                assert_eq!(*order.lock().expect("unpoisoned"), ["alert", "sheet"]);
+                assert_eq!(
+                    poll_with(&mut alert, &alert_waker),
+                    Poll::Ready(Ok(AlertOutcome::Cancelled))
+                );
+                assert!(live_since().is_none(), "both slots are free");
+                let parked = QUEUED
+                    .with(|slot| slot.borrow_mut().take())
+                    .expect("parked");
+                assert!(!parked.is_pending(), "the queued start presents nothing");
+                let next = show_sheet_on::<FakeSheetHost>(sheet_spec());
+                assert!(next.sheet_handle().is_some(), "not Busy");
+                drop(next);
+                drop(FAKE_SHEET.with(|fake| fake.borrow_mut().live.take()));
+            }
+        });
+    }
+
+    #[test]
+    fn a_cancellable_outcome_dropped_unsent_still_resolves() {
+        isolated(|| {
+            let mut alert = show_alert_on::<QueuedHost>(two_button_spec());
+            drop(QUEUED.with(|slot| slot.borrow_mut().take()));
+            assert!(matches!(
+                poll_once(&mut alert),
+                Poll::Ready(Err(PresentError::Platform(_)))
+            ));
+            assert!(live_since().is_none());
         });
     }
 

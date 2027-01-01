@@ -104,3 +104,23 @@ of `examples/beui-demo` (a Stack-mounted `center_morph_modal`) and `examples/sha
 5. Veto off, "Escape leaves the field first" on: the first Escape only blurs the field, the second
    closes.
 6. "Return focus on close" off: nothing holds focus after the close.
+
+## Drawn alert and plain sheet manual test (desktop and web)
+
+A gate for the alert and plain sheet Frust draws
+([drawn-presentations.md](../native-widgets/drawn-presentations.md)). On desktop use the Alerts and
+Sheet pages of `examples/native-widgets-demo`; in a browser, an app that places
+`native_sheet_host` and requests both. Nothing here has been run.
+
+- [ ] UNCHECKED. Linux: the alert and the plain sheet each open in light and dark themes, and a
+  button, Escape and a barrier press resolve them as the topic file states.
+- [ ] UNCHECKED. Linux: Enter, Space, Tab and Shift-Tab stay in the dialog; focus returns to its
+  previous holder on close.
+- [ ] UNCHECKED. Linux: an alert opened from a sheet's event row draws above the sheet, which takes
+  no input until the alert resolves.
+- [ ] UNCHECKED. macOS: the plain sheet opens and resolves as above, and the alert stays the native
+  `NSAlert`, above the drawn sheet.
+- [ ] UNCHECKED. macOS: end a drawn sheet (through its handle) while the native alert is over it;
+  the alert closes and resolves `Cancelled` before the sheet's outcome.
+- [ ] UNCHECKED. Windows: the alert and the plain sheet open and resolve as above.
+- [ ] UNCHECKED. A browser: the alert and the plain sheet open and resolve as above.

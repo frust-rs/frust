@@ -105,7 +105,9 @@ empty slot on a Linux/Windows preview.
 ✓ = the real platform control/presentation; **banner** = the plugin's
 frust-drawn refusal banner in place of a slot; **Unsupported** = the request
 is refused `PresentError::Unsupported` and the page's status line says so;
-**alert** = presented as an ordinary alert (style/anchor ignored).
+**alert** = presented as an ordinary alert (style/anchor ignored); **drawn** =
+drawn by Frust under the demo's `native_sheet_host` (no detents on the sheet; not
+run in a window).
 
 | Family | iOS / iPadOS | Android | macOS | Linux/Windows preview |
 |---|---|---|---|---|
@@ -115,10 +117,10 @@ is refused `PresentError::Unsupported` and the page's status line says so;
 | New: spinner, date picker | ✓ | ✓ | ✓ | empty slots |
 | New: segmented | ✓ | ✓ `MaterialButtonToggleGroup` | ✓ | banner |
 | New: stepper | ✓ | banner | ✓ | banner |
-| Alerts: alert | ✓ `UIAlertController` | ✓ `AlertDialog` | ✓ `NSAlert` window sheet | Unsupported |
-| Alerts: action sheet | ✓ (iPad: popover at the anchor) | alert | alert | Unsupported |
+| Alerts: alert | ✓ `UIAlertController` | ✓ `AlertDialog` | ✓ `NSAlert` window sheet | drawn |
+| Alerts: action sheet | ✓ (iPad: popover at the anchor) | alert | alert | drawn (centred alert) |
 | TabBar | ✓ bare `UITabBar` | banner | banner | banner |
-| Sheet | ✓ `UISheetPresentationController` | ✓ `BottomSheetDialog` (limited detents) | Unsupported | Unsupported |
+| Sheet | ✓ `UISheetPresentationController` | ✓ `BottomSheetDialog` (limited detents) | drawn | drawn |
 | Composite | ✓ | ✓ | ✓ | recorded stand-in, no view |
 | Stress | ✓ | ✓ | ✓ | empty slots |
 

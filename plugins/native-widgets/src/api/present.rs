@@ -21,7 +21,8 @@
 //! - **One sheet, and one alert above it.** An alert requested while a sheet
 //!   is live is presented above that sheet — a sheet's confirmation, opened
 //!   from a row [`SheetSpec::on_row_tap`] keeps open — and resolves
-//!   `Cancelled` if the sheet ends first. Every other overlap is refused
+//!   `Cancelled` if the sheet ends first (macOS's alert over a drawn sheet
+//!   too). Every other overlap is refused
 //!   [`PresentError::Busy`] at once — a second alert, a second sheet, a
 //!   sheet while an alert is live — never queued, never replacing the live
 //!   one.
@@ -61,13 +62,17 @@ use crate::present::{
 /// Resolves `Ok(outcome)` once the user (or [`crate::present::dismiss`], or
 /// the host going away, or the sheet it is presented over ending) ends the
 /// alert, or `Err`: an invalid spec, `Busy` (another alert is live), no host
-/// to present over, or `Unsupported` on a platform without a native alert
-/// arm. While a sheet is live the alert is presented above it. The returned
+/// to present over, or `Unsupported`: on desktop Linux, Windows and web the
+/// alert is drawn with Frust under the app's `native_sheet_host`, and is
+/// `Unsupported` there only without that host or `frust-api`, or with
+/// `drawn_presentations(false)` on the host. While a sheet is
+/// live the alert is presented above it. The returned
 /// [`Presentation`] is a plain [`Future`] — await it
 /// from `frust::spawn_local` or any executor — and its
 /// [`Presentation::handle`] is what [`crate::present::dismiss`] takes.
 /// Dropping it frees the alert slot but leaves the platform alert on
-/// screen until answered (that answer is then discarded).
+/// screen until answered (that answer is then discarded). A drawn alert behaves
+/// the same way.
 ///
 /// ```ignore
 /// frust::spawn_local(async move {
@@ -133,8 +138,11 @@ pub fn show_native_alert_into(
 /// Resolves `Ok(outcome)` once the user (an action row, a swipe-down on a
 /// dismissible sheet), [`SheetHandle::dismiss`] or the host going away ends
 /// the sheet, or `Err`: an invalid spec, `Busy` (a sheet or an alert is
-/// live), no host to present over, or `Unsupported` — every platform but
-/// iOS/iPadOS and Android (a macOS sheet arm is follow-up work). An alert
+/// live), no host to present over, or `Unsupported`. On macOS, desktop Linux,
+/// Windows and web the sheet is drawn with Frust under the app's
+/// `native_sheet_host`, and is `Unsupported` there only without that host or
+/// `frust-api`, or with `drawn_presentations(false)` on the host; it has no
+/// detents. An alert
 /// requested while the sheet is live is shown above it. Take
 /// [`Presentation::sheet_handle`] before awaiting to move or dismiss it.
 ///
@@ -174,7 +182,8 @@ pub fn show_native_sheet(spec: SheetSpec) -> Presentation<SheetOutcome> {
 ///
 /// # Errors
 /// `InvalidSpec`, `Busy`, or a platform refusal decided on the spot
-/// (`Unsupported` off iOS and Android).
+/// (`Unsupported` off iOS and Android while no `native_sheet_host` is placed,
+/// or the placed one has `drawn_presentations(false)`).
 pub fn show_native_sheet_into(
     spec: SheetSpec,
     signal: RwSignal<Option<SheetOutcome>>,
