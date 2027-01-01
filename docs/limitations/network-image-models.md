@@ -276,7 +276,7 @@ static-shape models (`onnx-coreml-unverified`); Intel macOS takes the run-time r
 
 ### `onnx-untrusted-mode-not-a-sandbox` — untrusted mode limits an ONNX model but does not sandbox the runtime
 
-**Observed**: `SessionOptions::with_untrusted` caps sizes and run time on the CPU, in the app's own process. It does not enforce the following. External data is not refused: ONNX Runtime 1.31.0 resolves an external-data reference of a model loaded from memory against the process's working directory, a model with a 16 KiB external initializer loads and the file's contents come back in the output, those bytes are not counted against `max_model_bytes`, and whether `..` or absolute paths are refused was not tested. Flaws in the runtime's parser or kernels, and one very long node, are not contained. The time and memory of the load are not bounded (the deadline covers runs only), nor is memory the runtime allocates during a run; a dynamic output is measured only once it exists. String tensors and non-tensors are not measured. It is not claimed that inference never touches the network (no test proves it).
+**Observed**: `SessionOptions::with_untrusted` caps sizes and run time on the CPU, in the app's own process. It does not enforce the following. Flaws in the runtime's parser or kernels, and one very long node, are not contained. The time and memory of the load are not bounded (the deadline covers runs only), nor is memory the runtime allocates during a run; a dynamic output is measured only once it exists. String tensors and non-tensors are not measured. It is not claimed that inference never touches the network (no test proves it). Where ONNX Runtime is loaded at run time (`LinkKind::Dynamic`), a library that does not know the external-data folder setting would ignore it and read the file.
 
 **Applies to**: apps that load a model they do not trust.
 
@@ -284,9 +284,9 @@ static-shape models (`onnx-coreml-unverified`); Intel macOS takes the run-time r
 
 **Why accepted**: the limits bound common resource abuse; isolating the runtime needs a separate process.
 
-**Trigger for removal**: the runtime refuses external data for a model loaded from memory, or inference runs in a sandboxed process.
+**Trigger for removal**: inference runs in a sandboxed process.
 
-**Evidence**: `plugins/onnx/src/session.rs` (`SessionOptions::with_untrusted`), `plugins/onnx/src/untrusted.rs`, `plugins/onnx/tests/untrusted.rs` (`external_data_in_the_working_directory_is_still_read`).
+**Evidence**: `plugins/onnx/src/session.rs` (`SessionOptions::with_untrusted`), `plugins/onnx/src/untrusted.rs`, `plugins/onnx/tests/untrusted.rs` (`external_data_in_the_working_directory_is_refused`, `external_data_is_refused_when_the_working_directory_is_the_root`).
 
 ### `onnx-nnapi-opt-in-unmeasured` — NNAPI on Android is opt-in and unmeasured
 

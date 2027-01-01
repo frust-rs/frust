@@ -16,7 +16,7 @@ Read when: changing a session, the accelerator policy, the session cache, a visi
 |--------|-----------------|
 | `session`, `tensor`, `runtime` | `Session` from a file or bytes, its named inputs and outputs, typed tensors (f32, u8, i64) checked against the model before the runtime sees them, `run_blocking`; one process-wide ONNX Runtime environment created on first use, its failure cached; `runtime_info` reports the release and the link kind |
 | `accelerator` | `Accelerator` policy and the `Provider` a session really runs on: on Apple targets `Auto` is CoreML only for a model whose inputs are all static in shape (read by a metadata-only probe load) and the CPU otherwise; NNAPI on arm64 Android only when asked for; the CPU elsewhere; a CPU fall back unless `strict_accelerator` |
-| `untrusted` | `UntrustedLimits` behind `SessionOptions::with_untrusted`: size caps, CPU only, and a `frust-onnx-wdog` deadline thread per session. Not a sandbox: external data is still read from the working directory (`onnx-untrusted-mode-not-a-sandbox`) |
+| `untrusted` | `UntrustedLimits` behind `SessionOptions::with_untrusted`: size caps, CPU only, external data refused, and a `frust-onnx-wdog` deadline thread per session. Not a sandbox (`onnx-untrusted-mode-not-a-sandbox`) |
 | `worker` | `Session::run`: one `frust-onnx-run` thread per session, runs queued in order, cancel through ONNX Runtime's terminate flag, exactly one `RunEvent` per run |
 | `cache` | `SessionCache`: a bounded LRU of loaded sessions keyed by model path and `SessionOptions`, shared loads, eviction on demand |
 | `image` | RGBA views to normalised NCHW tensors and result planes back to display sizes; no image-codec dependency |

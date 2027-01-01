@@ -169,8 +169,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `DownloadTracker::retry_in` (see Breaking).
 - `frust-onnx`: `SessionOptions::with_untrusted` (field `untrusted`) with `UntrustedLimits`, and
   `OnnxError::TooLarge` and `DeadlineExceeded`, limit a model's size, tensor sizes and run time on
-  the CPU. It is not a sandbox: among other gaps, external data is still read from the working
-  directory (see the plugin README).
+  the CPU. A model that references external data is refused with `OnnxError::Load`. It is not a
+  sandbox (see the plugin README).
 - `frust-onnx`: `VisionModels::require_verified` and `VisionHandle::require_verified` (off by
   default), with `OnnxError::ModelMismatch` and `ModelUnverifiable`.
 - `frust-onnx`: `Accelerator::Nnapi` and `Provider::Nnapi` (arm64 Android, only when asked for,

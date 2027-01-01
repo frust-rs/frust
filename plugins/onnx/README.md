@@ -211,17 +211,19 @@ Enforced:
   load.
 - Fully static input and output sizes are capped at load with overflow-safe arithmetic, actual
   inputs before each run and actual outputs before they are copied out.
+- No external data: a model that keeps tensor data in another file, named by a relative path, a
+  `..` path or an absolute path, fails to load with `OnnxError::Load` at every optimisation level.
+  That includes references in sparse initializers, node attributes, subgraphs and model-local
+  functions. The runtime is given an external-data folder that cannot exist (an absolute path the
+  runtime refuses by itself). Tested on x86_64 Linux with ONNX Runtime 1.31.0 only.
 - A run deadline, kept by one `frust-onnx-wdog` thread per session, counted from the run's start
   (not from when it was queued) and taking effect at a node boundary. The session stays usable
   after it.
 
 **Not enforced:**
 
-1. **External data is not refused.** ONNX Runtime 1.31.0 resolves an external-data reference of a
-   model loaded from memory against the process's working directory. A model with a 16 KiB
-   external initializer loads in untrusted mode and the file's contents come back in the output.
-   External-data bytes are not counted against `max_model_bytes`. Whether `..` or absolute paths
-   are refused was not tested.
+1. Where ONNX Runtime is loaded at run time (`LinkKind::Dynamic`), a library that does not know
+   the external-data folder setting would ignore it and read the file.
 2. Flaws in the runtime's parser or kernels, and one very long node.
 3. The time and memory of the load itself; the deadline covers runs only.
 4. Memory the runtime allocates during a run; a dynamic output is measured only once it exists.
