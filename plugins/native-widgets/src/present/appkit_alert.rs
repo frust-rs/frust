@@ -12,10 +12,11 @@
 //! | `style` / `anchor` | ignored — macOS has no action-sheet idiom, so `ActionSheet` presents the same window sheet as `Alert`, and `anchor` has nothing to point at |
 //!
 //! `cancelable` has no macOS analog either: unlike an iPad popover's outside
-//! tap, a window sheet has no click-away dismissal, so this arm never
-//! produces `AlertOutcome::Cancelled` — only `Action`, `Dismissed` (this
-//! module's own [`super::dismiss`] or a call before anything is presented)
-//! and `HostLost`.
+//! tap, a window sheet has no click-away dismissal, so the user never
+//! produces `AlertOutcome::Cancelled`: this arm answers it only when the drawn
+//! sheet the alert is over ends (*Resolution*). Otherwise it produces
+//! `Action`, `Dismissed` (this module's own [`super::dismiss`]) and
+//! `HostLost`.
 //!
 //! # Escape and Return
 //!
@@ -35,16 +36,15 @@
 //! Pressing Return resolves `AlertOutcome::Action(id)` for the first action,
 //! and pressing Escape resolves `AlertOutcome::Action(id)` for the
 //! Cancel-role action. Since macOS sheets have no click-away dismissal
-//! (unlike iPad popovers), this arm never produces a bare `Cancelled` —
-//! the only way to get `Dismissed` is via [`super::dismiss`] or a call
-//! before presentation started.
+//! (unlike iPad popovers), the user never produces a bare `Cancelled`; the
+//! only way to get `Dismissed` is via [`super::dismiss`] or being displaced.
 //!
 //! # Resolution
 //!
-//! Every path resolves the presentation by first taking its live entry back
-//! **by generation** (`apple_host::take_live_as`) — the first path to get
-//! there wins, and every later one (a stale sheet completion, a duplicate
-//! notification) finds nothing:
+//! Each presentation's sender is consumed by the first path that resolves it
+//! (`super::cancellable`), and its AppKit objects are taken back **by
+//! generation** (`apple_host::take_live_as`); a later one (a stale sheet
+//! completion, a duplicate notification) finds nothing to do:
 //!
 //! - **A button** (mouse click or its key equivalent) — the one completion
 //!   handler `beginSheetModalForWindow:completionHandler:` installs, mapping
@@ -58,6 +58,11 @@
 //!   (`AlertOutcome::Dismissed` sent at once, not deferred to the sheet
 //!   completion, which has nothing left to resolve by the time it
 //!   eventually fires) and closes the sheet with `NSWindow endSheet:`.
+//! - **The sheet it is over ending** ([`AlertHost::cancel`]) — the sender is
+//!   sent `AlertOutcome::Cancelled` on the caller's turn, before the sheet's
+//!   own outcome and with the alert slot freed, whether or not the alert is on
+//!   screen yet. The window is then closed on a later main-queue turn, through
+//!   the [`super::dismiss`] path; a request still queued presents nothing.
 //! - **The presenting window closing** — observed via
 //!   `NSWindowWillCloseNotification` on the ONE presenter observer object
 //!   (mirroring `crates/frust-shell-macos/src/appkit_glue.rs`'s
@@ -140,7 +145,7 @@ use super::apple_host::{
     AfterDismiss, LivePresentation, dismiss_live, install_live, on_main, presenting_anchor,
     take_live_any, take_live_as,
 };
-use super::{ActionRole, AlertHost, AlertOutcome, AlertSpec, PresentError, Sender};
+use super::{ActionRole, AlertHost, AlertOutcome, AlertSpec, PresentError, Sender, cancellable};
 
 /// The sheet's completion handler — AppKit's `void (^)(NSModalResponse)`.
 type CompletionHandler = RcBlock<dyn Fn(NSModalResponse)>;
@@ -155,19 +160,32 @@ impl AlertHost for Host {
         tx: Sender<AlertOutcome>,
         generation: u64,
     ) -> Result<(), PresentError> {
-        on_main(move |mtm| start(mtm, spec, tx, generation));
+        let outcome = cancellable::Outcome::new(generation, tx);
+        on_main(move |mtm| start(mtm, spec, outcome, generation));
         Ok(())
     }
 
     fn dismiss(generation: u64) {
         dismiss_live(generation);
     }
+
+    fn cancel(generation: u64) {
+        // Resolved here, so it precedes the sheet's outcome and the slot is
+        // free; only the window's closing waits for the main queue.
+        if cancellable::cancel(generation) {
+            dismiss_live(generation);
+        }
+    }
 }
 
 /// The main-queue half of a request: take down any displaced live entry
 /// first (module doc's *A displaced presentation*), discover the presenting
 /// window, build the alert, park it as the live entry, then present it.
-fn start(mtm: MainThreadMarker, spec: AlertSpec, tx: Sender<AlertOutcome>, generation: u64) {
+fn start(mtm: MainThreadMarker, spec: AlertSpec, tx: cancellable::Outcome, generation: u64) {
+    // Cancelled while it waited for this turn: there is nothing to present.
+    if !tx.is_pending() {
+        return;
+    }
     if let Some(displaced) = take_live_any(mtm) {
         // No continuation: this arm still discovers the anchor and
         // presents right here, sequentially, once `dismiss` returns (module
@@ -245,7 +263,7 @@ fn map_response(response: NSModalResponse, action_ids: &[String]) -> AlertOutcom
 
 /// Everything one presented alert keeps alive until its outcome.
 struct LiveAlert {
-    tx: Sender<AlertOutcome>,
+    tx: cancellable::Outcome,
     alert: Retained<NSAlert>,
     /// The window the sheet is attached to — what `dismiss` ends the sheet
     /// on, and what `observer` watches for `HostLost`.
@@ -261,7 +279,7 @@ impl LiveAlert {
     fn build(
         mtm: MainThreadMarker,
         spec: &AlertSpec,
-        tx: Sender<AlertOutcome>,
+        tx: cancellable::Outcome,
         generation: u64,
         window: Retained<NSWindow>,
     ) -> Self {

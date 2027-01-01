@@ -88,12 +88,16 @@ struct LiveBody {
 /// The registry: the placed host's token and the live body.
 struct ViewSlot {
     host: Option<u64>,
+    /// The placed host's [`NativeSheetHost::drawn_presentations`].
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    drawn: bool,
     body: Option<LiveBody>,
 }
 
 /// The process-wide registry (module doc's *The registry*).
 static VIEW: Mutex<ViewSlot> = Mutex::new(ViewSlot {
     host: None,
+    drawn: true,
     body: None,
 });
 
@@ -200,23 +204,23 @@ fn abandon(generation: u64) {
     mounts_changed();
 }
 
-/// Whether a `native_sheet_host` is in the tree.
+/// Whether a `native_sheet_host` is in the tree and draws alerts and sheets.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(super) fn host_placed() -> bool {
-    lock_view().host.is_some()
+pub(super) fn draws_presentations() -> bool {
+    let view = lock_view();
+    view.host.is_some() && view.drawn
 }
 
-/// Make `token` the placed host, if none is. `true` when it is the placed
-/// host afterwards.
-fn claim_host(token: u64) -> bool {
+/// Make `token` the placed host, if none is, recording whether it `draws`.
+/// `true` when it is the placed host afterwards.
+fn claim_host(token: u64, draws: bool) -> bool {
     let mut view = lock_view();
-    match view.host {
-        None => {
-            view.host = Some(token);
-            true
-        }
-        Some(host) => host == token,
+    if view.host.is_some_and(|host| host != token) {
+        return false;
     }
+    view.host = Some(token);
+    view.drawn = draws;
+    true
 }
 
 /// Withdraw `token` as the placed host, if it is.
@@ -261,6 +265,22 @@ impl Component for SheetBody {
 /// [`native_sheet_host`].
 pub struct NativeSheetHost<V> {
     child: V,
+    drawn_presentations: bool,
+}
+
+impl<V> NativeSheetHost<V> {
+    /// Whether this host draws `show_native_alert`'s alert and
+    /// `show_native_sheet`'s sheet where no native one exists (default
+    /// `true`). With `false` those calls resolve
+    /// [`PresentError::Unsupported`] and log one warning of each kind, as with
+    /// no host placed. Sheets with frust content are not affected, and on
+    /// Android and iOS the setting does nothing. A changed value applies to
+    /// the next request; a dialog already up stays.
+    #[must_use]
+    pub fn drawn_presentations(mut self, enabled: bool) -> Self {
+        self.drawn_presentations = enabled;
+        self
+    }
 }
 
 /// Wrap the app's `child` in the host a sheet's frust body mounts under —
@@ -280,7 +300,9 @@ pub struct NativeSheetHost<V> {
 ///
 /// On desktop Linux, Windows and web the host also draws `show_native_alert`'s
 /// alert over the whole app, and there and on macOS `show_native_sheet`'s
-/// sheet; without a host those calls resolve [`PresentError::Unsupported`].
+/// sheet; without a host, or with
+/// [`drawn_presentations(false)`](NativeSheetHost::drawn_presentations), those
+/// calls resolve [`PresentError::Unsupported`].
 /// Android and iOS show their own alerts and sheets, and macOS its own alert,
 /// and need no host for them.
 ///
@@ -298,7 +320,10 @@ pub struct NativeSheetHost<V> {
 /// }
 /// ```
 pub fn native_sheet_host<V>(child: V) -> NativeSheetHost<V> {
-    NativeSheetHost { child }
+    NativeSheetHost {
+        child,
+        drawn_presentations: true,
+    }
 }
 
 /// The body the host mounted: which presentation, the view it was built
@@ -314,6 +339,9 @@ struct MountedBody {
 pub struct NativeSheetHostWidget {
     /// This host's registry token.
     token: u64,
+    /// [`NativeSheetHost::drawn_presentations`].
+    drawn_presentations: bool,
+    /// The app's child; off Android and iOS inside a [`Page`] pod.
     child: ChildPod,
     body: Option<MountedBody>,
     /// The drawn alert and sheet, on the targets with no native one.
@@ -327,8 +355,12 @@ impl NativeSheetHostWidget {
         let flags = self.sync_body::<Outer>(ctx);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let flags = flags | {
-            let placed = claim_host(self.token);
-            self.drawn.sync::<Outer>(self.token, placed, ctx)
+            let placed = claim_host(self.token, self.drawn_presentations);
+            let (drawn, opened) = self.drawn.sync::<Outer>(self.token, placed, ctx);
+            if opened {
+                end_hover_over(&mut self.child);
+            }
+            drawn
         };
         flags
     }
@@ -338,7 +370,7 @@ impl NativeSheetHostWidget {
     fn sync_body<Outer: 'static>(&mut self, ctx: &mut BuildCtx<'_>) -> ChangeFlags {
         // A host that found another placed retries, so a replaced host is
         // succeeded once the old one is gone.
-        let live = if claim_host(self.token) {
+        let live = if claim_host(self.token, self.drawn_presentations) {
             live_body_for(self.token)
         } else {
             None
@@ -372,6 +404,135 @@ impl NativeSheetHostWidget {
             teardown_child::<Outer, _>(&mounted.view, hosted.child_mut(), ctx);
         }
     }
+}
+
+/// The app's child behind one more pod, which the host replaces to end the
+/// hover over the page as a drawn dialog opens.
+///
+/// A pointer the dialog's overlay entry takes leaves the page's hover where it
+/// was, and the one way out of frust-core a widget has to end a hover is to
+/// drop a pod that holds it ([`end_hover_over`]). This pod holds it whenever
+/// anything inside the page does.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct Page {
+    child: ChildPod,
+}
+
+/// What a replaced [`Page`] pod is left holding.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct Vacated;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Widget for Vacated {
+    fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        bc.constrain(Size::ZERO)
+    }
+
+    fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Widget for Page {
+    fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+        let size = self.child.layout_child(ctx, bc);
+        self.child.set_origin(Point::ZERO);
+        size
+    }
+
+    fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+        self.child.paint_child(ctx, scene);
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+        route_event_single(&mut self.child, ctx, event)
+    }
+
+    fn semantics(&self, ctx: &mut SemanticsCtx) {
+        self.child.semantics_child(ctx);
+    }
+
+    fn visit_children(&self, visitor: &mut dyn FnMut(&ChildPod)) {
+        visitor(&self.child);
+    }
+
+    fn hit_test_self(&self) -> bool {
+        false
+    }
+}
+
+/// Replace the [`Page`] pod `page`, keeping the app's subtree, its press and
+/// its focus link. A dropped pod that holds the live hover ends it, in the
+/// rebuild that is running.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_hover_over(page: &mut ChildPod) {
+    let Some(old) = page.widget_mut_for_rebuild().downcast_mut::<Page>() else {
+        return;
+    };
+    let child = std::mem::replace(&mut old.child, ChildPod::new(Box::new(Vacated)));
+    let mut fresh = ChildPod::new(Box::new(Page { child }));
+    fresh.set_active(page.is_active());
+    if page.holds_live_focus() {
+        fresh.set_focused(true);
+        // Or the drop would report the session lost.
+        page.set_focused(false);
+    }
+    *page = fresh;
+}
+
+/// Build the app's `child` into the host's pod.
+fn build_page<State: 'static, V: View<State>>(child: &V, ctx: &mut BuildCtx<'_>) -> ChildPod {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let child = build_child(child, ctx);
+        ChildPod::new(Box::new(Page { child }))
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        build_child(child, ctx)
+    }
+}
+
+/// Rebuild the app's child in the pod [`build_page`] built.
+fn rebuild_page<State: 'static, V: View<State>>(
+    prev: &V,
+    next: &V,
+    page: &mut ChildPod,
+    ctx: &mut BuildCtx<'_>,
+) -> ChangeFlags {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let linked = page.holds_live_focus();
+        let Some(widget) = page.widget_mut_for_rebuild().downcast_mut::<Page>() else {
+            return ChangeFlags::NONE;
+        };
+        let flags = ctx.with_focus_link(linked, |ctx| {
+            rebuild_child(prev, next, &mut widget.child, ctx)
+        });
+        if flags.contains(ChangeFlags::LAYOUT) {
+            page.mark_layout_dirty();
+        } else if flags.contains(ChangeFlags::PAINT) {
+            page.mark_paint_dirty();
+        }
+        flags
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        rebuild_child(prev, next, page, ctx)
+    }
+}
+
+/// Tear the app's child down from the pod [`build_page`] built.
+fn teardown_page<State: 'static, V: View<State>>(
+    child: &V,
+    page: &mut ChildPod,
+    ctx: &mut BuildCtx<'_>,
+) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(widget) = page.widget_mut_for_rebuild().downcast_mut::<Page>() {
+        teardown_child(child, &mut widget.child, ctx);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    teardown_child(child, page, ctx);
 }
 
 /// Build the body for `generation` into a fresh [`HostedSurface`] pod.
@@ -416,7 +577,7 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
 
     fn build(&self, ctx: &mut BuildCtx<'_>) -> NativeSheetHostWidget {
         let token = next_generation();
-        if !claim_host(token) {
+        if !claim_host(token, self.drawn_presentations) {
             log::warn!(
                 "frust-native-widgets: a second native_sheet_host is placed; it mounts no sheet \
                  body while the first is in the tree"
@@ -424,7 +585,8 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
         }
         let mut element = NativeSheetHostWidget {
             token,
-            child: build_child(&self.child, ctx),
+            drawn_presentations: self.drawn_presentations,
+            child: build_page(&self.child, ctx),
             body: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             drawn: drawn::Layer::default(),
@@ -439,12 +601,13 @@ impl<Outer: 'static, V: View<Outer>> View<Outer> for NativeSheetHost<V> {
         element: &mut NativeSheetHostWidget,
         ctx: &mut BuildCtx<'_>,
     ) -> ChangeFlags {
-        let flags = rebuild_child(&prev.child, &self.child, &mut element.child, ctx);
+        let flags = rebuild_page(&prev.child, &self.child, &mut element.child, ctx);
+        element.drawn_presentations = self.drawn_presentations;
         flags | element.sync::<Outer>(ctx)
     }
 
     fn teardown(&self, element: &mut NativeSheetHostWidget, ctx: &mut BuildCtx<'_>) {
-        teardown_child(&self.child, &mut element.child, ctx);
+        teardown_page(&self.child, &mut element.child, ctx);
         element.unmount_body::<Outer>(ctx);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -548,6 +711,7 @@ pub(crate) mod test_support {
     pub(crate) fn reset() {
         let mut view = lock_view();
         view.host = None;
+        view.drawn = true;
         view.body = None;
     }
 
@@ -872,6 +1036,20 @@ mod tests {
                 poll_once(&mut refused),
                 Poll::Ready(Err(PresentError::NoViewHost))
             );
+        });
+    }
+
+    #[test]
+    fn a_view_sheet_is_unaffected_by_drawn_presentations_off() {
+        isolated_view(|| {
+            let mut root = RenderRoot::new();
+            root.rebuild(
+                &mut |_: &mut ()| native_sheet_host(Leaf).drawn_presentations(false),
+                &mut (),
+            );
+            let presentation = show_view_sheet_on::<FakeSheetHost>(view_spec(), leaf_body());
+            assert!(presentation.handle().is_some());
+            assert!(live().is_some());
         });
     }
 
