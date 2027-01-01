@@ -98,3 +98,40 @@ pub fn dispatch(command: Command, cli: &Cli) -> Result<u8> {
         }
     }
 }
+
+/// Fixtures shared by the command modules' tests.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A new, empty temporary directory whose name carries `tag`.
+    pub(crate) fn unique_project_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("frust-cli-test-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Writes into `dir` a `Cargo.toml` and a lockfile resolving `frust-ui`
+    /// at `version`: the app fixture of the version-warning tests.
+    pub(crate) fn write_locked_app(dir: &Path, version: &str) {
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\n\n[workspace]\n\n[dependencies]\n\
+             frust = { package = \"frust-ui\", version = \"0.6\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.lock"),
+            format!(
+                "version = 4\n\n[[package]]\nname = \"frust-ui\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        )
+        .unwrap();
+    }
+}

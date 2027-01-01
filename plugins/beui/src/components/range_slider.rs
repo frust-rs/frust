@@ -3283,4 +3283,208 @@ mod tests {
         send(&mut root, &mut app, PointerPhase::Up, at);
         assert_eq!(scroll.offset(), 0.0);
     }
+
+    /// What ends or interrupts a started drag short of its `Up`.
+    mod hold_release {
+        use super::*;
+        use frust::ScrollAxis;
+        use frust::authoring::{
+            AnyView, InputEvent, Point, PointerButton, PointerEvent, PointerPhase, Size, Vec2, any,
+        };
+        use frust_core::RenderRoot;
+        use frust_widgets::{Clamping, ScrollController, SizedBox, custom_scroll_view};
+        use interrupt::Interrupt;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        mod interrupt {
+            use frust::authoring::{
+                BoxConstraints, BuildCtx, ChangeFlags, ChildPod, EventCtx, EventResult, InputEvent,
+                LayoutCtx, PaintCtx, PaintScene, PointerEvent, PointerPhase, Size, View, Widget,
+            };
+            use std::cell::Cell;
+            use std::rc::Rc;
+
+            /// Turns the next `Move` into a `Cancel` for its child alone, so the scroll
+            /// surface above keeps its own state and only the child can lower what it
+            /// holds.
+            pub(crate) struct Interrupt<V> {
+                pub(crate) child: V,
+                pub(crate) cancel: Rc<Cell<bool>>,
+            }
+
+            pub(crate) struct InterruptWidget {
+                child: ChildPod,
+                cancel: Rc<Cell<bool>>,
+            }
+
+            impl<State: 'static, V: View<State>> View<State> for Interrupt<V> {
+                type Element = InterruptWidget;
+
+                fn build(&self, ctx: &mut BuildCtx<'_>) -> InterruptWidget {
+                    InterruptWidget {
+                        child: frust::authoring::build_child(&self.child, ctx),
+                        cancel: self.cancel.clone(),
+                    }
+                }
+
+                fn rebuild(
+                    &self,
+                    prev: &Self,
+                    element: &mut InterruptWidget,
+                    ctx: &mut BuildCtx<'_>,
+                ) -> ChangeFlags {
+                    frust::authoring::rebuild_child(
+                        &prev.child,
+                        &self.child,
+                        &mut element.child,
+                        ctx,
+                    )
+                }
+
+                fn teardown(&self, element: &mut InterruptWidget, ctx: &mut BuildCtx<'_>) {
+                    frust::authoring::teardown_child(&self.child, &mut element.child, ctx);
+                }
+            }
+
+            impl Widget for InterruptWidget {
+                fn layout(&mut self, ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+                    self.child.layout_child(ctx, bc)
+                }
+
+                fn paint(&mut self, ctx: &mut PaintCtx, scene: &mut dyn PaintScene) {
+                    self.child.paint_child(ctx, scene);
+                }
+
+                fn event(&mut self, ctx: &mut EventCtx, event: &InputEvent) -> EventResult {
+                    match event {
+                        InputEvent::Pointer(p)
+                            if p.phase == PointerPhase::Move && self.cancel.take() =>
+                        {
+                            let cancel = InputEvent::Pointer(PointerEvent {
+                                phase: PointerPhase::Cancel,
+                                ..*p
+                            });
+                            self.child.event_child(ctx, &cancel)
+                        }
+                        _ => self.child.event_child(ctx, event),
+                    }
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Interruption {
+            Cancel,
+            Disable,
+            Remove,
+        }
+
+        struct App {
+            value: f64,
+            changes: u32,
+            enabled: bool,
+            shown: bool,
+        }
+
+        /// Start a sideways drag on a slider inside a vertical surface,
+        /// interrupt it, drag the same press straight up and return how far the
+        /// surface scrolled.
+        fn scrolled_after(interruption: Interruption) -> f64 {
+            let scroll = ScrollController::new();
+            let surface = scroll.clone();
+            let cancel: Rc<Cell<bool>> = Rc::default();
+            let cancel_child = cancel.clone();
+            let mut logic = move |app: &mut App| -> AnyView<App> {
+                let control = range_slider(app.value, |app: &mut App, value| {
+                    app.value = value;
+                    app.changes += 1;
+                })
+                .disabled(!app.enabled);
+                // The wrapper only for the cancel: a wrapper's teardown cancels a
+                // captured child itself, which would stand in for the slider's
+                // own teardown in the removal case.
+                let row = if !app.shown {
+                    any(SizedBox::<App>(Some(400.0), Some(24.0)))
+                } else if interruption == Interruption::Cancel {
+                    any(Interrupt {
+                        child: control,
+                        cancel: cancel_child.clone(),
+                    })
+                } else {
+                    any(control)
+                };
+                any(custom_scroll_view((
+                    SizedBox::<App>(Some(400.0), Some(150.0)),
+                    row,
+                    SizedBox::<App>(Some(400.0), Some(2000.0)),
+                ))
+                .axis(ScrollAxis::Vertical)
+                .physics(Clamping::new())
+                .controller(surface.clone()))
+            };
+            let mut app = App {
+                value: 25.0,
+                changes: 0,
+                enabled: true,
+                shown: true,
+            };
+            let mut root: RenderRoot<App, AnyView<App>> = RenderRoot::new();
+            let window = Size::new(400.0, 400.0);
+            let mut frame = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App| {
+                root.rebuild(&mut logic, app);
+                root.layout(window);
+            };
+            frame(&mut root, &mut app);
+            assert!(scroll.max_offset() > 0.0, "the surface can scroll");
+
+            let mut send = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App, phase, at| {
+                root.event(
+                    app,
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: at,
+                        button: PointerButton::Primary,
+                    }),
+                );
+                frame(root, app);
+            };
+            let mut at = Point::new(100.0, 158.0);
+            send(&mut root, &mut app, PointerPhase::Down, at);
+            for _ in 0..4 {
+                at += Vec2::new(10.0, 0.0);
+                send(&mut root, &mut app, PointerPhase::Move, at);
+            }
+            assert!(app.changes > 0, "the drag has started");
+            match interruption {
+                // The next Move reaches the slider as a Cancel.
+                Interruption::Cancel => cancel.set(true),
+                Interruption::Disable => app.enabled = false,
+                Interruption::Remove => app.shown = false,
+            }
+            at += Vec2::new(2.0, 0.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+            for _ in 0..8 {
+                at += Vec2::new(0.0, -15.0);
+                send(&mut root, &mut app, PointerPhase::Move, at);
+            }
+            send(&mut root, &mut app, PointerPhase::Up, at);
+            scroll.offset()
+        }
+
+        #[test]
+        fn a_cancel_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Cancel) > 0.0);
+        }
+
+        #[test]
+        fn disabling_mid_drag_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Disable) > 0.0);
+        }
+
+        #[test]
+        fn removal_mid_drag_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Remove) > 0.0);
+        }
+    }
 }

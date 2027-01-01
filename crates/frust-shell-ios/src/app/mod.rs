@@ -630,11 +630,7 @@ impl IosAppHandle {
         }
         // A panic in the first build keeps the handle, for the first frame to
         // show the notice; the steps below need no built tree.
-        contain_first_rebuild(
-            app.as_mut(),
-            |app| app.rebuild(),
-            |app| app.rebuild_failure().is_some(),
-        );
+        contain_first_rebuild(app.as_mut());
         let mut executor = executor;
         executor.record_first_rebuild();
         // The gate honors the `FRUST_NO_FRAME_GATE` kill switch at

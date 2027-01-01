@@ -1732,4 +1732,133 @@ mod nested_drag_tests {
         send(&mut root, &mut app, PointerPhase::Up, at);
         assert_eq!(scroll.offset(), 0.0);
     }
+
+    /// What ends or interrupts a started drag short of its `Up`.
+    mod hold_release {
+        use super::*;
+        use crate::slider::interrupt::Interrupt;
+        use frust::ScrollAxis;
+        use frust::authoring::{
+            AnyView, InputEvent, Point, PointerButton, PointerEvent, PointerPhase, Size, Vec2, any,
+        };
+        use frust_core::RenderRoot;
+        use frust_widgets::{Clamping, ScrollController, SizedBox, custom_scroll_view};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Interruption {
+            Cancel,
+            Disable,
+            Remove,
+        }
+
+        struct App {
+            value: SliderRange,
+            changes: u32,
+            enabled: bool,
+            shown: bool,
+        }
+
+        /// Start a sideways drag on a slider inside a vertical surface,
+        /// interrupt it, drag the same press straight up and return how far the
+        /// surface scrolled.
+        fn scrolled_after(interruption: Interruption) -> f64 {
+            let scroll = ScrollController::new();
+            let surface = scroll.clone();
+            let cancel: Rc<Cell<bool>> = Rc::default();
+            let cancel_child = cancel.clone();
+            let mut logic = move |app: &mut App| -> AnyView<App> {
+                let control = range_slider(app.value, |app: &mut App, value| {
+                    app.value = value;
+                    app.changes += 1;
+                })
+                .enabled(app.enabled);
+                // The wrapper only for the cancel: a wrapper's teardown cancels a
+                // captured child itself, which would stand in for the slider's
+                // own teardown in the removal case.
+                let row = if !app.shown {
+                    any(SizedBox::<App>(Some(400.0), Some(24.0)))
+                } else if interruption == Interruption::Cancel {
+                    any(Interrupt {
+                        child: control,
+                        cancel: cancel_child.clone(),
+                    })
+                } else {
+                    any(control)
+                };
+                any(custom_scroll_view((
+                    SizedBox::<App>(Some(400.0), Some(150.0)),
+                    row,
+                    SizedBox::<App>(Some(400.0), Some(2000.0)),
+                ))
+                .axis(ScrollAxis::Vertical)
+                .physics(Clamping::new())
+                .controller(surface.clone()))
+            };
+            let mut app = App {
+                value: SliderRange::new(0.2, 0.9),
+                changes: 0,
+                enabled: true,
+                shown: true,
+            };
+            let mut root: RenderRoot<App, AnyView<App>> = RenderRoot::new();
+            let mut text = frust::authoring::text::TextContext::new();
+            let window = Size::new(400.0, 400.0);
+            let mut frame = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App| {
+                root.rebuild(&mut logic, app);
+                root.layout_with_text(window, &mut text as &mut dyn std::any::Any);
+            };
+            frame(&mut root, &mut app);
+            assert!(scroll.max_offset() > 0.0, "the surface can scroll");
+
+            let mut send = |root: &mut RenderRoot<App, AnyView<App>>, app: &mut App, phase, at| {
+                root.event(
+                    app,
+                    &InputEvent::Pointer(PointerEvent {
+                        phase,
+                        position: at,
+                        button: PointerButton::Primary,
+                    }),
+                );
+                frame(root, app);
+            };
+            let mut at = Point::new(200.0, 162.0);
+            send(&mut root, &mut app, PointerPhase::Down, at);
+            for _ in 0..4 {
+                at += Vec2::new(10.0, 0.0);
+                send(&mut root, &mut app, PointerPhase::Move, at);
+            }
+            assert!(app.changes > 0, "the drag has started");
+            match interruption {
+                // The next Move reaches the slider as a Cancel.
+                Interruption::Cancel => cancel.set(true),
+                Interruption::Disable => app.enabled = false,
+                Interruption::Remove => app.shown = false,
+            }
+            at += Vec2::new(2.0, 0.0);
+            send(&mut root, &mut app, PointerPhase::Move, at);
+            for _ in 0..8 {
+                at += Vec2::new(0.0, -15.0);
+                send(&mut root, &mut app, PointerPhase::Move, at);
+            }
+            send(&mut root, &mut app, PointerPhase::Up, at);
+            scroll.offset()
+        }
+
+        #[test]
+        fn a_cancel_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Cancel) > 0.0);
+        }
+
+        #[test]
+        fn disabling_mid_drag_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Disable) > 0.0);
+        }
+
+        #[test]
+        fn removal_mid_drag_lowers_the_hold() {
+            assert!(scrolled_after(Interruption::Remove) > 0.0);
+        }
+    }
 }
