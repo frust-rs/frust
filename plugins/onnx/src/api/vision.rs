@@ -10,7 +10,7 @@ use frust::{ReadSignal, RwSignal, Set};
 
 use super::publish::Outbox;
 use crate::catalog::{VisionModel, VisionTask};
-use crate::vision::{Face, VisionModels, VisionRun};
+use crate::vision::{Face, VisionCancel, VisionModels, VisionRun};
 use crate::{OnnxError, Plane, Provider, RgbaView};
 
 /// What a [`VisionHandle`] is doing.
@@ -122,6 +122,8 @@ struct Inner {
     latest: [u64; TASKS],
     /// The last status queued, kept here so the worker never reads the signal.
     published: VisionStatus,
+    /// The token of the task the worker is running.
+    in_flight: Option<VisionCancel>,
 }
 
 /// The signals, the backend, the lock every update is queued under and the queue itself.
@@ -179,6 +181,8 @@ struct Reads {
 /// Every result is relative to the request's image (see [`VisionModels`] for each task's
 /// meaning). A missing model is reported as [`VisionStatus::Failed`] with
 /// [`OnnxError::ModelMissing`]'s message; check [`missing_models`](Self::missing_models) first.
+///
+/// [`cancel`](Self::cancel) ends the task in flight.
 ///
 /// Clones share the worker, the queue and the signals. Dropping the handle does not cancel the
 /// queue: the worker runs what is queued and ends once the queue is empty, and the UI thread
@@ -347,6 +351,26 @@ impl VisionHandle {
         self.submit(VisionTask::Depth, pixels, width, height, None);
     }
 
+    /// Cancels the task in flight: the one being run, or the next in line when the worker has
+    /// not taken it yet. Requests queued behind it still run. Does nothing when no task is in
+    /// flight. Returns at once and may be called from any thread.
+    ///
+    /// A cancelled task is not a failure: its result signal and [`last_run`](Self::last_run)
+    /// keep their previous values, no [`Failed`](VisionStatus::Failed) is published for it, and
+    /// the status goes on to the next request, or to [`Idle`](VisionStatus::Idle) when there is
+    /// none. A model run under way ends at its next node boundary, as for [`VisionCancel`],
+    /// which also says what is not interrupted.
+    pub fn cancel(&self) {
+        let mut inner = self.shared.lock();
+        match &inner.in_flight {
+            Some(token) => token.cancel(),
+            // Not taken yet: it is dropped unrun, and the worker moves past it.
+            None => {
+                inner.queue.pop_front();
+            }
+        }
+    }
+
     fn submit(
         &self,
         task: VisionTask,
@@ -462,8 +486,13 @@ impl Shared {
                 let mut inner = self.lock();
                 let Some(job) = inner.queue.pop_front() else {
                     inner.worker = false;
+                    // A cancel that took the last request before it ran left `Running` behind.
+                    if matches!(inner.published, VisionStatus::Running(_)) {
+                        self.publish(&mut inner, VisionStatus::Idle);
+                    }
                     return;
                 };
+                inner.in_flight = Some(VisionCancel::new());
                 self.publish(&mut inner, VisionStatus::Running(job.task));
                 job
             };
@@ -481,8 +510,12 @@ impl Shared {
                 loaded_model: self.load_count() != loads,
             });
             let mut inner = self.lock();
-            let failed = if inner.latest[slot(job.task)] != job.generation {
-                // Superseded while it ran: the result is dropped.
+            let cancelled = inner
+                .in_flight
+                .take()
+                .is_some_and(|token| token.is_cancelled());
+            let failed = if cancelled || inner.latest[slot(job.task)] != job.generation {
+                // Cancelled, or superseded while it ran: the result is dropped.
                 false
             } else {
                 match result.and_then(|output| Value::of(job.task, output)) {
@@ -503,15 +536,21 @@ impl Shared {
     }
 
     fn run(&self, job: &Job) -> Result<VisionOutput, OnnxError> {
+        let cancel = self.lock().in_flight.clone().unwrap_or_default();
         let image = RgbaView::new(job.width, job.height, &job.pixels)?;
         match &self.backend {
             Backend::Models(models) => match job.task {
-                VisionTask::Segmentation => models.segment_subject(image).map(VisionOutput::Plane),
+                VisionTask::Segmentation => models
+                    .segment_subject_with(image, &cancel)
+                    .map(VisionOutput::Plane),
                 VisionTask::FaceDetection => models
-                    .detect_faces(image, job.min_score)
+                    .detect_faces_with(image, job.min_score, &cancel)
                     .map(VisionOutput::Faces),
-                VisionTask::Depth => models.estimate_depth(image).map(VisionOutput::Plane),
+                VisionTask::Depth => models
+                    .estimate_depth_with(image, &cancel)
+                    .map(VisionOutput::Plane),
             },
+            Backend::Runner(..) if cancel.is_cancelled() => Err(OnnxError::Cancelled),
             Backend::Runner(run, _) => run(job.task, image),
         }
     }

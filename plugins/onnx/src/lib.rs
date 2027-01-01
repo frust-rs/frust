@@ -13,7 +13,8 @@
 //! [`image`] turns RGBA pixels into normalised input tensors and resizes result planes; the
 //! default `catalog` feature adds [`catalog`], a verified list of downloadable vision models,
 //! and the default `vision` feature adds [`vision`]: subject masks, face boxes and depth maps
-//! from pixels in one blocking call each, through [`VisionModels`]. The default `frust-api`
+//! from pixels in one blocking call each, through [`VisionModels`], each cancellable with a
+//! `VisionCancel`. The default `frust-api`
 //! feature adds [`api`]: `VisionHandle` runs those tasks on a worker thread and publishes their
 //! results and its status as signals a component reads.
 //!
@@ -76,5 +77,5 @@ pub use session::{Optimization, Session, SessionOptions};
 pub use tensor::{DType, Tensor, TensorData, TensorInfo};
 pub use untrusted::UntrustedLimits;
 #[cfg(feature = "vision")]
-pub use vision::{DepthConvention, Face, VisionModels, VisionRun};
+pub use vision::{DepthConvention, Face, RawPlane, VisionCancel, VisionModels, VisionRun};
 pub use worker::{RunEvent, RunHandle, RunSink};

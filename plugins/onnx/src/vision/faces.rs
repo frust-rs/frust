@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use super::VisionModels;
+use super::{VisionCancel, VisionModels};
 use crate::catalog::VisionTask;
 use crate::image::{ChannelOrder, Normalization, to_nchw_f32};
 use crate::{DType, OnnxError, RgbaView, Session};
@@ -193,6 +193,18 @@ impl VisionModels {
         image: RgbaView<'_>,
         min_score: Option<f32>,
     ) -> Result<Vec<Face>, OnnxError> {
+        self.detect_faces_with(image, min_score, &VisionCancel::new())
+    }
+
+    /// [`detect_faces`](Self::detect_faces) that `cancel` can end early, as
+    /// [`OnnxError::Cancelled`].
+    pub fn detect_faces_with(
+        &self,
+        image: RgbaView<'_>,
+        min_score: Option<f32>,
+        cancel: &VisionCancel,
+    ) -> Result<Vec<Face>, OnnxError> {
+        cancel.check()?;
         let model = self.load(VisionTask::FaceDetection, yunet_outputs)?;
         if model.width % 32 != 0 || model.height % 32 != 0 {
             return Err(OnnxError::Unsupported(format!(
@@ -200,6 +212,7 @@ impl VisionModels {
                 model.width, model.height
             )));
         }
+        cancel.check()?;
         let input = to_nchw_f32(
             image,
             model.width,
@@ -207,9 +220,7 @@ impl VisionModels {
             Normalization::RAW_255,
             ChannelOrder::Bgr,
         )?;
-        let outputs = model
-            .session
-            .run_blocking(&[(model.input.as_str(), input)])?;
+        let outputs = cancel.run(&model.session, &[(model.input.as_str(), &input)])?;
         let output = |head: &str, stride: u32| {
             let name = format!("{head}_{stride}");
             outputs
@@ -230,11 +241,14 @@ impl VisionModels {
         }
         let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE);
         let faces = decode_yunet(&levels, model.width, model.height, min_score)?;
+        cancel.check()?;
         let from = (model.width, model.height);
         let to = (image.width(), image.height());
-        Ok(nms(faces, NMS_IOU, TOP_K)
+        let faces = nms(faces, NMS_IOU, TOP_K)
             .into_iter()
             .map(|face| map_to_image(face, from, to))
-            .collect())
+            .collect();
+        cancel.check()?;
+        Ok(faces)
     }
 }
