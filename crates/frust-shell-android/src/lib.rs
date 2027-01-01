@@ -223,22 +223,45 @@ mod editor_rect {
 mod node_descriptions {
     use std::collections::BTreeMap;
 
-    /// The non-empty descriptions of the last published tree.
+    /// A node's own live setting, as the node's data carries it: never the one a
+    /// screen reader sees it inherit from a live container.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum OwnLive {
+        Off,
+        Polite,
+        Assertive,
+    }
+
+    /// The description to store for a node. A node that is itself a live region
+    /// has none: its spoken text is its label. A node inside one sets no live
+    /// value of its own and keeps its description.
+    pub(crate) fn stored_description(
+        own_live: Option<OwnLive>,
+        description: Option<&str>,
+    ) -> Option<&str> {
+        match own_live {
+            Some(OwnLive::Polite | OwnLive::Assertive) => None,
+            Some(OwnLive::Off) | None => description.filter(|text| !text.is_empty()),
+        }
+    }
+
+    /// The descriptions [`stored_description`] kept from the last published tree.
     #[derive(Debug, Default)]
     pub(crate) struct NodeDescriptions(BTreeMap<u64, String>);
 
     impl NodeDescriptions {
-        /// Take `nodes`, the whole tree as `(node id, description)`, in place
-        /// of everything held. Every publish is a full tree, so a removed node
-        /// or a cleared description leaves nothing behind.
+        /// Take `nodes`, the whole tree as `(node id, own live setting,
+        /// description)`, in place of everything held. Every publish is a full
+        /// tree, so a removed node or a cleared description leaves nothing
+        /// behind.
         pub(crate) fn replace_all<'a>(
             &mut self,
-            nodes: impl IntoIterator<Item = (u64, Option<&'a str>)>,
+            nodes: impl IntoIterator<Item = (u64, Option<OwnLive>, Option<&'a str>)>,
         ) {
             self.0 = nodes
                 .into_iter()
-                .filter_map(|(id, description)| {
-                    let description = description.filter(|text| !text.is_empty())?;
+                .filter_map(|(id, own_live, description)| {
+                    let description = stored_description(own_live, description)?;
                     Some((id, description.to_owned()))
                 })
                 .collect();
@@ -256,11 +279,16 @@ mod node_descriptions {
 
     #[cfg(test)]
     mod tests {
-        use super::NodeDescriptions;
+        use super::{NodeDescriptions, OwnLive, stored_description};
+
+        /// A publish in which no node sets a live value.
+        fn publish(store: &mut NodeDescriptions, nodes: &[(u64, Option<&str>)]) {
+            store.replace_all(nodes.iter().map(|&(id, text)| (id, None, text)));
+        }
 
         fn published(nodes: &[(u64, Option<&str>)]) -> NodeDescriptions {
             let mut store = NodeDescriptions::default();
-            store.replace_all(nodes.iter().copied());
+            publish(&mut store, nodes);
             store
         }
 
@@ -275,7 +303,10 @@ mod node_descriptions {
         #[test]
         fn a_later_tree_inserts_and_updates() {
             let mut store = published(&[(5, Some("Sign in first"))]);
-            store.replace_all([(5, Some("No network")), (6, Some("Opens a menu"))]);
+            publish(
+                &mut store,
+                &[(5, Some("No network")), (6, Some("Opens a menu"))],
+            );
             assert_eq!(store.get(5), Some("No network"));
             assert_eq!(store.get(6), Some("Opens a menu"));
         }
@@ -283,7 +314,7 @@ mod node_descriptions {
         #[test]
         fn a_cleared_or_empty_description_is_dropped() {
             let mut store = published(&[(5, Some("Sign in first")), (6, Some("Opens a menu"))]);
-            store.replace_all([(5, None), (6, Some(""))]);
+            publish(&mut store, &[(5, None), (6, Some(""))]);
             assert_eq!(store.get(5), None);
             assert_eq!(store.get(6), None);
             assert!(store.is_empty());
@@ -292,7 +323,7 @@ mod node_descriptions {
         #[test]
         fn a_removed_node_is_dropped() {
             let mut store = published(&[(5, Some("Sign in first")), (6, Some("Opens a menu"))]);
-            store.replace_all([(6, Some("Opens a menu"))]);
+            publish(&mut store, &[(6, Some("Opens a menu"))]);
             assert_eq!(store.get(5), None);
             assert_eq!(store.get(6), Some("Opens a menu"));
         }
@@ -300,7 +331,7 @@ mod node_descriptions {
         #[test]
         fn a_replaced_tree_keeps_nothing_of_the_old_one() {
             let mut store = published(&[(5, Some("Sign in first"))]);
-            store.replace_all([(u64::MAX, None)]);
+            publish(&mut store, &[(u64::MAX, None)]);
             assert_eq!(store.get(5), None);
             assert!(store.is_empty());
         }
@@ -309,6 +340,55 @@ mod node_descriptions {
         fn an_unknown_id_has_none() {
             assert_eq!(published(&[(5, Some("Sign in first"))]).get(9), None);
             assert_eq!(NodeDescriptions::default().get(5), None);
+        }
+
+        #[test]
+        fn a_node_that_is_itself_a_live_region_stores_no_description() {
+            for live in [OwnLive::Polite, OwnLive::Assertive] {
+                assert_eq!(stored_description(Some(live), Some("Newest last")), None);
+                let mut store = NodeDescriptions::default();
+                store.replace_all([(5, Some(live), Some("Newest last"))]);
+                assert_eq!(store.get(5), None, "{live:?}");
+                assert!(store.is_empty(), "nothing to probe for: {live:?}");
+            }
+        }
+
+        #[test]
+        fn a_node_that_is_no_live_region_stores_its_description() {
+            for live in [None, Some(OwnLive::Off)] {
+                assert_eq!(
+                    stored_description(live, Some("allow always")),
+                    Some("allow always")
+                );
+                let mut store = NodeDescriptions::default();
+                store.replace_all([(5, live, Some("allow always"))]);
+                assert_eq!(store.get(5), Some("allow always"), "{live:?}");
+            }
+        }
+
+        /// A live container and what is inside it: only the container's own
+        /// description is withheld.
+        #[test]
+        fn a_mixed_tree_stores_what_the_decision_returns_for_each_node() {
+            let tree = [
+                (1, Some(OwnLive::Polite), Some("Newest last")),
+                (2, None, Some("allow once")),
+                (3, None, Some("allow always")),
+                (4, Some(OwnLive::Off), Some("Opens a menu")),
+                (5, Some(OwnLive::Assertive), Some("Retrying")),
+                (6, None, None),
+                (7, None, Some("")),
+            ];
+            let mut store = NodeDescriptions::default();
+            store.replace_all(tree);
+            for (id, live, description) in tree {
+                assert_eq!(store.get(id), stored_description(live, description), "{id}");
+            }
+            assert_eq!(store.get(1), None);
+            assert_eq!(store.get(2), Some("allow once"));
+            assert_eq!(store.get(3), Some("allow always"));
+            assert_eq!(store.get(4), Some("Opens a menu"));
+            assert_eq!(store.get(5), None);
         }
     }
 }
@@ -444,7 +524,7 @@ mod node_probe {
         #[test]
         fn one_probe_yields_the_actions_and_the_description_of_its_node() {
             let mut descriptions = NodeDescriptions::default();
-            descriptions.replace_all([(5, Some("Sign in first")), (6, Some("Other"))]);
+            descriptions.replace_all([(5, None, Some("Sign in first")), (6, None, Some("Other"))]);
             let mut probe = NodeProbe::default();
             assert!(probe.arm(true, !descriptions.is_empty()));
             assert!(probe.capture(Some(5)));

@@ -55,11 +55,12 @@ sensor, the OS text-scale push, `ImeHints` mapping, the clipboard worker or a pa
   twins `nativeHostedA11yArmCustomActions`, `nativeHostedA11yTakeCustomActions`). The shell keeps
   each published node's description by node id, replaced on every publish. No probe is sent when
   the tree has neither custom actions nor descriptions. Picking a listed action reaches
-  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`. For a description, the
-  first rule that applies wins: an empty one changes nothing; a text field gets it as hint text; a
-  live region is left unchanged; a node with no content description and no text, but with children,
-  is left unchanged; any other node gets it appended to its name after ", ", or alone when it has
-  no name.
+  `AppTree::perform_accessibility_action` with `ActionData::CustomAction`. The Rust side withholds
+  the description of a node that is itself a live region (a node inside one keeps its hint). In the
+  delegate, the first rule that applies to a description wins: an empty one changes nothing; a text
+  field gets it as hint text; a node with no content description and no text, but with children, is
+  left unchanged; any other node gets it appended to its name after ", ", or alone when it has no
+  name.
   The pinned Android, macOS, Windows and AT-SPI adapters derive a radio's checked state only from
   `toggled`, so the Android and desktop tree builds
   (`frust_shell_common::publish_radio_selection_as_checked`) set `toggled` from `selected` on a

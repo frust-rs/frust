@@ -126,6 +126,7 @@ fn every_publish_replaces_the_descriptions_the_probe_answers_from() {
     let a11y = code(A11Y);
     let push = block(&a11y, "fn push_tree(");
     assert_has(push, "bridge.descriptions.replace_all(");
+    assert_has(push, "node.live().map(own_live)");
     assert_has(push, "node.description()");
     assert!(
         at(push, "bridge.descriptions.replace_all(") < at(push, "adapter.update_if_active("),
@@ -138,6 +139,21 @@ fn every_publish_replaces_the_descriptions_the_probe_answers_from() {
     assert_has(
         block(&a11y, "fn take_reply("),
         "probe_reply(self.descriptions.get(node), &actions)",
+    );
+}
+
+/// `AccessibilityNodeInfo` cannot tell a node that sets a live value from one
+/// that inherits it, so the store decides, on the node's own data.
+#[test]
+fn the_store_withholds_the_description_of_a_node_that_is_itself_live() {
+    let lib = code(LIB);
+    assert_has(
+        block(&lib, "pub(crate) fn stored_description("),
+        "Some(OwnLive::Polite | OwnLive::Assertive) => None,",
+    );
+    assert_has(
+        block(&lib, "pub(crate) fn replace_all<'a>("),
+        "stored_description(own_live, description)?",
     );
 }
 
@@ -188,7 +204,7 @@ fn patch_applies_the_three_steps_in_order() {
 }
 
 #[test]
-fn a_field_gets_hint_text_and_only_a_named_or_childless_still_node_is_described() {
+fn a_field_gets_hint_text_and_only_a_named_or_childless_node_is_described() {
     let delegate = code(DELEGATE);
     let step = block(
         &delegate,
@@ -199,9 +215,9 @@ fn a_field_gets_hint_text_and_only_a_named_or_childless_still_node_is_described(
         step,
         "if (info.isEditable()) { info.setHintText(description); return info; }",
     );
-    let live = at(
-        step,
-        "if (info.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) { return info; }",
+    assert!(
+        !step.contains("getLiveRegion"),
+        "a node inside a live region reports live too, and keeps its hint"
     );
     let children = at(
         step,
@@ -212,7 +228,7 @@ fn a_field_gets_hint_text_and_only_a_named_or_childless_still_node_is_described(
         step,
         "info.setContentDescription(describedName(label, text, description));",
     );
-    assert!(empty < editable && editable < live && live < children && children < describe);
+    assert!(empty < editable && editable < children && children < describe);
     assert_has(step, "CharSequence label = info.getContentDescription();");
     assert_has(step, "CharSequence text = info.getText();");
     let name = block(&delegate, "static String describedName(");

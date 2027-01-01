@@ -110,13 +110,18 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
      *   <li>An empty or null description changes nothing.
      *   <li>A text field gets it as its hint text. Its content description
      *       already carries its label, so the hint text is the description alone.
-     *   <li>A live region is left unchanged: its spoken text is its label.
      *   <li>A node with no content description and no text, but with children, is
      *       left unchanged: a content description would replace what a screen
      *       reader derives from the children.
      *   <li>Any other node gets it at the end of its content description, after
      *       ", ", or alone if the node has no name.
      * </ol>
+     *
+     * A node that is itself a live region arrives with no description, because
+     * the Rust side withholds it: its spoken text is its label. The decision is
+     * made there because {@code info} cannot tell a node that sets a live value
+     * from one that inherits it, and a descendant of a live region keeps its
+     * hint. A text field that is itself a live region gets no hint text either.
      *
      * This step runs last: {@code labelAsText} acts only on a node whose text is
      * null and moves its content description, and {@code valueAsState} moves a
@@ -130,9 +135,6 @@ public final class Delegate extends View.AccessibilityDelegate implements View.O
         }
         if (info.isEditable()) {
             info.setHintText(description);
-            return info;
-        }
-        if (info.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_NONE) {
             return info;
         }
         CharSequence label = info.getContentDescription();

@@ -22,7 +22,7 @@ use accesskit_android::InjectingAdapter;
 use accesskit_android::jni as ak_jni;
 use frust_core::SemanticsUpdate;
 use frust_core::accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, Role,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Live, Node, NodeId, Role,
     TreeId, TreeInfo, TreeUpdate,
 };
 use frust_shell_common::hosted_surface::split_hosted_semantics;
@@ -34,7 +34,7 @@ use super::AndroidAppHandle;
 use super::input::under_root_owner;
 use crate::editor_rect::physical_editor_rect;
 use crate::ffi_support::{BridgeKey, CustomActionInterner};
-use crate::node_descriptions::NodeDescriptions;
+use crate::node_descriptions::{NodeDescriptions, OwnLive};
 use crate::node_probe::{NodeProbe, probe_reply};
 
 /// Per-handle accessibility state: the injecting accesskit Android
@@ -189,10 +189,19 @@ fn push_tree(
         bridge.descriptions.replace_all(
             tree.nodes
                 .iter()
-                .map(|(id, node)| (id.0, node.description())),
+                .map(|(id, node)| (id.0, node.live().map(own_live), node.description())),
         );
     }
     adapter.update_if_active(move || tree);
+}
+
+/// A node's own live value in the store's host-compiled terms.
+fn own_live(live: Live) -> OwnLive {
+    match live {
+        Live::Off => OwnLive::Off,
+        Live::Polite => OwnLive::Polite,
+        Live::Assertive => OwnLive::Assertive,
+    }
 }
 
 /// accesskit `ActivationHandler`: hands a newly-activated screen reader the
