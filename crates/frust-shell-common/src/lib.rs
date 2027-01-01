@@ -132,8 +132,9 @@ pub use surface_mode::{
     publish_resolved_surface_mode, resolved_surface_mode,
 };
 pub use system_ui::{
-    SystemUiMode, SystemUiOverlay, SystemUiWatcher, current_system_ui_mode, encoded_state,
-    set_system_ui_mode,
+    StatusBarStyle, SystemUiMode, SystemUiOverlay, SystemUiWatcher, current_system_ui_mode,
+    encoded_state, set_status_bar_style, set_system_ui_mode, status_bar_icons_are_light,
+    status_bar_style,
 };
 pub use theme_default::{default_theme, set_default_theme};
 pub use theme_override::{

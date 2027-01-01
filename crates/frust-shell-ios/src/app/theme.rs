@@ -12,7 +12,10 @@
 //! must live in one file.
 
 use frust_reactive::{ReactiveRuntime, provide_context};
-use frust_shell_common::{OverridePoll, default_theme, effective_brightness_for_platform_change};
+use frust_shell_common::{
+    OverridePoll, default_theme, effective_brightness_for_platform_change,
+    status_bar_icons_are_light, status_bar_style,
+};
 use frust_theme::{Brightness, TextScale, Theme};
 
 use super::IosAppHandle;
@@ -163,6 +166,14 @@ impl IosAppHandle {
     /// one). A pure read of [`Self::theme`], which every poll keeps resolved.
     pub(crate) fn is_dark_theme(&self) -> bool {
         app_is_dark(&self.theme)
+    }
+
+    /// `frust_status_bar_icons_are_light`: the colour of the status bar's
+    /// icons, from the app's `set_status_bar_style` override and, when it
+    /// follows the theme, the active theme's brightness. The keyboard
+    /// appearance reads [`Self::is_dark_theme`] alone.
+    pub(crate) fn status_bar_icons_are_light(&self) -> bool {
+        status_bar_icons_are_light(status_bar_style(), app_is_dark(&self.theme))
     }
 
     /// `frust_set_appearance`: flip the theme's brightness and re-push it to
@@ -340,8 +351,9 @@ impl IosAppHandle {
 mod tests {
     use super::{
         OverridePoll, app_is_dark, base_theme, effective_reduce_motion, follow_platform_brightness,
-        theme_after_override_poll,
+        status_bar_icons_are_light, theme_after_override_poll,
     };
+    use frust_shell_common::StatusBarStyle;
     use frust_theme::{Brightness, DesignLanguage, Theme};
 
     // Every assertion below drives the SAME ladder helpers the production seed
@@ -374,6 +386,20 @@ mod tests {
         Theme::builder(Theme::neutral())
             .design_language(DesignLanguage::Custom("test-design-system"))
             .build()
+    }
+
+    #[test]
+    fn a_status_bar_override_changes_the_icons_and_not_whether_the_app_is_dark() {
+        let theme = Theme::neutral().with_brightness(Brightness::Light);
+        assert!(!status_bar_icons_are_light(
+            StatusBarStyle::FollowTheme,
+            app_is_dark(&theme)
+        ));
+        assert!(status_bar_icons_are_light(
+            StatusBarStyle::LightIcons,
+            app_is_dark(&theme)
+        ));
+        assert!(!app_is_dark(&theme));
     }
 
     #[test]

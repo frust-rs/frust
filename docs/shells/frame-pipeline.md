@@ -90,3 +90,11 @@ Choreographer tick's gate runs one more frame. It does so only while the surface
 the engine did not refuse the frame (`wants_another_frame`). The retry is not capped: a ready
 surface whose acquire keeps failing is asked again every vsync tick. iOS, and Android's hosted and
 overlay surfaces, do not do this yet (see [LIMITATIONS.md](../LIMITATIONS.md)).
+
+**Follow-up frame for a missing native view (Android and iOS).** The platform-view differ hides a
+view after two frames without it and disposes it after thirty
+([native-view-hosting.md](native-view-hosting.md)). When a shown view was missing from the frame
+just drawn, the shell requests one more frame, so a view no longer painted but not torn down (a
+hidden `indexed_stack` tab) is hidden without further input. That disposes nothing: on an idle app a
+mounted tab's view stays hidden, though 30 frames without it still dispose it. The desktop shells do
+not request this frame.

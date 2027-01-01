@@ -2,11 +2,14 @@
 //! plugin drives: the alert arm off Android/iOS/macOS (desktop Linux,
 //! Windows, web) and the toast arm off Android/iOS (macOS included). Every
 //! request resolves [`PresentError::Unsupported`] on its first poll, and
-//! nothing is ever live to dismiss.
+//! nothing is ever live to dismiss. The first request of each kind per process
+//! also logs a warning, so a flow waiting on an answer leaves a trace.
+
+use std::sync::atomic::AtomicBool;
 
 #[cfg(not(target_os = "macos"))]
 use super::{AlertHost, AlertOutcome, AlertSpec, Sender};
-use super::{PresentError, ToastSpec, toast::ToastHost};
+use super::{PresentError, ToastSpec, toast::ToastHost, warn_unsupported};
 
 /// The refusing alert host.
 #[cfg(not(target_os = "macos"))]
@@ -19,6 +22,8 @@ impl AlertHost for Host {
         _tx: Sender<AlertOutcome>,
         _generation: u64,
     ) -> Result<(), PresentError> {
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        warn_unsupported(&WARNED, "alert", "show_native_alert");
         Err(PresentError::Unsupported)
     }
 
@@ -30,6 +35,8 @@ pub(crate) struct Toast;
 
 impl ToastHost for Toast {
     fn show_toast(_spec: ToastSpec, _generation: u64) -> Result<(), PresentError> {
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        warn_unsupported(&WARNED, "toast", "show_native_toast");
         Err(PresentError::Unsupported)
     }
 
@@ -55,6 +62,12 @@ mod tests {
         let (tx, _rx) = oneshot::channel(u64::MAX);
         let spec = AlertSpec::new("t", "m").with_action("ok", "OK", ActionRole::Default);
         assert_eq!(
+            Host::show_alert(spec.clone(), tx, u64::MAX),
+            Err(PresentError::Unsupported)
+        );
+        // Only the warning is once-only; every later request is refused too.
+        let (tx, _rx) = oneshot::channel(u64::MAX);
+        assert_eq!(
             Host::show_alert(spec, tx, u64::MAX),
             Err(PresentError::Unsupported)
         );
@@ -63,10 +76,12 @@ mod tests {
 
     #[test]
     fn every_toast_is_refused_unsupported() {
-        assert_eq!(
-            Toast::show_toast(ToastSpec::new("Saved"), u64::MAX),
-            Err(PresentError::Unsupported)
-        );
+        for _ in 0..2 {
+            assert_eq!(
+                Toast::show_toast(ToastSpec::new("Saved"), u64::MAX),
+                Err(PresentError::Unsupported)
+            );
+        }
         Toast::dismiss(u64::MAX);
 
         // Through the public entry point: refused on the first poll, no handle.

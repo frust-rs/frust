@@ -2175,6 +2175,22 @@ pub use frust_shell_common::set_default_theme;
 /// ```
 pub use frust_shell_common::{SystemUiMode, SystemUiOverlay, set_system_ui_mode};
 
+/// App-facing status-bar icon colour override: [`set_status_bar_style`] picks
+/// light or dark status icons independently of the theme's brightness, for a
+/// page whose background does not match it. `LightIcons` is for a dark
+/// background, `DarkIcons` for a light one. Process-wide, last call wins;
+/// Android and iOS apply it, desktop and web ignore it.
+///
+/// ```no_run
+/// use frust::{StatusBarStyle, set_status_bar_style};
+///
+/// // A dark hero image under a light theme.
+/// set_status_bar_style(StatusBarStyle::LightIcons);
+/// // On leaving the page.
+/// set_status_bar_style(StatusBarStyle::FollowTheme);
+/// ```
+pub use frust_shell_common::{StatusBarStyle, set_status_bar_style, status_bar_style};
+
 /// App-facing pending-font registry:
 /// [`register_app_fonts`] pushes raw font bytes (TTF/OTF, or a TTC/OTC
 /// collection) to be registered into the running shell's `TextContext` the

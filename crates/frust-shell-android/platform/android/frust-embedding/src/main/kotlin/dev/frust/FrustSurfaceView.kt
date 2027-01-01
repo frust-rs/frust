@@ -641,6 +641,11 @@ class FrustSurfaceView(
     // to ride in on.
     private external fun nativeAppIsDark(handle: Long): Boolean
 
+    // The status bar's icon colour: the app's `frust::set_status_bar_style`
+    // override, else the theme's brightness. The status bar only; the
+    // navigation bar follows [nativeAppIsDark].
+    private external fun nativeStatusBarIconsAreLight(handle: Long): Boolean
+
     // Reduced motion: apply the platform's reduce-motion
     // accessibility preference to the app's motion tokens. `reduce` mirrors
     // `Settings.Global.ANIMATOR_DURATION_SCALE == 0f` — see
@@ -1200,6 +1205,12 @@ class FrustSurfaceView(
     private var lastAppliedDark: Boolean? = null
 
     /**
+     * The last status-bar icon colour applied, the status bar's counterpart of
+     * [lastAppliedDark]: `true` for light icons, `null` until the first call.
+     */
+    private var lastAppliedStatusIconsLight: Boolean? = null
+
+    /**
      * Set by `MainActivity` (which owns the `Window` a
      * `WindowInsetsControllerCompat` needs) to receive a decoded
      * [SystemUiMode] whenever [pollSystemUiState] observes a fresh
@@ -1581,7 +1592,8 @@ class FrustSurfaceView(
 
     /**
      * Status/nav-bar icon contrast: light icons on a dark theme and vice
-     * versa, the one `WindowInsetsControllerCompat` use that's real in Flutter's embedder
+     * versa (the status bar alone can be overridden by the app's
+     * `frust::set_status_bar_style`, read as [statusIconsLight]), the one `WindowInsetsControllerCompat` use that's real in Flutter's embedder
      * (`setSystemUIOverlayStyle` is not deprecated, but Frust uses the
      * AndroidX compat surface instead). `WindowCompat.getInsetsController`
      * (not the deprecated `ViewCompat.getWindowInsetsController(View)`)
@@ -1602,18 +1614,23 @@ class FrustSurfaceView(
      * device-derived icon appearance first, at activity-create, and this is
      * what makes the app's own resolved brightness win over that guess.
      */
-    private fun updateSystemBarsAppearance(dark: Boolean) {
+    private fun updateSystemBarsAppearance(
+        dark: Boolean,
+        statusIconsLight: Boolean = nativeStatusBarIconsAreLight(handle),
+    ) {
         lastAppliedDark = dark
+        lastAppliedStatusIconsLight = statusIconsLight
         val window = (context as? Activity)?.window ?: return
         WindowCompat.getInsetsController(window, this).apply {
-            isAppearanceLightStatusBars = !dark
+            isAppearanceLightStatusBars = !statusIconsLight
             isAppearanceLightNavigationBars = !dark
         }
     }
 
     /**
-     * Per-frame poll of the app's resolved brightness ([nativeAppIsDark]),
-     * applying [updateSystemBarsAppearance] only on an actual change (mirrors
+     * Per-frame poll of the app's resolved brightness ([nativeAppIsDark]) and
+     * status-bar icon colour ([nativeStatusBarIconsAreLight]), applying
+     * [updateSystemBarsAppearance] only on an actual change of either (mirrors
      * [pollSystemUiState]'s generation-gated shape, minus the generation — a
      * cheap direct `Boolean` compare is enough here since the value itself,
      * not a monotonic counter, is what Kotlin polls).
@@ -1629,8 +1646,9 @@ class FrustSurfaceView(
      */
     private fun pollAppBrightness() {
         val dark = nativeAppIsDark(handle)
-        if (dark == lastAppliedDark) return
-        updateSystemBarsAppearance(dark)
+        val statusIconsLight = nativeStatusBarIconsAreLight(handle)
+        if (dark == lastAppliedDark && statusIconsLight == lastAppliedStatusIconsLight) return
+        updateSystemBarsAppearance(dark, statusIconsLight)
     }
 
     /**
@@ -3797,7 +3815,8 @@ class FrustSurfaceView(
         }
         // System-UI override and app brightness: applied only on an actual
         // change, which is exactly what the bits report (a runtime
-        // `frust::set_app_theme`/`clear_app_theme` flips the brightness bit).
+        // `frust::set_app_theme`/`clear_app_theme` flips the brightness bit, and
+        // so does a `frust::set_status_bar_style` that changes the icons).
         if (sync and FRAME_SYNC_SYSTEM_UI_CHANGED != 0L) {
             pollSystemUiState()
         }

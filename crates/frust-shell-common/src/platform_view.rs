@@ -58,6 +58,18 @@
 //! - **Revive after Dispose**: the slot was forgotten, so this is
 //!   indistinguishable from new — fresh `Create` + `Update`.
 //!
+//! # Follow-up frame
+//!
+//! The Hide above counts ingests, and an ingest happens only on a frame that
+//! runs. A slot that stops being painted without being torn down (a hidden
+//! `indexed_stack` tab) may leave the tree idle after the first ingest without
+//! it, its native view still shown. [`PlatformViewState::needs_follow_up_frame`]
+//! says so: a shell reads it after each ingest and, while it is `true`, requests
+//! one more frame. It is `false` again once the Hide is emitted or the slot is
+//! painted again, so a disappearance owes at most
+//! [`HIDE_AFTER_MISSING_FRAMES`]` - 1` extra frames. The Dispose streak asks for
+//! none: its slot is already hidden.
+//!
 //! # Z-shields (`interactive` slots only)
 //!
 //! An interactive slot's `shields` list — the regions where frust content
@@ -502,6 +514,18 @@ impl PlatformViewState {
     /// previous `ingest_scene` created lapses as content-less.
     pub fn ingest(&mut self, frames: &[PlatformViewFrame], input_shields: &[Rect]) -> bool {
         self.ingest_pass(frames, input_shields, &[], Rect::ZERO, false)
+    }
+
+    /// True while a visible slot is missing but not yet hidden: a further
+    /// ingest is needed before the host is told to hide it, so a shell calls
+    /// this after ingesting and requests one more frame when it is `true` (the
+    /// module docs' Follow-up frame).
+    pub fn needs_follow_up_frame(&self) -> bool {
+        self.live.values().any(|entry| {
+            entry.last_visible
+                && entry.missing_streak > 0
+                && entry.missing_streak < HIDE_AFTER_MISSING_FRAMES
+        })
     }
 
     /// [`ingest`](Self::ingest) plus the overlay pass (module docs' Z-order and
@@ -1312,6 +1336,8 @@ fn clip_changed(a: Option<Rect>, b: Option<Rect>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_gate::{FrameGate, FrameInputs};
+    use crate::overlay::FrameRequest;
 
     fn frame(slot_id: u64, rect: Rect, visible: bool) -> PlatformViewFrame {
         PlatformViewFrame {
@@ -1450,6 +1476,124 @@ mod tests {
         state.acknowledge(state.commands().0);
         let changed = state.ingest(&[], &[]);
         assert!(!changed);
+    }
+
+    #[test]
+    fn a_missing_visible_slot_owes_a_follow_up_frame_until_it_is_hidden() {
+        let mut state = PlatformViewState::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+        state.acknowledge(1);
+        assert!(!state.needs_follow_up_frame());
+
+        // Missing once: nothing emitted yet, so one more ingest is needed.
+        assert!(!state.ingest(&[], &[]));
+        assert!(state.needs_follow_up_frame());
+
+        // Missing twice: the Hide is emitted and nothing more is owed.
+        assert!(state.ingest(&[], &[]));
+        assert!(!state.needs_follow_up_frame());
+
+        // Nor on the way to the Dispose.
+        for _ in 0..DISPOSE_AFTER_MISSING_FRAMES {
+            state.ingest(&[], &[]);
+            assert!(!state.needs_follow_up_frame());
+        }
+    }
+
+    #[test]
+    fn a_slot_painted_again_owes_no_follow_up_frame_and_is_never_hidden() {
+        let mut state = PlatformViewState::new();
+        let slot = frame(1, r(0.0, 0.0, 10.0, 10.0), true);
+        state.ingest(std::slice::from_ref(&slot), &[]);
+        state.acknowledge(1);
+        state.ingest(&[], &[]);
+        assert!(state.needs_follow_up_frame());
+
+        assert!(!state.ingest(&[slot], &[]));
+        assert!(!state.needs_follow_up_frame());
+        assert_eq!(state.commands().1, &[]);
+    }
+
+    #[test]
+    fn a_slot_the_host_does_not_show_owes_no_follow_up_frame() {
+        // Never visible.
+        let mut state = PlatformViewState::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), false)], &[]);
+        state.ingest(&[], &[]);
+        assert!(!state.needs_follow_up_frame());
+
+        // Hidden by backgrounding.
+        let mut state = PlatformViewState::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+        state.suspend_all();
+        state.ingest(&[], &[]);
+        assert!(!state.needs_follow_up_frame());
+
+        // Retired, both before and after an ingest without it.
+        let mut state = PlatformViewState::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+        state.retire(1);
+        state.ingest(&[], &[]);
+        assert!(!state.needs_follow_up_frame());
+
+        let mut state = PlatformViewState::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+        state.ingest(&[], &[]);
+        state.retire(1);
+        assert!(!state.needs_follow_up_frame());
+    }
+
+    #[test]
+    fn a_follow_up_frame_is_owed_while_any_slot_needs_one() {
+        let mut state = PlatformViewState::new();
+        let first = frame(1, r(0.0, 0.0, 10.0, 10.0), true);
+        let second = frame(2, r(0.0, 20.0, 10.0, 30.0), true);
+        state.ingest(&[first.clone(), second], &[]);
+
+        // Slot 2 goes missing while slot 1 is still painted.
+        state.ingest(std::slice::from_ref(&first), &[]);
+        assert!(state.needs_follow_up_frame());
+
+        // Slot 1 follows as slot 2 is hidden: slot 1 still needs one.
+        state.ingest(&[], &[]);
+        assert!(state.needs_follow_up_frame());
+
+        state.ingest(&[], &[]);
+        assert!(!state.needs_follow_up_frame());
+    }
+
+    /// The shells' wiring, modelled over the real gate and latch: ingest on a
+    /// run frame, raise the latch while the differ owes a frame, and read the
+    /// latch into the next tick's events input.
+    #[test]
+    fn the_follow_up_request_runs_one_gated_frame_and_then_the_loop_idles() {
+        let mut state = PlatformViewState::new();
+        let mut gate = FrameGate::with_enabled(true);
+        let latch = FrameRequest::new();
+        state.ingest(&[frame(1, r(0.0, 0.0, 10.0, 10.0), true)], &[]);
+
+        // The tab switch is the only outside input; no later tick has one.
+        let mut ran = Vec::new();
+        for tick in 0..6 {
+            let inputs = FrameInputs {
+                events_since_last_frame: latch.take() || tick == 0,
+                ..FrameInputs::default()
+            };
+            if gate.decide(inputs).is_skip() {
+                continue;
+            }
+            ran.push(tick);
+            state.ingest(&[], &[]);
+            if state.needs_follow_up_frame() {
+                latch.request();
+            }
+        }
+
+        assert_eq!(ran, [0, 1]);
+        assert!(matches!(
+            state.commands().1.last(),
+            Some(ViewCommand::Update { visible: false, .. })
+        ));
     }
 
     #[test]

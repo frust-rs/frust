@@ -351,6 +351,12 @@ uint64_t frust_system_ui_state(void *handle);
 // thread that calls frust_render_frame.
 uint8_t frust_app_is_dark(void *handle);
 
+// The status bar's icon colour: 1 light icons (for a dark background), 0 dark
+// icons. The app's set_status_bar_style choice when it made one, else the
+// theme's brightness. A pure read with the same calling rules as
+// frust_app_is_dark; a null or dead handle answers 0.
+uint8_t frust_status_bar_icons_are_light(void *handle);
+
 // Platform views: hosting native UIKit sibling views alongside the Frust
 // render surface.
 //

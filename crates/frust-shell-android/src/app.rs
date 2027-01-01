@@ -137,7 +137,8 @@ use frust_shell_common::resample::{PointerResampler, ResampledPointer};
 use frust_shell_common::{
     AppTree, FrameGate, LocaleDefaultWatcher, MousePointer, OverridePoll, PlatformViewState,
     ThemeOverrideWatcher, WindowMetricsPublisher, contain_first_rebuild, default_theme,
-    effective_brightness_for_platform_change, sanitize_scale,
+    effective_brightness_for_platform_change, sanitize_scale, status_bar_icons_are_light,
+    status_bar_style,
 };
 use frust_text::TextContext;
 use frust_theme::{Brightness, TextScale, Theme, TypeScale};
@@ -868,6 +869,14 @@ impl AndroidAppHandle {
         app_is_dark(&self.theme)
     }
 
+    /// `nativeStatusBarIconsAreLight`: the colour of the status bar's icons,
+    /// from the app's `set_status_bar_style` override and, when it follows the
+    /// theme, the active theme's brightness. The navigation bar reads
+    /// [`Self::is_dark_theme`] alone.
+    pub(crate) fn status_bar_icons_are_light(&self) -> bool {
+        status_bar_icons_are_light(status_bar_style(), app_is_dark(&self.theme))
+    }
+
     /// `nativeSetReduceMotion`: apply the platform's reduced-motion
     /// accessibility preference to the active theme's `MotionScheme` and
     /// re-push it to both delivery paths — the reduced-motion twin of
@@ -1162,8 +1171,9 @@ mod tests {
 
     use super::{
         OverridePoll, app_is_dark, base_theme, effective_reduce_motion, follow_platform_brightness,
-        theme_after_override_poll,
+        status_bar_icons_are_light, theme_after_override_poll,
     };
+    use frust_shell_common::StatusBarStyle;
     use frust_theme::{Brightness, DesignLanguage, Theme};
 
     // --- the default-theme precedence ladder (seed / appearance / override) ---
@@ -1409,6 +1419,20 @@ mod tests {
         follow_platform_brightness(&mut theme, false, Brightness::Dark);
         assert!(app_is_dark(&theme));
         follow_platform_brightness(&mut theme, false, Brightness::Light);
+        assert!(!app_is_dark(&theme));
+    }
+
+    #[test]
+    fn a_status_bar_override_changes_the_icons_and_not_whether_the_app_is_dark() {
+        let theme = Theme::neutral().with_brightness(Brightness::Light);
+        assert!(!status_bar_icons_are_light(
+            StatusBarStyle::FollowTheme,
+            app_is_dark(&theme)
+        ));
+        assert!(status_bar_icons_are_light(
+            StatusBarStyle::LightIcons,
+            app_is_dark(&theme)
+        ));
         assert!(!app_is_dark(&theme));
     }
 
