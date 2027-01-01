@@ -117,8 +117,10 @@ follow-up. `native_segmented` is in both `MATERIAL_KINDS` (Android: `MaterialBut
 `BottomSheetDialog`) beside iOS's. Each app-facing builder resolves the rest at compile time:
 `SEGMENTED_ARM` is `true` on iOS/macOS/Android and `STEPPER_ARM` on iOS/macOS only
 (`plugins/native-widgets/src/api/builders.rs`); elsewhere the builder renders the frust-drawn
-`RefusalBanner` naming the missing arm. The sheet resolves through `UnsupportedSheet`
-(`PresentError::Unsupported`) on macOS, Linux, Windows and web. `native_tab_bar` (a bare
+`RefusalBanner` naming the missing arm. The sheet has no native arm on macOS, Linux, Windows and
+web: there a plain sheet is drawn by Frust (`present::drawn`) under a placed `native_sheet_host`
+with the `frust-api` feature, and resolves `PresentError::Unsupported` without either; a view sheet
+is `PresentError::Unsupported` there. `native_tab_bar` (a bare
 `UITabBar`, `IOS_ONLY_KINDS`) is still iOS-only — macOS has no bottom-tab idiom; on
 Android the tab bar is the chrome's `BottomNavigationView` (`native_scaffold`), not this control.
 
@@ -131,9 +133,10 @@ alert above it, with a second sheet, a second alert or a sheet while an alert is
 `PresentError::Busy`. Only a presentation whose caller dropped its future is displaced: a new
 request takes that abandoned dialog down first and resolves its abandoned resolver.
 
-**Why accepted**: the stepper composite is follow-up work, and no Linux/Windows/web arm exists for
-the segmented control or the sheet (a macOS `NSPopover` arm is also follow-up); the compile-time
-refusal covers every such target uniformly. The Android embedding ships AndroidX and the plugin's
+**Why accepted**: the stepper composite is follow-up work, no Linux/Windows/web arm exists for the
+segmented control, and no native sheet arm exists for those targets or macOS (a macOS `NSPopover`
+arm is follow-up; the drawn sheet stands in); the compile-time refusal covers every such control
+target uniformly. The Android embedding ships AndroidX and the plugin's
 Gradle module takes Material Components (`com.google.android.material:material`, the pin row in
 `docs/plugins/pins-native-widgets.md`), whose theme requirement is
 `native-chrome-android-material3-theme-required`.
@@ -141,8 +144,8 @@ Gradle module takes Material Components (`com.google.android.material:material`,
 **Evidence**: `plugins/native-widgets/src/controls/mod.rs`'s kind tables and their source-scanning
 parity test; `controls/segmented.rs`'s *The Android arm*, `controls/stepper.rs`'s
 module doc and `controls/tab_bar.rs`'s *No macOS arm, no Android arm*;
-`api/builders.rs`'s `SEGMENTED_ARM`/`STEPPER_ARM`/`TAB_BAR_ARM`; `present/mod.rs`'s *Platform arms*
-and `present/android_sheet.rs`; `plugins/native-widgets/README.md`'s controls table.
+`api/builders.rs`'s `SEGMENTED_ARM`/`STEPPER_ARM`/`TAB_BAR_ARM`; `present/mod.rs`'s *Platform arms*,
+`present/android_sheet.rs` and `present/drawn.rs`; `plugins/native-widgets/README.md`'s controls table.
 
 ### `native-widgets-component-same-kind-children-indistinguishable` — a `NativeComponent` cannot tell two same-family children's events apart
 
@@ -277,3 +280,22 @@ changes; its corner radius is corrected only by a new process.
 **Evidence**: `plugins/native-widgets/src/android/theme.rs` (`DENSITY`, `dp_to_px`);
 `plugins/native-widgets/platform/android/src/main/kotlin/dev/frust/nativewidgets/FrustNativeChrome.kt`
 (`dp`).
+
+### `native-sheet-drawn-fallback-no-detents` — the Frust-drawn plain sheet has no detents and no swipe to dismiss
+
+**Observed**: on macOS, Linux, Windows and web, `show_native_sheet` is drawn by Frust as one panel at
+the bottom of the window, as tall as its content up to 85 percent of the window's height.
+`SheetSpec`'s `detents`, `selected`, `grabber`, `scrolling_expands`, `largest_undimmed`, `tint`,
+`dark` and `on_detent` have no effect, `SheetHandle::select_detent` does nothing and logs once, a
+drag does not dismiss the sheet, and Tab does not scroll an off-screen button into view.
+
+**Applies to**: `show_native_sheet`/`show_native_sheet_into` on macOS, Linux, Windows and web, with a
+`native_sheet_host` placed.
+
+**Why accepted**: the drawn sheet stands in where no native sheet arm exists; it follows the app's
+Frust theme and does not imitate a platform sheet.
+
+**Workaround**: do not depend on a detent or a swipe there; give the sheet a row that closes it.
+
+**Evidence**: `plugins/native-widgets/src/present/drawn.rs`'s module doc, *The sheet*, and its
+`SheetArm::select_detent`; host tests only, not run in a desktop window or a browser.

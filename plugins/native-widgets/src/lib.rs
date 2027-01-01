@@ -94,16 +94,20 @@
 //! `NSAlert` window sheet; Android presents a framework
 //! `android.app.AlertDialog` over the resumed `Activity` (one more Kotlin
 //! object, `FrustNativePresenter`, in the same Gradle module, tracking the
-//! resumed `Activity` from a manifest-declared init provider) — every other
-//! target answers [`PresentError::Unsupported`]. A **sheet**
+//! resumed `Activity` from a manifest-declared init provider). Desktop Linux,
+//! Windows and web have no native alert: with `frust-api` on it is drawn with
+//! Frust under the app's `native_sheet_host`, and without the feature or a
+//! placed host the call answers [`PresentError::Unsupported`]. A **sheet**
 //! ([`present::show_sheet`]: a [`SheetSpec`]'s constrained native content —
 //! title, message, image, up to three action rows — resolving one
 //! [`SheetOutcome`], with detent changes streamed to a callback) is built
 //! on iOS/iPadOS (a page sheet under `UISheetPresentationController`; an
 //! iPad in regular width shows a form sheet and ignores detents) and Android
-//! (a Material `BottomSheetDialog`); every other target answers
+//! (a Material `BottomSheetDialog`); on macOS, desktop Linux, Windows and web
+//! it is drawn with Frust on the same two conditions as the alert, else
 //! [`PresentError::Unsupported`]. An alert requested while a sheet is live
-//! is shown above it and resolves `Cancelled` if the sheet ends first. A **toast** ([`present::show_toast`]: a
+//! is shown above it and resolves `Cancelled` if the sheet ends first (macOS's
+//! alert over a drawn sheet resolves `Dismissed`). A **toast** ([`present::show_toast`]: a
 //! [`ToastSpec`]'s message and optional action, resolving one
 //! [`ToastOutcome`]) takes no slot — a newer toast replaces the current one
 //! — and is built on Android (a Material `Snackbar` above the plugin's bottom

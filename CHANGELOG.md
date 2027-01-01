@@ -55,6 +55,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   overscroll must be inside the container.
   Migration: an app that already starts its own refresh when such a pull is released should drop
   that, or it refreshes twice.
+- `frust-native-widgets`: with the `frust-api` feature and a `native_sheet_host` placed,
+  `show_native_alert` on Linux, Windows and web and `show_native_sheet` on macOS, Linux, Windows and
+  web no longer resolve `PresentError::Unsupported`; Frust draws the dialog and it resolves like a
+  native one. A view sheet (`show_native_sheet_view`) is still `Unsupported` there.
+  Migration: an app that used that error to skip a confirm on desktop now shows one. To keep
+  skipping it, branch on the platform before calling.
 
 ### Added
 
@@ -116,6 +122,10 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `LightIcons`, `DarkIcons`) choose the colour of the status bar's icons on Android and iOS, apart
   from the theme's brightness; desktop and web ignore it. Checked on an Android phone with a dark
   theme, not on iOS.
+- `frust-native-widgets`: a Frust-drawn alert (Linux, Windows, web) and plain sheet (macOS, Linux,
+  Windows, web) where no native one exists, behind `frust-api` and mounted by `native_sheet_host`.
+  They follow the app's theme. The drawn sheet has no detents, and `SheetHandle::select_detent`
+  does nothing on it. Neither has been run in a desktop window or a browser.
 
 ### Changed
 
@@ -138,7 +148,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   auxiliary-image reader needs without a Cargo feature. An existing iOS project that uses the
   plugin without its `library` or `decode` feature should re-apply it.
 - `frust-native-widgets`: a native alert, sheet or toast on a platform without one still resolves
-  `PresentError::Unsupported`, and now also logs a warning, once per kind per process.
+  `PresentError::Unsupported`, and now also logs a warning, once per kind per process. (An alert or
+  plain sheet that Frust draws no longer does; see Breaking.)
 
 ### Fixed
 
