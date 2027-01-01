@@ -28,3 +28,21 @@ Frust body, Android at run time.
 | Date, device | Commit | Check | Result |
 |---|---|---|---|
 | 2027-01-01, iPhone 13 mini, iOS 27.2 | `3cf537524` plus the scratch demo page | Action rows and detents | Default detents: a half-height sheet with an empty lower half. `[Detent::Content]`: ends just below the last action. Confirm filled, Cancel tinted, Delete filled red. A 60-line message stops at full height, the message truncated and all three buttons at full height. The sheet's ground is see-through (`native-sheet-ground-see-through-ios-27`) |
+
+### Manual checks not yet run (iOS)
+
+The sheet's action buttons and `Detent::Content`
+([sheet-actions-and-detents.md](../native-widgets/sheet-actions-and-detents.md)). The demo's Sheet
+page asks for no `Detent::Content`, so the content-sized checks need a scratch page.
+
+- [ ] **Action roles:** UNCHECKED. A real tap on the confirm (`Default`), `Cancel` and
+  `Destructive` buttons each reports `SheetOutcome::Action` with that action's id.
+- [ ] **Rotation:** UNCHECKED. A `[Detent::Content]` sheet, rotated and rotated back, stays sized
+  to its content, with no clipped row.
+- [ ] **iOS 15 or 16:** UNCHECKED. The buttons look as above. On iOS 15 `Detent::Content` presents
+  as `Medium` and logs once; on iOS 16 it is content-sized.
+- [ ] **Larger system text size:** UNCHECKED. The sheet's fonts are fixed point sizes, so its text
+  and height should not change, with no clipped row.
+- [ ] **Light theme on a device:** UNCHECKED. All three button styles and the text are legible.
+- [ ] **Small `Detent::Custom`:** UNCHECKED. A fraction too small for three action buttons: watch
+  for clipped rows or a constraint warning in the console.

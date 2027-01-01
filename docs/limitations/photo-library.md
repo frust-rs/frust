@@ -228,7 +228,7 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 ### `photo-library-ios-metadata-reads-original` — on iOS `asset_metadata` reads the whole local original
 
-**Observed**: Photos has no call that returns an asset's EXIF from its header alone, so `asset_metadata` reads the original photo resource in full into one in-memory buffer (never to a file) and ImageIO reads that buffer in place, with no second copy. Peak memory is that one buffer plus growth slack (its capacity is at most twice the bytes received while it grows). Cost grows with the original's size, and an iCloud-only original is downloaded when `MetadataOptions::allow_network` is set. A read that receives neither data nor its completion for the inactivity interval (`INACTIVITY_TIMEOUT`, 30 s) is cancelled and returns a `PhotoError::Platform` timeout, with or without a cancel token; each chunk restarts the interval. An original above `MAX_ORIGINAL_BYTES` (256 MiB) is refused with `PhotoError::InvalidRequest`. A cancel through the token stops the transfer sooner.
+**Observed**: Photos has no call that returns an asset's EXIF from its header alone, so `asset_metadata` reads the original photo resource in full into one in-memory buffer (never to a file) and ImageIO reads that buffer in place, with no second copy. Peak memory is that one buffer plus growth slack (its capacity is at most twice the bytes received while it grows). Cost grows with the original's size, and an iCloud-only original is downloaded when `MetadataOptions::allow_network` is set. A read that receives neither data nor its completion for the inactivity interval (`INACTIVITY_TIMEOUT`, 30 s) is cancelled and returns a `PhotoError::Platform` timeout, with or without a cancel token; each chunk restarts the interval. An original above `MAX_FILE_BYTES` (256 MiB) is refused with `PhotoError::InvalidRequest`. A cancel through the token stops the transfer sooner.
 
 **Applies to**: iOS; apps that read metadata for many assets, or for very large originals, in a row.
 
@@ -238,7 +238,7 @@ Photo library behavior common to platforms or specific to iOS and desktop.
 
 **Trigger for removal**: a Photos API that returns EXIF without the full resource.
 
-**Evidence**: (2026-11-11) `plugins/photo-library/src/apple_metadata.rs` (*Byte ceiling and memory*, *Inactivity deadline and cancel*, `INACTIVITY_TIMEOUT`, `MAX_ORIGINAL_BYTES`); `plugins/photo-library/src/apple_decode.rs` (`exif_from_data`); `plugins/photo-library/src/lib.rs` (`asset_metadata` rustdoc). Memory and time not measured on a device.
+**Evidence**: (2026-11-11) `plugins/photo-library/src/apple_metadata.rs` (*Byte ceiling and memory*, *Inactivity deadline and cancel*, `INACTIVITY_TIMEOUT`, `MAX_FILE_BYTES`); `plugins/photo-library/src/apple_auxiliary.rs` (defines `MAX_FILE_BYTES`); `plugins/photo-library/src/apple_decode.rs` (`exif_from_data`); `plugins/photo-library/src/lib.rs` (`asset_metadata` rustdoc). Memory and time not measured on a device.
 
 ### `photo-library-ios-no-size-bytes` — `Asset::size_bytes` is `None` on iOS
 
