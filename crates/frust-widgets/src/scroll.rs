@@ -922,9 +922,12 @@ impl<State: 'static> ScrollView<State> {
     /// wheel), and — one event late — for fling/settle motion driven at paint
     /// time (the paint pass carries no [`EventCtx`], so the notification is
     /// recorded and delivered on the next event, the same controlled-component
-    /// convention the interactive widgets follow). When that motion comes to
-    /// rest, the at-rest position is delivered on the next frame with no input
-    /// needed. A `Cancel` clears any pending notification without firing it.
+    /// convention the interactive widgets follow). When a fling, spring-back or
+    /// settle runs to its end, the at-rest position is delivered on the next
+    /// frame with no input needed. A press that interrupts the motion is
+    /// different: if it halts a bounce past an edge and never drags, the return
+    /// to range is not delivered. A `Cancel` clears any pending notification
+    /// without firing it.
     pub fn on_scroll<F: Fn(&mut State, ScrollInfo) + 'static>(mut self, callback: F) -> Self {
         self.on_scroll = Some(Rc::new(callback));
         self

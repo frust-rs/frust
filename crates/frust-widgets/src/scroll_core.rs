@@ -58,7 +58,10 @@
 //! one-event-late rule while it runs: the finger that started it is the event
 //! stream it answers to. The frame it comes to rest on owes the same flush
 //! ([`ScrollSurfaceCore::rest_notify_armed`]), since no further event may ever
-//! arrive, so the position it rests at is always heard.
+//! arrive, so the rest of a motion that runs to its end is heard. A press that
+//! interrupts one is not covered: its `Down` delivers the pending position and
+//! halts the motion, and if that leaves the surface past an edge and the press
+//! never drags, layout's clamp returns it to range with no `on_scroll`.
 
 use std::cell::Cell;
 use std::rc::Rc;

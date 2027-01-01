@@ -259,8 +259,10 @@ impl<State: 'static> CustomScrollView<State> {
     /// Observe scroll position changes — the same contract as
     /// [`ScrollView::on_scroll`](crate::ScrollView::on_scroll): fired on each
     /// input-driven change, one event late for paint-driven motion, flushed on
-    /// the next frame once that motion comes to rest, and flushed on the next
-    /// frame for a controller jump or tween.
+    /// the next frame once a fling, spring-back or settle runs to its end, and
+    /// flushed on the next frame for a controller jump or tween. A press that
+    /// halts a bounce past an edge and never drags gets no delivery for the
+    /// return to range.
     pub fn on_scroll<F: Fn(&mut State, ScrollInfo) + 'static>(mut self, callback: F) -> Self {
         self.on_scroll = Some(Rc::new(callback));
         self
