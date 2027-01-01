@@ -988,6 +988,24 @@ pub(crate) fn take_hosted_frame_request() -> bool {
     HOSTED_FRAME_REQUEST.take()
 }
 
+/// The differ's request for one frame, raised after an ingest that left a
+/// shown slot missing but not yet hidden
+/// (`PlatformViewState::needs_follow_up_frame`) and consumed by the frame gate
+/// ([`take_follow_up_frame_request`]). Its own latch: it is not gated on the
+/// overlay switch and no surface callback raises it.
+static FOLLOW_UP_FRAME_REQUEST: FrameRequest = FrameRequest::new();
+
+/// Ask for one more frame, so the differ gets a further ingest.
+pub(crate) fn request_follow_up_frame() {
+    FOLLOW_UP_FRAME_REQUEST.request();
+}
+
+/// Whether a follow-up frame was requested since the last call (clears the
+/// request).
+pub(crate) fn take_follow_up_frame_request() -> bool {
+    FOLLOW_UP_FRAME_REQUEST.take()
+}
+
 /// Hand every parked hosted report to `app` (latest per id wins; one for an
 /// id with no live record is dropped). Called by the UI thread ahead of its
 /// frame gate, so a report's change flags run the frame that lays the subtree

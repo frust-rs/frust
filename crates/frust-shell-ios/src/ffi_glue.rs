@@ -3768,6 +3768,14 @@ static HOSTED_REPORTS: Mutex<frust_shell_common::hosted_surface::HostedSurfaceRe
 static HOSTED_FRAME_REQUEST: frust_shell_common::overlay::FrameRequest =
     frust_shell_common::overlay::FrameRequest::new();
 
+/// The differ's request for one frame, raised after an ingest that left a shown
+/// slot missing but not yet hidden
+/// (`PlatformViewState::needs_follow_up_frame`) and taken by the next
+/// display-link tick's frame gate. Its own latch: it is not gated on the overlay
+/// switch and no layer callback raises it.
+pub(crate) static FOLLOW_UP_FRAME_REQUEST: frust_shell_common::overlay::FrameRequest =
+    frust_shell_common::overlay::FrameRequest::new();
+
 /// The present handoff of the newest handle, for the hosted exports to drop a
 /// surface's parked present-sync frame before its surface goes, without
 /// reborrowing the handle. Set in [`create_handle`]; cleared in [`destroy`]
