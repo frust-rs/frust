@@ -7,6 +7,7 @@
 //! runtime sees them. [`SessionOptions`] choose the [`Accelerator`] (CoreML on Apple targets by
 //! default, the CPU elsewhere; an unusable one falls back to the CPU), the thread count, the
 //! optimisation level and the memory behaviour. A [`SessionCache`] keeps a bounded set warm.
+//! [`SessionOptions::with_untrusted`] puts limits on a model the app did not choose itself.
 //!
 //! [`image`] turns RGBA pixels into normalised input tensors and resizes result planes; the
 //! default `catalog` feature adds [`catalog`], a verified list of downloadable vision models,
@@ -58,6 +59,7 @@ pub mod image;
 mod runtime;
 mod session;
 mod tensor;
+mod untrusted;
 #[cfg(feature = "vision")]
 pub mod vision;
 mod worker;
@@ -71,6 +73,7 @@ pub use image::{
 pub use runtime::{LinkKind, RuntimeInfo, runtime_info};
 pub use session::{Optimization, Session, SessionOptions};
 pub use tensor::{DType, Tensor, TensorData, TensorInfo};
+pub use untrusted::UntrustedLimits;
 #[cfg(feature = "vision")]
 pub use vision::{DepthConvention, Face, VisionModels, VisionRun};
 pub use worker::{RunEvent, RunHandle, RunSink};

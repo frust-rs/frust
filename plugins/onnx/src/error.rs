@@ -1,6 +1,7 @@
 //! The crate's one error type.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Every failure `frust-onnx` reports. Runtime messages are carried as text, so no ONNX Runtime
 /// type is part of this API.
@@ -42,6 +43,22 @@ pub enum OnnxError {
     ModelMissing {
         /// The catalog key (for example `u2netp`), or the store identifier of a custom model.
         key: String,
+    },
+    /// An untrusted model, or one of its inputs or outputs, is over a size limit of
+    /// [`UntrustedLimits`](crate::UntrustedLimits).
+    #[error("{what} is over the untrusted-model limit of {limit} bytes")]
+    TooLarge {
+        /// What was measured.
+        what: String,
+        /// The limit it is over, in bytes.
+        limit: u64,
+    },
+    /// An untrusted model's run was ended, or finished late, because it outlasted
+    /// [`UntrustedLimits::run_deadline`](crate::UntrustedLimits::run_deadline).
+    #[error("the run exceeded its deadline of {deadline:?}")]
+    DeadlineExceeded {
+        /// The deadline it was given.
+        deadline: Duration,
     },
 }
 
