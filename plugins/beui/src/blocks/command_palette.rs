@@ -670,8 +670,16 @@ pub struct CommandPaletteWidget {
     /// The height of the whole list, its padding included.
     content_height: f64,
     /// How far the list is scrolled, from `0.0` to
-    /// [`max_scroll`](Self::max_scroll).
+    /// [`max_scroll`](Self::max_scroll). Written by
+    /// [`set_scroll`](Self::set_scroll) alone.
     scroll: f64,
+    /// Whether the offset has changed since a semantics refresh was last
+    /// requested for it; only a pan in flight leaves it set.
+    scroll_unpublished: bool,
+    /// How many refreshes the offset has asked for. Counted per widget because
+    /// the framework's own refresh counter is shared by the whole process.
+    #[cfg(test)]
+    scroll_refreshes: usize,
     on_query_change: ErasedArgCallback<String>,
     on_select: ErasedArgCallback<usize>,
     on_close: ErasedCallback,
@@ -726,8 +734,32 @@ impl CommandPaletteWidget {
     /// Scroll to `offset`, clamped to the list. Returns how far the list moved.
     fn scroll_to(&mut self, offset: f64) -> f64 {
         let before = self.scroll;
-        self.scroll = offset.clamp(0.0, self.max_scroll());
+        self.set_scroll(offset.clamp(0.0, self.max_scroll()));
         self.scroll - before
+    }
+
+    /// The one write of the offset: stores it and publishes it once at rest.
+    fn set_scroll(&mut self, offset: f64) {
+        if offset != self.scroll {
+            self.scroll = offset;
+            self.scroll_unpublished = true;
+        }
+        self.publish_scroll_at_rest();
+    }
+
+    /// Request a semantics refresh for an offset the published tree does not
+    /// have: the list node's offset and scroll actions, and every row's bounds
+    /// and `Click`, follow it, and a scroll changes none of the view's inputs.
+    /// A pan in flight is not at rest, so its offset waits for the press to end.
+    fn publish_scroll_at_rest(&mut self) {
+        let panning = self.press.is_some_and(|press| press.pan_y.is_some());
+        if !panning && std::mem::take(&mut self.scroll_unpublished) {
+            frust::request_semantics_refresh();
+            #[cfg(test)]
+            {
+                self.scroll_refreshes += 1;
+            }
+        }
     }
 
     /// [`scroll_to`](Self::scroll_to) for a user's scroll: asks for a repaint
@@ -827,7 +859,7 @@ impl CommandPaletteWidget {
     fn adopt_rows(&mut self, rows: Vec<Row>) -> ChangeFlags {
         self.rows = rows;
         self.press = None;
-        self.scroll = 0.0;
+        self.set_scroll(0.0);
         let first = self.first_item();
         self.active = first;
         self.pill = Lane::at_rest(Ramp::spring(PALETTE_PILL_SPRING), 1.0);
@@ -1032,6 +1064,9 @@ impl<State: 'static> View<State> for PalettePanelView<State> {
             viewport_height: 0.0,
             content_height: 0.0,
             scroll: 0.0,
+            scroll_unpublished: false,
+            #[cfg(test)]
+            scroll_refreshes: 0,
             on_query_change: erase_callback_arg(&self.on_query_change),
             on_select: erase_callback_arg(&self.on_select),
             on_close: erase_callback(&self.close_callback()),
@@ -1067,7 +1102,7 @@ impl<State: 'static> View<State> for PalettePanelView<State> {
             // returns to the first row with the pill already seated on it.
             element.entered_at = None;
             element.press = None;
-            element.scroll = 0.0;
+            element.set_scroll(0.0);
             let first = element.first_item();
             element.active = first;
             element.pill = Lane::at_rest(Ramp::spring(PALETTE_PILL_SPRING), 1.0);
@@ -1190,7 +1225,7 @@ impl Widget for CommandPaletteWidget {
         let size = bc.constrain(Size::new(width, end));
         self.content_height = end - self.list_top;
         self.viewport_height = (size.height - self.list_top).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.set_scroll(self.scroll.clamp(0.0, self.max_scroll()));
         size
     }
 
@@ -1425,8 +1460,6 @@ impl CommandPaletteWidget {
             }
             _ => return EventResult::Ignored,
         }
-        // The published offset, actions and row bounds all follow the scroll.
-        frust::request_semantics_refresh();
         ctx.request_redraw();
         EventResult::Handled
     }
@@ -1511,6 +1544,7 @@ impl CommandPaletteWidget {
         // A primary Down starts a new press, so one still recorded lost its end.
         if p.phase == PointerPhase::Down {
             self.press = None;
+            self.publish_scroll_at_rest();
         }
         // A press the list captured stays the list's wherever it travels.
         if self.press.is_none() {
@@ -1562,6 +1596,8 @@ impl CommandPaletteWidget {
                 let Some(press) = self.press.take() else {
                     return EventResult::Ignored;
                 };
+                // The end of a pan is where its offset comes to rest.
+                self.publish_scroll_at_rest();
                 if let Some(armed) = press.armed
                     && row == Some(armed)
                 {
@@ -1574,6 +1610,8 @@ impl CommandPaletteWidget {
                 if self.press.take().is_none() {
                     return EventResult::Ignored;
                 }
+                // A cancelled pan stays where it got to.
+                self.publish_scroll_at_rest();
                 EventResult::Handled
             }
         }
@@ -2725,6 +2763,168 @@ mod tests {
             ([Some(0.0), Some(0.0), Some(0.0)], false, false),
             "a list that fits"
         );
+    }
+
+    // ---- What a shell is told to push --------------------------------------
+
+    /// The commands of [`many_items`] that show any part of themselves in a
+    /// list `height` tall, scrolled to `offset`.
+    fn in_view(offset: f64, height: f64) -> Vec<usize> {
+        (0..MANY)
+            .filter(|&index| {
+                let top = PALETTE_LIST_PADDING
+                    + PALETTE_HEADING_HEIGHT
+                    + index as f64 * PALETTE_ROW_HEIGHT;
+                top < offset + height && top + PALETTE_ROW_HEIGHT > offset
+            })
+            .collect()
+    }
+
+    impl Harness {
+        /// Run the frame that follows an input and assert that a shell which
+        /// last pushed at `pushed` is handed a tree with the list at `offset`.
+        /// `range` is the list's largest offset and its height.
+        #[track_caller]
+        fn assert_pushes(&mut self, pushed: u64, offset: f64, range: (f64, f64)) {
+            let (max, height) = range;
+            self.step(16.0);
+            assert!(
+                self.root.semantics_if_changed(pushed).is_some(),
+                "nothing is pushed for the offset {offset}"
+            );
+            assert_eq!(
+                self.list_scroll(),
+                (
+                    [Some(offset), Some(0.0), Some(max)],
+                    offset < max,
+                    offset > 0.0
+                )
+            );
+            assert_eq!(self.reachable(), in_view(offset, height));
+        }
+    }
+
+    #[test]
+    fn a_wheel_scroll_is_pushed_to_the_shell() {
+        let mut h = Harness::opened_with(many_items);
+        let range = (h.max_offset(), h.list().height());
+        for (dy, offset) in [(50.0, 50.0), (10_000.0, range.0), (-10_000.0, 0.0)] {
+            let pushed = h.root.semantics_generation();
+            h.wheel(dy);
+            h.assert_pushes(pushed, offset, range);
+        }
+    }
+
+    #[test]
+    fn a_pan_is_pushed_to_the_shell_when_its_press_ends() {
+        for end in [PointerPhase::Up, PointerPhase::Cancel] {
+            let mut h = Harness::opened_with(many_items);
+            let range = (h.max_offset(), h.list().height());
+            let start = h.list().center();
+            // The press takes the focus, which is pushed on its own account.
+            h.event(pointer(PointerPhase::Down, start.x, start.y));
+            h.settle();
+            let pushed = h.root.semantics_generation();
+            let y = start.y - TOUCH_SLOP - 90.0;
+            h.event(pointer(PointerPhase::Move, start.x, y));
+            h.step(16.0);
+            h.event(pointer(end, start.x, y));
+            h.assert_pushes(pushed, 90.0, range);
+        }
+    }
+
+    #[test]
+    fn a_navigation_key_scroll_is_pushed_to_the_shell() {
+        let mut h = Harness::opened_with(many_items);
+        h.focus_query();
+        let range = (h.max_offset(), h.list().height());
+        for (key, offset) in [(NamedKey::End, range.0), (NamedKey::Home, 0.0)] {
+            let pushed = h.root.semantics_generation();
+            h.send(InputEvent::Key(KeyEvent {
+                key: Key::Named(key),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }));
+            h.assert_pushes(pushed, offset, range);
+        }
+    }
+
+    #[test]
+    fn a_refresh_is_asked_for_only_by_a_changed_offset_once_it_rests() {
+        let panel = PalettePanelView::<App> {
+            items: many_items(),
+            query: String::new(),
+            config: Rc::new(RefCell::new(PaletteConfig {
+                open: true,
+                placeholder: String::new(),
+                empty: String::new(),
+            })),
+            controller: Rc::new(RefCell::new(None)),
+            on_query_change: Rc::new(|_, _| {}),
+            on_select: Rc::new(|_, _| {}),
+            on_open_change: Rc::new(RefCell::new(None)),
+        };
+        let mut counter = 0u64;
+        let mut widget = View::<App>::build(&panel, &mut BuildCtx::new(&mut counter));
+        let size = Size::new(500.0, 400.0);
+        let mut tcx = TextContext::new();
+        let mut layout = LayoutCtx::with_text_context(&mut tcx as &mut dyn Any);
+        widget.layout(&mut layout, &BoxConstraints::tight(size));
+        assert_eq!(widget.scroll_refreshes, 0, "a first layout at the top");
+
+        let at = Point::new(250.0, 200.0);
+        let wheel = |dy| InputEvent::Scroll {
+            position: at,
+            delta: ScrollDelta::Pixels(0.0, dy),
+        };
+        let key = |key| {
+            InputEvent::Key(KeyEvent {
+                key: Key::Named(key),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            })
+        };
+        let to = |phase, dy: f64| pointer(phase, at.x, at.y - dy);
+        let mut state = App::default();
+        let mut send = |widget: &mut CommandPaletteWidget, event: InputEvent| {
+            let mut ctx = EventCtx::new(&mut state, Point::ORIGIN, size);
+            widget.event(&mut ctx, &event);
+            widget.scroll_refreshes
+        };
+
+        // Each event, and how many refreshes have been asked for after it.
+        for (event, expected) in [
+            (wheel(-40.0), 0),
+            (key(NamedKey::Home), 0),
+            (wheel(40.0), 1),
+            (wheel(10_000.0), 2),
+            (wheel(40.0), 2),
+            (key(NamedKey::ArrowDown), 3),
+            (key(NamedKey::ArrowDown), 3),
+            // A press that pans nothing.
+            (to(PointerPhase::Down, 0.0), 3),
+            (to(PointerPhase::Up, 0.0), 3),
+            // A pan asks once, when it ends.
+            (to(PointerPhase::Down, 0.0), 3),
+            (to(PointerPhase::Move, -40.0), 3),
+            (to(PointerPhase::Move, -60.0), 3),
+            (to(PointerPhase::Up, -60.0), 4),
+            // A pan whose end was lost asks when the next press starts.
+            (to(PointerPhase::Down, 0.0), 4),
+            (to(PointerPhase::Move, -40.0), 4),
+            (to(PointerPhase::Down, 0.0), 5),
+        ] {
+            let label = format!("{event:?}");
+            assert_eq!(send(&mut widget, event), expected, "{label}");
+        }
+
+        // A layout that has to clamp the offset changes it too.
+        assert!(widget.scroll > 0.0);
+        widget.layout(
+            &mut layout,
+            &BoxConstraints::tight(Size::new(500.0, 5_000.0)),
+        );
+        assert_eq!((widget.scroll, widget.scroll_refreshes), (0.0, 6));
     }
 
     #[test]
