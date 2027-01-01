@@ -31,7 +31,8 @@ use frust_models::{ModelId, ModelStore, ModelsError, Verification};
 use crate::catalog::{self, VisionModel, VisionTask};
 use crate::image::{ChannelOrder, Normalization, Plane, RgbaView, to_nchw_f32};
 use crate::{
-    DType, OnnxError, Provider, Session, SessionCache, SessionOptions, Tensor, normalize_plane,
+    Accelerator, DType, OnnxError, Provider, Session, SessionCache, SessionOptions, Tensor,
+    normalize_plane,
 };
 
 pub use depth::DepthConvention;
@@ -80,6 +81,8 @@ pub struct VisionModels {
     cache: SessionCache,
     store: ModelStore,
     options: SessionOptions,
+    /// What sessions are loaded with in place of `options.accelerator`.
+    accelerator: Mutex<Accelerator>,
     custom: HashMap<VisionTask, ModelId>,
     require_verified: AtomicBool,
     /// The cached sessions whose file was verified just before they were loaded. Locked across
@@ -101,6 +104,7 @@ impl VisionModels {
         Self {
             cache: SessionCache::default(),
             store,
+            accelerator: Mutex::new(options.accelerator),
             options,
             custom: HashMap::new(),
             require_verified: AtomicBool::new(false),
@@ -154,9 +158,41 @@ impl VisionModels {
         &self.store
     }
 
-    /// The options every session is loaded with.
+    /// The options the models were built with. Sessions are loaded with them, the accelerator
+    /// being [`accelerator`](Self::accelerator)'s.
     pub fn options(&self) -> &SessionOptions {
         &self.options
+    }
+
+    /// The accelerator sessions are loaded with: the one in [`options`](Self::options) until
+    /// [`set_accelerator`](Self::set_accelerator) changes it.
+    pub fn accelerator(&self) -> Accelerator {
+        *self
+            .accelerator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Loads every later session with `accelerator`, for a holder of shared models (a
+    /// `VisionHandle`'s included). A change drops every cached session, so each task's next run
+    /// loads again and its first run on the new choice includes that load; the same value again
+    /// does nothing. Never waits for a run: one already under way finishes on the old session,
+    /// and its [`VisionRun::provider`] may then be `None`. Fall back, strictness and untrusted
+    /// mode apply as for [`SessionOptions::accelerator`].
+    pub fn set_accelerator(&self, accelerator: Accelerator) {
+        let mut current = self
+            .accelerator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *current != accelerator {
+            *current = accelerator;
+            self.cache.clear();
+        }
+    }
+
+    /// The options the next session is loaded with, and cached sessions are looked up by.
+    fn session_options(&self) -> SessionOptions {
+        self.options.clone().with_accelerator(self.accelerator())
     }
 
     /// The loaded sessions.
@@ -175,7 +211,7 @@ impl VisionModels {
     pub fn loaded_provider(&self, task: VisionTask) -> Option<Provider> {
         let local = self.store.get(&self.model_id(task)?)?;
         self.cache
-            .peek(&local.path, &self.options)
+            .peek(&local.path, &self.session_options())
             .map(|session| session.provider())
     }
 
@@ -232,11 +268,12 @@ impl VisionModels {
     /// The cached or newly loaded session of the model `id` stored at `path`, verified first
     /// when [`require_verified`](Self::require_verified) is on.
     fn session(&self, id: &ModelId, key: &str, path: &Path) -> Result<Arc<Session>, OnnxError> {
+        let options = self.session_options();
         if !self.require_verified.load(Ordering::SeqCst) {
-            return self.cache.get_or_load(path, &self.options);
+            return self.cache.get_or_load(path, &options);
         }
         let mut verified = self.verified.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(session) = self.cache.peek(path, &self.options)
+        if let Some(session) = self.cache.peek(path, &options)
             && verified
                 .iter()
                 .any(|known| std::ptr::eq(known.as_ptr(), Arc::as_ptr(&session)))
@@ -246,7 +283,7 @@ impl VisionModels {
         self.verify(id, key, path)?;
         // Whatever is cached for the file was not verified: load what was just checked.
         self.cache.evict(path);
-        let session = self.cache.get_or_load(path, &self.options)?;
+        let session = self.cache.get_or_load(path, &options)?;
         verified.retain(|known| known.strong_count() > 0);
         verified.push(Arc::downgrade(&session));
         Ok(session)
@@ -357,4 +394,43 @@ fn first_plane(tensor: &Tensor) -> Result<(Vec<f32>, usize, usize), OnnxError> {
         .filter(|&len| len > 0 && len <= data.len());
     let len = len.ok_or_else(bad)?;
     Ok((data[..len].to_vec(), width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_accelerator_drops_the_cached_sessions() {
+        let root =
+            std::env::temp_dir().join(format!("frust-onnx-accelerator-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = ModelStore::with_root(root.clone()).unwrap();
+        let id = ModelId::new("local", "fixtures", "add_f32.onnx").unwrap();
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/add_f32.onnx");
+        store.import(fixture.as_ref(), &id, None).unwrap();
+        let path = store.path_for(&id);
+        let models = VisionModels::new(store, SessionOptions::default())
+            .with_model(VisionTask::Depth, id.clone());
+        assert_eq!(models.accelerator(), Accelerator::Auto);
+
+        let first = models.session(&id, "add", &path).unwrap();
+        models.set_accelerator(Accelerator::Auto);
+        assert_eq!(models.cache().len(), 1, "the same choice keeps the session");
+
+        models.set_accelerator(Accelerator::Nnapi);
+        assert_eq!(models.accelerator(), Accelerator::Nnapi);
+        assert!(models.cache().is_empty());
+        assert_eq!(models.loaded_provider(VisionTask::Depth), None);
+
+        let second = models.session(&id, "add", &path).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.options().accelerator, Accelerator::Nnapi);
+        assert_eq!(
+            models.loaded_provider(VisionTask::Depth),
+            Some(second.provider())
+        );
+        assert_eq!(models.options().accelerator, Accelerator::Auto);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

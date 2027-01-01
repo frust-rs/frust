@@ -5,7 +5,8 @@
 //! or on the session's own worker thread with a cancellable [`RunHandle`] ([`Session::run`]).
 //! Inputs are checked against the model (names, element types, static dimensions) before the
 //! runtime sees them. [`SessionOptions`] choose the [`Accelerator`] (CoreML on Apple targets by
-//! default, the CPU elsewhere; an unusable one falls back to the CPU), the thread count, the
+//! default, the CPU elsewhere, Android's NNAPI only when asked for; an unusable one falls back
+//! to the CPU), the thread count, the
 //! optimisation level and the memory behaviour. A [`SessionCache`] keeps a bounded set warm.
 //! [`SessionOptions::with_untrusted`] puts limits on a model the app did not choose itself.
 //!
