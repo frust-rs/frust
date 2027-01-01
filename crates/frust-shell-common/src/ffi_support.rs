@@ -392,15 +392,24 @@ impl WindowMetricsPublisher {
 
 /// The longest panic message logged; a longer one is cut on a char boundary and
 /// marked with `...`.
+///
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
 pub const MAX_PAYLOAD_BYTES: usize = 1024;
 
 /// Stands in for a payload that is neither `&str` nor `String`.
+///
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
 pub const NON_STRING_PAYLOAD: &str = "<non-string panic payload>";
 
 /// A caught panic's payload as one line of text: `&str` and `String` verbatim,
 /// anything else a placeholder, newlines and carriage returns turned into a
 /// literal `\n` and `\r`, cut at [`MAX_PAYLOAD_BYTES`] and then marked with
 /// `...`.
+///
+/// Shell glue shared with the platform shells, not app-facing API.
+#[doc(hidden)]
 pub fn payload_text(payload: &(dyn Any + Send)) -> String {
     let raw = payload
         .downcast_ref::<&str>()
