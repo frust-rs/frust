@@ -107,15 +107,33 @@ names each saved shot with a side under 960 px, without changing the exit status
 
 ## TalkBack hint and live-region checks
 
-A scratch page with these `semantics(..)` wrappers, on a device with TalkBack. The node-info results
-come from a Pixel 5 on Android 14, by `uiautomator` dump and log; nobody listened to TalkBack, and
-API 29 was not run.
+The node-info results were observed on a OnePlus 9 (LE2115, Android 15) on 2027-01-01, in a profile
+build of `examples/playground` at commit `9c6416e4e`, its accessibility tree read and driven by a
+shell-side UiAutomation client. TalkBack was not enabled and nobody listened to anything, so every
+spoken item is unticked. API 29 and a second phone were not run. The unticked items need a scratch
+page with these `semantics(..)` wrappers, and the spoken ones a device with TalkBack.
 
-- [x] **Disabled button with a hint, node info (that Pixel 5):** content description "label, hint"
-  with `enabled=false`, and no link error in the log.
-- [x] **Merged cell with label, value and hint, node info (that Pixel 5):** content description
-  "label, hint".
-- [x] **Live node, node info (that Pixel 5):** the content description followed its changing text.
+- [x] **App start** (OnePlus 9, Android 15, `9c6416e4e`, 2027-01-01): no missing-native error and
+  no crash in logcat; TalkBack not enabled.
+- [x] **Labelled button with a hint** (OnePlus 9, Android 15, `9c6416e4e`, 2027-01-01): content
+  description "Arrow up, Hold or drag to repeat".
+- [x] **Merged cell with a hint** (OnePlus 9, Android 15, `9c6416e4e`, 2027-01-01): content
+  description "Battery, Double tap to open details", state description "80 percent".
+- [x] **Custom actions** (OnePlus 9, Android 15, `9c6416e4e`, 2027-01-01): "Letter E" lists "Send
+  É" and "Send È" beside Click; "Send É" returned true and the page then read "Last key: É".
+- [x] **Drag sources** (OnePlus 9, Android 15, `9c6416e4e`, 2027-01-01): each of six reads
+  "Draggable", with no "Press Enter to lift".
+- [x] **Disabled button with a hint** (Pixel 5, Android 14, an earlier build with the first form
+  of the hint rule, undated, by `uiautomator` dump): content description "label, hint" with
+  `enabled=false`.
+- [x] **Live node** (that Pixel 5 run): the content description followed its changing text.
+- [ ] UNCHECKED. App start with TalkBack on: no missing-native error and no crash.
+- [ ] UNCHECKED. An unlabelled wrapper with children and a hint: it gets no content description.
+- [ ] UNCHECKED. A tooltip wrapper around a child: the wrapper gets no content description.
+- [ ] UNCHECKED. A live region with a hint: the content description has no hint.
+- [ ] UNCHECKED. A hinted button inside a live region: its content description is "label, hint".
+- [ ] UNCHECKED. A text field with a hint: the node's hint text is the hint alone.
+- [ ] UNCHECKED. A hosted surface: its nodes show hints and custom actions as the main one does.
 - [ ] UNCHECKED. A disabled button with a hint: TalkBack speaks the label, the state and the hint.
 - [ ] UNCHECKED. A list row with a label and a hint: both are spoken.
 - [ ] UNCHECKED. A node with label, value and hint: all three are spoken.

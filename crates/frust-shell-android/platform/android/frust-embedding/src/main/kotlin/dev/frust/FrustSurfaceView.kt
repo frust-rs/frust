@@ -676,10 +676,11 @@ class FrustSurfaceView(
     // startup. Called once, right after `nativeInit` returns a live handle.
     private external fun nativeInitAccessibility(handle: Long, view: View)
 
-    // Accessibility custom actions, which the pinned accesskit adapter does not
-    // list. The vendored `Delegate` calls them through [Delegate.CustomActionHost]
-    // (implemented below) on the UI thread: arm a probe, read back the probed
-    // node's actions as `[androidId, label, ..]`, and invoke one by its id.
+    // Accessibility custom actions and node descriptions, neither of which the
+    // pinned accesskit adapter publishes. The vendored `Delegate` calls them
+    // through [Delegate.CustomActionHost] (implemented below) on the UI thread:
+    // arm a probe, read back the probed node as
+    // `[description, androidId, label, ..]`, and invoke an action by its id.
     private external fun nativeA11yArmCustomActions(handle: Long): Boolean
     private external fun nativeA11yTakeCustomActions(handle: Long): Array<String>?
     private external fun nativeA11yPerformCustomAction(handle: Long, androidActionId: Int): Boolean
