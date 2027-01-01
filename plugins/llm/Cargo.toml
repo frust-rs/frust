@@ -1,0 +1,14 @@
+# Standalone workspace, excluded from the root graph (root `[workspace] exclude`) with its own
+# Cargo.lock: the native llama.cpp build must never be part of `cargo build --workspace` at the
+# root. The package fields duplicate the root\x27s `[workspace.package]`.
+[workspace]
+resolver = "3"
+members = ["sys"]
+
+[workspace.package]
+version = "0.6.11"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/frust-rs/frust"
+homepage = "https://frust.dev"

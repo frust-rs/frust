@@ -1,0 +1,20 @@
+[package]
+name = "frust-llm-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Raw bindings to llama.cpp and its mtmd vision library, built from a pinned submodule."
+readme = "README.md"
+links = "llama"
+build = "build.rs"
+publish = false
+
+[build-dependencies]
+cmake = "0.1.58"
+
+[dev-dependencies]
+# Hashes the wrapped headers for the drift test.
+sha2 = "0.10"
