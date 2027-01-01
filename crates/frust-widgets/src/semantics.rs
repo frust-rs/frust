@@ -276,6 +276,11 @@ impl<State: 'static> SemanticsView<State> {
 
     /// Set the accessible hint of the node (published as the description,
     /// which iOS reads as the hint).
+    ///
+    /// On Android a text field gets it as hint text. Any other node with a
+    /// label or text gets it appended to the content description after a
+    /// comma, and a leaf with neither gets it as the description. A node with
+    /// children and no label or text of its own gets none.
     pub fn hint(mut self, text: impl Into<String>) -> Self {
         self.props.hint = Some(text.into());
         self
@@ -525,7 +530,8 @@ impl<State: 'static> SemanticsView<State> {
     /// The text spoken is the node's [`label`](Self::label), so put it there
     /// and not only in [`value`](Self::value). Nodes beneath a live wrapper
     /// are live too: add [`merged(true)`](Self::merged) to a status line, or a
-    /// child that shows the same text is announced as well.
+    /// child that shows the same text is announced as well. On Android a
+    /// [`hint`](Self::hint) on a live node is not part of the announcement.
     ///
     /// An announcement happens when the node appears or its text changes, so
     /// the same text twice in a row is silent: change the text, or remove the
