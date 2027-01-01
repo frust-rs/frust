@@ -66,13 +66,24 @@ Static archives, in this order: `mtmd`, `llama`, `vendor-hash`, `vendor-wuffs`, 
 | Android | `c++_static` and `c++abi` from the NDK, linked statically |
 | Linux | `stdc++` |
 
+On Android the C++ runtime is static, so an app packages no `libc++_shared.so`: the finished library
+needs only system libraries. `build.rs` copies the two archives out of the NDK first, because their
+directory also holds a static `libc.a`.
+
+The library of a release app built with NDK 28.2 has LOAD segments aligned to 16,384 bytes, as 16 KB
+pages require, with no flag from this crate. To check it:
+
+```
+llvm-readelf -lW libapp.so | grep LOAD
+```
+
 ## Environment
 
 | Variable | Effect |
 |---|---|
 | `CARGO_NDK_ANDROID_NDK`, `ANDROID_NDK_HOME`, `ANDROID_NDK`, `NDK_ROOT` | the NDK location; the first one set wins |
 | `CARGO_NDK_ANDROID_PLATFORM`, `ANDROID_PLATFORM` | the Android API level; cargo-ndk sets it from `--platform`. Values below 29 are raised to 29 |
-| `GGML_CPU_ARM_ARCH` | the Android `-march` value, for example `armv8.2-a+dotprod`. Devices without those features crash |
+| `GGML_CPU_ARM_ARCH` | the Android `-march` value, for example `armv8.2-a+dotprod`. Devices without those features crash. That example evaluates prompts 1.5 to 1.9 times as fast on two phones and generates at about the same speed |
 | `IPHONEOS_DEPLOYMENT_TARGET`, `MACOSX_DEPLOYMENT_TARGET` | replace the default deployment targets |
 | `CMAKE`, `CMAKE_GENERATOR` | read by the `cmake` crate |
 

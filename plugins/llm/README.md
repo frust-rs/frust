@@ -119,11 +119,15 @@ creates a context per call, and adds none of the prefixes some models expect.
 
 ## Platform status
 
-| Platform | Status |
-|---|---|
-| Linux x86_64, CPU | Measured, see below |
-| Android arm64-v8a | Pending |
-| iOS arm64, Metal | Pending |
+The times are for the gate prompt, which [Images](#images) explains: time to first token, then total.
+Desktop cells are ranges, phone cells are medians of three runs.
+
+| Platform | Status | SmolVLM 500M, cold | SmolVLM 500M, cached | Qwen3.5 0.8B, cold | Qwen3.5 0.8B, cached |
+|---|---|---|---|---|---|
+| Linux x86_64, CPU | Measured, see below | 8.3 to 8.5 s, 9.3 to 9.6 s | 2.0 to 2.1 s, 2.7 to 2.8 s | 7.6 to 8.0 s, 8.7 to 9.2 s | 1.4 to 1.5 s, 2.7 to 2.8 s |
+| Android arm64-v8a, OnePlus 9 (LE2115), 8 GB, Android 15 | Measured, see [Android](#android) | 35.4 s, 38.5 s | 9.8 s, 11.9 s | 44.1 s, 47.8 s | 9.2 s, 13.0 s |
+| Android arm64-v8a, Pixel 4, 6 GB, Android 13 | Measured, see [Android](#android) | 53.5 s, 58.1 s | 14.9 s, 18.6 s | 61.1 s, 66.1 s | 13.1 s, 18.7 s |
+| iOS arm64, Metal | Pending | | | | |
 
 Desktop row: Intel Core i5-12600, 94 GB RAM, Linux 6.18, llama.cpp `b13887`, 6 threads, release build,
 January 2027. The language model is Qwen2.5 0.5B Instruct Q4_K_M. A range covers two runs.
@@ -185,6 +189,82 @@ square on the left and the black circle on the right.
 
 A LoRA adapter also works: one trained on Shakespeare changes the output of a 15M story model, and
 at strength 0 the output is the original. There is no public API for it yet.
+
+### Android
+
+Both phones run a release app made with `frust create`, on the CPU with 4 threads, llama.cpp `b13887`,
+January 2027. Every number is the median of three runs. The default build targets every arm64-v8a
+device (`armv8-a`). The second number of a cell, where there is one, is a build with
+`GGML_CPU_ARM_ARCH=armv8.2-a+dotprod`, which both phones support and older devices crash on.
+
+The answers describe the picture as on the desktop: a red square and a black circle. Greedy answers to
+the gate prompt are the same text, except where Qwen3.5 or the `dotprod` build rounds a close pick
+differently.
+
+| SmolVLM 500M Instruct, Q8_0 | OnePlus 9 (LE2115) | Pixel 4 |
+|---|---|---|
+| Memory as Android reports it | 7.1 GiB | 5.3 GiB |
+| Image encode time | 6.2 s, 6.3 s | 9.3 s, 7.9 s |
+| Short question, one image: time to first token | 6.7 s, 6.6 s | 10.1 s, 8.6 s |
+| Short question, one image: generation | 55, 56 tokens per second | 40, 36 tokens per second |
+| Gate prompt cold (3,099 evaluated): prompt | 106, 162 tokens per second | 70, 106 tokens per second |
+| Gate prompt cold: time to first token | 35.4 s, 25.4 s | 53.5 s, 37.1 s |
+| Gate prompt cold: total | 38.5 s, 28.7 s | 58.1 s, 42.3 s |
+| Gate prompt cached (192 evaluated, 2,905 reused): time to first token | 9.8 s, 9.2 s | 14.9 s, 12.7 s |
+| Gate prompt cached: total | 11.9 s, 11.4 s | 18.6 s, 16.4 s |
+| With a second image (194 evaluated, 3,037 reused): time to first token | 10.0 s, 9.4 s | 17.8 s, 13.0 s |
+| With a second image: total | 12.2 s, 11.7 s | 21.5 s, 16.8 s |
+| Gate prompt: generation | 23, 22 tokens per second | 14 to 15, 13 tokens per second |
+| Peak memory of the app: proportional, resident | 1,372 MiB, 1,443 MiB | 1,391 MiB, 1,411 MiB |
+
+| Qwen3.5 0.8B, Q4_0 | OnePlus 9 (LE2115) | Pixel 4 |
+|---|---|---|
+| Image encode time | 4.2 s, 3.3 s | 4.8 s, 4.1 s |
+| Short question, one image: time to first token | 7.4 s, 4.9 s | 9.7 s, 6.3 s |
+| Short question, one image: generation | 32, 34 tokens per second | 22, 23 tokens per second |
+| Gate prompt cold (3,118 evaluated): prompt | 78, 149 tokens per second | 56, 108 tokens per second |
+| Gate prompt cold: time to first token | 44.1 s, 24.3 s | 61.1 s, 33.2 s |
+| Gate prompt cold: total | 47.8 s, 27.6 s | 66.1 s, 37.8 s |
+| Gate prompt cached (317 evaluated, 2,799 reused): time to first token | 9.2 s, 6.1 s | 13.1 s, 8.0 s |
+| Gate prompt cached: total | 13.0 s, 9.5 s | 18.7 s, 12.8 s |
+| With a second image (575 evaluated, 2,799 reused): time to first token | 17.0 s, 11.5 s | 24.6 s, 15.7 s |
+| With a second image: total | 20.9 s, 15.0 s | 30.2 s, 21.3 s |
+| Gate prompt: generation | 21, 22 tokens per second | 14 to 15, 13 to 16 tokens per second |
+| Peak memory of the app: proportional, resident | 1,590 MiB, 1,686 MiB | 1,612 MiB, 1,655 MiB |
+
+- The encode time is for the image of the cold request. Later requests on a warm Pixel 4 took up to
+  11.4 s with SmolVLM and 5.9 s with Qwen3.5.
+- A faster image encoder in the `dotprod` build is real for Qwen3.5 only. SmolVLM's needed 8.0 s on
+  a cool Pixel 4 in the default build too.
+- Prompt speed is without the image encoder.
+- The peak memory rows are the default build; the `dotprod` build differs by less than 5 MiB. They
+  are `TOTAL PSS` of `dumpsys meminfo`, sampled every 16 seconds or so, and `VmHWM`. The app
+  without a model uses about 100 MiB of them.
+- `estimate_memory` is 130 to 170 MiB too low here, even without the app itself: on arm64 llama.cpp
+  also copies 8-bit weights into a faster layout, not only 4-bit ones. Leave a margin before a load.
+- The 260K story model generates 200 tokens in under half a second on both phones, which is too short
+  to compare: 1,038 to 2,307 tokens per second on the OnePlus 9 and 519 to 1,113 on the Pixel 4.
+- A cancel took at most 2.1 ms during the reply, 25 ms during the prompt and 166 ms during the image
+  encoder.
+
+Size and build, with the NDK 28.2:
+
+| Measurement | Without the plugin | With the plugin |
+|---|---|---|
+| Release `.so`, arm64-v8a | 10,826,240 bytes | 17,360,704 bytes |
+| Release APK, arm64-v8a only | 11,254,032 bytes | 17,788,496 bytes |
+
+The `dotprod` build is 5,392 bytes smaller. A clean `cargo ndk -t arm64-v8a build --release` of this
+workspace took 35 s on the desktop above, at a load average of 3. The `.so` has LOAD segments aligned
+to 16,384 bytes, so it runs on devices with 16 KB pages.
+
+**In the background** a generation keeps running, but slowly, and it returns to full speed when the
+app comes back, where it ran to its end. Android moves the app to a few slow cores, and the 4
+threads wait for each other there. With SmolVLM the OnePlus 9 (LineageOS) fell from about 50 to 10
+tokens per second in a minute away. The Pixel 4 fell from 35 to 0.2, with up to 10 seconds between
+tokens, for the 13 minutes of the test. Neither system stopped or killed the app, but Android may
+freeze a cached app, and may kill a large one early. Cancel when the app leaves the
+screen, or expect to wait.
 
 ## Tests
 

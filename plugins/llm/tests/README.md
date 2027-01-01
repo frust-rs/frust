@@ -56,3 +56,12 @@ mod support {
     pub mod gate;
 }
 ```
+
+On a phone, include both files that way in an app, build it in release mode, and keep the screen on.
+A release app cannot open a file in shared storage, but it can read one that is readable by all in
+`/data/local/tmp`, and copy it into its own files directory:
+
+```
+adb push model.gguf /data/local/tmp/
+adb shell chmod 644 /data/local/tmp/model.gguf
+```
