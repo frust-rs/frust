@@ -47,7 +47,20 @@
 //! next press. A surface can also return to range without reporting it (a
 //! press that halts its bounce-back, or a `Cancel`), so the end of a press this
 //! container armed, and any `Cancel`, settles a pull that no drag has taken.
-//! None of these refreshes.
+//!
+//! # What refreshes
+//!
+//! A release past the threshold refreshes, on either route. On the overscroll
+//! route that takes an `Up` that ends a press during which the reported
+//! overscroll went further past the top, with the pull still at or past the
+//! threshold. A `Cancel` never refreshes, nor does an `Up` without such a
+//! press: a pull left up is not refreshed by a later tap, even one that is told
+//! a shallower overscroll of a surface on its way back.
+//!
+//! The container learns of the release only from its own events, so the surface
+//! that reports the overscroll has to be inside it, as a child `ScrollView` is.
+//! A surface around the container cancels the container's press when it takes
+//! the drag, and its overscroll then moves the indicator without refreshing.
 //!
 //! [`PullToRefreshView::disabled`] turns off the pull only. The content still
 //! receives every event, so a disabled list scrolls and its rows can be tapped.
@@ -340,9 +353,13 @@ impl<State: 'static> PullToRefreshView<State> {
         self
     }
 
-    /// Feed the enclosing surface's signed past-edge displacement — `ScrollInfo`'s
-    /// own `overscroll`, negative past the top. The faithful pull route; see the
-    /// [module docs](self).
+    /// Feed the scroll surface's signed past-edge displacement — `ScrollInfo`'s
+    /// own `overscroll`, negative past the top. The faithful pull route.
+    ///
+    /// `on_refresh` runs when a press that deepened this pull is released (`Up`)
+    /// with the pull at or past the threshold, which needs the surface to be
+    /// inside this container. A `Cancel`, or a release with no such press, only
+    /// lets go. See the [module docs](self).
     pub fn overscroll(mut self, overscroll: f64) -> Self {
         self.overscroll = overscroll;
         self
@@ -433,6 +450,9 @@ pub struct PullToRefreshWidget {
     pop: SpringScalar,
     /// A live pointer drag, if one owns the container.
     gesture: Option<PullGesture>,
+    /// The press that is down, armed or not: whether the overscroll-fed pull
+    /// rose during it. `None` between presses.
+    press_rose: Option<bool>,
     /// The internal refreshing latch that bridges to the next rebuild — see the
     /// [module docs](self).
     internal_refreshing: bool,
@@ -678,6 +698,7 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
             pull: SpringScalar::new(0.0, Ramp::spring(SPRING_PANEL)),
             pop: SpringScalar::new(1.0, Ramp::spring(SPRING_SWAP)),
             gesture: None,
+            press_rose: None,
             internal_refreshing: false,
             refresh_since: None,
             on_refresh: erase_callback(&self.on_refresh),
@@ -748,6 +769,9 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
         element.scroll_offset = self.scroll_offset;
 
         if prev.overscroll != self.overscroll {
+            // A surface on its way back also reports past-top values, each
+            // shallower than the last; only a deeper one is a pull.
+            let deeper = self.overscroll < element.overscroll.min(0.0);
             element.overscroll = self.overscroll;
             if !element.is_claimed() && !element.is_refreshing() && !element.disabled {
                 // `ScrollInfo::overscroll` is negative past the top, and the
@@ -758,8 +782,12 @@ impl<State: 'static> View<State> for PullToRefreshView<State> {
                     // Applied under an unclaimed press too: this change is
                     // reported once, so skipping it would leave the pull up.
                     element.release_pull();
-                } else if element.gesture.is_none() {
-                    element.update_pull(past_top);
+                } else if element.gesture.is_none()
+                    && element.update_pull(past_top)
+                    && deeper
+                    && let Some(rose) = element.press_rose.as_mut()
+                {
+                    *rose = true;
                 }
             }
             flags |= ChangeFlags::PAINT;
@@ -871,7 +899,15 @@ impl Widget for PullToRefreshWidget {
                 ctx.request_redraw();
             }
             self.gesture = None;
+            self.press_rose = Some(false);
         }
+        // The press ends here whoever consumes its release.
+        let ends_press = match pointer.phase {
+            PointerPhase::Up => presses(pointer),
+            PointerPhase::Cancel => true,
+            PointerPhase::Down | PointerPhase::Move => false,
+        };
+        let rose = ends_press && self.press_rose.take() == Some(true);
         if let Some(gesture) = self.gesture.filter(|gesture| gesture.claimed) {
             return self.claimed_event(ctx, pointer, gesture);
         }
@@ -934,14 +970,18 @@ impl Widget for PullToRefreshWidget {
                 route_event_single(&mut self.child, ctx, event)
             }
             PointerPhase::Up | PointerPhase::Cancel => {
-                // Never became a pull: hand the release to the content. A pull
-                // still showing here came from the overscroll route, and the
-                // surface may never report its return: a press that halts the
-                // bounce-back starts no settle, and a Cancel reports nothing.
-                // So the end of a press this container armed, and any Cancel,
-                // settles it. It never refreshes.
+                // No drag took this press: hand the release to the content. A
+                // pull still showing here came from the overscroll route. It
+                // refreshes if this press raised it and it is released past the
+                // threshold. Otherwise the surface may never report its return
+                // (a press that halts the bounce-back starts no settle, and a
+                // Cancel reports nothing), so the end of a press this container
+                // armed, and any Cancel, settles it.
                 let armed = self.gesture.take().is_some();
-                if armed || pointer.phase == PointerPhase::Cancel {
+                if pointer.phase == PointerPhase::Up && rose && self.status.is_ready() {
+                    self.finish_pull(ctx);
+                    ctx.request_redraw();
+                } else if armed || pointer.phase == PointerPhase::Cancel {
                     let shown = (self.status, self.pull.target());
                     self.release_pull();
                     if shown != (self.status, self.pull.target()) {
@@ -2604,6 +2644,226 @@ mod tests {
             rebuilt(&past_top, &view(), &mut widget);
             assert_released(&widget);
         }
+    }
+
+    // ---- A press that pulls through the surface's overscroll --------------
+
+    /// `content` as a scroll surface reporting `offset` and `overscroll`.
+    fn fed(
+        content: PullToRefreshView<Refreshes>,
+        offset: f64,
+        overscroll: f64,
+    ) -> PullToRefreshView<Refreshes> {
+        content.scroll_offset(offset).overscroll(overscroll)
+    }
+
+    /// A press that starts scrolled down, so the container arms no drag and the
+    /// surface takes it. The surface then reports each of `overscrolls` at its
+    /// top. Returns the view the widget was last rebuilt with.
+    fn press_through_surface(
+        widget: &mut PullToRefreshWidget,
+        state: &mut Refreshes,
+        overscrolls: &[f64],
+    ) -> PullToRefreshView<Refreshes> {
+        let mut last = fed(view(), 40.0, 0.0);
+        rebuilt(&view(), &last, widget);
+        send(widget, state, PointerPhase::Down, 100.0, 10.0);
+        send(widget, state, PointerPhase::Move, 100.0, 90.0);
+        for &overscroll in overscrolls {
+            let next = fed(view(), 0.0, overscroll);
+            rebuilt(&last, &next, widget);
+            last = next;
+        }
+        last
+    }
+
+    #[test]
+    fn an_overscroll_pull_released_past_the_threshold_refreshes() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        press_through_surface(&mut widget, &mut state, &[-30.0, -400.0]);
+        assert_eq!(state.count, 0, "refreshed before the release");
+
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+        assert_eq!(state.count, 1);
+        assert_eq!(widget.status(), PullToRefreshStatus::Refreshing);
+        assert!(widget.is_refreshing());
+        assert_eq!(widget.pull.target(), DEFAULT_HOLD_DISTANCE);
+    }
+
+    #[test]
+    fn an_overscroll_pull_released_short_of_the_threshold_does_not_refresh() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        let last = press_through_surface(&mut widget, &mut state, &[-30.0]);
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+        assert_eq!(state.count, 0);
+
+        rebuilt(&last, &fed(view(), 0.0, 0.0), &mut widget);
+        assert_released(&widget);
+    }
+
+    #[test]
+    fn an_overscroll_pull_taken_back_before_the_release_does_not_refresh() {
+        for back in [-30.0, 0.0] {
+            let mut widget = laid_out(&view());
+            let mut state = Refreshes::default();
+            press_through_surface(&mut widget, &mut state, &[-400.0, back]);
+            send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+            assert_eq!(state.count, 0, "refreshed after returning to {back}");
+            assert!(!widget.is_refreshing());
+        }
+    }
+
+    #[test]
+    fn a_cancel_past_the_threshold_does_not_refresh() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        press_through_surface(&mut widget, &mut state, &[-400.0]);
+        assert_eq!(widget.status(), PullToRefreshStatus::Ready);
+        send(&mut widget, &mut state, PointerPhase::Cancel, 100.0, 90.0);
+        assert_eq!(state.count, 0);
+        assert_released(&widget);
+
+        // The cancelled press is over: a stray release finds none.
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+        assert_eq!(state.count, 0);
+    }
+
+    /// A pull no press raised is never released into a refresh, by a new press
+    /// or by a release that follows none.
+    #[test]
+    fn a_later_press_does_not_refresh_a_pull_left_up() {
+        use PointerPhase::{Down, Up};
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        rebuilt(&view(), &fed(view(), 0.0, -400.0), &mut widget);
+        assert_eq!(widget.status(), PullToRefreshStatus::Ready);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(state.count, 0, "a release with no press refreshed");
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(state.count, 0, "a later tap refreshed");
+        assert_released(&widget);
+    }
+
+    /// A press that lands during a refresh and outlasts it is told the
+    /// returning surface's shallower overscroll, still past the threshold.
+    /// That is no new pull.
+    #[test]
+    fn a_surface_on_its_way_back_does_not_refresh_again() {
+        use PointerPhase::{Down, Up};
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        let last = press_through_surface(&mut widget, &mut state, &[-400.0]);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        let busy = fed(view(), 0.0, -400.0).refreshing(true);
+        rebuilt(&last, &busy, &mut widget);
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&busy, &fed(view(), 0.0, -300.0), &mut widget);
+        assert_eq!(widget.status(), PullToRefreshStatus::Ready);
+        send(&mut widget, &mut state, Up, 100.0, 10.0);
+        assert_eq!(state.count, 1);
+    }
+
+    #[test]
+    fn a_disabled_container_never_refreshes_from_overscroll() {
+        use PointerPhase::{Down, Move, Up};
+        let (first, second) = (SharedRow::default(), SharedRow::default());
+        let off = |offset: f64, overscroll: f64| {
+            fed(rows(&first, &second), offset, overscroll).disabled(true)
+        };
+        let mut widget = laid_out(&off(40.0, 0.0));
+        let mut state = Refreshes::default();
+
+        send(&mut widget, &mut state, Down, 100.0, 10.0);
+        rebuilt(&off(40.0, 0.0), &off(0.0, -400.0), &mut widget);
+        send(&mut widget, &mut state, Move, 100.0, 90.0);
+        send(&mut widget, &mut state, Up, 100.0, 90.0);
+        assert_eq!(first.borrow().phases, vec![Down, Move, Up]);
+        assert_eq!(state.count, 0);
+        assert_released(&widget);
+    }
+
+    #[test]
+    fn overscroll_during_a_refresh_does_not_start_a_second_one() {
+        let mut widget = laid_out(&view());
+        let mut state = Refreshes::default();
+        let last = press_through_surface(&mut widget, &mut state, &[-400.0]);
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+        let busy = || fed(view(), 0.0, -400.0).refreshing(true);
+        rebuilt(&last, &busy(), &mut widget);
+
+        send(&mut widget, &mut state, PointerPhase::Down, 100.0, 10.0);
+        rebuilt(
+            &busy(),
+            &fed(view(), 0.0, -500.0).refreshing(true),
+            &mut widget,
+        );
+        send(&mut widget, &mut state, PointerPhase::Up, 100.0, 90.0);
+        assert_eq!(state.count, 1);
+        assert_eq!(widget.status(), PullToRefreshStatus::Refreshing);
+    }
+
+    /// The whole route with a real `ScrollView`: the surface takes the drag,
+    /// reports its overscroll through `on_scroll`, and the release still
+    /// reaches the container around it.
+    #[test]
+    fn a_scroll_view_pulled_past_its_top_refreshes_on_release() {
+        #[derive(Default)]
+        struct Page {
+            offset: f64,
+            overscroll: f64,
+            count: usize,
+        }
+
+        let mut logic = |page: &mut Page| {
+            pull_to_refresh(
+                frust::scroll_view(SizedBox::<Page>(Some(BOX.width), Some(BOX.height * 3.0)))
+                    .on_scroll(|page: &mut Page, info: frust::ScrollInfo| {
+                        page.offset = info.offset;
+                        page.overscroll = info.overscroll;
+                    }),
+                |page: &mut Page| page.count += 1,
+            )
+            .overscroll(page.overscroll)
+            .scroll_offset(page.offset)
+        };
+        let mut root = frust_core::RenderRoot::new();
+        let mut page = Page::default();
+        let mut tcx = TextContext::new();
+        root.rebuild(&mut logic, &mut page);
+        root.layout_with_text(BOX, &mut tcx as &mut dyn Any);
+
+        let mut drag = |phase: PointerPhase, y: f64| {
+            root.event(
+                &mut page,
+                &InputEvent::Pointer(PointerEvent {
+                    phase,
+                    position: Point::new(100.0, y),
+                    button: PointerButton::Primary,
+                }),
+            );
+            root.rebuild(&mut logic, &mut page);
+            (page.overscroll, page.count)
+        };
+
+        // Upward first, so the container drops the press to the surface.
+        drag(PointerPhase::Down, 150.0);
+        drag(PointerPhase::Move, 100.0);
+        for step in 1..=20 {
+            drag(PointerPhase::Move, 100.0 + f64::from(step) * 100.0);
+        }
+        let (overscroll, count) = drag(PointerPhase::Move, 2100.0);
+        assert!(
+            resisted_distance(-overscroll, DEFAULT_MAX_PULL) >= DEFAULT_THRESHOLD,
+            "the surface never got far enough: {overscroll}"
+        );
+        assert_eq!(count, 0);
+
+        assert_eq!(drag(PointerPhase::Up, 2100.0).1, 1);
     }
 
     // ---- Disabled turns off the pull, not the content ----------------------

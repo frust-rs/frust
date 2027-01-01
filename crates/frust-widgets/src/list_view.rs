@@ -9657,6 +9657,60 @@ mod controller_tests {
             "the edge the tween crossed fired through the next frame's flush"
         );
     }
+
+    #[test]
+    fn a_fling_owes_one_scroll_flush_when_it_comes_to_rest() {
+        // `ListView` has no public `on_scroll`; observe the shared core's.
+        for physics in both_physics() {
+            let controller = ScrollController::new();
+            let mut w = standalone(&controller, Some(physics));
+            let log = Rc::new(RefCell::new(Vec::<ScrollInfo>::new()));
+            let sink = Rc::clone(&log);
+            w.on_scroll = Some(Box::new(move |_: &mut EventCtx, info| {
+                sink.borrow_mut().push(info)
+            }));
+            paint_at(&mut w, 16.0);
+            let _ = frust_core::take_pending_result_flush();
+            drag_without_release(&mut w);
+            send(&mut w, &pointer(PointerPhase::Up, 90.0), 48.0);
+            let released = log.borrow().len();
+            let at_release = w.offset();
+            // Frames only, delivering each flush a paint raises as the shell does.
+            let mut ms = 48.0;
+            let mut idle = false;
+            let view = uniform_logic(100, &controller)(&mut ());
+            let mut counter = 1_000u64;
+            let mut frame = |w: &mut ListViewWidget, ms: f64| {
+                // The rebuild re-windows the rows; it must keep the observer.
+                let mut ctx = BuildCtx::new(&mut counter);
+                let observer = w.on_scroll.take();
+                View::<()>::rebuild(&view, &view, w, &mut ctx);
+                w.on_scroll = observer;
+                w.layout(&mut LayoutCtx::new(), &BoxConstraints::tight(VIEWPORT));
+                paint_at(w, ms)
+            };
+            for _ in 0..2_000 {
+                ms += 16.0;
+                let needs_frame = frame(&mut w, ms);
+                if frust_core::take_pending_result_flush() {
+                    send(&mut w, &InputEvent::Housekeeping, ms);
+                } else if !needs_frame {
+                    idle = true;
+                    break;
+                }
+            }
+            assert!(idle, "the list never went idle");
+            assert!(w.offset() > at_release, "the release flung");
+            assert_eq!(log.borrow().len(), released + 1, "{:?}", log.borrow());
+            let last = *log.borrow().last().unwrap();
+            assert_eq!((last.offset, last.overscroll), (w.offset(), 0.0));
+            for _ in 0..5 {
+                ms += 16.0;
+                assert!(!frame(&mut w, ms), "an idle list asks for no frame");
+                assert!(!frust_core::take_pending_result_flush());
+            }
+        }
+    }
 }
 
 #[cfg(test)]

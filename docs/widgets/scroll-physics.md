@@ -170,6 +170,15 @@ that resolves no keys ignores it with a debug-build log. A write into an empty q
 repaint, waking an idle desktop loop (`PanZoomController` waits for the next frame); more in the
 rustdoc.
 
+**`on_scroll` at rest.** Drag and wheel motion notify from their own events. While a release's
+fling, spring-back or settle runs, frames in between are delivered only with the next input event.
+When that motion runs to its end, `on_scroll` is called once with the at-rest position (`overscroll`
+0) on the next frame, with no input needed. If an input event arrives first, it carries the
+notification instead; a `Cancel` drops it. A press that interrupts the motion is not covered: if it
+halts a bounce past an edge and never drags, the return to range is not delivered. A `Cancel`
+mid-drag delivers nothing and no settle follows. `ListView` has no public `on_scroll`, so apps see
+this on `scroll_view` and `custom_scroll_view`.
+
 **End commands.** `jump_to_end`/`animate_to_end` resolve the end against the maximum when applied,
 not when recorded, and supersede as a jump and an animate; a keyed variable-extent list follows the
 measured end (stuck under `stick_to_end`, else re-pinned for a bounded settle). A scrollbar's writes

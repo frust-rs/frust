@@ -33,15 +33,20 @@ Read when: changing `frust-beui` components, its motion layer, `gpu_fx` or its o
   there the pull comes from the direct drag. The direct drag waits for `TOUCH_SLOP` (18 px) of
   downward travel and counts the pull from there; at that claim the content gets one `Cancel` and
   is released from the press. A pull stays up only while a drag that took the gesture, or an
-  overscroll past the top, holds it, and the overscroll route never calls `on_refresh` by itself.
-  `disabled` turns off the pull only; the content still receives every event.
+  overscroll past the top, holds it. A release at or past the threshold calls `on_refresh` on
+  either route. On the overscroll route it takes an `Up` ending a press during which the overscroll
+  went further past the top: never a `Cancel`, a later press that deepened nothing, or while
+  already refreshing. That route needs the scroll surface inside the container; a press that starts
+  at the top is the direct drag. `disabled` turns off the pull; the content still gets every event.
 
 - **`blocks::command_palette` scrolls its own list**, since no `ScrollView` may sit under its host:
   a wheel or trackpad over the panel, a drag past the touch slop (any primary pointer), and Up,
   Down, Home, End, PageUp and PageDown, which keep the highlight in view. Those keys no longer
   reach the query field. The offset lives in the widget: a new row set or a reopen starts at the
   top, a list that fits never scrolls, and there is no fling and no scrollbar. A row scrolled out
-  of view keeps its accessibility node, without the click action.
+  of view keeps its accessibility node, without the click action. For assistive technology the
+  list node publishes its offset and range and offers `ScrollDown`/`ScrollUp` (a page step) when it
+  can move that way, and every row offers `ScrollIntoView`; neither moves the highlight.
 
 - **Metrics are an app-attachable theme extension.** `theme_with_density`/`install_with_density`
   pick the `Comfortable` or `Touch` set; `theme_with_metrics(BeuiMetrics)` and
