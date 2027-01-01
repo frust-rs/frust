@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 474
+Entries: 475
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -29,6 +29,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/dap.md](limitations/dap.md) | 7 | The frust-dap debug adapter and its IDE config generation. |
 | [limitations/database.md](limitations/database.md) | 4 | The sqlite and turso engines and their conformance gaps. |
 | [limitations/desktop-shells.md](limitations/desktop-shells.md) | 17 | Window, decoration, menu, installer, lifecycle and expanded-state accessibility limits of the macOS, Linux and Windows shells. |
+| [limitations/device-connectivity-permissions.md](limitations/device-connectivity-permissions.md) | 13 | The connectivity, device-info and permissions plugins. |
 | [limitations/engine-frames-gpu.md](limitations/engine-frames-gpu.md) | 18 | Frame refusal, scheduling, layers, wgpu backend quirks, external passes, window insets and adaptive layout. |
 | [limitations/engine-text-glyphs.md](limitations/engine-text-glyphs.md) | 10 | Glyph and bitmap atlases, hinting, faux styles, hvgl faces, ellipsis and the font cache. |
 | [limitations/file-dialogs-clipboard.md](limitations/file-dialogs-clipboard.md) | 21 | The file-dialogs and clipboard plugins on every platform. |
@@ -46,7 +47,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/scrolling-views-layers.md](limitations/scrolling-views-layers.md) | 16 | Keyed lists, slivers, card switcher, retained pages and backdrop blur. |
 | [limitations/shadcn-material.md](limitations/shadcn-material.md) | 15 | Limits of the shadcn and Material plugin crates. |
 | [limitations/shader-effects.md](limitations/shader-effects.md) | 3 | Fragment shaders (`shader_view`, `draw_shader`): a program shared by several draws, headless rendering and the first-frame warning. |
-| [limitations/system-services.md](limitations/system-services.md) | 23 | Connectivity, device info, app lifecycle, permissions, background tasks, UI-thread work while backgrounded and accessibility wrappers. |
+| [limitations/system-services.md](limitations/system-services.md) | 11 | App lifecycle, background tasks, UI-thread work while backgrounded and accessibility wrappers. |
 | [limitations/text-input.md](limitations/text-input.md) | 20 | IME, keyboard avoidance, text fields, focus after a dialog or sheet press, selection toolbar, shortcuts, text scale, undo and stylus handwriting. |
 | [limitations/text-rasterize.md](limitations/text-rasterize.md) | 7 | Text drawn into an image on the CPU: screen parity, emoji, Apple's `hvgl` fonts, decorations, size, untrusted fonts. |
 | [limitations/tui-mcp.md](limitations/tui-mcp.md) | 11 | The terminal workbench and the MCP server. |

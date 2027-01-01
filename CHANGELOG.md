@@ -160,6 +160,12 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `$(FRUST_DISPLAY_NAME)`. Existing apps are not rewritten: in `ios/Runner/Info.plist`, set
   `CFBundleName` to `$(FRUST_DISPLAY_NAME)` if it is `$(PRODUCT_NAME)`, or to the app's name if
   `project.pbxproj` defines no `FRUST_DISPLAY_NAME`.
+- `frust-core`: a view rebuilt as a different type whose new build panics no longer has its old
+  widget torn down twice. This covers an `AnyView` type swap, in unwinding builds only; an `Either`
+  arm swap can still see a second, contained teardown.
+- `frust-material`: the time picker dial now keeps a drag inside a scroll view once the drag has
+  passed the touch slop. A drag that first crosses the slop along the scroll view's own axis is
+  still the scroll view's.
 
 ## 0.6.11 — 2026-12-29
 
