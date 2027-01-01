@@ -59,8 +59,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `show_native_alert` on Linux, Windows and web and `show_native_sheet` on macOS, Linux, Windows and
   web no longer resolve `PresentError::Unsupported`; Frust draws the dialog and it resolves like a
   native one. A view sheet (`show_native_sheet_view`) is still `Unsupported` there.
-  Migration: an app that used that error to skip a confirm on desktop now shows one. To keep
-  skipping it, branch on the platform before calling.
+  Migration: an app that used that error to skip a confirm on desktop now shows one. To keep the
+  old behaviour, place the host as `native_sheet_host(child).drawn_presentations(false)`.
 
 ### Added
 
@@ -126,6 +126,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Windows, web) where no native one exists, behind `frust-api` and mounted by `native_sheet_host`.
   They follow the app's theme. The drawn sheet has no detents, and `SheetHandle::select_detent`
   does nothing on it. Neither has been run in a desktop window or a browser.
+- `frust-native-widgets`: `NativeSheetHost::drawn_presentations` turns the drawn alert and plain
+  sheet off (on by default). View sheets are unaffected, and it does nothing on Android and iOS.
 
 ### Changed
 

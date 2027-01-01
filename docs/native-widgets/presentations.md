@@ -34,8 +34,7 @@ slot or an outcome.
   sheet (the confirmation a sheet row opens), and everything else — a second alert, a second sheet,
   a sheet while an alert is live — answers `Busy` at once, with no queueing. When a sheet ends with
   its alert still up, the sheet's resolver (`SheetSender`) has the alert arm cancel it first
-  (`AlertHost::cancel`), so the alert resolves `Cancelled` before the sheet's own outcome (macOS:
-  `Dismissed`). Dropping
+  (`AlertHost::cancel`), so the alert resolves `Cancelled` before the sheet's own outcome. Dropping
   the `Presentation` future frees the slot but not the platform UI; a later request takes that
   displaced presentation down first, its outcome discarded, so two of a kind never show stacked (on
   iOS the newer one presents from the displaced one's dismissal completion).
@@ -50,7 +49,7 @@ slot or an outcome.
 
   | Platform | Alert dismissal | Alert action mapping | Alert `style`/`anchor` |
   |----------|-----------------|----------------------|------------------------|
-  | macOS | Return → the first action; Escape → the Cancel-role action; no click-away, so a bare `Cancelled` never happens | one `NSAlert` button per action, in spec order | ignored — no action-sheet idiom |
+  | macOS | Return → the first action; Escape → the Cancel-role action; no click-away: `Cancelled` only when a sheet ends | one `NSAlert` button per action, in spec order | ignored — no action-sheet idiom |
   | iOS/iPadOS | `Cancelled` only on an iPad popover's outside tap | UIKit places the Cancel-role action itself | `ActionSheet` on iPad requires `anchor` (`InvalidSpec` without one) |
   | Android | back key / outside tap → `Cancelled`, only when `cancelable` | Cancel → negative, then neutral, then positive; Default/Destructive → positive, then neutral, then negative | ignored — `android.app.AlertDialog` has no action-sheet idiom |
 
@@ -77,7 +76,8 @@ slot or an outcome.
 
   Where a kind has no native arm, an alert (Linux, Windows, web) and a plain sheet (those and
   macOS) are [drawn by Frust](drawn-presentations.md); a toast there, or either without a host or
-  `frust-api`, resolves `PresentError::Unsupported` and warns once per kind and process.
+  `frust-api` or with drawing off, resolves `PresentError::Unsupported` and warns once per kind and
+  process.
 
 ## Sheets with Frust Content
 

@@ -120,5 +120,7 @@ Sheet pages of `examples/native-widgets-demo`; in a browser, an app that places
   no input until the alert resolves.
 - [ ] UNCHECKED. macOS: the plain sheet opens and resolves as above, and the alert stays the native
   `NSAlert`, above the drawn sheet.
+- [ ] UNCHECKED. macOS: end a drawn sheet (through its handle) while the native alert is over it;
+  the alert closes and resolves `Cancelled` before the sheet's outcome.
 - [ ] UNCHECKED. Windows: the alert and the plain sheet open and resolve as above.
 - [ ] UNCHECKED. A browser: the alert and the plain sheet open and resolve as above.

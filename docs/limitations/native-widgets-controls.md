@@ -119,7 +119,8 @@ follow-up. `native_segmented` is in both `MATERIAL_KINDS` (Android: `MaterialBut
 (`plugins/native-widgets/src/api/builders.rs`); elsewhere the builder renders the frust-drawn
 `RefusalBanner` naming the missing arm. The sheet has no native arm on macOS, Linux, Windows and
 web: there a plain sheet is drawn by Frust (`present::drawn`) under a placed `native_sheet_host`
-with the `frust-api` feature, and resolves `PresentError::Unsupported` without either; a view sheet
+with the `frust-api` feature, and resolves `PresentError::Unsupported` without either or with the
+host's `drawn_presentations(false)`; a view sheet
 is `PresentError::Unsupported` there. `native_tab_bar` (a bare
 `UITabBar`, `IOS_ONLY_KINDS`) is still iOS-only — macOS has no bottom-tab idiom; on
 Android the tab bar is the chrome's `BottomNavigationView` (`native_scaffold`), not this control.
@@ -229,7 +230,7 @@ scrim over native controls, or controls drawn over a video or camera picture), o
 **Why accepted**: the overlay path is the one mechanism that can paint frust content above a native
 view, and it is opt-in while its cost and the Android ordering limit
 (`android-overlays-cover-later-slots`) are open. Apps avoid the case by presenting a native alert
-or sheet, a pushed page, or a modal over a page with no native controls.
+or (on Android and iOS) a native sheet, a pushed page, or a modal over a page with no native controls.
 
 **Trigger for removal**: overlays on by default, or a modal path that hides the slots under it.
 

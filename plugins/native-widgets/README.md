@@ -459,8 +459,8 @@ ever blocks waiting for the user.
 **Two slots: one sheet, and one alert above it.** An alert requested while a
 sheet is live is presented above that sheet (the confirmation a sheet row
 asks for, below). When the sheet ends while its alert is still up, the alert
-is taken down first and resolves `Cancelled` (`Dismissed` for macOS's `NSAlert`
-over a drawn sheet), then the sheet resolves its own outcome. Every other
+is taken down first and resolves `Cancelled` (macOS's `NSAlert` over a drawn
+sheet included), then the sheet resolves its own outcome. Every other
 overlap is refused `PresentError::Busy` at once, never
 queued and never replacing the live one:
 
@@ -476,18 +476,20 @@ been run on an Android phone; on iOS it is not yet run on a device.
 | Platform | Today |
 |---|---|
 | iOS / iPadOS | `UIAlertController` — `AlertStyle::Alert` centered, `AlertStyle::ActionSheet` from the bottom (iPhone) or as a popover pointing at `anchor` (iPad; required there, see below) |
-| macOS | `NSAlert` presented as a window sheet on the key/main window — Return resolves the first action, Escape resolves the `Cancel`-role action; no click-away, so `Cancelled` is never produced; `style`/`anchor` ignored |
+| macOS | `NSAlert` presented as a window sheet on the key/main window — Return resolves the first action, Escape resolves the `Cancel`-role action; no click-away, so `Cancelled` comes only from a drawn sheet ending under the alert; `style`/`anchor` ignored |
 | Android | framework `android.app.AlertDialog` over the resumed `Activity` — the back key / an outside tap resolve `Cancelled`, only when `cancelable`; `style`/`anchor` ignored |
 | Linux, Windows, web | drawn by Frust (below) |
 
 **Drawn by Frust.** On Linux, Windows and web the alert, and on those and macOS the plain sheet, is
 drawn with Frust widgets from the app's theme, not as an imitation of a platform dialog. It needs the
 `frust-api` feature (on by default) and `native_sheet_host(child)` placed once above the app's
-navigator; without either the call resolves `PresentError::Unsupported`. The outcome types are the
-same, and `HostLost` means that host left the tree. The drawn alert ignores
+navigator; without either the call resolves `PresentError::Unsupported`.
+`native_sheet_host(child).drawn_presentations(false)` turns the drawn alert and sheet off, with the
+same result; view sheets are unaffected, and on Android and iOS it does nothing. The outcome types
+are the same, and `HostLost` means that host left the tree. The drawn alert ignores
 `style`, `anchor` and `cancelable`; Escape and a press on the barrier
-take the `Cancel`-role action, and dropping its future removes the dialog. The full behaviour and
-limits are in
+take the `Cancel`-role action, and dropping its future leaves it up until answered. The full
+behaviour and limits are in
 [`drawn-presentations.md`](../../docs/native-widgets/drawn-presentations.md).
 
 Up to three actions, each with a unique non-empty `id` and a role —
@@ -535,7 +537,7 @@ found only later on the main thread (`NoHost`) is logged, not written — await
 `show_native_alert` when you need to tell those apart. Dropping the awaited
 future frees the alert slot but leaves the alert on screen until the user
 answers it or a newer request takes it down (that answer is discarded). A
-drawn alert is the exception: dropping its future removes the dialog.
+drawn alert behaves the same way.
 
 **The iPad anchor rule.** An action sheet on iPad is a popover and must point
 at something: `AlertStyle::ActionSheet` with no `anchor` is refused

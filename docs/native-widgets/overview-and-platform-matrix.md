@@ -70,8 +70,9 @@ builder's refusal banner.
 Desktop Linux/Windows and web have no arm at all: no native view is created, the Apple-only and
 iOS-only builders render their banner, the scaffold draws fallback bars, the alert and the plain
 sheet are [drawn by Frust](drawn-presentations.md) (with `frust-api` and a placed
-`native_sheet_host`, else `PresentError::Unsupported`), and the toast and the view sheet answer
-`PresentError::Unsupported`. Decisions: D5 keeps the bare `native_tab_bar` an embedded
+`native_sheet_host` that has not turned drawing off, else `PresentError::Unsupported`), and the
+toast and the view sheet answer `PresentError::Unsupported`. Decisions: D5 keeps the bare
+`native_tab_bar` an embedded
 `platform_view` slot (iOS only); D2 (no Material dependency, so no Android arm) is superseded for
 chrome, sheet and segmented on Android — the module now takes Material Components — while the
 stepper stays Apple-only (no framework stepper) and the bare tab bar stays refused on Android (its
