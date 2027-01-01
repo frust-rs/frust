@@ -1,8 +1,8 @@
 //! iOS and macOS backend.
 //!
 //! Capability reads: `NSProcessInfo` (`thermalState`, `isLowPowerModeEnabled`) through the
-//! Objective-C runtime, and `sysctl hw.machine` / `hw.model` for the device model. None is cached
-//! and none needs a permission.
+//! `objc2-foundation` bindings, and `sysctl hw.machine` / `hw.model` for the device model. None is
+//! cached and none needs a permission.
 //!
 //! Two memory reads, neither cached (the figures are cheap and the headroom moves):
 //!
@@ -17,120 +17,32 @@
 //! is `API_UNAVAILABLE` there, macOS has no per-process memory limit API, and the Mach
 //! `host_statistics64` read is a later card.
 
-use std::ffi::{CStr, c_char, c_void};
-use std::ptr::NonNull;
+use std::ffi::{CStr, c_void};
+
+use objc2::runtime::NSObjectProtocol;
+use objc2::sel;
+use objc2_foundation::NSProcessInfo;
 
 use crate::{DeviceMemory, DeviceModel, ThermalState, apple_thermal_state};
 
-// The Objective-C runtime (libobjc). `id`, `Class` and `SEL` are all opaque pointers.
-#[link(name = "objc")]
-unsafe extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
-    fn sel_registerName(name: *const c_char) -> *mut c_void;
-    /// Never called through this signature: each message send casts it to the function type of
-    /// the method it invokes, as Apple requires.
-    fn objc_msgSend();
-}
-
-// `NSProcessInfo` lives in Foundation: link it so the class is registered in every binary,
-// including a test binary that pulls in no UI framework.
-#[link(name = "Foundation", kind = "framework")]
-unsafe extern "C" {}
-
-/// `-(id)method` with no arguments.
-type SendId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-/// `-(NSInteger)method` with no arguments.
-type SendInteger = unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize;
-/// `-(BOOL)method` with no arguments. `BOOL` is `bool` on arm64 and `signed char` on x86_64;
-/// both are one byte, so it is read as `i8` and compared with zero.
-type SendBool = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8;
-/// `-(BOOL)respondsToSelector:(SEL)selector`.
-type SendRespondsTo = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i8;
-
-/// Registers (or looks up) the selector `name`.
-fn selector(name: &CStr) -> *mut c_void {
-    // SAFETY: `name` is NUL-terminated and the runtime copies it; `sel_registerName` is
-    // thread-safe.
-    unsafe { sel_registerName(name.as_ptr()) }
-}
-
-/// `+[NSProcessInfo processInfo]`, the shared instance, or `None` if the runtime has no such
-/// class. The object is a process-lifetime singleton, so it is never released here.
-fn process_info() -> Option<NonNull<c_void>> {
-    // SAFETY: the name is a NUL-terminated literal; the lookup is thread-safe and returns null
-    // for an unknown class.
-    let class = unsafe { objc_getClass(c"NSProcessInfo".as_ptr()) };
-    if class.is_null() {
-        return None;
-    }
-    // SAFETY: `SendId` is the signature of `+processInfo`, so `objc_msgSend` is called with that
-    // method's ABI.
-    let send = unsafe {
-        std::mem::transmute::<unsafe extern "C" fn(), SendId>(
-            objc_msgSend as unsafe extern "C" fn(),
-        )
-    };
-    // SAFETY: `class` is a live, non-null class and `+processInfo` takes no arguments; the
-    // method is thread-safe.
-    NonNull::new(unsafe { send(class, selector(c"processInfo")) })
-}
-
-/// Whether `object` implements `selector` (`-respondsToSelector:`).
-fn responds_to(object: NonNull<c_void>, name: &CStr) -> bool {
-    // SAFETY: `SendRespondsTo` is the signature of `-respondsToSelector:`.
-    let send = unsafe {
-        std::mem::transmute::<unsafe extern "C" fn(), SendRespondsTo>(
-            objc_msgSend as unsafe extern "C" fn(),
-        )
-    };
-    // SAFETY: `object` is a live `NSObject` subclass instance, which implements
-    // `-respondsToSelector:`; its one argument is a registered selector.
-    let answer = unsafe {
-        send(
-            object.as_ptr(),
-            selector(c"respondsToSelector:"),
-            selector(name),
-        )
-    };
-    answer != 0
-}
-
 pub(crate) fn thermal_state() -> Option<ThermalState> {
-    let info = process_info()?;
+    let info = NSProcessInfo::processInfo();
     // `thermalState` exists from iOS 11 and macOS 10.10.3; the check keeps an older system from
     // raising on an unrecognised selector.
-    if !responds_to(info, c"thermalState") {
+    if !info.respondsToSelector(sel!(thermalState)) {
         return None;
     }
-    // SAFETY: `SendInteger` is the signature of `-thermalState`, whose return type
-    // `NSProcessInfoThermalState` is an `NSInteger`.
-    let send = unsafe {
-        std::mem::transmute::<unsafe extern "C" fn(), SendInteger>(
-            objc_msgSend as unsafe extern "C" fn(),
-        )
-    };
-    // SAFETY: `info` is the live shared `NSProcessInfo`, which responds to the selector; the
-    // property is thread-safe and takes no arguments.
-    let raw = unsafe { send(info.as_ptr(), selector(c"thermalState")) };
-    apple_thermal_state(raw)
+    // The raw `NSInteger` is mapped here, so a value this crate does not know is handled there.
+    apple_thermal_state(info.thermalState().0)
 }
 
 pub(crate) fn low_power_mode() -> Option<bool> {
-    let info = process_info()?;
+    let info = NSProcessInfo::processInfo();
     // iOS 9 and later always has the property; macOS only from 12.
-    if !responds_to(info, c"isLowPowerModeEnabled") {
+    if !info.respondsToSelector(sel!(isLowPowerModeEnabled)) {
         return None;
     }
-    // SAFETY: `SendBool` is the signature of `-isLowPowerModeEnabled`, which returns a `BOOL`.
-    let send = unsafe {
-        std::mem::transmute::<unsafe extern "C" fn(), SendBool>(
-            objc_msgSend as unsafe extern "C" fn(),
-        )
-    };
-    // SAFETY: `info` is the live shared `NSProcessInfo`, which responds to the selector; the
-    // property is thread-safe and takes no arguments.
-    let enabled = unsafe { send(info.as_ptr(), selector(c"isLowPowerModeEnabled")) };
-    Some(enabled != 0)
+    Some(info.isLowPowerModeEnabled())
 }
 
 /// Reads a string-valued `sysctl`, or `None` when the read fails or the value is empty.
@@ -264,5 +176,11 @@ mod tests {
         assert!(m.process_headroom_bytes.is_none());
         assert!(m.system_available_bytes.is_none());
         assert!(query().is_some());
+    }
+
+    #[test]
+    fn macos_reads_thermal_state() {
+        // No UI framework is linked here, so this also shows Foundation comes with the bindings.
+        assert!(thermal_state().is_some());
     }
 }

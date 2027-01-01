@@ -22,9 +22,17 @@ frust-plugin = { path = "../../crates/frust-plugin", version = "0.6.11" }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
 
-# `sysctl hw.memsize` (iOS and macOS) and `os_proc_available_memory` (iOS) are plain C.
+# `sysctl hw.memsize` (iOS and macOS) and `os_proc_available_memory` (iOS) are plain C, through
+# `libc`. `NSProcessInfo` (thermal state, low-power mode) goes through the `objc2` bindings.
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 libc = { workspace = true }
+objc2 = { workspace = true }
+# Not `{ workspace = true }`: inheritance can't override `default-features`, so the row repeats
+# the workspace version with the one class the crate calls.
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSProcessInfo",
+] }
 
 # `GlobalMemoryStatusEx`. Features are exactly what the call needs (Version-Pin Policy: the
 # root `windows-sys` row carries none; per-crate lists are the rule).
