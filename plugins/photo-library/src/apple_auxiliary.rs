@@ -286,6 +286,7 @@ fn read_image(
     let value = info
         .get(data_key)
         .ok_or_else(|| Skip::malformed("no data"))?;
+    // `None` is also a failed allocation of the copy, reported under the same reason.
     let data = copy_data(&value, len)
         .ok_or_else(|| Skip::malformed("the data does not match its description"))?;
 
