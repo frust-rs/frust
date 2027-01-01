@@ -314,15 +314,20 @@ host, which `beui-overlay-seam` rules out, and these lists keep no scroll offset
 **Evidence**: `plugins/beui/src/components/select.rs` module docs ("No scroll"), `combobox.rs` and
 `multi_select.rs` module docs (the height cap).
 
-### `beui-pull-overscroll-no-refresh` — an overscroll-fed pull never refreshes by itself
+### `beui-pull-overscroll-no-refresh` — some overscroll-fed pulls never refresh
 
-**Observed**: `pull_to_refresh(..).overscroll(..)` shows the pull the scroll surface reports, but
-`on_refresh` is called only when the container's own direct drag is released past the threshold.
+**Observed**: `pull_to_refresh(..).overscroll(..)` calls `on_refresh` only when an `Up` ends a press
+that reached the container and during which the overscroll went further past the top. A container
+inside a scroll surface has its press cancelled when the surface takes the drag: the indicator
+moves, and nothing refreshes. Overscroll reported with no press down never refreshes either, and
+wheel and trackpad scrolling press nothing.
 
 **Applies to**: `frust_beui::components::pull_to_refresh` where the pull comes from `overscroll`.
 
-**Why accepted**: the reported overscroll carries no release, and the container cannot take the
-gesture off the scroll view. The direct drag at the top (with `scroll_offset` piped) does refresh.
+**Why accepted**: the reported overscroll carries no release, so the container learns of it only
+from its own pointer events. Put the scroll surface inside the container, as a child `ScrollView`
+is.
 
-**Evidence**: `plugins/beui/src/components/pull_to_refresh.rs` module docs ("A pull stays up only
-while something holds it") and `PullToRefreshWidget::finish_pull`, reached only from a claimed drag.
+**Evidence**: `plugins/beui/src/components/pull_to_refresh.rs` module docs ("What refreshes") and
+the `Up`/`Cancel` arm of `PullToRefreshWidget::event`.
+

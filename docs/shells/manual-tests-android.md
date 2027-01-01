@@ -124,6 +124,21 @@ API 29 was not run.
 - [ ] UNCHECKED. A `Live::Assertive` region interrupts the current speech.
 - [ ] UNCHECKED. The same text set twice is silent the second time.
 
+## beUI pull-to-refresh and command palette checks
+
+A scratch page on a device. Android's default physics clamps at the edge, so give the scroll view in
+the first two checks `.physics(Bouncing::new())` and wire it into `pull_to_refresh` through
+`on_scroll`, `.overscroll(..)` and `.scroll_offset(..)`.
+
+- [ ] UNCHECKED. A list inside `pull_to_refresh`: scroll a little down, then in one drag pull past
+  the top and release beyond the threshold. `on_refresh` runs once.
+- [ ] UNCHECKED. The same drag released short of the threshold: the pull returns to rest with no
+  further touch.
+- [ ] UNCHECKED. `command_palette` with more commands than fit, with TalkBack on: the screen
+  reader's scroll gesture scrolls the list in both directions.
+- [ ] UNCHECKED. In the same palette, TalkBack can reach an off-screen row: the row is brought into
+  view and can be activated.
+
 ## Memory-pressure gates
 
 The playground GPU pass page shows `memory pressure: N (last: L)` and logs `memory pressure:
