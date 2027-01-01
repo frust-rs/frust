@@ -1,0 +1,54 @@
+# The shape of tool_calls.schema.json, written by hand.
+root ::= "[" call ("," sp call){0,11} "]"
+call ::= "{\"tool\":" sp (move-to |
+  line-to |
+  polyline |
+  polygon |
+  circle |
+  ellipse |
+  rectangle |
+  arc |
+  text |
+  set-color |
+  set-width |
+  set-opacity |
+  rotate |
+  scale |
+  translate |
+  select-layer |
+  add-layer |
+  delete-layer |
+  set-visible |
+  undo |
+  clear) "}"
+move-to ::= "\"move_to\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number ("," sp "\"speed\":" sp number)?
+line-to ::= "\"line_to\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number ("," sp "\"width\":" sp number)?
+polyline ::= "\"polyline\"" "," sp "\"points\":" sp points ("," sp "\"width\":" sp number)? ("," sp "\"color\":" sp color)?
+polygon ::= "\"polygon\"" "," sp "\"points\":" sp points ("," sp "\"fill\":" sp color)?
+circle ::= "\"circle\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number "," sp "\"radius\":" sp number ("," sp "\"width\":" sp number)? ("," sp "\"color\":" sp color)?
+ellipse ::= "\"ellipse\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number "," sp "\"rx\":" sp number "," sp "\"ry\":" sp number ("," sp "\"rotation\":" sp number)?
+rectangle ::= "\"rectangle\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number "," sp "\"width\":" sp number "," sp "\"height\":" sp number ("," sp "\"corner_radius\":" sp number)? ("," sp "\"color\":" sp color)?
+arc ::= "\"arc\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number "," sp "\"radius\":" sp number "," sp "\"start\":" sp number "," sp "\"sweep\":" sp number
+text ::= "\"text\"" "," sp "\"x\":" sp number "," sp "\"y\":" sp number "," sp "\"content\":" sp text40 ("," sp "\"size\":" sp number)?
+set-color ::= "\"set_color\"" "," sp "\"color\":" sp color
+set-width ::= "\"set_width\"" "," sp "\"width\":" sp number
+set-opacity ::= "\"set_opacity\"" "," sp "\"opacity\":" sp number
+rotate ::= "\"rotate\"" "," sp "\"degrees\":" sp number ("," sp "\"x\":" sp number)? ("," sp "\"y\":" sp number)?
+scale ::= "\"scale\"" "," sp "\"factor\":" sp number ("," sp "\"x\":" sp number)? ("," sp "\"y\":" sp number)?
+translate ::= "\"translate\"" "," sp "\"dx\":" sp number "," sp "\"dy\":" sp number
+select-layer ::= "\"select_layer\"" "," sp "\"layer\":" sp integer
+add-layer ::= "\"add_layer\"" ("," sp "\"name\":" sp text20)? ("," sp "\"opacity\":" sp number)?
+delete-layer ::= "\"delete_layer\"" "," sp "\"layer\":" sp integer
+set-visible ::= "\"set_visible\"" "," sp "\"layer\":" sp integer "," sp "\"visible\":" sp boolean
+undo ::= "\"undo\"" ("," sp "\"steps\":" sp integer)?
+clear ::= "\"clear\""
+points ::= "[" pair ("," sp pair){1,7} "]"
+pair ::= "[" number "," sp number "]"
+color ::= "\"red\"" | "\"green\"" | "\"blue\"" | "\"black\"" | "\"white\""
+text40 ::= "\"" char{0,40} "\""
+text20 ::= "\"" char{0,20} "\""
+char ::= [^"\\\x00-\x1F\x7F] | "\\" ["\\/bfnrt]
+number ::= "-"? ("0" | [1-9] [0-9]{0,15}) ("." [0-9]{1,15})? ([eE] [-+]? [0-9]{1,2})?
+integer ::= "0" | "-"? [1-9] [0-9]{0,15}
+boolean ::= "true" | "false"
+sp ::= " "?

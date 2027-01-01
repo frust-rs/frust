@@ -1,6 +1,6 @@
 # Standalone workspace, excluded from the root graph (root `[workspace] exclude`) with its own
 # Cargo.lock: the native llama.cpp build must never be part of `cargo build --workspace` at the
-# root. The package fields duplicate the root\x27s `[workspace.package]`.
+# root. The package fields duplicate the root's `[workspace.package]`.
 [workspace]
 resolver = "3"
 members = ["sys"]
@@ -12,3 +12,27 @@ rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/frust-rs/frust"
 homepage = "https://frust.dev"
+
+[package]
+name = "frust-llm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "On-device language models through llama.cpp: streamed text, JSON constrained by a schema, prefix reuse and cancel. Feasibility gate, API unstable."
+readme = "README.md"
+publish = false
+
+[dependencies]
+frust-llm-sys = { path = "sys" }
+log = "0.4"
+# `preserve_order`: a grammar emits an object's properties in schema order, and the default map
+# sorts them by name.
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[dev-dependencies]
+# Verifies the downloaded test models.
+sha2 = "0.10"
