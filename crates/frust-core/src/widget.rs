@@ -966,6 +966,7 @@ impl<'a> PaintCtx<'a> {
 
     /// Request a pacable ([`TickClass::CosmeticLoop`]) frame at the theme's
     /// `cosmetic_loop_rate`.
+    /// The frames it asks for owe no layout pass when nothing else dirtied the path.
     pub fn request_frame_paced(&mut self) {
         self.request_frame_paced_at(Duration::ZERO);
     }
@@ -973,6 +974,7 @@ impl<'a> PaintCtx<'a> {
     /// Request a pacable repaint at most once per `interval` (a caret blink).
     /// Intervals fold to the minimum, so a slow request never starves a fast
     /// one; capped at [`Self::MAX_PACED_INTERVAL`].
+    /// The frames it asks for owe no layout pass when nothing else dirtied the path.
     pub fn request_frame_paced_at(&mut self, interval: Duration) {
         self.needs_frame = true;
         self.merge_paced_interval(interval.min(Self::MAX_PACED_INTERVAL));
