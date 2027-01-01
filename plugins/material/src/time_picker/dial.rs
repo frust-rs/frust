@@ -75,18 +75,27 @@
 //! previous hour or minute through `on_change`, wrapping at either end. In
 //! 12-hour mode the step stays inside the current period, as a ring press does.
 //! There is no `SetValue`.
+//!
+//! # Inside a scroll surface
+//!
+//! Once a ring drag has travelled past the touch slop from its press, in any
+//! direction, the dial holds off the enclosing scroll surfaces of both axes
+//! until the press ends. A surface sees each `Move` before the dial does, so a
+//! drag that first crosses the slop along a surface's own axis is still that
+//! surface's. A tap holds nothing.
 
 use std::f64::consts::PI;
 use std::rc::Rc;
 
 use frust::authoring::text::{FontFamily, FontWeight, TextContext, TextLayout, TextStyle};
 use frust::authoring::{
-    Action, BoxConstraints, BuildCtx, ChangeFlags, ErasedArgCallback, EventCtx, EventResult,
-    InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, SemanticsAction, SemanticsCtx,
-    TypedArgCallback, View, Widget, erase_callback_arg,
+    Action, BoxConstraints, BuildCtx, ChangeFlags, DragHoldTrack, ErasedArgCallback, EventCtx,
+    EventResult, InputEvent, LayoutCtx, PaintCtx, PaintScene, PointerPhase, Role, ScrollAxis,
+    SemanticsAction, SemanticsCtx, TypedArgCallback, View, Widget, erase_callback_arg,
 };
+use frust::input::TOUCH_SLOP;
 use frust::{Color, Theme};
-use kurbo::{Point, Rect, Size};
+use kurbo::{Point, Rect, Size, Vec2};
 
 use super::{TimeOfDay, TimePickerMode, TimePickerStrings};
 use crate::badge::locale_stamp;
@@ -554,10 +563,32 @@ pub struct TimeDialWidget {
     layout: DialLayout,
     /// The region a live capture started in.
     captured: Option<DialRegion>,
+    /// Where the latest ring press landed.
+    press_at: Point,
+    /// The scroll surfaces a ring drag holds off. One track raises the
+    /// surfaces of one axis only and the dial's drag is two-dimensional, so
+    /// there is a track for each.
+    drag_holds: [DragHoldTrack; 2],
     on_change: ErasedArgCallback<TimeOfDay>,
 }
 
 impl TimeDialWidget {
+    /// Hold off the enclosing scroll surfaces of both axes, once the dial's own
+    /// travel has passed the slop. Later calls change nothing.
+    fn raise_drag_holds(&mut self) {
+        // `drag_to` measures travel along one axis and the dial has already
+        // decided, so each track is handed a point past the slop on both.
+        let past = self.press_at + Vec2::new(2.0 * TOUCH_SLOP, 2.0 * TOUCH_SLOP);
+        let [vertical_drag, horizontal_drag] = &mut self.drag_holds;
+        vertical_drag.drag_to(past, ScrollAxis::Vertical);
+        horizontal_drag.drag_to(past, ScrollAxis::Horizontal);
+    }
+
+    /// The press is over: lower whatever it raised.
+    fn end_drag_holds(&mut self) {
+        self.drag_holds.iter_mut().for_each(DragHoldTrack::end);
+    }
+
     /// Re-seed every run's content from the current value/format. Every caller
     /// is on a path that also raises `ChangeFlags::LAYOUT`, since a cleared run
     /// can only be re-shaped from `layout`.
@@ -798,6 +829,8 @@ impl<State: 'static> View<State> for TimeDialView<State> {
                 self.use_24_hour,
             ),
             captured: None,
+            press_at: Point::ZERO,
+            drag_holds: Default::default(),
             on_change: erase_callback_arg(&self.on_change),
         };
         widget.sync_runs();
@@ -834,7 +867,9 @@ impl<State: 'static> View<State> for TimeDialView<State> {
         flags
     }
 
-    fn teardown(&self, _element: &mut TimeDialWidget, _ctx: &mut BuildCtx<'_>) {}
+    fn teardown(&self, element: &mut TimeDialWidget, _ctx: &mut BuildCtx<'_>) {
+        element.end_drag_holds();
+    }
 }
 
 impl Widget for TimeDialWidget {
@@ -995,6 +1030,12 @@ impl Widget for TimeDialWidget {
                 };
                 self.captured = Some(region);
                 ctx.capture_pointer();
+                if region == DialRegion::Ring {
+                    self.press_at = p.position;
+                    for hold in &mut self.drag_holds {
+                        hold.press(p.position);
+                    }
+                }
                 match region {
                     DialRegion::HourField => self.mode = TimePickerMode::Hour,
                     DialRegion::MinuteField => self.mode = TimePickerMode::Minute,
@@ -1023,6 +1064,9 @@ impl Widget for TimeDialWidget {
                         EventResult::Ignored
                     };
                 }
+                if p.position.distance(self.press_at) > TOUCH_SLOP {
+                    self.raise_drag_holds();
+                }
                 if let Some(requested) = self.ring_value(p.position) {
                     self.report(ctx, requested);
                 }
@@ -1030,6 +1074,7 @@ impl Widget for TimeDialWidget {
                 EventResult::Handled
             }
             PointerPhase::Up | PointerPhase::Cancel => {
+                self.end_drag_holds();
                 if self.captured.is_none() {
                     return EventResult::Ignored;
                 }
@@ -1913,6 +1958,206 @@ mod tests {
                 ),
                 ["a.m.", "p.m."]
             );
+        }
+    }
+
+    // ---- inside a scroll surface --------------------------------------------
+
+    mod scroll_hold {
+        use super::*;
+        use crate::slider::interrupt::Interrupt;
+        use frust::authoring::{AnyView, DiscardScene, any};
+        use frust_core::RenderRoot;
+        use frust_widgets::{Clamping, ScrollController, SizedBox, custom_scroll_view};
+        use std::cell::Cell;
+
+        const WINDOW: Size = Size::new(400.0, 400.0);
+
+        struct Harness {
+            axis: ScrollAxis,
+            scroll: ScrollController,
+            root: RenderRoot<App, AnyView<App>>,
+            text: TextContext,
+            state: App,
+            shown: bool,
+            /// Mount the dial inside [`Interrupt`]. Off otherwise: a wrapper's
+            /// teardown cancels a captured child itself, which would stand in
+            /// for the dial's own teardown.
+            wrapped: bool,
+            cancel: Rc<Cell<bool>>,
+            at: Point,
+        }
+
+        impl Harness {
+            /// A dial a short way down (or along) a surface scrolling `axis`.
+            fn new(axis: ScrollAxis) -> Self {
+                let mut harness = Self {
+                    axis,
+                    scroll: ScrollController::new(),
+                    root: RenderRoot::new(),
+                    text: TextContext::new(),
+                    state: App {
+                        value: TimeOfDay::new(10, 30),
+                        changes: 0,
+                    },
+                    shown: true,
+                    wrapped: false,
+                    cancel: Rc::default(),
+                    at: Point::ZERO,
+                };
+                harness.frame();
+                assert!(harness.scroll.max_offset() > 0.0, "the surface can scroll");
+                harness
+            }
+
+            fn frame(&mut self) {
+                let (axis, shown, wrapped) = (self.axis, self.shown, self.wrapped);
+                let (scroll, cancel) = (self.scroll.clone(), self.cancel.clone());
+                let mut logic = move |app: &mut App| -> AnyView<App> {
+                    let control = time_dial(app.value, |s: &mut App, t: TimeOfDay| {
+                        s.value = t;
+                        s.changes += 1;
+                    });
+                    let dial = if !shown {
+                        any(SizedBox::<App>(Some(300.0), Some(360.0)))
+                    } else if wrapped {
+                        any(Interrupt {
+                            child: control,
+                            cancel: cancel.clone(),
+                        })
+                    } else {
+                        any(control)
+                    };
+                    let (lead, tail) = match axis {
+                        ScrollAxis::Vertical => (
+                            SizedBox::<App>(Some(400.0), Some(20.0)),
+                            SizedBox::<App>(Some(400.0), Some(2000.0)),
+                        ),
+                        ScrollAxis::Horizontal => (
+                            SizedBox::<App>(Some(20.0), Some(400.0)),
+                            SizedBox::<App>(Some(2000.0), Some(400.0)),
+                        ),
+                    };
+                    any(custom_scroll_view((lead, dial, tail))
+                        .axis(axis)
+                        .physics(Clamping::new())
+                        .controller(scroll.clone()))
+                };
+                self.root.rebuild(&mut logic, &mut self.state);
+                self.root
+                    .layout_with_text(WINDOW, &mut self.text as &mut dyn Any);
+                self.root.paint(&mut DiscardScene, Default::default());
+            }
+
+            fn send(&mut self, phase: PointerPhase, at: Point) {
+                self.root
+                    .event(&mut self.state, &ev(phase, at, PointerButton::Primary));
+                self.at = at;
+                self.frame();
+            }
+
+            /// A press inside the ring.
+            fn press_ring(&mut self) {
+                self.send(PointerPhase::Down, Point::new(170.0, 250.0));
+            }
+
+            fn drag(&mut self, by: Vec2, steps: u32) {
+                let from = self.at;
+                for step in 1..=steps {
+                    let part = f64::from(step) / f64::from(steps);
+                    self.send(PointerPhase::Move, from + by * part);
+                }
+            }
+
+            fn up(&mut self) {
+                self.send(PointerPhase::Up, self.at);
+            }
+
+            /// `along` px of finger travel that scrolls the surface forward.
+            fn scrolling(&self, along: f64) -> Vec2 {
+                match self.axis {
+                    ScrollAxis::Vertical => Vec2::new(0.0, -along),
+                    ScrollAxis::Horizontal => Vec2::new(-along, 0.0),
+                }
+            }
+
+            /// Press the ring and drag across the surface's axis past the slop.
+            fn start_drag(&mut self) {
+                let across = match self.axis {
+                    ScrollAxis::Vertical => Vec2::new(40.0, 0.0),
+                    ScrollAxis::Horizontal => Vec2::new(0.0, -40.0),
+                };
+                self.press_ring();
+                self.drag(across, 4);
+                assert!(self.state.changes > 1, "the dial follows the drag");
+            }
+        }
+
+        fn a_started_drag_keeps_the_press(axis: ScrollAxis) {
+            let mut h = Harness::new(axis);
+            h.start_drag();
+            let changes = h.state.changes;
+            h.drag(h.scrolling(120.0), 8);
+            assert_eq!(h.state.changes, changes + 8, "every Move reaches the dial");
+            h.up();
+            assert_eq!(h.scroll.offset(), 0.0, "the surface stays put");
+        }
+
+        #[test]
+        fn a_dial_drag_holds_off_a_vertical_surface() {
+            a_started_drag_keeps_the_press(ScrollAxis::Vertical);
+        }
+
+        #[test]
+        fn a_dial_drag_holds_off_a_horizontal_surface() {
+            a_started_drag_keeps_the_press(ScrollAxis::Horizontal);
+        }
+
+        #[test]
+        fn the_surface_scrolls_again_after_the_dial_s_up() {
+            let mut h = Harness::new(ScrollAxis::Vertical);
+            h.start_drag();
+            h.up();
+            h.press_ring();
+            h.drag(h.scrolling(80.0), 8);
+            h.up();
+            assert!(h.scroll.offset() > 0.0);
+        }
+
+        #[test]
+        fn a_tap_or_a_jitter_within_the_slop_holds_nothing() {
+            let mut h = Harness::new(ScrollAxis::Vertical);
+            h.press_ring();
+            h.up();
+            h.press_ring();
+            h.drag(Vec2::new(TOUCH_SLOP / 2.0, 0.0), 2);
+            h.drag(h.scrolling(80.0), 8);
+            h.up();
+            assert!(h.scroll.offset() > 0.0);
+        }
+
+        #[test]
+        fn a_cancelled_dial_lowers_its_hold() {
+            let mut h = Harness::new(ScrollAxis::Vertical);
+            h.wrapped = true;
+            h.frame();
+            h.start_drag();
+            h.cancel.set(true);
+            h.drag(Vec2::new(4.0, 0.0), 1);
+            h.drag(h.scrolling(120.0), 8);
+            h.up();
+            assert!(h.scroll.offset() > 0.0);
+        }
+
+        #[test]
+        fn a_dial_removed_mid_drag_lowers_its_hold() {
+            let mut h = Harness::new(ScrollAxis::Vertical);
+            h.start_drag();
+            h.shown = false;
+            h.frame();
+            h.drag(h.scrolling(120.0), 8);
+            h.up();
+            assert!(h.scroll.offset() > 0.0);
         }
     }
 }
