@@ -17,11 +17,11 @@ exclude = ["platform/android/frust-embedding/build/", "platform/android/frust-em
 # Unconditional: `android_app!` is defined on every target and the panic guard is host-testable.
 log = { workspace = true }
 frust-paths = { workspace = true }
-
-# JNI runtime and render/text stack compile only for Android; the host build keeps the macro and pure helpers.
-[target.'cfg(target_os = "android")'.dependencies]
-# Android-gated: only the FFI runtime and `android_app!` re-exports use it.
+# Unconditional: the panic hook takes its payload formatter from here; the FFI runtime and `android_app!` re-exports use the rest.
 frust-shell-common = { workspace = true }
+
+# The JNI runtime and the renderer compile only for Android; the shell's own host code is the macro and pure helpers.
+[target.'cfg(target_os = "android")'.dependencies]
 frust-core = { workspace = true }
 frust-scene = { workspace = true }
 frust-render = { workspace = true }
@@ -53,13 +53,13 @@ frust-widgets = { workspace = true }
 [features]
 # Opt-in: re-exports shell-common and render `perf-trace`; the CLI is the sole enabler.
 perf-trace = ["frust-shell-common/perf-trace", "frust-render/perf-trace"]
-# Opt-in devtools service: re-exports shell-common `devtools`; a no-op off-Android (the edge is in the gated block).
+# Opt-in devtools service: re-exports shell-common `devtools`; only the Android runtime starts it.
 devtools = ["frust-shell-common/devtools"]
 # Facade `gpu` forwards here; the render loop and inline executor publish their live device into the shell-common slot.
 gpu = ["frust-shell-common/gpu", "frust-render/gpu"]
 # Opt-in hot patch: forwards frust-core/hotpatch (the `Component::build` jump table) and shell-common's in-app apply arms
 # (implies `devtools`), and registers a patch listener that raises the signals-dirty gate input. Absent, frust-hotpatch is
-# not in the Android graph. The edges sit in the Android-gated block, so the host build stays macro-and-helpers only.
+# not in the Android graph. The frust-core edge sits in the Android-gated block; the shell-common one applies on every target.
 hotpatch = ["devtools", "frust-core/hotpatch", "frust-shell-common/hotpatch"]
 
 [package.metadata.docs.rs]
