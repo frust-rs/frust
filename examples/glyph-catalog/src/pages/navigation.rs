@@ -645,7 +645,7 @@ impl Component for ShortTabChips {
 }
 
 /// The detached chip style: bordered chips with a gap between them, the
-/// selected one marked by its raised fill.
+/// selected one marked by a faint fill and a border in the accent colour.
 struct DetachedTabChips;
 
 /// The detached strip's chip labels, unique on the page.
