@@ -259,3 +259,73 @@ static-shape models (`onnx-coreml-unverified`); Intel macOS takes the run-time r
 **Trigger for removal**: the picker returns a display name; the progress line is announced.
 
 **Evidence**: `examples/onnx-vision` Android device gate.
+
+### `models-free-space-check-skipped-without-size` — the model free-space check is skipped when a file has no declared size
+
+**Observed**: a `frust-models` download compares the bytes still to fetch, plus a margin, with the store volume's free space and fails with `ModelsError::NotEnoughSpace`, but not when any file of the request has no declared size, nor when the free space cannot be read. The check reserves nothing, so a volume that fills during the download still fails it part-way as an I/O error. This entry supersedes `models-no-free-space-check`.
+
+**Applies to**: `DownloadRequest::from_url` requests without a size, and downloads competing for a nearly full volume.
+
+**Workaround**: pass the size (`Downloader::probe_size` reads it where the server answers `HEAD`), and delete the model to remove its partial file.
+
+**Why accepted**: an undeclared size leaves nothing to compare.
+
+**Trigger for removal**: the check covers the bytes as they arrive, or an undeclared size is refused or probed by the downloader.
+
+**Evidence**: `plugins/models/src/download.rs` (`Job::check_free_space`).
+
+### `onnx-untrusted-mode-not-a-sandbox` — untrusted mode limits an ONNX model but does not sandbox the runtime
+
+**Observed**: `SessionOptions::with_untrusted` caps sizes and run time on the CPU, in the app's own process. It does not enforce the following. Flaws in the runtime's parser or kernels, and one very long node, are not contained. The time and memory of the load are not bounded (the deadline covers runs only), nor is memory the runtime allocates during a run; a dynamic output is measured only once it exists. String tensors and non-tensors are not measured. It is not claimed that inference never touches the network (no test proves it). Where ONNX Runtime is loaded at run time (`LinkKind::Dynamic`), a library that does not know the external-data folder setting would ignore it and read the file.
+
+**Applies to**: apps that load a model they do not trust.
+
+**Workaround**: load only models whose source you trust; check a downloaded file's SHA-256 against a published one.
+
+**Why accepted**: the limits bound common resource abuse; isolating the runtime needs a separate process.
+
+**Trigger for removal**: inference runs in a sandboxed process.
+
+**Evidence**: `plugins/onnx/src/session.rs` (`SessionOptions::with_untrusted`), `plugins/onnx/src/untrusted.rs`, `plugins/onnx/tests/untrusted.rs` (`external_data_in_the_working_directory_is_refused`, `external_data_is_refused_when_the_working_directory_is_the_root`).
+
+### `onnx-nnapi-opt-in-unmeasured` — NNAPI on Android is opt-in and unmeasured
+
+**Observed**: `Accelerator::Nnapi` registers NNAPI on arm64 Android with default options. `Auto` never chooses it, and it has not been run on a device: whether it loads, how fast it is and whether its output matches the CPU's are unknown. A run that fails after a successful load does not fall back to the CPU, and a reported provider of NNAPI does not show that a GPU or NPU did the work. Google has deprecated NNAPI from Android 15. Where `onnx-android-cpu-only` says `frust-onnx` registers neither NNAPI nor QNN, NNAPI is now registered on request; `Auto` there is still the CPU.
+
+**Applies to**: Android apps that ask for `Accelerator::Nnapi`.
+
+**Workaround**: use `Accelerator::Auto` (the CPU), or measure NNAPI per model and device.
+
+**Why accepted**: the option lets an app measure it; no number supports choosing it for the app.
+
+**Trigger for removal**: the by-hand checks in `docs/ai/gates.md` are run and recorded.
+
+**Evidence**: `plugins/onnx/src/accelerator.rs` (`Accelerator::Nnapi`).
+
+### `models-no-network-policy-or-background-transfer` — `frust-models` has no Wi-Fi-only policy and no background transfer
+
+**Observed**: a download runs on a thread of the app's process whatever the network costs. There is no metered-network setting and no out-of-process transfer, so it stops when iOS suspends the app without a long-task grant, or when the process ends.
+
+**Applies to**: large model downloads on phones.
+
+**Workaround**: check `frust-connectivity` before starting, hold a `frust::LongTask`, and start the download again to resume from the part file (`plugins/models/README.md`, "Large downloads on a phone").
+
+**Why accepted**: the policy is the app's, and a system transfer service differs per platform and was not built.
+
+**Trigger for removal**: the plugin offers a network policy or a system background transfer.
+
+**Evidence**: `plugins/models/src/download.rs` (`Downloader::start`).
+
+### `onnx-no-xnnpack-or-fixed-shape-depth` — XNNPACK and a fixed-shape depth model are not shipped
+
+**Observed**: no build of `frust-onnx` contains XNNPACK, so `Accelerator::Xnnpack` falls back to the CPU (or is `Unsupported` when strict). The catalog's only depth model has dynamic input dimensions, so `Auto` runs it on the CPU on Apple targets too.
+
+**Applies to**: Android and Apple apps that want an accelerated depth or XNNPACK run.
+
+**Workaround**: on Apple, ask for `Accelerator::CoreMl` and measure (`onnx-coreml-unverified`), or install your own fixed-shape model with `VisionModels::with_model`.
+
+**Why accepted**: neither was built.
+
+**Trigger for removal**: an XNNPACK build or a fixed-shape depth catalog row ships.
+
+**Evidence**: `plugins/onnx/src/accelerator.rs` (`Provider::is_compiled_in`), `plugins/onnx/src/catalog.rs`.

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ort::ep::CPU;
 use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
@@ -11,8 +11,9 @@ use ort::value::{DynValue, Outlet, TensorElementType, TensorRef, ValueType};
 
 use crate::accelerator::{self, Accelerator, Provider};
 use crate::runtime::environment;
+use crate::untrusted::{self, Watchdog};
 use crate::worker::Worker;
-use crate::{DType, OnnxError, Tensor, TensorData, TensorInfo};
+use crate::{DType, OnnxError, Tensor, TensorData, TensorInfo, UntrustedLimits};
 
 /// Upper bound of the default intra-op thread count.
 const DEFAULT_MAX_THREADS: usize = 4;
@@ -67,6 +68,9 @@ pub struct SessionOptions {
     /// Give the arena's unused blocks back after every run. Only meaningful with
     /// [`cpu_arena`](Self::cpu_arena) on. Default `false`.
     pub arena_shrinkage: bool,
+    /// Limits for a model the app does not vouch for; see [`with_untrusted`](Self::with_untrusted).
+    /// Default `None`: no limits.
+    pub untrusted: Option<UntrustedLimits>,
 }
 
 impl Default for SessionOptions {
@@ -79,6 +83,7 @@ impl Default for SessionOptions {
             cpu_arena: false,
             memory_pattern: false,
             arena_shrinkage: false,
+            untrusted: None,
         }
     }
 }
@@ -133,6 +138,37 @@ impl SessionOptions {
         self
     }
 
+    /// Sets [`untrusted`](Self::untrusted): loads and runs the model within `limits`.
+    ///
+    /// Enforced:
+    /// - the model's size, before its file is opened ([`OnnxError::TooLarge`]);
+    /// - the CPU provider, whatever [`accelerator`](Self::accelerator) says; as in every mode,
+    ///   this crate registers no custom operator library;
+    /// - no external data: a model that keeps tensor data in another file, named by a relative
+    ///   path, a `..` path or an absolute path, is refused at every [`Optimization`] level
+    ///   ([`OnnxError::Load`]), whatever the process's working directory is or holds. That goes
+    ///   for dense and sparse initializers and node attributes, subgraphs and the model's own
+    ///   functions included. The runtime is given, as its external-data folder, a path that cannot
+    ///   exist (below `/dev/null`; on Windows a name the system does not allow), not an empty
+    ///   directory, which something could write to. An absolute path the runtime refuses by
+    ///   itself. Tested on Linux with ONNX Runtime 1.31.0, the release this crate links
+    ///   statically; a library loaded at run time
+    ///   ([`LinkKind::Dynamic`](crate::LinkKind::Dynamic)) that does not know the folder setting
+    ///   would ignore it and read the file;
+    /// - the size of each fully static input and output at load, and of each actual one at a run
+    ///   (string tensors and non-tensors have no fixed size and are not measured);
+    /// - the run deadline, acted on at the next node boundary ([`OnnxError::DeadlineExceeded`]).
+    ///
+    /// Not enforced:
+    /// - flaws in the runtime's parser and kernels, and one node that runs for very long;
+    /// - the time and memory the load takes, and memory the runtime allocates during a run: an
+    ///   output with a dynamic shape is measured only once it exists.
+    #[must_use]
+    pub fn with_untrusted(mut self, limits: UntrustedLimits) -> Self {
+        self.untrusted = Some(limits);
+        self
+    }
+
     /// The intra-op thread count a session loaded with these options uses.
     pub fn resolved_intra_threads(&self) -> usize {
         self.intra_threads.map_or_else(
@@ -160,6 +196,8 @@ pub struct Session {
     outputs: Vec<TensorInfo>,
     options: SessionOptions,
     provider: Provider,
+    /// Used only by an untrusted model's runs.
+    watchdog: Watchdog,
     pub(crate) worker: Worker,
 }
 
@@ -225,6 +263,9 @@ impl Session {
     }
 
     fn load(source: Source<'_>, options: &SessionOptions) -> Result<Self, OnnxError> {
+        if let Some(limits) = &options.untrusted {
+            return Self::load_untrusted(source, options, limits);
+        }
         let load_error = |reason: String| OnnxError::Load {
             path: source.path(),
             reason,
@@ -254,6 +295,39 @@ impl Session {
         Self::wrap(on_cpu, source, options, Provider::Cpu)
     }
 
+    /// The load behind [`SessionOptions::with_untrusted`]: always from memory, so that the size
+    /// measured is the size loaded.
+    fn load_untrusted(
+        source: Source<'_>,
+        options: &SessionOptions,
+        limits: &UntrustedLimits,
+    ) -> Result<Self, OnnxError> {
+        let accelerator = untrusted::accelerator(options)?;
+        let read;
+        let model = match source {
+            Source::File(path) => {
+                read = limits.read_model(path)?;
+                read.as_slice()
+            }
+            Source::Bytes(model) => {
+                limits.check_model_len(model.len() as u64)?;
+                model
+            }
+        };
+        let session = commit(environment()?, Source::Bytes(model), options, accelerator).map_err(
+            |reason| OnnxError::Load {
+                path: source.path(),
+                reason,
+            },
+        )?;
+        for (kind, outlets) in [("input", session.inputs()), ("output", session.outputs())] {
+            for outlet in outlets {
+                limits.check_value(&format!("{kind} `{}`", outlet.name()), outlet.dtype())?;
+            }
+        }
+        Self::wrap(session, source, options, accelerator.provider())
+    }
+
     fn wrap(
         session: ort::session::Session,
         source: Source<'_>,
@@ -275,6 +349,7 @@ impl Session {
             outputs,
             options: options.clone(),
             provider,
+            watchdog: Watchdog::default(),
             worker: Worker::default(),
         })
     }
@@ -316,8 +391,8 @@ impl Session {
         inputs: &[(&str, Tensor)],
     ) -> Result<Vec<(String, Tensor)>, OnnxError> {
         let pairs: Vec<(&str, &Tensor)> = inputs.iter().map(|(name, t)| (*name, t)).collect();
-        let run_options = if self.options.shrinks_arena() {
-            Some(self.run_options()?)
+        let run_options = if self.options.shrinks_arena() || self.options.untrusted.is_some() {
+            Some(Arc::new(self.run_options()?))
         } else {
             None
         };
@@ -340,9 +415,15 @@ impl Session {
     pub(crate) fn run_pairs(
         &self,
         inputs: &[(&str, &Tensor)],
-        run_options: Option<&RunOptions>,
+        run_options: Option<&Arc<RunOptions>>,
     ) -> Result<Vec<(String, Tensor)>, OnnxError> {
         self.check_inputs(inputs)?;
+        let limits = self.options.untrusted.as_ref();
+        if let Some(limits) = limits {
+            for (name, tensor) in inputs {
+                limits.check_input(name, tensor)?;
+            }
+        }
         let mut values: Vec<(&str, SessionInputValue<'_>)> = Vec::with_capacity(inputs.len());
         for (name, tensor) in inputs {
             values.push((
@@ -351,12 +432,22 @@ impl Session {
             ));
         }
         let mut session = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let outputs = match run_options {
-            Some(run_options) => session.run_with_options(values, run_options),
-            None => session.run(values),
+        let outputs = match (run_options, limits) {
+            (Some(run_options), Some(limits)) => {
+                let deadline = limits.run_deadline;
+                // Armed under the session's lock: waiting for another run does not count.
+                let armed = self.watchdog.arm(run_options, deadline)?;
+                let outputs = session.run_with_options(values, &**run_options);
+                if armed.finish() {
+                    return Err(OnnxError::DeadlineExceeded { deadline });
+                }
+                outputs
+            }
+            (Some(run_options), None) => session.run_with_options(values, &**run_options),
+            (None, _) => session.run(values),
         }
         .map_err(|err| OnnxError::Run(err.to_string()))?;
-        collect_outputs(outputs)
+        collect_outputs(outputs, limits)
     }
 
     fn check_inputs(&self, inputs: &[(&str, &Tensor)]) -> Result<(), OnnxError> {
@@ -469,6 +560,9 @@ fn configure(
         .map_err(text)?
         .with_memory_pattern(options.memory_pattern)
         .map_err(text)?;
+    if options.untrusted.is_some() {
+        builder = untrusted::refuse_external_data(builder)?;
+    }
     if accelerator != Accelerator::Cpu {
         builder = accelerator::register(builder, accelerator, from_file)?;
     }
@@ -531,10 +625,18 @@ fn borrow(tensor: &Tensor) -> ort::Result<SessionInputValue<'_>> {
     })
 }
 
-fn collect_outputs(outputs: SessionOutputs<'_>) -> Result<Vec<(String, Tensor)>, OnnxError> {
+fn collect_outputs(
+    outputs: SessionOutputs<'_>,
+    limits: Option<&UntrustedLimits>,
+) -> Result<Vec<(String, Tensor)>, OnnxError> {
     outputs
         .into_iter()
-        .map(|(name, value)| Ok((name.to_owned(), copy_out(name, &value)?)))
+        .map(|(name, value)| {
+            if let Some(limits) = limits {
+                limits.check_value(&format!("output `{name}`"), value.dtype())?;
+            }
+            Ok((name.to_owned(), copy_out(name, &value)?))
+        })
         .collect()
 }
 

@@ -20,6 +20,9 @@ use crate::{DType, TensorInfo};
 /// (2.8 s on the first run). CoreML pays for dynamic shapes; it is only a win on static ones.
 /// Asking for [`Accelerator::CoreMl`] explicitly still forces CoreML on a dynamic-shape model,
 /// at the caller's risk of that time and memory.
+///
+/// [`Accelerator::Nnapi`] is never what `Auto` stands for: it has not been shown to be faster or
+/// correct, so an app asks for it by name and measures it on its own devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Accelerator {
@@ -34,6 +37,15 @@ pub enum Accelerator {
     /// XNNPACK. Not compiled into any build of this crate yet: asking for it falls back to the
     /// CPU, or is [`OnnxError::Unsupported`](crate::OnnxError::Unsupported) when strict.
     Xnnpack,
+    /// Android's Neural Networks API, with the provider's default options. Android only (built
+    /// for arm64): elsewhere asking for it falls back to the CPU, or is
+    /// [`OnnxError::Unsupported`](crate::OnnxError::Unsupported) when strict.
+    ///
+    /// ONNX Runtime gives NNAPI the nodes it supports and keeps the rest on the CPU. What runs
+    /// them, how fast and how exactly depends on the device's drivers, so a session reporting
+    /// [`Provider::Nnapi`] does not say a GPU or NPU did the work. Google has deprecated NNAPI
+    /// from Android 15. Never chosen by [`Auto`](Self::Auto).
+    Nnapi,
 }
 
 /// Which compute units CoreML may use.
@@ -59,6 +71,9 @@ pub enum Provider {
     CoreMl,
     /// XNNPACK, with the CPU taking the nodes XNNPACK does not support.
     Xnnpack,
+    /// Android's NNAPI, with the CPU taking the nodes NNAPI does not support (see
+    /// [`Accelerator::Nnapi`]).
+    Nnapi,
 }
 
 impl Accelerator {
@@ -97,6 +112,7 @@ impl Accelerator {
         match self.resolve() {
             Accelerator::CoreMl(_) => Provider::CoreMl,
             Accelerator::Xnnpack => Provider::Xnnpack,
+            Accelerator::Nnapi => Provider::Nnapi,
             Accelerator::Auto | Accelerator::Cpu => Provider::Cpu,
         }
     }
@@ -111,6 +127,8 @@ impl Provider {
             Provider::Cpu => true,
             Provider::CoreMl => cfg!(target_vendor = "apple"),
             Provider::Xnnpack => false,
+            // Only the arm64 Android archive is built with it.
+            Provider::Nnapi => cfg!(all(target_os = "android", target_arch = "aarch64")),
         }
     }
 }
@@ -121,6 +139,7 @@ impl fmt::Display for Provider {
             Provider::Cpu => "CPU",
             Provider::CoreMl => "CoreML",
             Provider::Xnnpack => "XNNPACK",
+            Provider::Nnapi => "NNAPI",
         })
     }
 }
@@ -141,6 +160,8 @@ pub(crate) fn register(
     match accelerator {
         #[cfg(target_vendor = "apple")]
         Accelerator::CoreMl(units) => apple::register(builder, units, cache_models),
+        #[cfg(target_os = "android")]
+        Accelerator::Nnapi => android::register(builder),
         other => {
             let _ = (builder, cache_models);
             Err(format!(
@@ -190,6 +211,18 @@ mod apple {
                 None
             }
         }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use ort::ep::NNAPI;
+    use ort::session::builder::SessionBuilder;
+
+    pub(super) fn register(builder: SessionBuilder) -> Result<SessionBuilder, String> {
+        builder
+            .with_execution_providers([NNAPI::default().build().error_on_failure()])
+            .map_err(|err| err.to_string())
     }
 }
 

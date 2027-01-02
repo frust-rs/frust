@@ -1,6 +1,7 @@
 //! The crate's one error type.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Every failure `frust-onnx` reports. Runtime messages are carried as text, so no ONNX Runtime
 /// type is part of this API.
@@ -42,6 +43,40 @@ pub enum OnnxError {
     ModelMissing {
         /// The catalog key (for example `u2netp`), or the store identifier of a custom model.
         key: String,
+    },
+    /// A model that had to be verified before loading
+    /// ([`VisionModels::require_verified`](crate::VisionModels::require_verified)) does not match
+    /// the size or SHA-256 its manifest records. Nothing was loaded: remove the file and
+    /// download or import it again.
+    #[error("the model `{key}` does not match its manifest")]
+    ModelMismatch {
+        /// The catalog key, or the store identifier of a custom model.
+        key: String,
+    },
+    /// A model that had to be verified before loading
+    /// ([`VisionModels::require_verified`](crate::VisionModels::require_verified)) has nothing to
+    /// be verified against: its manifest records no digest, or it has no readable manifest.
+    /// Nothing was loaded; an app may offer to download it again, or to use it unverified.
+    #[error("the model `{key}` cannot be verified: there is no recorded digest")]
+    ModelUnverifiable {
+        /// The catalog key, or the store identifier of a custom model.
+        key: String,
+    },
+    /// An untrusted model, or one of its inputs or outputs, is over a size limit of
+    /// [`UntrustedLimits`](crate::UntrustedLimits).
+    #[error("{what} is over the untrusted-model limit of {limit} bytes")]
+    TooLarge {
+        /// What was measured.
+        what: String,
+        /// The limit it is over, in bytes.
+        limit: u64,
+    },
+    /// An untrusted model's run was ended, or finished late, because it outlasted
+    /// [`UntrustedLimits::run_deadline`](crate::UntrustedLimits::run_deadline).
+    #[error("the run exceeded its deadline of {deadline:?}")]
+    DeadlineExceeded {
+        /// The deadline it was given.
+        deadline: Duration,
     },
 }
 

@@ -5,13 +5,16 @@
 //! or on the session's own worker thread with a cancellable [`RunHandle`] ([`Session::run`]).
 //! Inputs are checked against the model (names, element types, static dimensions) before the
 //! runtime sees them. [`SessionOptions`] choose the [`Accelerator`] (CoreML on Apple targets by
-//! default, the CPU elsewhere; an unusable one falls back to the CPU), the thread count, the
+//! default, the CPU elsewhere, Android's NNAPI only when asked for; an unusable one falls back
+//! to the CPU), the thread count, the
 //! optimisation level and the memory behaviour. A [`SessionCache`] keeps a bounded set warm.
+//! [`SessionOptions::with_untrusted`] puts limits on a model the app did not choose itself.
 //!
 //! [`image`] turns RGBA pixels into normalised input tensors and resizes result planes; the
 //! default `catalog` feature adds [`catalog`], a verified list of downloadable vision models,
 //! and the default `vision` feature adds [`vision`]: subject masks, face boxes and depth maps
-//! from pixels in one blocking call each, through [`VisionModels`]. The default `frust-api`
+//! from pixels in one blocking call each, through [`VisionModels`], each cancellable with a
+//! `VisionCancel`. The default `frust-api`
 //! feature adds [`api`]: `VisionHandle` runs those tasks on a worker thread and publishes their
 //! results and its status as signals a component reads.
 //!
@@ -58,6 +61,7 @@ pub mod image;
 mod runtime;
 mod session;
 mod tensor;
+mod untrusted;
 #[cfg(feature = "vision")]
 pub mod vision;
 mod worker;
@@ -71,6 +75,7 @@ pub use image::{
 pub use runtime::{LinkKind, RuntimeInfo, runtime_info};
 pub use session::{Optimization, Session, SessionOptions};
 pub use tensor::{DType, Tensor, TensorData, TensorInfo};
+pub use untrusted::UntrustedLimits;
 #[cfg(feature = "vision")]
-pub use vision::{DepthConvention, Face, VisionModels, VisionRun};
+pub use vision::{DepthConvention, Face, RawPlane, VisionCancel, VisionModels, VisionRun};
 pub use worker::{RunEvent, RunHandle, RunSink};

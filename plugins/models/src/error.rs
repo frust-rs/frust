@@ -13,6 +13,10 @@ pub enum ModelsError {
     /// A filesystem operation failed.
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
+    /// The store's volume cannot hold what a download still has to fetch. `needed` is the bytes
+    /// left to fetch plus a margin, `available` what the volume offered when it was asked.
+    #[error("not enough space: {needed} bytes needed, {available} bytes available")]
+    NotEnoughSpace { needed: u64, available: u64 },
     /// The model is in use by another operation.
     #[error("model is busy")]
     Busy,
@@ -27,8 +31,9 @@ pub enum ModelsError {
     #[cfg(feature = "hub")]
     #[error("download cancelled")]
     Cancelled,
-    /// A call that blocks on the network or on a download was made on the platform UI thread
-    /// and refused. Run it on `frust::spawn_blocking` or another worker thread.
+    /// A call that blocks on the network, on a download or on hashing a stored model was made
+    /// on the platform UI thread and refused. Run it on `frust::spawn_blocking` or another
+    /// worker thread.
     #[cfg(feature = "hub")]
     #[error("this call blocks and cannot run on the UI thread")]
     UiThread,
@@ -42,6 +47,10 @@ impl ModelsError {
             Self::Storage(msg) => Self::Storage(msg.clone()),
             Self::InvalidModelId(msg) => Self::InvalidModelId(msg.clone()),
             Self::Io(err) => Self::Io(std::io::Error::new(err.kind(), err.to_string())),
+            Self::NotEnoughSpace { needed, available } => Self::NotEnoughSpace {
+                needed: *needed,
+                available: *available,
+            },
             Self::Busy => Self::Busy,
             Self::Unsupported(msg) => Self::Unsupported(msg.clone()),
             Self::Hub(err) => Self::Hub(err.clone()),
@@ -62,7 +71,8 @@ pub enum HubError {
     /// HTTP 403.
     #[error("forbidden")]
     Forbidden,
-    /// HTTP 429; `retry_after` is the `Retry-After` header when it holds seconds.
+    /// HTTP 429; `retry_after` is the `Retry-After` header when it holds seconds or an HTTP
+    /// date (the time left until then).
     #[error("rate limited")]
     RateLimited {
         retry_after: Option<std::time::Duration>,

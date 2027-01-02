@@ -9,7 +9,7 @@ use std::thread::{self, ThreadId};
 
 use frust_onnx::{
     Accelerator, CoreMlUnits, OnnxError, Optimization, Provider, RunEvent, RunHandle, RunSink,
-    Session, SessionCache, SessionOptions,
+    Session, SessionCache, SessionOptions, UntrustedLimits,
 };
 use support::{add_f32_path, add_inputs, row};
 
@@ -183,6 +183,43 @@ fn strict_accelerator_turns_the_fall_back_into_unsupported() {
     let strict_auto = SessionOptions::default().with_strict_accelerator(true);
     let session = load(&strict_auto).expect("Auto never fails for want of a provider");
     assert_eq!(sum_of(&session), [11.0, 22.0, 33.0]);
+}
+
+#[test]
+fn nnapi_is_for_android_only_and_falls_back_elsewhere() {
+    assert_eq!(Accelerator::Nnapi.resolve(), Accelerator::Nnapi);
+    assert_eq!(Accelerator::Nnapi.provider(), Provider::Nnapi);
+    assert_eq!(Provider::Nnapi.to_string(), "NNAPI");
+    if cfg!(target_os = "android") {
+        return;
+    }
+    assert!(!Provider::Nnapi.is_compiled_in());
+
+    let options = SessionOptions::default().with_accelerator(Accelerator::Nnapi);
+    let session = load(&options).expect("NNAPI falls back to the CPU off Android");
+    assert_eq!(session.provider(), Provider::Cpu);
+    assert_eq!(sum_of(&session), [11.0, 22.0, 33.0]);
+
+    match load(&options.with_strict_accelerator(true)) {
+        Err(OnnxError::Unsupported(message)) => assert!(message.contains("NNAPI"), "{message}"),
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+/// On every target, Android included: no vendor driver sees an untrusted model.
+#[test]
+fn an_untrusted_model_is_never_loaded_on_nnapi() {
+    let options = SessionOptions::default()
+        .with_accelerator(Accelerator::Nnapi)
+        .with_untrusted(UntrustedLimits::default());
+    let session = load(&options).expect("a lenient choice runs on the CPU");
+    assert_eq!(session.provider(), Provider::Cpu);
+    assert_eq!(sum_of(&session), [11.0, 22.0, 33.0]);
+
+    match load(&options.with_strict_accelerator(true)) {
+        Err(OnnxError::Unsupported(message)) => assert!(message.contains("NNAPI"), "{message}"),
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
 }
 
 #[test]

@@ -4,8 +4,8 @@
 [`ort`](https://crates.io/crates/ort) crate. Load a model from a file or from bytes, read its
 named inputs and outputs, and run it on typed tensors (f32, u8, i64), blocking or on a
 per-session worker thread with cancel. CoreML accelerates models with static input shapes on Apple
-targets; everything else runs on the CPU, and an accelerator that cannot be used falls back to the
-CPU.
+targets and an app can ask for NNAPI on Android; everything else runs on the CPU, and an
+accelerator that cannot be used falls back to the CPU.
 
 **Status:** desktop, arm64 Android and arm64 iOS. Linux (glibc, x86_64/aarch64), Apple-silicon
 macOS, Windows (MSVC), Android arm64-v8a, iOS devices and the arm64 iOS Simulator link ONNX
@@ -144,13 +144,14 @@ if session.provider() == Provider::Cpu { /* no accelerator on this device */ }
 
 | Option | Default | Effect |
 |--------|---------|--------|
-| `accelerator` | `Auto` | `Auto`, `Cpu`, `CoreMl(CoreMlUnits::{All, CpuAndGpu, CpuAndNeuralEngine})` or `Xnnpack` |
+| `accelerator` | `Auto` | `Auto`, `Cpu`, `CoreMl(CoreMlUnits::{All, CpuAndGpu, CpuAndNeuralEngine})`, `Xnnpack` or `Nnapi` |
 | `strict_accelerator` | `false` | an explicit accelerator that cannot be used is `OnnxError::Unsupported` instead of a CPU fall back |
 | `intra_threads` | `None` = `min(4, available_parallelism)` | threads one run uses, the calling one included (`Some(0)` counts as 1) |
 | `optimization` | `All` | graph optimisation: `Basic`, `Extended` or `All` |
 | `cpu_arena` | `false` | ONNX Runtime's CPU memory arena |
 | `memory_pattern` | `false` | pre-plan one block for a run's intermediate tensors |
 | `arena_shrinkage` | `false` | give unused arena blocks back after each run (only with `cpu_arena`) |
+| `untrusted` | `None` | limits for a model the app does not vouch for ([Untrusted models](#untrusted-models)) |
 
 **Accelerator policy.** On Apple targets `Auto` uses CoreML (all compute units) only for a model
 whose inputs are all fully static in shape; a model with any dynamic input dimension loads on the
@@ -159,7 +160,7 @@ on an Apple M4: Depth Anything V2 Small (input `[?, 3, ?, ?]`) ran 232 ms at 473
 against 728 ms at about 5.2 GB on CoreML; U2-NetP (static `[1, 3, 320, 320]`) 90 ms on the CPU
 against 75 ms on CoreML. Everywhere else `Auto` is the CPU. On Android that is the CPU because the shipped ONNX Runtime archive has no
 XNNPACK provider (see [Android packaging](#6-android-packaging)); NNAPI is compiled into that
-archive but this crate never registers it. `Xnnpack` is accepted but compiled into no build yet,
+archive and is registered only for `Accelerator::Nnapi`. `Xnnpack` is accepted but compiled into no build yet,
 so it always falls back (or is `Unsupported` when strict). When the provider is missing from the
 build or from the runtime library, or the runtime refuses it while preparing the model, the load
 logs a warning and retries on the CPU; `Session::provider()` reports what actually runs. With
@@ -172,13 +173,62 @@ provider, strict or not.
 | Apple-silicon macOS | CoreML in the prebuilt `coreml` archive, linked statically | CoreML for static input shapes, else CPU |
 | iOS device, arm64 Simulator | CoreML in the prebuilt `coreml` archive, linked statically | CoreML for static input shapes, else CPU |
 | Intel macOS, x86_64 Simulator, Mac Catalyst | CoreML if the ONNX Runtime library loaded at run time has it | CoreML for static input shapes if present, else CPU |
-| Android arm64 | static `nnapi` archive: CPU (and NNAPI, unused), no XNNPACK | CPU |
+| Android arm64 | static `nnapi` archive: CPU, and NNAPI when asked for; no XNNPACK | CPU |
 | Linux, Windows, others | CPU | CPU |
 
 CoreML needs iOS 13 or newer; nodes it cannot run stay on the CPU. For a model loaded from a file,
 CoreML keeps its compiled model under `<cache dir>/frust-onnx/coreml` (`frust_paths::cache_dir()`);
 a model from bytes gets no cache. The CoreML code compiles only for Apple targets; it has run on
 an Apple M4 Mac, an iPhone and the iOS Simulator (see [iOS packaging](#7-ios-packaging)).
+
+**NNAPI.** `Accelerator::Nnapi` is Android only (built for arm64) and uses the provider's default
+options. `Auto` never chooses it. Elsewhere, and when the runtime refuses it at load, the session
+falls back to the CPU (`Unsupported` when strict). A failure at run time, after a successful load,
+does **not** fall back. `Provider::Nnapi` means the session was created with the provider, not that
+a GPU or NPU did the work, and speed and results depend on the device's drivers. Google has
+deprecated NNAPI from Android 15. It has not been run on a device: measure it on yours.
+
+### Untrusted models
+
+`SessionOptions::with_untrusted(UntrustedLimits)` loads and runs a model the app did not choose
+itself within limits. The defaults are 512 MiB for the model, 256 MiB per tensor and 30 s per run;
+breaking one is `OnnxError::TooLarge` or `OnnxError::DeadlineExceeded`. **It is not a sandbox.**
+
+```rust,ignore
+use frust_onnx::{Session, SessionOptions, UntrustedLimits};
+
+let options = SessionOptions::default().with_untrusted(UntrustedLimits::default());
+let session = Session::from_file_with("from-a-stranger.onnx", &options)?;
+```
+
+Enforced:
+
+- The model's size is checked before the file is opened and the read is bounded; only regular
+  files are read. The model is always loaded from memory.
+- CPU provider only. A strict choice of anything else is `Unsupported`; a non-strict one is
+  replaced by the CPU.
+- No custom operator library is ever registered, and an operator of an unknown domain fails to
+  load.
+- Fully static input and output sizes are capped at load with overflow-safe arithmetic, actual
+  inputs before each run and actual outputs before they are copied out.
+- No external data: a model that keeps tensor data in another file, named by a relative path, a
+  `..` path or an absolute path, fails to load with `OnnxError::Load` at every optimisation level.
+  That includes references in sparse initializers, node attributes, subgraphs and model-local
+  functions. The runtime is given an external-data folder that cannot exist (an absolute path the
+  runtime refuses by itself). Tested on x86_64 Linux with ONNX Runtime 1.31.0 only.
+- A run deadline, kept by one `frust-onnx-wdog` thread per session, counted from the run's start
+  (not from when it was queued) and taking effect at a node boundary. The session stays usable
+  after it.
+
+**Not enforced:**
+
+1. Where ONNX Runtime is loaded at run time (`LinkKind::Dynamic`), a library that does not know
+   the external-data folder setting would ignore it and read the file.
+2. Flaws in the runtime's parser or kernels, and one very long node.
+3. The time and memory of the load itself; the deadline covers runs only.
+4. Memory the runtime allocates during a run; a dynamic output is measured only once it exists.
+5. String tensors and non-tensors, which have no fixed size.
+6. "Inference never touches the network" is **not** claimed (no test proves it).
 
 **Memory.** U2-NetP (`u2netp.onnx`, 4.4 MiB) at 1x3x320x320, x86_64 Linux host (i5-12600,
 12 threads), release build, ONNX Runtime 1.31.0, one fresh process per row, one warm-up run then
@@ -341,8 +391,8 @@ The NDK is the scaffold's r28 (28.2.13676358), which aligns every `.so` to 16 KB
 
 **Execution providers in the shipped library.** CPU and NNAPI are compiled in (the archive
 defines `onnxruntime::NnapiExecutionProvider`); XNNPACK is not (the archive defines no XNNPACK
-symbol). This crate registers neither NNAPI nor (absent) XNNPACK, so Android runs on the CPU and
-`Accelerator::Auto` is `Cpu` there.
+symbol). This crate registers NNAPI only for `Accelerator::Nnapi` and never XNNPACK, so
+`Accelerator::Auto` is `Cpu` on Android ([Sessions and accelerators](#2-sessions-and-accelerators)).
 
 **Measured** on a fresh `frust create` app (Material counter) built with `frust build apk
 --release --target-platform android-arm64`, with and without `frust-onnx` plus a ten-run
@@ -567,6 +617,48 @@ let far_is_one = near_is_one.inverted();
 The decode and suppression are pure functions over output slices (`vision::decode_yunet`,
 `vision::nms`, `vision::map_to_image`), usable on any YuNet run.
 
+**The mask before rescaling.** The mask is rescaled to 0..1, so a photo with no distinct subject
+still spans the whole range. `segment_subject_raw` returns `RawPlane { plane, min, max }` instead:
+`plane` is the model's output resized to the image but not rescaled, and `min` and `max` are the
+finite extremes of the output at the model's size, before the resize (both 0 if it has none). For
+the catalog's U2-NetP the values are a sigmoid's, within 0..1; a custom model may have any other
+range. Rescaling `plane` by `(v - min) / (max - min)` gives the mask, exactly at the model's size
+and to within `f32` rounding elsewhere (where `max == min` the mask is all zeros, and a value that is
+not finite stays in `plane` but is zero in the mask). Test `max` to tell "nothing found" from "found", with a
+cut-off chosen from your own photos. Measured `max` on a Linux host with U2-NetP:
+
+| Input | Raw `max` |
+|-------|----------:|
+| bundled sample | 0.999999 |
+| flat black | 0.058137 |
+| flat (90, 150, 230) | 0.004112 |
+| flat white | 0.002239 |
+| flat grey 128 | 0.000957 |
+
+**Cancelling.** Each task has a `_with` form taking a `&VisionCancel`: `segment_subject_with`,
+`segment_subject_raw_with`, `detect_faces_with` (after `min_score`) and `estimate_depth_with`.
+`cancel()` from another thread makes the task return `OnnxError::Cancelled`. A token stays
+cancelled, so use a new one per piece of work. A model run ends at the next node boundary, so one
+long node still finishes; loading a model, verifying it and waiting for a session another run holds
+are not interrupted.
+
+**Verified models.** `require_verified(true)` (off by default) runs `ModelStore::verify` before a
+session is loaded. A file that differs from its manifest is `OnnxError::ModelMismatch { key }` and
+one with no recorded digest is `OnnxError::ModelUnverifiable { key }`; neither is loaded. Any other
+verification failure, such as a download of the model still running, is `OnnxError::Load`, and the
+next call tries again. A session cached without verification is dropped, verified and loaded again,
+and verified loads are serialised inside one `VisionModels`. The limits are those of `verify`: the
+result is cached by size and modification time, it does not say who wrote the manifest, and
+external data files are not covered.
+
+**Switching accelerator.** `accelerator()` reads the choice and `set_accelerator` changes it; a
+change drops every cached session, so each task's next run loads again.
+
+**One session at a time.** To keep at most one model loaded, call `cache().clear()` after each task
+(the way for shared models, a `VisionHandle`'s included), or make a `VisionModels` for one task and
+drop it afterwards. Either way the next use pays the load again, and a run still under way keeps
+its session until it ends.
+
 **Memory.** Every result plane is an f32 per image pixel, and the input image stays alive for
 the call: a 12-megapixel photo is 46 MiB of RGBA in and 46 MiB of plane out. One Depth Anything
 V2 Small session (518x518, the default `SessionOptions`) on a 4032x3024 photo peaked at
@@ -647,6 +739,12 @@ column()
 
 - `pixels` is RGBA8, `width * height * 4` bytes, shared as an `Arc<[u8]>` so the request copies
   nothing.
+- `cancel()` cancels the task in flight (running, or next in line), from any thread; requests
+  queued behind it still run. A cancelled task publishes no result, no `last_run` and no `Failed`:
+  the status moves to the next request or to `Idle`, and there is no separate cancelled status.
+  What interrupts a run is as for `VisionCancel` ([Vision tasks](#10-vision-tasks)).
+- `VisionHandle::require_verified(true)` sets the option on the `VisionModels` it shares, so for
+  every holder; call it before the first request. A refused model ends as `Failed`.
 - `status()` is `Idle`, `Running(task)` or `Failed(message)`. A request made while the handle is
   idle shows `Running` before the call returns; `Idle` comes once the last queued result is
   published. A failure (a model not downloaded, a buffer of the wrong size) keeps the task's

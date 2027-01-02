@@ -14,7 +14,7 @@ code comments can cite. When a limitation is fixed, delete its entry rather
 than marking it resolved-in-place — this file describes current-state gaps
 only.
 
-Entries: 479
+Entries: 484
 
 Entries live in one file per area under `docs/limitations/`, in their original order.
 
@@ -37,7 +37,7 @@ Entries live in one file per area under `docs/limitations/`, in their original o
 | [limitations/i18n.md](limitations/i18n.md) | 8 | Locale handling, formatting, interval and picker strings. |
 | [limitations/native-widgets-chrome-presentation.md](limitations/native-widgets-chrome-presentation.md) | 24 | Native scaffold chrome, tab bar, search, alerts, sheets and toasts. |
 | [limitations/native-widgets-controls.md](limitations/native-widgets-controls.md) | 13 | Native controls, typeface publishing, component listeners, density changes and platform parity gaps. |
-| [limitations/network-image-models.md](limitations/network-image-models.md) | 19 | The network image view and cache, the ONNX runtime plugin and the model store. |
+| [limitations/network-image-models.md](limitations/network-image-models.md) | 24 | The network image view and cache, the ONNX runtime plugin and the model store. |
 | [limitations/notifications.md](limitations/notifications.md) | 20 | Local notifications, actions, the headless handler, push tokens, and remote-notification forwarding and launch hooks on iOS. |
 | [limitations/overlays-drag-selection.md](limitations/overlays-drag-selection.md) | 13 | Hover, overlay portal, modal dismiss, drag and file drop, selection and its toolbar, and Glyph docked-panel, palette and tooltip limits. |
 | [limitations/photo-library.md](limitations/photo-library.md) | 21 | Photo library behavior common to platforms or specific to iOS and desktop. |

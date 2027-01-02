@@ -7,13 +7,16 @@
 //! [`Fixture::hold_next_body`] parks the next file response after its first [`HELD_PREFIX`]
 //! bytes until [`Fixture::release`], so a test can act while a download is mid-transfer;
 //! [`Fixture::hold_next_listing`] parks the next repository listing before it is answered.
+//! [`Fixture::script`] answers the next blob request with a chosen status and headers.
+//! A `HEAD` gets the headers of the `GET` without the body; `/nohead/<file>` refuses it.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -27,6 +30,8 @@ pub const NESTED: &str = "onnx/model.onnx";
 pub const TOKENIZER: &str = "tokenizer.json";
 /// A repository whose listing has a second page on the same origin.
 pub const PAGED_REPO: &str = "acme/paged";
+/// A repository whose listing declares no size for its one file.
+pub const SIZELESS_REPO: &str = "acme/sizeless";
 /// A repository whose listing points its next page at the CDN's origin.
 pub const FOREIGN_PAGE_REPO: &str = "acme/foreign";
 /// A host name a redirect points at; it never resolves and is never contacted.
@@ -46,9 +51,12 @@ pub struct FixtureFile {
 #[derive(Debug, Clone)]
 pub struct Logged {
     pub server: &'static str,
+    pub method: String,
     pub target: String,
     pub range: Option<String>,
     pub authorization: Option<String>,
+    /// When the request had been read.
+    pub at: Instant,
 }
 
 /// Which response a hold parks.
@@ -76,8 +84,15 @@ struct State {
     ignore_range: AtomicBool,
     hold: Mutex<Hold>,
     hold_changed: Condvar,
+    script: Mutex<VecDeque<Scripted>>,
     hub: OnceLock<String>,
     cdn: OnceLock<String>,
+}
+
+/// One scripted answer.
+struct Scripted {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
 }
 
 /// A running fixture. Its threads live until the test process exits.
@@ -129,6 +144,7 @@ impl Fixture {
             ignore_range: AtomicBool::new(false),
             hold: Mutex::new(Hold::default()),
             hold_changed: Condvar::new(),
+            script: Mutex::new(VecDeque::new()),
             hub: OnceLock::new(),
             cdn: OnceLock::new(),
         });
@@ -141,6 +157,14 @@ impl Fixture {
 
     pub fn file(&self, path: &str) -> &FixtureFile {
         self.state.files.iter().find(|f| f.path == path).unwrap()
+    }
+
+    /// Queues an answer for a `/blobs/` request. Each request takes the oldest one; with none
+    /// left the file is served as usual.
+    pub fn script(&self, status: u16, headers: &[(&'static str, &str)]) {
+        let headers = headers.iter().map(|(n, v)| (*n, (*v).to_owned())).collect();
+        let answer = Scripted { status, headers };
+        self.state.script.lock().unwrap().push_back(answer);
     }
 
     /// Makes every file route answer `200` with the whole body, whatever `Range` asked for.
@@ -234,7 +258,9 @@ fn handle(state: &State, server: &'static str, stream: TcpStream) -> std::io::Re
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let target = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap_or("GET").to_owned();
+    let target = words.next().unwrap_or("/").to_owned();
     let (mut range, mut authorization) = (None, None);
     loop {
         let mut header = String::new();
@@ -252,12 +278,19 @@ fn handle(state: &State, server: &'static str, stream: TcpStream) -> std::io::Re
     }
     state.log.lock().unwrap().push(Logged {
         server,
+        method: method.clone(),
         target: target.clone(),
         range: range.clone(),
         authorization,
+        at: Instant::now(),
     });
-    let response = route(state, &target, range.as_deref());
-    write_reply(state, stream, response)
+    let head = method == "HEAD";
+    let response = if head && target.starts_with("/nohead/") {
+        reply(405, "no HEAD here")
+    } else {
+        route(state, &target, range.as_deref())
+    };
+    write_reply(state, stream, response, head)
 }
 
 fn route(state: &State, target: &str, range: Option<&str>) -> Reply {
@@ -303,6 +336,16 @@ fn route(state: &State, target: &str, range: Option<&str>) -> Reply {
         let next = format!("<{hub}{path}?recursive=true&cursor=2>; rel=\"next\"");
         return with(json(tree_page(find(BLOB))), "Link", next);
     }
+    if path == format!("/api/models/{SIZELESS_REPO}/tree/main") {
+        return json(format!(
+            r#"[{{"type":"file","oid":"0000","path":"{BLOB}"}}]"#
+        ));
+    }
+    if let Some(rest) = path.strip_prefix("/nohead/")
+        && let Some(f) = find(rest)
+    {
+        return serve(state, &f.bytes, range);
+    }
     if path == format!("/api/models/{FOREIGN_PAGE_REPO}/tree/main") {
         let next = format!("<{cdn}{path}?recursive=true&cursor=2>; rel=\"next\"");
         return with(json(tree_page(find(BLOB))), "Link", next);
@@ -345,6 +388,11 @@ fn route(state: &State, target: &str, range: Option<&str>) -> Reply {
         };
     }
     if let Some(rest) = path.strip_prefix("/blobs/") {
+        if let Some(scripted) = state.script.lock().unwrap().pop_front() {
+            let mut r = reply(scripted.status, "scripted");
+            r.headers = scripted.headers;
+            return r;
+        }
         return match find(rest) {
             Some(f) => serve(state, &f.bytes, range),
             None => reply(404, "no such file"),
@@ -405,7 +453,12 @@ fn park(state: &State) {
         .unwrap();
 }
 
-fn write_reply(state: &State, mut stream: TcpStream, r: Reply) -> std::io::Result<()> {
+fn write_reply(
+    state: &State,
+    mut stream: TcpStream,
+    r: Reply,
+    head_only: bool,
+) -> std::io::Result<()> {
     let hold = take_hold(state, &r);
     if hold == Some(HoldKind::Listing) {
         park(state);
@@ -419,7 +472,9 @@ fn write_reply(state: &State, mut stream: TcpStream, r: Reply) -> std::io::Resul
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
-    if hold == Some(HoldKind::Body) {
+    if head_only {
+        // The headers, `Content-Length` included, are the whole answer.
+    } else if hold == Some(HoldKind::Body) {
         stream.write_all(&r.body[..HELD_PREFIX])?;
         stream.flush()?;
         park(state);

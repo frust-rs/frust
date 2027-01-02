@@ -303,7 +303,11 @@ fn json_model_files_are_models_not_sidecars() {
 
 #[test]
 fn sidecar_suffixes_are_rejected() {
-    for path in ["tokenizer.json.frust-meta.json", "onnx/m.bin.part"] {
+    for path in [
+        "tokenizer.json.frust-meta.json",
+        "onnx/m.bin.part",
+        "onnx/m.bin.frust-verify.json",
+    ] {
         assert!(ModelId::hub("a/b", path).is_err(), "{path}");
     }
 }
@@ -333,4 +337,133 @@ fn sidecar_suffixes_are_rejected_in_any_ascii_case() {
     // A component that only contains a reserved word is still a model name.
     assert!(ModelId::hub("a/b", "PART.bin").is_ok());
     assert!(ModelId::hub("a/b", "m.partial").is_ok());
+}
+
+/// A source file of `abc` in `tmp`.
+fn abc_source(tmp: &Temp) -> PathBuf {
+    let source = tmp.0.join("src.onnx");
+    fs::write(&source, b"abc").unwrap();
+    source
+}
+
+#[test]
+fn import_moving_on_one_volume_consumes_the_source() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let source = abc_source(&tmp);
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&source).unwrap());
+    let model = id("local", "mine", "m.onnx");
+    let imported = store
+        .import_moving(&source, &model, Some("mit".into()))
+        .unwrap();
+    assert!(!source.exists());
+    assert!(!store.part_path_for(&model).exists());
+    assert_eq!(fs::read(&imported.path).unwrap(), b"abc");
+    // The same file, not a copy of it.
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(&imported.path).unwrap()),
+        inode
+    );
+    assert_eq!(imported.size_bytes, 3);
+    assert_eq!(store.get(&model).unwrap().manifest, imported.manifest);
+    let manifest = imported.manifest.unwrap();
+    assert!(!manifest.verified);
+    assert_eq!(manifest.size_bytes, 3);
+    assert_eq!(manifest.sha256.is_some(), cfg!(feature = "hub"));
+    assert_eq!(manifest.licence.as_deref(), Some("mit"));
+    assert_eq!(
+        manifest.source,
+        ModelSource::Imported {
+            original_path: source.to_str().map(str::to_owned)
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn import_moving_a_symlink_copies_and_removes_only_the_link() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let target = abc_source(&tmp);
+    let link = tmp.0.join("link.onnx");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let model = id("local", "mine", "m.onnx");
+    let imported = store.import_moving(&link, &model, None).unwrap();
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"abc");
+    assert!(!fs::symlink_metadata(&imported.path).unwrap().is_symlink());
+    assert_eq!(fs::read(&imported.path).unwrap(), b"abc");
+}
+
+#[test]
+fn import_moving_keeps_the_source_when_the_manifest_cannot_be_written() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let source = abc_source(&tmp);
+    let model = id("local", "mine", "m.onnx");
+    fs::create_dir_all(store.manifest_path_for(&model)).unwrap();
+    assert!(matches!(
+        store.import_moving(&source, &model, None),
+        Err(ModelsError::Io(_))
+    ));
+    assert_eq!(fs::read(&source).unwrap(), b"abc");
+    assert!(store.get(&model).is_none());
+    assert!(store.in_progress().is_empty());
+}
+
+#[test]
+fn import_moving_refuses_the_models_own_file_and_a_directory() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let model = id("local", "mine", "m.onnx");
+    let stored = store.import(&abc_source(&tmp), &model, None).unwrap();
+    assert!(matches!(
+        store.import_moving(&stored.path, &model, None),
+        Err(ModelsError::Storage(_))
+    ));
+    assert!(matches!(
+        store.import_moving(&tmp.0, &model, None),
+        Err(ModelsError::Io(_))
+    ));
+    assert_eq!(fs::read(&stored.path).unwrap(), b"abc");
+    assert_eq!(store.get(&model).unwrap().manifest, stored.manifest);
+}
+
+/// SHA-256 of the ASCII bytes `abc`.
+#[cfg(feature = "hub")]
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+#[cfg(feature = "hub")]
+#[test]
+fn import_verified_moving_with_a_wrong_digest_keeps_the_source_and_stores_nothing() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let source = abc_source(&tmp);
+    let model = id("local", "mine", "m.onnx");
+    assert!(matches!(
+        store.import_verified_moving(&source, &model, None, &"0".repeat(64)),
+        Err(ModelsError::Hub(frust_models::HubError::Integrity { .. }))
+    ));
+    assert_eq!(fs::read(&source).unwrap(), b"abc");
+    assert!(store.get(&model).is_none());
+    assert!(!store.manifest_path_for(&model).exists());
+    assert!(store.in_progress().is_empty());
+}
+
+#[cfg(feature = "hub")]
+#[test]
+fn import_verified_moving_with_the_right_digest_is_verified() {
+    let tmp = Temp::new();
+    let store = tmp.store();
+    let source = abc_source(&tmp);
+    let model = id("local", "mine", "m.onnx");
+    let imported = store
+        .import_verified_moving(&source, &model, None, &ABC.to_ascii_uppercase())
+        .unwrap();
+    assert!(!source.exists());
+    let manifest = imported.manifest.unwrap();
+    assert!(manifest.verified);
+    assert_eq!(manifest.sha256.as_deref(), Some(ABC));
 }

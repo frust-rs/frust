@@ -1,6 +1,6 @@
 //! Relative depth estimation: [`VisionModels::estimate_depth`].
 
-use super::VisionModels;
+use super::{VisionCancel, VisionModels};
 use crate::catalog::VisionTask;
 use crate::{OnnxError, Plane, RgbaView};
 
@@ -30,7 +30,17 @@ impl VisionModels {
     /// **Blocking**: loads the model on first use, then runs it on the calling thread. Fails with
     /// [`OnnxError::ModelMissing`] when the model is not in the store.
     pub fn estimate_depth(&self, image: RgbaView<'_>) -> Result<Plane, OnnxError> {
-        self.normalised_plane(VisionTask::Depth, image)
+        self.estimate_depth_with(image, &VisionCancel::new())
+    }
+
+    /// [`estimate_depth`](Self::estimate_depth) that `cancel` can end early, as
+    /// [`OnnxError::Cancelled`].
+    pub fn estimate_depth_with(
+        &self,
+        image: RgbaView<'_>,
+        cancel: &VisionCancel,
+    ) -> Result<Plane, OnnxError> {
+        self.normalised_plane(VisionTask::Depth, image, cancel)
     }
 }
 

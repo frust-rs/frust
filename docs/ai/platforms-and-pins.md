@@ -20,7 +20,7 @@ packaging).
 | Linux (glibc, x86_64/aarch64) | static, plain archive | host tests of both crates; the example's Linux desktop leg is not run |
 | Apple-silicon macOS | static, `coreml` archive | built and run on an Apple M4; CoreML has run (`onnx-coreml-unverified`) |
 | Windows (MSVC) | static, `directml` archive (DirectML not registered) | never built or run; see [gates.md](gates.md) |
-| Android arm64-v8a | static, `nnapi` archive (NNAPI not registered: CPU only), plus the NDK's `libc++_shared.so` in the APK | the example's Android release leg passed on a phone (`onnx-android-cpu-only`, `onnx-android-binary-size`) |
+| Android arm64-v8a | static, `nnapi` archive (CPU; NNAPI only when asked for, unmeasured), plus the NDK's `libc++_shared.so` in the APK | the example's Android release leg passed on a phone (`onnx-android-cpu-only`, `onnx-android-binary-size`) |
 | Android x86_64, armeabi-v7a | run-time loading, none shipped | compiles only (`onnx-android-arm64-only`) |
 | iOS arm64 device and arm64 Simulator | static, `coreml` archive; the app's link adds `-lc++`, CoreML and Foundation; iOS 15.1 or later | CoreML has run on an iPhone (`onnx-ios-arm64-from-15-1`) |
 | x86_64 Simulator, Mac Catalyst, Intel macOS | run-time loading, none shipped | Intel macOS not built (`onnx-no-intel-mac-or-x86-ios-sim`) |
@@ -30,7 +30,8 @@ and the UI-thread checks (Android Looper, Apple main thread). On Android a relea
 `android.permission.INTERNET` in the main manifest, which `frust plugin add models` and `frust
 plugin add onnx` write (`android-release-internet-from-plugin-only`). Limitation ids above are
 entries in [LIMITATIONS.md](../LIMITATIONS.md); its `models-*` and `onnx-*` entries list the
-remaining gaps (no free-space check, no `If-Range` where a server sends no validator or the file is
+remaining gaps (no free-space check for a size nobody declared,
+no `If-Range` where a server sends no validator or the file is
 now served from another origin, no split-file join, face detection unverified on a real face).
 
 ## Native Runtime and Pins

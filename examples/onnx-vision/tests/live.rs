@@ -129,6 +129,65 @@ fn download_then_segment_the_sample() {
     assert!(at(20, 20) < 0.5, "the sky is background");
 }
 
+/// "Run 10" after Subject mask, once on a dropped session and once warm.
+#[test]
+#[ignore = "downloads U2-NetP (4.6 MB) from GitHub and runs it 21 times"]
+fn run_10_reports_a_median_for_the_sample() {
+    frust_material::install();
+    let root = store_named("onnxvision-run-10-store");
+    let mut tester =
+        frust::testing::Tester::new_with(PHONE, &TesterOptions::default(), move || {
+            ((), move |_: &mut ()| {
+                component(OnnxVisionApp {
+                    store_root: Some(root.clone()),
+                })
+            })
+        });
+    tester.tap(find::label(Role::Button, "Download"));
+    tester.pump_until("U2-NetP installed", Duration::from_secs(300), |t| {
+        t.texts().iter().any(|s| s.starts_with("Installed, 4.6 MB"))
+    });
+    tester.tap(find::label(Role::Tab, "Vision"));
+    tester.pump_until("the sample", Duration::from_secs(30), |t| {
+        !t.find(&find::text("Sample (generated) · 640x480"))
+            .is_empty()
+    });
+    tester.pump_until("Subject mask enabled", Duration::from_secs(30), |t| {
+        mask_enabled(t)
+    });
+    tester.tap(find::label(Role::Button, "Subject mask"));
+    tester.pump_until("the mask timing", Duration::from_secs(120), |t| {
+        t.texts().iter().any(|s| s.starts_with("Subject mask: "))
+    });
+
+    // Another accelerator drops the session, so the first of the ten loads the model.
+    tester.tap(find::label(Role::Button, "CPU"));
+    let median_line = |texts: Vec<String>| {
+        texts
+            .into_iter()
+            .find(|s| s.starts_with("Subject mask: median "))
+    };
+    tester.tap(find::label(Role::Button, "Run 10"));
+    tester.pump_until("the cold median", Duration::from_secs(300), |t| {
+        median_line(t.texts()).is_some()
+    });
+    let cold = median_line(tester.texts()).expect("checked above");
+    println!("{cold}");
+    assert!(cold.contains(" ms of 10 runs, first "), "{cold}");
+    assert!(
+        cold.ends_with(" ms (includes loading the model) on CPU"),
+        "{cold}"
+    );
+
+    tester.tap(find::label(Role::Button, "Run 10"));
+    tester.pump_until("the warm median", Duration::from_secs(300), |t| {
+        median_line(t.texts()).is_some_and(|line| !line.contains("loading"))
+    });
+    let warm = median_line(tester.texts()).expect("checked above");
+    println!("{warm}");
+    assert!(warm.ends_with(" ms on CPU"), "{warm}");
+}
+
 /// Resident set size in bytes, from `/proc/self/statm`; `None` off Linux.
 fn resident_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;

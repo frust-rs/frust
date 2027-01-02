@@ -38,6 +38,7 @@ fn check_component(whole: &str, part: &str) -> Result<(), ModelsError> {
     if lower.ends_with(".part")
         || lower.ends_with(".frust-meta.json")
         || lower.ends_with(".part.frust-resume.json")
+        || lower.ends_with(".frust-verify.json")
     {
         return Err(invalid(whole, "component uses a reserved suffix"));
     }
