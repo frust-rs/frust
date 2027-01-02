@@ -9,6 +9,7 @@
 //! messages route directly against `State`.
 
 use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use kurbo::Size;
 
@@ -282,12 +283,21 @@ impl<State: 'static, V: View<State>> ErasedView<State> for V {
             self.rebuild(prev, element, ctx)
         } else {
             // The old widget is torn down first: a replacement may claim in `build` what the
-            // old view gives up in `teardown`. The placeholder is there for a build that
-            // panics: the old view is kept and may be torn down again on this slot, where
-            // `dyn_teardown` finds another element type and does nothing.
+            // old view gives up in `teardown`. It is dropped only after the new build has
+            // returned: a replacement may also take over in `build` what the old widget
+            // releases in `Drop`. The placeholder holds the slot meanwhile, so if the build or
+            // that drop panics, a later teardown of the old view on this slot finds another
+            // element type and does nothing.
             prev.dyn_teardown(element, ctx);
-            *element = Box::new(SwapPlaceholder);
-            *element = self.dyn_build(ctx);
+            let old = std::mem::replace(element, Box::new(SwapPlaceholder));
+            // Caught so that `old` is not dropped while unwinding, where a panic from its
+            // `Drop` would abort the process.
+            let built = catch_unwind(AssertUnwindSafe(|| self.dyn_build(ctx)));
+            drop(old);
+            match built {
+                Ok(new) => *element = new,
+                Err(payload) => resume_unwind(payload),
+            }
             ChangeFlags::LAYOUT | ChangeFlags::PAINT
         }
     }
@@ -686,6 +696,137 @@ mod tests {
 
         prev.teardown(&mut element, &mut ctx);
         assert_eq!(torn.get(), 1, "the old widget is gone from the slot");
+    }
+
+    type SharedLog = Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// Logs `drop <tag>` when dropped.
+    struct DropLoggedWidget {
+        tag: char,
+        log: SharedLog,
+    }
+    impl Widget for DropLoggedWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::ZERO)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+    impl Drop for DropLoggedWidget {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(format!("drop {}", self.tag));
+        }
+    }
+
+    /// [`Logged`] with an element that also logs its drop.
+    struct DropLogged<const T: char>(SharedLog);
+    impl<const T: char> View<()> for DropLogged<T> {
+        type Element = DropLoggedWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> DropLoggedWidget {
+            self.0.borrow_mut().push(format!("build {T}"));
+            DropLoggedWidget {
+                tag: T,
+                log: Rc::clone(&self.0),
+            }
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut DropLoggedWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+        fn teardown(&self, _element: &mut DropLoggedWidget, _ctx: &mut BuildCtx<'_>) {
+            self.0.borrow_mut().push(format!("teardown {T}"));
+        }
+    }
+
+    #[test]
+    fn any_view_type_swap_drops_the_old_widget_after_building_the_new_one() {
+        let log = SharedLog::default();
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(DropLogged::<'a'>(Rc::clone(&log)));
+        let mut element = prev.build(&mut ctx);
+        let next = any(DropLogged::<'b'>(Rc::clone(&log)));
+        next.rebuild(&prev, &mut element, &mut ctx);
+
+        assert_eq!(
+            *log.borrow(),
+            ["build a", "teardown a", "build b", "drop a"]
+        );
+    }
+
+    #[test]
+    fn any_view_type_swap_whose_build_panics_drops_the_old_widget_once() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let log = SharedLog::default();
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(DropLogged::<'a'>(Rc::clone(&log)));
+        let mut element = prev.build(&mut ctx);
+        let next = any(BrokenBuild);
+        catch_unwind(AssertUnwindSafe(|| {
+            next.rebuild(&prev, &mut element, &mut ctx)
+        }))
+        .expect_err("the new view's build panics");
+        assert_eq!(*log.borrow(), ["build a", "teardown a", "drop a"]);
+        assert!((*element).downcast_mut::<SwapPlaceholder>().is_some());
+
+        prev.teardown(&mut element, &mut ctx);
+        drop(element);
+        assert_eq!(*log.borrow(), ["build a", "teardown a", "drop a"]);
+    }
+
+    /// A widget whose drop panics.
+    struct DropBombWidget;
+    impl Widget for DropBombWidget {
+        fn layout(&mut self, _ctx: &mut LayoutCtx, bc: &BoxConstraints) -> Size {
+            bc.constrain(Size::ZERO)
+        }
+        fn paint(&mut self, _ctx: &mut PaintCtx, _scene: &mut dyn PaintScene) {}
+    }
+    impl Drop for DropBombWidget {
+        fn drop(&mut self) {
+            panic!("the old widget's drop broke");
+        }
+    }
+
+    struct DropBomb;
+    impl View<()> for DropBomb {
+        type Element = DropBombWidget;
+        fn build(&self, _ctx: &mut BuildCtx<'_>) -> DropBombWidget {
+            DropBombWidget
+        }
+        fn rebuild(
+            &self,
+            _prev: &Self,
+            _element: &mut DropBombWidget,
+            _ctx: &mut BuildCtx<'_>,
+        ) -> ChangeFlags {
+            ChangeFlags::NONE
+        }
+    }
+
+    #[test]
+    fn any_view_type_swap_survives_a_panicking_drop_after_a_panicking_build() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(DropBomb);
+        let mut element = prev.build(&mut ctx);
+        let next = any(BrokenBuild);
+        // Returning at all is the assertion: a second panic while unwinding would abort.
+        catch_unwind(AssertUnwindSafe(|| {
+            next.rebuild(&prev, &mut element, &mut ctx)
+        }))
+        .expect_err("both panics are contained");
+        assert!((*element).downcast_mut::<SwapPlaceholder>().is_some());
     }
 
     #[test]
