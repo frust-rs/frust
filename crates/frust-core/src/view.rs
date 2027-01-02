@@ -282,19 +282,21 @@ impl<State: 'static, V: View<State>> ErasedView<State> for V {
                 .expect("erased element type matches its originating view");
             self.rebuild(prev, element, ctx)
         } else {
-            // Teardown comes first and the drop last: a replacement may claim in `build` what
-            // the old view gives up in `teardown` or the old widget releases in `Drop`. The
-            // build is caught so that drop never runs while unwinding, where its panic would
-            // abort. The placeholder holds the slot meanwhile: if the build or the drop
-            // panics, a later teardown of the old view finds another element type and does nothing.
+            // Teardown comes first and the drop last. A replacement may claim in `build` what
+            // the old view gives up in `teardown`, and adopt what the old widget, still alive,
+            // would release in `Drop`. The build is caught so that drop never runs while
+            // unwinding, where its panic would abort. The placeholder holds the slot during the
+            // build: if it panics, a later teardown of the old view finds another element type.
             prev.dyn_teardown(element, ctx);
             let old = std::mem::replace(element, Box::new(SwapPlaceholder));
-            let built = catch_unwind(AssertUnwindSafe(|| self.dyn_build(ctx)));
-            drop(old);
-            match built {
+            match catch_unwind(AssertUnwindSafe(|| self.dyn_build(ctx))) {
                 Ok(new) => *element = new,
-                Err(payload) => resume_unwind(payload),
+                Err(payload) => {
+                    drop(old);
+                    resume_unwind(payload)
+                }
             }
+            drop(old);
             ChangeFlags::LAYOUT | ChangeFlags::PAINT
         }
     }
@@ -824,6 +826,26 @@ mod tests {
         }))
         .expect_err("both panics are contained");
         assert!((*element).downcast_mut::<SwapPlaceholder>().is_some());
+    }
+
+    #[test]
+    fn any_view_type_swap_keeps_the_new_widget_when_the_old_drop_panics() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let log = SharedLog::default();
+        let mut counter = 0u64;
+        let mut ctx = BuildCtx::new(&mut counter);
+
+        let prev = any(DropBomb);
+        let mut element = prev.build(&mut ctx);
+        let next = any(DropLogged::<'b'>(Rc::clone(&log)));
+        catch_unwind(AssertUnwindSafe(|| {
+            next.rebuild(&prev, &mut element, &mut ctx)
+        }))
+        .expect_err("the old widget's drop panics");
+
+        assert!((*element).downcast_mut::<DropLoggedWidget>().is_some());
+        assert_eq!(*log.borrow(), ["build b"], "the unwind dropped nothing new");
     }
 
     #[test]
