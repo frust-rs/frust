@@ -117,19 +117,46 @@ request.constraint = Constraint::Schema(serde_json::json!({
 `LlmModel::embed` returns one normalised vector per text. It is a check for later work: it blocks,
 creates a context per call, and adds none of the prefixes some models expect.
 
+## Linking
+
+A desktop app needs nothing: cargo passes the link lines on. On iOS, Xcode links the app's static
+library, which carries no cargo link lines. The frust scaffold needs two more entries in **each** of
+the three `OTHER_LDFLAGS` lists (Debug, Release, Profile) of
+`ios/Runner.xcodeproj/project.pbxproj`, after `UIKit`:
+
+```
+					"-framework",
+					Accelerate,
+					"-lc++",
+```
+
+Without the first, `_vDSP_maxv` and nine other `vDSP` symbols are missing. Without the second, a
+project with a deployment target of 17.0 misses the C++ standard library. At the scaffold's 15.1 it
+links anyway, through Swift's compatibility libraries. Metal and Foundation come with the scaffold,
+and MetalKit is not needed. The app needs no environment variable and no entitlement.
+
+The model files are not part of the app. For the measurements they were copied into its container:
+
+```
+xcrun devicectl device copy to --device <udid> --domain-type appDataContainer \
+  --domain-identifier <bundle id> --source model.gguf --destination Documents/model.gguf
+```
+
 ## Platform status
 
 The times are for the gate prompt, which [Images](#images) explains: time to first token, then total.
-Desktop cells are ranges, phone cells are medians of three runs.
+The Linux cells are ranges, all others are medians of three runs.
 
 | Platform | Status | SmolVLM 500M, cold | SmolVLM 500M, cached | Qwen3.5 0.8B, cold | Qwen3.5 0.8B, cached |
 |---|---|---|---|---|---|
 | Linux x86_64, CPU | Measured, see below | 8.3 to 8.5 s, 9.3 to 9.6 s | 2.0 to 2.1 s, 2.7 to 2.8 s | 7.6 to 8.0 s, 8.7 to 9.2 s | 1.4 to 1.5 s, 2.7 to 2.8 s |
 | Android arm64-v8a, OnePlus 9 (LE2115), 8 GB, Android 15 | Measured, see [Android](#android) | 35.4 s, 38.5 s | 9.8 s, 11.9 s | 44.1 s, 47.8 s | 9.2 s, 13.0 s |
 | Android arm64-v8a, Pixel 4, 6 GB, Android 13 | Measured, see [Android](#android) | 53.5 s, 58.1 s | 14.9 s, 18.6 s | 61.1 s, 66.1 s | 13.1 s, 18.7 s |
-| iOS arm64, Metal | Pending | | | | |
+| iOS arm64, iPhone 13 mini, 4 GB, iOS 27.4, Metal | Measured, see [Apple](#apple) | 4.3 s, 5.9 s | 1.1 s, 2.2 s | 5.2 s, 7.4 s | 0.96 s, 3.2 s |
+| iOS Simulator, iPhone 17, iOS 27.2, CPU | Measured, see [Apple](#apple) | 5.4 s, 6.8 s | 1.8 s, 2.7 s | 5.5 s, 6.4 s | 1.2 s, 2.1 s |
+| macOS arm64, Apple M4, Metal | Measured, see [Apple](#apple) | 1.2 s, 1.7 s | 0.31 s, 0.65 s | 1.6 s, 2.3 s | 0.29 s, 1.0 s |
 
-Desktop row: Intel Core i5-12600, 94 GB RAM, Linux 6.18, llama.cpp `b13887`, 6 threads, release build,
+Linux row: Intel Core i5-12600, 94 GB RAM, Linux 6.18, llama.cpp `b13887`, 6 threads, release build,
 January 2027. The language model is Qwen2.5 0.5B Instruct Q4_K_M. A range covers two runs.
 
 | Measurement | Linux x86_64, CPU |
@@ -265,6 +292,84 @@ tokens per second in a minute away. The Pixel 4 fell from 35 to 0.2, with up to 
 tokens, for the 13 minutes of the test. Neither system stopped or killed the app, but Android may
 freeze a cached app, and may kill a large one early. Cancel when the app leaves the
 screen, or expect to wait.
+
+### Apple
+
+llama.cpp `b13887`, January 2027, release builds with the frust scaffold's release profile, medians
+of three runs. The iPhone is a 13 mini (iPhone14,4, A15, 4 GB, iOS 27.4) running an app made with
+`frust create`, with 3 threads (the default, half of its processors). The Mac is an Apple M4 with 5
+threads, and the Simulator is an iPhone 17 on iOS 27.2 on that Mac. "Metal" is every layer and the
+projector on the GPU, "CPU" is `GpuLayers::None`.
+
+`GpuLayers::Auto` is Metal on macOS and on iOS devices, and the CPU on the iOS Simulator. There
+Metal starts (`Apple iOS simulator GPU`), but loading the projector traps in `newBufferWithLength`,
+and the 260K story model produces 200 tokens of empty text.
+
+| SmolVLM 500M Instruct, Q8_0 | iPhone, Metal | iPhone, CPU | macOS, Metal | macOS, CPU | Simulator, CPU |
+|---|---|---|---|---|---|
+| Image encode time | 0.84 s | 8.0 s | 0.25 s | 1.0 s | 1.1 s |
+| Short question, one image: time to first token | 0.89 s | 7.1 s | 0.28 s | 1.1 s | 1.2 s |
+| Gate prompt cold: time to first token | 4.3 s | 53.5 s | 1.2 s | 5.7 s | 5.4 s |
+| Gate prompt cold: total | 5.9 s | 58.9 s | 1.7 s | 6.9 s | 6.8 s |
+| Gate prompt cached: time to first token | 1.1 s | 12.9 s | 0.31 s | 1.8 s | 1.8 s |
+| Gate prompt cached: total | 2.2 s | 16.6 s | 0.65 s | 2.6 s | 2.7 s |
+| With a second image: time to first token | 1.1 s | 13.2 s | 0.32 s | 1.8 s | 1.9 s |
+| With a second image: total | 2.2 s | 17.4 s | 0.67 s | 2.8 s | 3.0 s |
+| Gate prompt: generation, tokens per second | 39 to 42 | 12 to 13 | 132 to 135 | 51 to 58 | 46 to 54 |
+| Peak memory footprint of the app | 631 MiB | 652 MiB | 615 MiB | 957 MiB | 917 MiB |
+
+| Qwen3.5 0.8B, Q4_0 | iPhone, Metal | iPhone, CPU | macOS, Metal | macOS, CPU | Simulator, CPU |
+|---|---|---|---|---|---|
+| Image encode time | 0.35 s | 4.8 s | 0.11 s | 0.50 s | 0.56 s |
+| Short question, one image: time to first token | 0.88 s | 11.7 s | 0.26 s | 0.94 s | 0.93 s |
+| Gate prompt cold: time to first token | 5.2 s | 89.5 s | 1.6 s | 5.7 s | 5.5 s |
+| Gate prompt cold: total | 7.4 s | 94.0 s | 2.3 s | 6.6 s | 6.4 s |
+| Gate prompt cached: time to first token | 0.96 s | 14.3 s | 0.29 s | 1.2 s | 1.2 s |
+| Gate prompt cached: total | 3.2 s | 19.2 s | 1.0 s | 2.1 s | 2.1 s |
+| With a second image: time to first token | 1.8 s | 26.6 s | 0.54 s | 2.2 s | 2.2 s |
+| With a second image: total | 4.1 s | 31.5 s | 1.3 s | 3.1 s | 3.2 s |
+| Gate prompt: generation, tokens per second | 33 to 34 | 16 to 17 | 103 | 85 to 87 | 82 to 83 |
+| Peak memory footprint of the app | 539 MiB | 584 MiB | 566 MiB | 1,089 MiB | 983 MiB |
+
+- The evaluated and reused token counts are those of the Linux table above.
+- Greedy answers to the cold gate prompt are the same text in every column. Elsewhere a close pick
+  can differ: to the request with two images, the CPU of the Mac and of the Simulator gives other
+  numbers than Metal and the iPhone, and Qwen3.5's other replies vary by a few characters.
+- The iPhone's CPU figures are slow and drift with heat (SmolVLM cold: 35.7 to 57.7 s). The iOS
+  device build targets `apple-a7`, without dot product or 16-bit float arithmetic
+  ([sys/README.md](sys/README.md)); a build for newer cores was not measured.
+- The first load on the iPhone spent 16 s while Metal compiled ggml's shaders from source. Later
+  loads of SmolVLM took about 1 s.
+- The app was never killed for memory: at most 652 MiB of the 2,091 MiB iOS offered it. The
+  footprint leaves out clean pages of mapped model files. The `increased-memory-limit` entitlement
+  was not tried: no developer account was signed in.
+
+Time from `cancel()` to `Cancelled`, median and maximum. The prompt is 2,001 tokens.
+
+| SmolVLM 500M | During the prompt | During the image encoder | During the reply |
+|---|---|---|---|
+| iPhone, Metal | 141 ms, 264 ms | 13 ms, 19 ms | 4 ms, 12 ms |
+| iPhone, CPU | 8 ms, 25 ms | 43 ms, 192 ms | 1 ms, 1 ms |
+| macOS, Metal | 28 ms, 58 ms | 1 ms, 19 ms | 2 ms, 5 ms |
+| macOS, CPU | 1 ms, 6 ms | 4 ms, 14 ms | under 1 ms |
+
+All stay far below a second, so prompts are still evaluated 256 tokens at a time.
+
+**In the background** iOS suspends an app soon after it leaves the screen, and the generation simply goes on
+when the app returns: after 5 s in another app it ran to its end, twice, with nothing to recover. An
+app that keeps running there, here with `beginBackgroundTask`, may not use the GPU. The request ends
+with `Event::Error`, and llama.cpp logs:
+
+```
+ggml_metal_synchronize: error: command buffer 0 failed with status 5
+error: Insufficient Permission (to submit GPU work from background) (00000006:kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted)
+ggml_metal_graph_compute: backend is in error state from a previous command buffer failure - recreate the backend to recover
+```
+
+The session stays broken after the app returns. Drop it and make a new one: the model does not need
+to be loaded again. Both runs failed during the reply. A failure inside the image encoder was not
+tried; the projector has its own Metal state, so that may need the model loaded again. Cancel before
+the app leaves the screen.
 
 ## Tests
 

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use crate::ffi::{Context, ContextParams, Evaluated, Model, Projector};
 use crate::{ChatMessage, LlmError, chat};
 
-/// How many of a model's layers run on the GPU.
+/// How many of a model's layers run on the GPU. With none, `Count(0)` included, nothing does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpuLayers {
-    /// All on Apple targets, none elsewhere.
+    /// All on macOS and on iOS devices; none on the iOS Simulator and elsewhere.
     #[default]
     Auto,
     None,
@@ -20,8 +20,14 @@ pub enum GpuLayers {
 impl GpuLayers {
     /// llama.cpp's encoding, where a negative number means all.
     fn count(self) -> i32 {
+        // Measured with SmolVLM 500M and the gate prompt, January 2027, time to first token cold
+        // and cached: on an iPhone 13 mini 4.3 s and 1.1 s on Metal against 53.5 s and 12.9 s on
+        // the CPU; on an Apple M4 running macOS 1.2 s and 0.3 s against 5.7 s and 1.8 s. The iOS
+        // Simulator's Metal cannot load the vision projector (the process traps in
+        // `newBufferWithLength`), and its text output is empty where the CPU's is a story.
+        let metal = cfg!(all(target_vendor = "apple", not(target_abi = "sim")));
         match self {
-            GpuLayers::Auto if cfg!(target_vendor = "apple") => -1,
+            GpuLayers::Auto if metal => -1,
             GpuLayers::Auto | GpuLayers::None => 0,
             GpuLayers::All => -1,
             GpuLayers::Count(count) => i32::from(count),

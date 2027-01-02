@@ -44,6 +44,12 @@ impl Model {
         // SAFETY: takes no arguments and returns plain data.
         let mut params = unsafe { sys::llama_model_default_params() };
         params.n_gpu_layers = gpu_layers;
+        // With no layers on the GPU, llama.cpp still sends it the large batches of CPU layers
+        // whose weights are in host memory. An empty device list keeps the GPU out altogether.
+        let mut no_devices = [ptr::null_mut()];
+        if gpu_layers == 0 {
+            params.devices = no_devices.as_mut_ptr();
+        }
         params.load_mode = if use_mmap {
             sys::LLAMA_LOAD_MODE_MMAP
         } else {

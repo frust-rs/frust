@@ -62,9 +62,23 @@ Static archives, in this order: `mtmd`, `llama`, `vendor-hash`, `vendor-wuffs`, 
 
 | Target | System libraries |
 |---|---|
-| macOS, iOS | the Foundation, Metal, MetalKit and Accelerate frameworks, and `c++` |
+| macOS, iOS | the Foundation, Metal, MetalKit and Accelerate frameworks, `c++`, and clang's runtime |
 | Android | `c++_static` and `c++abi` from the NDK, linked statically |
 | Linux | `stdc++` |
+
+Clang's runtime is `libclang_rt.osx.a`, `libclang_rt.ios.a` or `libclang_rt.iossim.a`, found with
+`xcrun clang --print-resource-dir`. ggml-metal's `@available` checks need it for
+`__isPlatformVersionAtLeast`: rustc links without it, and a build with fat LTO, as the frust
+scaffold's release profile has, drops the copy in Rust's `std`. It is not bundled into a
+`staticlib`.
+
+An Xcode project that links such a `staticlib` needs the lines in
+[the crate's README](../README.md#linking), because the link lines above do not reach Xcode. A plain
+`cargo build` for iOS also needs `IPHONEOS_DEPLOYMENT_TARGET=15.1` (the scaffold's Xcode phase
+exports it): without it rustc links for iOS 10 and `___chkstk_darwin` is missing.
+
+The iOS device build sets no CPU flags, so its CPU code targets the compiler's baseline for iOS
+(`apple-a7`), without dot product or 16-bit float arithmetic.
 
 On Android the C++ runtime is static, so an app packages no `libc++_shared.so`: the finished library
 needs only system libraries. `build.rs` copies the two archives out of the NDK first, because their

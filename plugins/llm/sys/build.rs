@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The iOS deployment target of the frust iOS scaffold
 /// (`crates/frust-drive/templates/app/ios.tmpl`), used when `IPHONEOS_DEPLOYMENT_TARGET` is unset.
@@ -150,6 +151,7 @@ fn main() {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }
             println!("cargo:rustc-link-lib=c++");
+            link_clang_runtime(&os, &target);
         }
     }
 }
@@ -173,8 +175,7 @@ fn ios(config: &mut cmake::Config, target: &str) {
         "x86_64" => "x86_64",
         other => panic!("frust-llm-sys does not support iOS on `{other}`"),
     };
-    // The Intel simulator triple carries no `-sim` suffix.
-    let simulator = target.ends_with("-sim") || arch == "x86_64";
+    let simulator = is_simulator(target);
     config
         .define("CMAKE_SYSTEM_NAME", "iOS")
         .define("CMAKE_SYSTEM_PROCESSOR", arch)
@@ -244,6 +245,45 @@ fn ndk() -> PathBuf {
         ndk.display()
     );
     ndk
+}
+
+/// The Intel simulator triple carries no `-sim` suffix.
+fn is_simulator(target: &str) -> bool {
+    target.ends_with("-sim") || target.starts_with("x86_64")
+}
+
+/// Links clang's runtime, for the `__isPlatformVersionAtLeast` behind ggml-metal's `@available`
+/// checks. rustc links with `-nodefaultlibs`, and fat LTO can drop the copy in `std` before the
+/// archives ask for it.
+///
+/// `-bundle` leaves it out of a `staticlib`: Xcode links its own.
+fn link_clang_runtime(os: &str, target: &str) {
+    let platform = match os {
+        "macos" => "osx",
+        _ if is_simulator(target) => "iossim",
+        _ => "ios",
+    };
+    // `DEVELOPER_DIR` selects the Xcode whose clang answers.
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    let output = Command::new("xcrun")
+        .args(["clang", "--print-resource-dir"])
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run xcrun clang: {error}"));
+    assert!(
+        output.status.success(),
+        "`xcrun clang --print-resource-dir` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let resources = String::from_utf8_lossy(&output.stdout);
+    let directory = Path::new(resources.trim()).join("lib/darwin");
+    let file = format!("libclang_rt.{platform}.a");
+    assert!(
+        directory.join(&file).is_file(),
+        "no {file} under {}",
+        directory.display()
+    );
+    println!("cargo:rustc-link-search=native={}", directory.display());
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.{platform}");
 }
 
 /// Links the NDK's static C++ runtime.
