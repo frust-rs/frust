@@ -25,6 +25,12 @@ rebuild pass.
     `any(any(v))` is one box. Authoring code writes `any()` only where branches of different
     concrete types must unify; widget APIs take `V: View<State>` and erase internally (see
     WIDGETS_ARCHITECTURE.md's *Erasure at the API Boundary*).
+  - **A type swap drops the old widget last.** Rebuilt as a different concrete type, the old widget
+    is torn down, the new view is built, then the old widget is dropped (also when the build
+    panics). The old widget is alive while the new view builds, so a replacement can claim what the
+    old view gives up in `teardown` and adopt what the old widget would release in `Drop`. An
+    exclusive claim is given up in `teardown`; a release in `Drop` runs after the replacement's
+    build and must check that it still owns what it releases.
   - **Child lists are sequences, erased once inside the container.** `ViewSeq<State, M>`
     (`frust-core`, re-exported as `frust::ViewSeq`) is implemented by a single `View`, a tuple of up
     to 12 views (nest tuples beyond 12), `Vec<V>`, `[V; N]`, `Option<V>` (`None` drops its slot,

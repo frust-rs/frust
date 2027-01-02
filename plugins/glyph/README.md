@@ -26,8 +26,10 @@ custom height and radius is `glyph_search_field(..).height(..).corner_radius(..)
 
 `app_bar` takes `fill(Color)` for a bar that blends with a page on another surface role; the
 selection wash and the elevated shadow composite over it, and the banner strip below the bar is not
-filled. `tab_chips` takes `style(TabChipStyle::Detached)` for separate chips with a border, a corner
-radius, a gap between them, a raised selected fill and no top line. The default is unchanged.
+filled. `tab_chips` takes `style(TabChipStyle::Detached)` for separate rounded chips with a 1 px
+`outline` border and 8 px gaps, where the selected chip has a border in the selection tone's colour
+(`on_surface` under `Neutral`, `primary` under `Accent`), a translucent `on_surface` fill and no top
+line, and the focus ring is 2 px. The default is unchanged.
 
 It is built on the `frust` facade's public `authoring` surface only. Applications
 depend on `frust-glyph` directly, next to `frust`; the facade does not re-export it.
