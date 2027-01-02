@@ -369,8 +369,9 @@ impl<State: 'static> TabChipsView<State> {
     /// one press. `details.local_position` is the `Up`'s position in the
     /// strip's own coordinates and `details.modifiers` the modifiers held at
     /// the `Up`, so an app can open a context menu at the click. It selects
-    /// nothing and opens no pointer capture. A record fires only for the `Up` of the same press: any newer pointer `Down` anywhere
-    /// invalidates it, so a press released off the strip never fires.
+    /// nothing and opens no pointer capture. A record fires only for the `Up`
+    /// of the same press: any newer pointer `Down` anywhere invalidates it, so
+    /// a press released off the strip never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
     /// to offer the same menu another way.
@@ -3018,8 +3019,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_themed_detached_strip_takes_its_fill_borders_and_radius_from_the_theme() {
+    /// Sentinel scheme colours for a themed detached strip, so each painted
+    /// colour names the role it came from.
+    struct Sentinels {
+        theme: Theme,
+        outline: Color,
+        variant: Color,
+        on_surface: Color,
+        primary: Color,
+        container: Color,
+    }
+
+    fn sentinels() -> Sentinels {
         let outline = Color::from_rgb8(0x12, 0x34, 0x56);
         let variant = Color::from_rgb8(0x23, 0x45, 0x67);
         let on_surface = Color::from_rgb8(0x34, 0x56, 0x78);
@@ -3034,6 +3045,35 @@ mod tests {
             scheme.surface_container_high = container;
         }
         theme.shape.small = 9.0;
+        Sentinels {
+            theme,
+            outline,
+            variant,
+            on_surface,
+            primary,
+            container,
+        }
+    }
+
+    /// Every colour of the rects and outlines `rec` holds.
+    fn painted(rec: &Shapes) -> impl Iterator<Item = Color> + '_ {
+        rec.rects
+            .iter()
+            .map(|s| s.2)
+            .chain(rec.rounded.iter().map(|s| s.3))
+            .chain(rec.strokes.iter().map(|s| s.3))
+    }
+
+    #[test]
+    fn a_themed_detached_strip_takes_its_fill_borders_and_radius_from_the_theme() {
+        let Sentinels {
+            theme,
+            outline,
+            variant,
+            on_surface,
+            primary,
+            container,
+        } = sentinels();
         for (tone, line) in [
             (SelectionTone::Accent, primary),
             (SelectionTone::Neutral, on_surface),
@@ -3045,13 +3085,8 @@ mod tests {
             let fill = with_alpha(on_surface, 0.10);
             assert_eq!(rec.rounded, vec![(r.origin(), r.size(), 9.0, fill)]);
             assert_eq!(rec.strokes, borders(&w, 9.0, 0, line, outline), "{tone:?}");
-            let painted = rec
-                .rects
-                .iter()
-                .map(|s| s.2)
-                .chain(rec.rounded.iter().map(|s| s.3))
-                .chain(rec.strokes.iter().map(|s| s.3));
-            for color in painted {
+            assert!(rec.rects.is_empty(), "no top line: {tone:?}");
+            for color in painted(&rec) {
                 assert!(color != container && color != variant, "{tone:?}");
             }
         }
@@ -3097,6 +3132,59 @@ mod tests {
                     "{tone:?} chip {chip}"
                 );
                 assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+            }
+        }
+    }
+
+    #[test]
+    fn a_themed_detached_focus_ring_takes_the_tones_line_colour() {
+        let Sentinels {
+            theme,
+            variant,
+            on_surface,
+            primary,
+            container,
+            ..
+        } = sentinels();
+        for (tone, line) in [
+            (SelectionTone::Accent, primary),
+            (SelectionTone::Neutral, on_surface),
+        ] {
+            let view = move || detached(3).selected(Some(1)).selection_tone(tone);
+            let mut probe = build(&view());
+            layout_w(&mut probe, Some(&theme), 600.0);
+            let mut logic = move |_: &mut Log| view();
+            let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+            root.set_theme(Box::new(theme.clone()));
+            let mut state = Log::default();
+            root.rebuild(&mut logic, &mut state);
+            let mut tcx = TextContext::new();
+            root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+            root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+            // The cursor starts on the selected chip; Right moves it off.
+            for (chip, press_right) in [(1, false), (2, true)] {
+                if press_right {
+                    root.event(&mut state, &key(Key::Named(NamedKey::ArrowRight)));
+                }
+                let mut rec = Shapes::default();
+                root.paint(&mut rec, FrameTime::ZERO);
+                let r = probe.chip_rect(chip);
+                let path = RoundedRect::new(1.0, 1.0, r.width() - 1.0, r.height() - 1.0, 8.0)
+                    .to_path(PATH_TOLERANCE);
+                let rings: Vec<_> = rec.strokes.iter().filter(|s| s.2 == 2.0).collect();
+                assert_eq!(
+                    rings,
+                    vec![&(r.origin(), path, 2.0, line)],
+                    "{tone:?} chip {chip}"
+                );
+                assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+                for color in painted(&rec) {
+                    assert!(
+                        color != container && color != variant,
+                        "{tone:?} chip {chip}"
+                    );
+                }
             }
         }
     }
