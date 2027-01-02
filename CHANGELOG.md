@@ -95,7 +95,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   `$(PRODUCT_NAME)`, which system prompts show as "Runner".
 - `frust-glyph`: `AppBarView::fill` replaces the app bar's base fill.
 - `frust-glyph`: `TabChipStyle` and `TabChipsView::style`; `TabChipStyle::Detached` draws separate,
-  bordered chips. The default is unchanged.
+  bordered chips and marks the selected one with a border in the selection tone's colour and a
+  translucent fill, so it shows on a sheet. The default is unchanged.
 - `frust-file-dialogs`: `FolderGrant::added_access` and `AddedAccess` report what a folder pick
   newly took, and `FolderGrant::release_added_write` gives back only the write access of it.
 - `frust-widgets` and the facade: `SemanticsView::live` marks a live region, with the `Live`
@@ -260,7 +261,8 @@ share one version. Or commit `Cargo.lock` and read the Breaking block before run
   Android phone; the iOS shell has the same change and has not been checked on a device.
 - `frust-core`: a view rebuilt as a different type whose new build panics no longer has its old
   widget torn down twice. This covers an `AnyView` type swap, in unwinding builds only; an `Either`
-  arm swap can still see a second, contained teardown.
+  arm swap can still see a second, contained teardown. On an `AnyView` type swap the old widget is
+  torn down before the new view builds and dropped after the build returns.
 - `frust-material`: the time picker dial now keeps a drag inside a scroll view once the drag has
   passed the touch slop. A drag that first crosses the slop along the scroll view's own axis is
   still the scroll view's.
