@@ -21,7 +21,7 @@ tag="${1:-}"
 [[ "$tag" =~ ^b[0-9]+$ ]] || die "usage: bump.sh <bTAG>, for example bump.sh b13887"
 # Without this check, git would run in the surrounding repository.
 [ -e "$upstream/.git" ] ||
-  die "the submodule is missing; run: git submodule update --init --depth 1 plugins/llm/sys/llama.cpp"
+  die "the submodule is missing; run: git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp"
 [ -z "$(git -C "$upstream" status --porcelain)" ] || die "the submodule has local changes"
 
 git -C "$upstream" fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"

@@ -12,7 +12,7 @@ once, then run every command from `plugins/llm`. [sys/README.md](sys/README.md) 
 tools and the supported targets.
 
 ```
-git submodule update --init --depth 1 plugins/llm/sys/llama.cpp   # from the repository root
+git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp   # from the repository root
 ```
 
 ## Generate text

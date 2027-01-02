@@ -2,3 +2,4 @@
 	path = plugins/llm/sys/llama.cpp
 	url = https://github.com/ggml-org/llama.cpp
 	shallow = true
+	update = none

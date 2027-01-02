@@ -23,8 +23,12 @@ building Frust never compiles llama.cpp. Run its commands from `plugins/llm`.
 Initialise the submodule once per checkout, from the repository root:
 
 ```
-git submodule update --init --depth 1 plugins/llm/sys/llama.cpp
+git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp
 ```
+
+`.gitmodules` marks the submodule `update = none`, so a recursive clone and cargo, when an app
+depends on a frust crate by git, skip it. That is why the command carries `--checkout`: without it
+git skips the submodule too.
 
 The build needs CMake and a C++17 compiler, plus Xcode for iOS or the Android NDK for Android. It
 uses no network and never runs git.

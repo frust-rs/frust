@@ -65,7 +65,7 @@ fn main() {
     assert!(
         source.join("CMakeLists.txt").is_file(),
         "the llama.cpp submodule is missing; from the repository root run: \
-         git submodule update --init --depth 1 plugins/llm/sys/llama.cpp"
+         git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp"
     );
 
     let target = var("TARGET");

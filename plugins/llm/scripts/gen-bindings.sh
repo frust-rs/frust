@@ -46,7 +46,7 @@ read_const() {
 }
 
 [ -f "$upstream/include/llama.h" ] ||
-  die "the submodule is missing; run: git submodule update --init --depth 1 plugins/llm/sys/llama.cpp"
+  die "the submodule is missing; run: git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp"
 
 tag="$(read_const LLAMA_CPP_TAG)"
 commit="$(read_const LLAMA_CPP_COMMIT)"

@@ -39,8 +39,9 @@ output.
   feature only needs a `cc`-compatible C toolchain.
 - **`plugins/llm`** (a standalone workspace, under a feasibility gate): CMake, a C++17 compiler
   (plus Xcode for iOS or the NDK for Android) and its git submodule, from the repository root
-  `git submodule update --init --depth 1 plugins/llm/sys/llama.cpp`. The root `cargo build
-  --workspace` needs none of these and works with the submodule uninitialised. Its gates run from
+  `git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp`. The root
+  `cargo build --workspace` needs none of these and works with the submodule uninitialised (it is
+  marked `update = none`, so cargo and recursive clones skip it). Its gates run from
   `plugins/llm` ([README](../../plugins/llm/README.md) § Tests). The llama.cpp tag is a frust-owned
   pin: it moves only through `plugins/llm/scripts/bump.sh` and the crate's own tests
   ([sys/README.md](../../plugins/llm/sys/README.md) § Moving the pin).
