@@ -282,16 +282,13 @@ impl<State: 'static, V: View<State>> ErasedView<State> for V {
                 .expect("erased element type matches its originating view");
             self.rebuild(prev, element, ctx)
         } else {
-            // The old widget is torn down first: a replacement may claim in `build` what the
-            // old view gives up in `teardown`. It is dropped only after the new build has
-            // returned: a replacement may also take over in `build` what the old widget
-            // releases in `Drop`. The placeholder holds the slot meanwhile, so if the build or
-            // that drop panics, a later teardown of the old view on this slot finds another
-            // element type and does nothing.
+            // Teardown comes first and the drop last: a replacement may claim in `build` what
+            // the old view gives up in `teardown` or the old widget releases in `Drop`. The
+            // build is caught so that drop never runs while unwinding, where its panic would
+            // abort. The placeholder holds the slot meanwhile: if the build or the drop
+            // panics, a later teardown of the old view finds another element type and does nothing.
             prev.dyn_teardown(element, ctx);
             let old = std::mem::replace(element, Box::new(SwapPlaceholder));
-            // Caught so that `old` is not dropped while unwinding, where a panic from its
-            // `Drop` would abort the process.
             let built = catch_unwind(AssertUnwindSafe(|| self.dyn_build(ctx)));
             drop(old);
             match built {
