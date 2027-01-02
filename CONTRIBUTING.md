@@ -21,6 +21,9 @@ cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings 
 The standalone example workspaces (for instance `examples/huddle`) are excluded from the root
 graph and have their own gates, run from their own directories; docs/DEVELOPMENT.md lists them.
 
+The repository has one optional git submodule (llama.cpp, used only by `plugins/llm`); a normal
+clone does not need it.
+
 Run `scripts/install-hooks.sh` once after cloning to install the repository's git hooks.
 
 ## Branching
