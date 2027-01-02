@@ -36,9 +36,10 @@ use frust::{
 };
 use frust_glyph::{
     BadgeVariant, GlyphDockMode, GlyphDockSide, GlyphKbdSize, GlyphPopoverHandle, GlyphSheetSide,
-    PaletteItem, command_palette, glyph_dialog, glyph_docked, glyph_kbd, glyph_popover,
-    glyph_sheet, glyph_side_sheet, section_header, show_command_palette, show_glyph_dialog,
-    show_glyph_popover, show_glyph_sheet, show_glyph_side_sheet,
+    PaletteItem, TabChipStyle, command_palette, glyph_dialog, glyph_docked, glyph_kbd,
+    glyph_popover, glyph_sheet, glyph_side_sheet, section_header, show_command_palette,
+    show_glyph_dialog, show_glyph_popover, show_glyph_sheet, show_glyph_side_sheet, tab_chip,
+    tab_chips,
 };
 
 use super::anchor::{anchor_reporter, named_anchor};
@@ -788,15 +789,40 @@ fn sheet_row(glyph: &str, label: &str) -> FlexChild<CatalogState> {
     )
 }
 
-/// The sheet's content: a heading, the four pane-picker rows, and a Close
-/// button that pops the navigator — in addition to the sheet's own scrim
-/// tap/handle drag/Escape/back dismiss vectors.
+/// The sheet's chip labels, unique on the page.
+const SHEET_CHIPS: [&str; 3] = ["editor", "monitor", "follow"];
+
+/// A detached chip strip on the sheet's own panel, which is where the selected
+/// chip has to stand out.
+struct SheetTabChips;
+
+impl Component for SheetTabChips {
+    /// The selected chip.
+    type State = usize;
+
+    fn init(&self) -> usize {
+        0
+    }
+
+    fn build(&self, selected: &mut usize) -> impl View<usize> {
+        tab_chips(SHEET_CHIPS.map(tab_chip::<usize>).into())
+            .style(TabChipStyle::Detached)
+            .selected(Some(*selected))
+            .on_select(|selected: &mut usize, i| *selected = i)
+    }
+}
+
+/// The sheet's content: a heading, the four pane-picker rows, a detached chip
+/// strip, and a Close button that pops the navigator — in addition to the
+/// sheet's own scrim tap/handle drag/Escape/back dismiss vectors.
 fn sheet_body(nav: NavigatorController<CatalogState>) -> impl View<CatalogState> {
     let mut children: Vec<FlexChild<CatalogState>> = vec![
         inflexible(text("Pane picker".to_string()).size(13.5)),
         inflexible(SizedBox(None, Some(12.0))),
     ];
     children.extend(SHEET_ROWS.iter().map(|(g, label)| sheet_row(g, label)));
+    children.push(inflexible(SizedBox(None, Some(8.0))));
+    children.push(inflexible(component(SheetTabChips)));
     children.push(inflexible(SizedBox(None, Some(8.0))));
     children.push(inflexible(
         button("Close", move |_: &mut CatalogState| nav.pop())
@@ -1117,7 +1143,7 @@ mod tests {
     use kurbo::Size;
     use reactive_graph::owner::Owner;
 
-    use super::{OverlaysDemo, demo_state, edge_pan_dock_demo};
+    use super::{OverlaysDemo, SHEET_CHIPS, demo_state, edge_pan_dock_demo};
     use crate::CatalogState;
 
     fn pointer(phase: PointerPhase, x: f64, y: f64) -> InputEvent {
@@ -1279,5 +1305,68 @@ mod tests {
             &["View options"],
             &["Line numbers", "Minimap", "Sort by, Name"],
         );
+    }
+
+    #[test]
+    fn selecting_a_chip_in_the_sheet_updates_the_selection() {
+        // The navigator listens for back presses, which other tests raise.
+        let _back = crate::tests::back_press_lock();
+        let _ = ReactiveRuntime::init(std::sync::Arc::new(|| {}));
+        let owner = Owner::new();
+        owner.set();
+        let mut tcx = TextContext::new();
+        let mut state = CatalogState::new();
+        let nav = state.nav.clone();
+        let mut root: RenderRoot<CatalogState, AnyView<CatalogState>> = RenderRoot::new();
+        let mut logic = move |_: &mut CatalogState| {
+            let page_nav = nav.clone();
+            // erasure: keep the RenderRoot root type is AnyView, shared by every page test
+            any(navigator(&nav, move || {
+                let mut page_state = CatalogState::new();
+                page_state.nav = page_nav.clone();
+                crate::pages::current(5, &page_state)
+            }))
+        };
+        let mut t_ms = 0;
+        // Frames far enough apart that every transition lands.
+        let mut settle = |root: &mut RenderRoot<CatalogState, AnyView<CatalogState>>,
+                          state: &mut CatalogState| {
+            for _ in 0..6 {
+                t_ms += 2_000;
+                root.rebuild(&mut logic, state);
+                let tcx_any: &mut dyn Any = &mut tcx;
+                root.layout_with_text(Size::new(900.0, 4000.0), tcx_any);
+                root.paint(&mut NullScene, FrameTime::from_nanos(t_ms * 1_000_000));
+            }
+            root.semantics().nodes
+        };
+        let tap = |root: &mut RenderRoot<CatalogState, AnyView<CatalogState>>,
+                   state: &mut CatalogState,
+                   at: Point| {
+            root.event(state, &pointer(PointerPhase::Down, at.x, at.y));
+            root.event(state, &pointer(PointerPhase::Up, at.x, at.y));
+        };
+        macro_rules! node {
+            ($nodes:expr, $label:expr) => {{
+                let (_, node) = $nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some($label))
+                    .unwrap_or_else(|| panic!("nothing labelled {:?}", $label));
+                let b = node.bounds().expect("node bounds");
+                let centre = Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                (node.is_selected() == Some(true), centre)
+            }};
+        }
+
+        let nodes = settle(&mut root, &mut state);
+        tap(&mut root, &mut state, node!(nodes, "Bottom sheet").1);
+        let nodes = settle(&mut root, &mut state);
+        let before = SHEET_CHIPS.map(|label| node!(nodes, label));
+        assert_eq!(before.map(|(selected, _)| selected), [true, false, false]);
+
+        tap(&mut root, &mut state, before[2].1);
+        let nodes = settle(&mut root, &mut state);
+        let after = SHEET_CHIPS.map(|label| node!(nodes, label).0);
+        assert_eq!(after, [false, false, true]);
     }
 }

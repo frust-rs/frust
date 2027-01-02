@@ -9,10 +9,12 @@
 //!
 //! That is the default [`TabChipStyle::Attached`] row.
 //! [`TabChipStyle::Detached`], set through [`TabChipsView::style`], draws
-//! separate chips instead: each has a 1px `outline_variant` border and the
-//! theme's small corner radius, an 8px gap replaces the hairline, and the
-//! selected chip is marked by a raised `surface_container_high` fill with no
-//! top line. The gap belongs to no chip.
+//! separate chips instead: each has the theme's small corner radius and a 1px
+//! `outline` border, and an 8px gap replaces the hairline. The selected chip has
+//! no top line: it is marked by a 10% `on_surface` fill, which shows on any
+//! surface beneath the strip, and by a border in the [`SelectionTone`]'s line
+//! colour (`on_surface` under `Neutral`, `primary` under `Accent`). The focus
+//! ring is 2px in that same colour, inside the chip. The gap belongs to no chip.
 //!
 //! Controlled: `on_select(index)` and `on_close(index)` only report; the app
 //! feeds `selected` and the tab list back. A press on a chip's close target (a
@@ -101,6 +103,11 @@ const HOVER_WASH_ALPHA: f32 = 0.04;
 const PRESS_WASH_ALPHA: f32 = 0.08;
 /// The keyboard-focus ring's stroke width.
 const FOCUS_RING_W: f64 = 1.0;
+/// The keyboard-focus ring's stroke width on a detached chip, wider than the
+/// border it covers.
+const DETACHED_FOCUS_RING_W: f64 = 2.0;
+/// A selected detached chip's fill alpha over `on_surface`.
+const DETACHED_SELECTED_ALPHA: f32 = 0.10;
 /// The per-node id of the "Close" custom action.
 const CLOSE_ACTION_ID: i32 = 1;
 
@@ -112,21 +119,27 @@ const LABEL_FG: Color = Color::from_rgb8(0xf2, 0xea, 0xd9); // on_surface
 const MUTED_FG: Color = Color::from_rgb8(0xa3, 0x9c, 0x88); // on_surface_variant
 const DIVIDER: Color = Color::from_rgb8(0x2a, 0x2d, 0x33); // outline_variant
 const NEUTRAL_RING: Color = Color::from_rgb8(0x3e, 0x3f, 0x44); // outline
-const RAISED_FILL: Color = Color::from_rgb8(0x1e, 0x23, 0x30); // surface_container_high
 
-/// The resolved colours: `surface_dim` fill (`surface_container_high` for a
-/// detached chip), `on_surface` selected label and wash base, `on_surface_variant` labels, index and close mark,
-/// `outline_variant` hairline and detached border. The selected chip's top line and the focus ring
-/// follow the [`SelectionTone`]: both `primary` under `Accent`; `on_surface`
-/// and `outline` under `Neutral`.
+/// The resolved colours. `on_surface` is the selected label and the base of the
+/// washes; `on_surface_variant` is the other labels, the index and the close
+/// mark. `line` follows the [`SelectionTone`]: `primary` under `Accent`,
+/// `on_surface` under `Neutral`.
+///
+/// An attached strip fills the selected chip with `surface_dim`, draws its top
+/// line in `line`, its focus ring in `ring` (`primary` under `Accent`, `outline`
+/// under `Neutral`) and its hairlines in `outline_variant`.
+///
+/// A detached strip borders an unselected chip in `outline` under either tone,
+/// borders the selected chip and draws the focus ring in `line`, and fills the
+/// selected chip with `on_surface` at [`DETACHED_SELECTED_ALPHA`].
 struct Palette {
     fill: Color,
-    raised: Color,
     line: Color,
     ring: Color,
     label: Color,
     muted: Color,
     divider: Color,
+    border: Color,
 }
 
 fn palette(theme: Option<&Theme>, tone: SelectionTone) -> Palette {
@@ -136,22 +149,22 @@ fn palette(theme: Option<&Theme>, tone: SelectionTone) -> Palette {
             let s = theme.scheme();
             Palette {
                 fill: s.surface_dim,
-                raised: s.surface_container_high,
                 line: if neutral { s.on_surface } else { s.primary },
                 ring: if neutral { s.outline } else { s.primary },
                 label: s.on_surface,
                 muted: s.on_surface_variant,
                 divider: s.outline_variant,
+                border: s.outline,
             }
         }
         None => Palette {
             fill: SELECTED_FILL,
-            raised: RAISED_FILL,
             line: if neutral { LABEL_FG } else { ACCENT },
             ring: if neutral { NEUTRAL_RING } else { ACCENT },
             label: LABEL_FG,
             muted: MUTED_FG,
             divider: DIVIDER,
+            border: NEUTRAL_RING,
         },
     }
 }
@@ -199,9 +212,10 @@ pub enum TabChipStyle {
     /// line.
     #[default]
     Attached,
-    /// Separate chips: each has a 1px `outline_variant` border and the theme's
-    /// small corner radius, neighbours are 8px apart, and the selected one has
-    /// a raised `surface_container_high` fill and no top line.
+    /// Separate chips: each has the theme's small corner radius and a 1px
+    /// `outline` border, and neighbours are 8px apart. The selected one has a
+    /// 10% `on_surface` fill, a border in the [`SelectionTone`]'s line colour
+    /// and no top line. The focus ring is 2px in that line colour.
     Detached,
 }
 
@@ -354,8 +368,8 @@ impl<State: 'static> TabChipsView<State> {
     /// button goes down and comes up on the same chip, close mark included, as
     /// one press. `details.local_position` is the `Up`'s position in the
     /// strip's own coordinates and `details.modifiers` the modifiers held at
-    /// the `Up`, so an app can open a context menu at the click. It selects nothing and opens no pointer capture. A record fires
-    /// only for the `Up` of the same press: any newer pointer `Down` anywhere
+    /// the `Up`, so an app can open a context menu at the click. It selects
+    /// nothing and opens no pointer capture. A record fires only for the `Up` of the same press: any newer pointer `Down` anywhere
     /// invalidates it, so a press released off the strip never fires.
     ///
     /// No accessibility action is added: a screen-reader user needs the app
@@ -414,7 +428,8 @@ impl<State: 'static> TabChipsView<State> {
     /// `on_surface` and the focus ring `outline`. The selected label is
     /// `on_surface` and the fills are the same under either tone. A
     /// [`TabChipStyle::Detached`] chip has no top line, so there the tone
-    /// colours the focus ring only.
+    /// colours the selected chip's border and the focus ring: both `primary`
+    /// under `Accent` and `on_surface` under `Neutral`.
     pub fn selection_tone(mut self, tone: SelectionTone) -> Self {
         self.selection_tone = tone;
         self
@@ -1341,7 +1356,10 @@ impl Widget for TabChipsWidget {
             let radius = detached.then(|| chip_radius(corner, chip_s));
             if selected {
                 match radius {
-                    Some(r) => scene.fill_rounded_rect(chip_o, chip_s, r, pal.raised),
+                    Some(r) => {
+                        let color = with_alpha(pal.label, DETACHED_SELECTED_ALPHA);
+                        scene.fill_rounded_rect(chip_o, chip_s, r, color);
+                    }
                     None => scene.fill_rect(chip_o, chip_s, pal.fill),
                 }
             }
@@ -1359,7 +1377,7 @@ impl Widget for TabChipsWidget {
             }
             if let Some(r) = radius {
                 let path = chip_outline(chip_s, r, CHIP_BORDER_W);
-                let border = Brush::Solid(pal.divider);
+                let border = Brush::Solid(if selected { pal.line } else { pal.border });
                 scene.stroke_path(chip_o, &path, CHIP_BORDER_W, &border);
             } else if selected {
                 scene.fill_rect(chip_o, Size::new(chip.width, ACCENT_H), pal.line);
@@ -1392,15 +1410,19 @@ impl Widget for TabChipsWidget {
                 );
             }
             if ring == Some(i) {
-                let path = match radius {
-                    Some(r) => chip_outline(chip_s, r, FOCUS_RING_W),
+                let (path, width, color) = match radius {
+                    Some(r) => (
+                        chip_outline(chip_s, r, DETACHED_FOCUS_RING_W),
+                        DETACHED_FOCUS_RING_W,
+                        pal.line,
+                    ),
                     None => {
                         let inset = FOCUS_RING_W / 2.0;
-                        Rect::new(inset, inset, chip.width - inset, h - inset)
-                            .to_path(PATH_TOLERANCE)
+                        let rect = Rect::new(inset, inset, chip.width - inset, h - inset);
+                        (rect.to_path(PATH_TOLERANCE), FOCUS_RING_W, pal.ring)
                     }
                 };
-                scene.stroke_path(chip_o, &path, FOCUS_RING_W, &Brush::Solid(pal.ring));
+                scene.stroke_path(chip_o, &path, width, &Brush::Solid(color));
             }
         }
         scene.pop_clip();
@@ -2938,14 +2960,22 @@ mod tests {
         strip(n).style(TabChipStyle::Detached)
     }
 
-    /// The border every detached chip should stroke, in chip order.
-    fn borders(w: &TabChipsWidget, radius: f64, color: Color) -> Vec<(Point, BezPath, f64, Color)> {
+    /// The border every detached chip should stroke, in chip order: `selected`'s
+    /// in `marked`, the others' in `resting`.
+    fn borders(
+        w: &TabChipsWidget,
+        radius: f64,
+        selected: usize,
+        marked: Color,
+        resting: Color,
+    ) -> Vec<(Point, BezPath, f64, Color)> {
         (0..w.chips.len())
             .map(|i| {
                 let r = w.chip_rect(i);
                 let path =
                     RoundedRect::new(0.5, 0.5, r.width() - 0.5, r.height() - 0.5, radius - 0.5)
                         .to_path(PATH_TOLERANCE);
+                let color = if i == selected { marked } else { resting };
                 (r.origin(), path, 1.0, color)
             })
             .collect()
@@ -2964,16 +2994,24 @@ mod tests {
     }
 
     #[test]
-    fn a_detached_chip_is_bordered_and_the_selected_one_raised_with_no_top_line() {
-        for tone in [SelectionTone::Accent, SelectionTone::Neutral] {
+    fn a_detached_chip_is_bordered_and_the_selected_one_washed_with_no_top_line() {
+        for (tone, line) in [
+            (SelectionTone::Accent, ACCENT),
+            (SelectionTone::Neutral, LABEL_FG),
+        ] {
             let mut w = build(&detached(3).selected(Some(1)).selection_tone(tone));
             layout_w(&mut w, None, 800.0);
             let rec = shapes(&mut w, None);
-            assert_eq!(rec.strokes, borders(&w, CHIP_RADIUS_FALLBACK, DIVIDER));
+            assert_eq!(
+                rec.strokes,
+                borders(&w, CHIP_RADIUS_FALLBACK, 1, line, NEUTRAL_RING),
+                "{tone:?}"
+            );
             let r = w.chip_rect(1);
+            let fill = with_alpha(LABEL_FG, 0.10);
             assert_eq!(
                 rec.rounded,
-                vec![(r.origin(), r.size(), CHIP_RADIUS_FALLBACK, RAISED_FILL)],
+                vec![(r.origin(), r.size(), CHIP_RADIUS_FALLBACK, fill)],
                 "only the selected chip is filled: {tone:?}"
             );
             assert!(rec.rects.is_empty(), "no top line: {tone:?}");
@@ -2981,21 +3019,86 @@ mod tests {
     }
 
     #[test]
-    fn a_themed_detached_strip_takes_its_fill_border_and_radius_from_the_theme() {
-        let fill = Color::from_rgb8(0x65, 0x43, 0x21);
-        let border = Color::from_rgb8(0x12, 0x34, 0x56);
+    fn a_themed_detached_strip_takes_its_fill_borders_and_radius_from_the_theme() {
+        let outline = Color::from_rgb8(0x12, 0x34, 0x56);
+        let variant = Color::from_rgb8(0x23, 0x45, 0x67);
+        let on_surface = Color::from_rgb8(0x34, 0x56, 0x78);
+        let primary = Color::from_rgb8(0x45, 0x67, 0x89);
+        let container = Color::from_rgb8(0x65, 0x43, 0x21);
         let mut theme = crate::baseline();
         for scheme in [&mut theme.light, &mut theme.dark] {
-            scheme.surface_container_high = fill;
-            scheme.outline_variant = border;
+            scheme.outline = outline;
+            scheme.outline_variant = variant;
+            scheme.on_surface = on_surface;
+            scheme.primary = primary;
+            scheme.surface_container_high = container;
         }
         theme.shape.small = 9.0;
-        let mut w = build(&detached(2).selected(Some(0)));
-        layout_w(&mut w, Some(&theme), 800.0);
-        let rec = shapes(&mut w, Some(&theme));
-        let r = w.chip_rect(0);
-        assert_eq!(rec.rounded, vec![(r.origin(), r.size(), 9.0, fill)]);
-        assert_eq!(rec.strokes, borders(&w, 9.0, border));
+        for (tone, line) in [
+            (SelectionTone::Accent, primary),
+            (SelectionTone::Neutral, on_surface),
+        ] {
+            let mut w = build(&detached(3).selected(Some(0)).selection_tone(tone));
+            layout_w(&mut w, Some(&theme), 800.0);
+            let rec = shapes(&mut w, Some(&theme));
+            let r = w.chip_rect(0);
+            let fill = with_alpha(on_surface, 0.10);
+            assert_eq!(rec.rounded, vec![(r.origin(), r.size(), 9.0, fill)]);
+            assert_eq!(rec.strokes, borders(&w, 9.0, 0, line, outline), "{tone:?}");
+            let painted = rec
+                .rects
+                .iter()
+                .map(|s| s.2)
+                .chain(rec.rounded.iter().map(|s| s.3))
+                .chain(rec.strokes.iter().map(|s| s.3));
+            for color in painted {
+                assert!(color != container && color != variant, "{tone:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_detached_focus_ring_is_two_wide_in_the_tone_on_any_chip() {
+        for (tone, line) in [
+            (SelectionTone::Accent, ACCENT),
+            (SelectionTone::Neutral, LABEL_FG),
+        ] {
+            let view = move || detached(3).selected(Some(1)).selection_tone(tone);
+            let mut probe = build(&view());
+            layout_w(&mut probe, None, 600.0);
+            let mut logic = move |_: &mut Log| view();
+            let mut root: RenderRoot<Log, TabChipsView<Log>> = RenderRoot::new();
+            let mut state = Log::default();
+            root.rebuild(&mut logic, &mut state);
+            let mut tcx = TextContext::new();
+            root.layout_with_text(Size::new(600.0, 100.0), &mut tcx as &mut dyn Any);
+            root.paint(&mut DiscardScene, FrameTime::ZERO);
+            root.event(&mut state, &key(Key::Named(NamedKey::Tab)));
+            // The cursor starts on the selected chip; Right moves it off.
+            for (chip, press_right) in [(1, false), (2, true)] {
+                if press_right {
+                    root.event(&mut state, &key(Key::Named(NamedKey::ArrowRight)));
+                }
+                let mut rec = Shapes::default();
+                root.paint(&mut rec, FrameTime::ZERO);
+                let r = probe.chip_rect(chip);
+                let path = RoundedRect::new(
+                    1.0,
+                    1.0,
+                    r.width() - 1.0,
+                    r.height() - 1.0,
+                    CHIP_RADIUS_FALLBACK - 1.0,
+                )
+                .to_path(PATH_TOLERANCE);
+                let rings: Vec<_> = rec.strokes.iter().filter(|s| s.2 == 2.0).collect();
+                assert_eq!(
+                    rings,
+                    vec![&(r.origin(), path, 2.0, line)],
+                    "{tone:?} chip {chip}"
+                );
+                assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
+            }
+        }
     }
 
     #[test]
@@ -3034,12 +3137,13 @@ mod tests {
         );
         assert_eq!(rec.strokes.len(), 4, "three borders and one ring");
         let ring = rec.strokes.iter().find(|s| s.3 == ACCENT).expect("a ring");
-        let border = rec
-            .strokes
-            .iter()
-            .find(|s| s.0 == ring.0)
-            .expect("a border");
-        assert_eq!(ring.1, border.1, "drawn along the rounded border");
+        assert_eq!(ring.2, DETACHED_FOCUS_RING_W);
+        let size = w.chip_rect(0).size();
+        assert_eq!(
+            ring.1,
+            chip_outline(size, CHIP_RADIUS_FALLBACK, DETACHED_FOCUS_RING_W),
+            "drawn along the rounded shape"
+        );
     }
 
     #[test]
