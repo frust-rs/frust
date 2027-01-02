@@ -89,10 +89,11 @@ extension seams.
   - App bar: `on_title_press` makes the title a button. `fill(Color)` replaces the base fill, for a
     bar that blends with a page on another surface role; the selection wash and the elevated shadow
     composite over it. The banner strip sits below the bar and is not filled.
-  - Tab chips: `style(TabChipStyle::Detached)` draws separate chips, each with a 1 px
-    `outline_variant` border and the theme's small corner radius, 8 px apart (a press in a gap
-    selects nothing); the selected one has a raised `surface_container_high` fill and no top line.
-    The default, `TabChipStyle::Attached`, is unchanged.
+  - Tab chips: `style(TabChipStyle::Detached)` draws separate chips, each with a 1 px `outline`
+    border and the theme's small corner radius, 8 px apart (a press in a gap selects nothing). The
+    selected one has a border in the selection tone's colour (`on_surface` under `Neutral`,
+    `primary` under `Accent`), a translucent `on_surface` fill and no top line; the focus ring is
+    2 px. The default is `TabChipStyle::Attached`.
   - Stat card: `sub`, a `trailing` view slot, `chevron` and `on_press`.
   - Section header: `caption_size`, `color` and `min_height`.
   - Status segment: `on_press_at` also receives the segment's window rectangle, to anchor on.
