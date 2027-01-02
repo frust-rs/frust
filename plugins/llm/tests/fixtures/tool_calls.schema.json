@@ -1,0 +1,492 @@
+{
+  "$defs": {
+    "color": {
+      "enum": [
+        "red",
+        "green",
+        "blue",
+        "black",
+        "white"
+      ]
+    }
+  },
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "move_to"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "speed": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "line_to"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "polyline"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 2,
+            "maxItems": 8
+          },
+          "width": {
+            "type": "number"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "required": [
+          "tool",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "polygon"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 2,
+            "maxItems": 8
+          },
+          "fill": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "required": [
+          "tool",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "circle"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "radius": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y",
+          "radius"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "ellipse"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "rx": {
+            "type": "number"
+          },
+          "ry": {
+            "type": "number"
+          },
+          "rotation": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y",
+          "rx",
+          "ry"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "rectangle"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "corner_radius": {
+            "type": "number"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "arc"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "radius": {
+            "type": "number"
+          },
+          "start": {
+            "type": "number"
+          },
+          "sweep": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y",
+          "radius",
+          "start",
+          "sweep"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "text"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "size": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "x",
+          "y",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_color"
+          },
+          "color": {
+            "$ref": "#/$defs/color"
+          }
+        },
+        "required": [
+          "tool",
+          "color"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_width"
+          },
+          "width": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "width"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_opacity"
+          },
+          "opacity": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "opacity"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "rotate"
+          },
+          "degrees": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "degrees"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "scale"
+          },
+          "factor": {
+            "type": "number"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "factor"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "translate"
+          },
+          "dx": {
+            "type": "number"
+          },
+          "dy": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool",
+          "dx",
+          "dy"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "select_layer"
+          },
+          "layer": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool",
+          "layer"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "add_layer"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "opacity": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "delete_layer"
+          },
+          "layer": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool",
+          "layer"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "set_visible"
+          },
+          "layer": {
+            "type": "integer"
+          },
+          "visible": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tool",
+          "layer",
+          "visible"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "undo"
+          },
+          "steps": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "clear"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "minItems": 1,
+  "maxItems": 12
+}

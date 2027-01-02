@@ -51,7 +51,7 @@ it also covers the standalone-workspace gates (e.g. `huddle`/`clean-signals-frus
   `examples/design-system-sample`, `examples/material3-demo`, `examples/beui-demo`,
   `examples/native-widgets-demo`, `examples/showcase`, `examples/onnx-vision`,
   `examples/hotpatch-spike`, `examples/web-gallery`, `examples/web-spike`, `testing/hotpatch-canary`,
-  `benchmarks/frust_bench`, and `plugins/clean-signals-frust` are
+  `benchmarks/frust_bench`, `plugins/clean-signals-frust` and `plugins/llm` are
   standalone workspaces excluded from the root graph — run their gates from their own directories.
 - `workflow/` is a separate nested repo — never commit it.
 - Doc edits must respect the budgets recorded in [docs/DOC_POLICY.md](docs/DOC_POLICY.md).

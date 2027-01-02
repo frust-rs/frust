@@ -37,6 +37,14 @@ output.
 - **`frust-database --features engine-turso`**: needs libclang on the host (pulls
   `bindgen`/`clang-sys`). The default (`engine-sqlite`) build does not — `rusqlite`'s `bundled`
   feature only needs a `cc`-compatible C toolchain.
+- **`plugins/llm`** (a standalone workspace, under a feasibility gate): CMake, a C++17 compiler
+  (plus Xcode for iOS or the NDK for Android) and its git submodule, from the repository root
+  `git submodule update --init --checkout --depth 1 plugins/llm/sys/llama.cpp`. The root
+  `cargo build --workspace` needs none of these and works with the submodule uninitialised (it is
+  marked `update = none`, so cargo and recursive clones skip it). Its gates run from
+  `plugins/llm` ([README](../../plugins/llm/README.md) § Tests). The llama.cpp tag is a frust-owned
+  pin: it moves only through `plugins/llm/scripts/bump.sh` and the crate's own tests
+  ([sys/README.md](../../plugins/llm/sys/README.md) § Moving the pin).
 
 ## Build
 
@@ -51,7 +59,8 @@ plus the sixteen standalone workspaces (`benchmarks/frust_bench`, `testing/hotpa
 `glyph-catalog`, `hotpatch-spike`, `huddle`, `material3-demo`, `native-widgets-demo`, `onnx-vision`,
 `playground`, `shadertoy`, `showcase`, `web-gallery`, `web-spike`) a pin move keeps current — and
 such a move regenerates all seventeen lockfiles with targeted per-crate updates rather than a blind
-re-resolve (see *Version-Pin Policy*).
+re-resolve (see *Version-Pin Policy*). `plugins/llm/Cargo.lock` is outside the seventeen, as no job
+in `.github/workflows/ci.yml` builds that workspace (`scripts/ci/advisories.sh` still checks it).
 **Dev-profile shader-stack overrides.** Seven of the manifests the
 `profile_sync` tripwire checks (root `Cargo.toml`,
 `crates/frust-drive/templates/app/Cargo.toml.tmpl`, `examples/huddle/Cargo.toml`,

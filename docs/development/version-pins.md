@@ -51,7 +51,9 @@ The rules below bind every pin, wherever its row lives:
   crate; take the smallest fixed release unless the owner decides otherwise. Audit each lock diff,
   re-run that pin's tripwire, remove the matching `deny.toml` `ignore` entry in the same change,
   then run `scripts/ci/advisories.sh` (every tracked lockfile). An exact-pin or major move follows
-  the pin row's tripwire with an owner decision instead.
+  the pin row's tripwire with an owner decision instead. `plugins/llm` is outside the seventeen (no
+  job in `.github/workflows/ci.yml` builds it), but `scripts/ci/advisories.sh` checks its lockfile,
+  so a security patch to a crate it carries is applied there too.
 - **wgpu's GPU backends route per target; the `30.0.1` pin stays workspace-owned.** The
   `[workspace.dependencies]` row carries only `std`/`parking_lot`/`wgsl`; `crates/frust-gpu`'s
   `[target.'cfg(...)'.dependencies]` tables add `metal` (apple), `vulkan` (other unix: Android,
